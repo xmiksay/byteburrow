@@ -33,6 +33,6 @@ ADRs are judged through one lens: **is it good design for the deployment target,
 | [0007](0007-external-ml-provider-seam.md) | External ML provider seam: per-plugin enum, not a host trait | Deprecated (pending 0010) |
 | [0008](0008-nextcloud-connector.md) | Nextcloud connector: full remote storage backend over WebDAV | Accepted — gaps, see Review |
 | [0009](0009-secret-key-and-at-rest-encryption.md) | One master secret key: keyed token hashing and at-rest encryption | Validated |
-| [0010](0010-stateless-processing-worker.md) | Stateless processing worker; core owns hashing, tree and queue | Proposed |
+| [0010](0010-stateless-processing-worker.md) | Stateless processing worker with static plugins; core owns hashing, tree and queue | Proposed |
 | [0011](0011-content-identity-single-write-path.md) | Content identity by hash; single transactional write path | Proposed |
 | [0012](0012-postgresql-on-the-router.md) | PostgreSQL stays the only database, also on the router | Accepted |

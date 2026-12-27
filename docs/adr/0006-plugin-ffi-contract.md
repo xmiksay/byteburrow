@@ -81,6 +81,7 @@ together from one workspace" ignored that the router build is a static musl
 binary (`armv7-unknown-linux-musleabihf`), which cannot `dlopen` cdylibs. On
 the target the plugin directory loads nothing; the hardening protects a path
 that never runs. The plugins also pull every ML dependency into the
-deployment. Deprecated; ADR 0010 proposes removing the FFI system and moving
-the logic into a stateless worker. Becomes `Superseded by 0010` when 0010 is
+deployment. Deprecated; ADR 0010 keeps the plugin model but moves it into the
+stateless worker as statically compiled modules (no `dlopen`, one decode per
+image). Becomes `Superseded by 0010` when 0010 is
 accepted.

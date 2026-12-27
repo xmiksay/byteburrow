@@ -1,4 +1,4 @@
-# 0010. Stateless processing worker; core owns hashing, tree and queue
+# 0010. Stateless processing worker with static plugins; core owns hashing, tree and queue
 
 Status: Proposed — stays Proposed until a prototype confirms the design in code
 Validated by: —
@@ -47,15 +47,27 @@ A PC on the LAN already runs the face-embedding service and will run llama.cpp
    Optional shared bearer token (core → worker) for LAN hardening.
 4. **Worker offline → wait.** Core does no image work; tasks stay queued with
    backoff, the frontend shows a placeholder until the thumbnail exists.
-5. **Remove the FFI plugin system**: `src/plugin`, `plugins/*` cdylibs,
-   `byteburrow-plugin-api`, `libloading`, `plugin_dir`, `make build-plugins`,
-   `BYTEBURROW__PLUGIN__*`. Their logic becomes ordinary modules in the worker
-   crate. The `image` crate leaves core. Core config gains `WORKER_URL` (+
-   optional token, a `SecretString`).
+5. **Plugins live inside the worker, statically compiled — no `dlopen`.**
+   The plugin model is kept as designed: the `ClassifierPlugin` trait,
+   multi-pass pipeline with dependencies (detect → embed), result merging and
+   `init(config)` (config from the worker's env). What changes:
+   - plugins are ordinary modules of the worker crate, each behind a cargo
+     feature; registration is static, there is no FFI, no `unsafe`, no Rust-ABI
+     coupling and no `byteburrow-plugin-api` cdylib contract;
+   - the pipeline **decodes the image once** and hands plugins the decoded
+     image (`&RgbImage`) plus the results of earlier passes (e.g. face crops)
+     instead of raw file bytes — the decode count drops from ~6 to 1 per image;
+   - heavy models stay separate HTTP services (face-embed, llama.cpp) and the
+     plugin is a thin client; **out-of-tree extensibility is HTTP**, not `.so`:
+     a third-party model is a service the worker calls, or a whole alternative
+     worker implementing the same stateless contract.
+   Removed from core: `src/plugin`, `libloading`, `plugin_dir`,
+   `make build-plugins`, `BYTEBURROW__PLUGIN__*`, the `image` crate. Core
+   config gains `WORKER_URL` (+ optional token, a `SecretString`).
 6. `POST /api/face/rematch` becomes a queued core job instead of running inside
    the request.
 
-Supersedes ADR 0006 and ADR 0007 (once Accepted).
+Supersedes ADR 0006 (plugin model kept, FFI loading dropped) and ADR 0007 (once Accepted).
 
 ## To validate in the prototype before accepting
 
@@ -63,6 +75,8 @@ Supersedes ADR 0006 and ADR 0007 (once Accepted).
   worker keeps Omnia memory flat.
 - One `/analyze` round-trip per image is fast enough; timeouts for llama.cpp
   sized so a slow keyword call doesn't block faces (split ops if not).
+- Pipeline passes the decoded image between plugins without copies; peak
+  worker memory per image ≈ one decode.
 - Thumbnail response shape (multipart vs. one size per call) — pick the one
   that keeps core code simplest.
 
@@ -75,6 +89,8 @@ Supersedes ADR 0006 and ADR 0007 (once Accepted).
 - Retries, backoff and ordering live in core (simple, single loop).
 - Processing is eventually consistent; a powered-off PC means no new
   thumbnails or classification until it returns.
-- Adding a classifier means rebuilding the worker; runtime plugin loading is
-  given up deliberately (it never worked on the target).
+- Adding a classifier means a worker module + rebuild (same effort the
+  Rust-ABI cdylibs already required, since host and plugin had to share
+  rustc); runtime `.so` loading is given up deliberately. If third-party
+  binary plugins are ever needed, that is a new ADR with a C-stable ABI.
 - Re-processing after a model change = re-enqueue tasks of that `kind`.
