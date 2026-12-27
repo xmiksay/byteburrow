@@ -10,19 +10,29 @@ Write an ADR when a change is hard to reverse, affects multiple modules, or trad
 
 1. Copy `0000-template.md` to `NNNN-short-title.md` (next sequential number).
 2. Fill in Context / Decision / Consequences. Status starts as `Proposed`.
-3. Open a PR / discuss. Once agreed, flip Status to `Accepted` (or `Rejected`, or `Superseded by NNNN`).
-4. Never edit an Accepted ADR's Decision after the fact — write a new ADR that supersedes it instead. History matters more than tidiness.
+3. **Validate in code.** A decision is only as good as the code that carries it. Once it is implemented, add a `Validated by:` line naming the commit/PR **and the tests that prove each invariant** the ADR states, then set Status to `Validated`.
+4. Flip to `Accepted` only after validation and review. A design that the code shows to be wrong goes to `Rejected`; one that stops fitting goes to `Deprecated` (pending a replacement) or `Superseded by NNNN`.
+5. Never edit a Decision after acceptance — write a new ADR that supersedes it. You **may** append a dated `## Review` section recording whether the code still matches the decision and what gaps exist. History matters more than tidiness.
+
+## Status lifecycle
+
+`Proposed` → `Validated` (code + tests exist) → `Accepted` · terminal: `Rejected`, `Deprecated`, `Superseded by NNNN`
+
+ADRs are judged through one lens: **is it good design for the deployment target, and does the code actually enforce it?** The primary target is a Turris Omnia (ARMv7, 1–2 GB RAM, static musl); expensive work runs on a separate stateless worker (ADR 0010).
 
 ## Index
 
 | # | Title | Status |
 |---|-------|--------|
 | [0001](0001-record-architecture-decisions.md) | Record architecture decisions | Accepted |
-| [0002](0002-code-quality-remediation.md) | Code quality remediation: DRY/KISS/tests/CI | Proposed |
-| [0003](0003-argon2id-password-hashing.md) | Migrate password hashing to Argon2id | Accepted (global salt + legacy path superseded by 0009) |
+| [0002](0002-code-quality-remediation.md) | Code quality remediation: DRY/KISS/tests/CI | Superseded by issue tracker |
+| [0003](0003-argon2id-password-hashing.md) | Migrate password hashing to Argon2id | Accepted — global salt + legacy SHA-256 path superseded by 0009 |
 | [0004](0004-api-response-conventions.md) | API response conventions: envelopes, pagination, RPC naming | Accepted |
-| [0005](0005-share-access-scope.md) | Share access scope: entry-subtree, not storage-level | Accepted |
-| [0006](0006-plugin-ffi-contract.md) | Plugin FFI contract: accept Rust-ABI coupling, harden the host | Accepted |
-| [0007](0007-external-ml-provider-seam.md) | External ML provider seam: per-plugin enum, not a host trait | Accepted |
-| [0008](0008-nextcloud-connector.md) | Nextcloud connector: full remote storage backend over WebDAV | Accepted |
-| [0009](0009-secret-key-and-at-rest-encryption.md) | One master secret key: keyed token hashing and at-rest encryption | Accepted |
+| [0005](0005-share-access-scope.md) | Share access scope: entry-subtree, not storage-level | Accepted — enforcement gap, see Review |
+| [0006](0006-plugin-ffi-contract.md) | Plugin FFI contract: accept Rust-ABI coupling, harden the host | Deprecated (pending 0010) |
+| [0007](0007-external-ml-provider-seam.md) | External ML provider seam: per-plugin enum, not a host trait | Deprecated (pending 0010) |
+| [0008](0008-nextcloud-connector.md) | Nextcloud connector: full remote storage backend over WebDAV | Accepted — gaps, see Review |
+| [0009](0009-secret-key-and-at-rest-encryption.md) | One master secret key: keyed token hashing and at-rest encryption | Validated |
+| [0010](0010-stateless-processing-worker.md) | Stateless processing worker; core owns hashing, tree and queue | Proposed |
+| [0011](0011-content-identity-single-write-path.md) | Content identity by hash; single transactional write path | Proposed |
+| [0012](0012-postgresql-on-the-router.md) | PostgreSQL stays the only database, also on the router | Accepted |

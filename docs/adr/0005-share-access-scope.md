@@ -83,3 +83,22 @@ metadata.**
 - Regression coverage lives in `tests/storage_share_scope_integration.rs`
   (shares scoped to subtree; read-only shares denied write via the generic
   endpoints).
+
+## Review — 2026-12
+
+The model (share ⇒ subtree of the shared entry) is the right design and stays.
+**The enforcement does not fully hold:**
+
+- `require_storage_path_access` authorizes the **raw** request path.
+  `path_prefixes` (`src/web/mod.rs`) does not collapse `..`, and
+  `resolve_safe_path` only confines to the *storage* root. A share recipient of
+  `shared/` can therefore reach `shared/../private/x` through the generic
+  `/api/storage/:id/...` routes. `tests/share_traversal_integration.rs` covers
+  only the share-token routes, which normalize via `normalize_lexical`.
+- WebDAV MOVE authorizes only **read** on the source
+  (`src/web/dav/webdav.rs`), so content can be moved out of a read-only share.
+
+Required for this ADR to count as validated: paths are validated once at the
+request boundary (any `.`/`..` segment, NUL or control character → 400) so no
+authz helper ever sees an unnormalized path; MOVE requires write on source and
+destination; regression tests on the generic REST routes and every DAV verb.

@@ -1,6 +1,6 @@
 # 0002. Code quality remediation: DRY / KISS / tests / CI
 
-Status: Accepted (items 1–5 landed; see Update log)
+Status: Superseded by issue tracker (2026-12 review)
 Date: 2026-07-18
 
 ## Context
@@ -54,3 +54,16 @@ The test-infra item outgrew this ADR's scratch-note scope; current state:
 
 - Item 4 (tests): integration suites now cover web handlers, sharing/access-control, path-traversal regressions, DAV gateways, rate limiting, storage hashing/scan, and the contacts/faces management API (`tests/face_management_integration.rs`); unit tests cover auth, plugin pipeline, job runner, storage hashing, face matching, and the re-match engine.
 - Items 1–3 and 6 remain open; tracked under the umbrella issues rather than this ADR.
+
+## Review — 2026-12
+
+This record is an audit backlog with progress updates, not a decision, so it
+is closed rather than kept as an open ADR. State checked against the code:
+
+- Done: item 3 (`declare_plugin!`, though ADR 0010 deletes the plugin system),
+  item 4 (17 integration suites, unit tests), item 5 (GitHub Actions + GitLab
+  CI), item 6 (ESLint + vitest in `frontend/package.json`).
+- Open, moved to issues: item 1 — `src/web/storage.rs` is now 2705 lines
+  (was 1948 when proposed), and 15 more files exceed the 400-line cap; item 2 —
+  `find_by_id(..).ok_or_else(not_found)` is still repeated 3–4× in
+  `web/{user,group,tag}.rs`.

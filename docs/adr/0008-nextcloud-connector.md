@@ -101,3 +101,19 @@ A storage row gets a **backend discriminator** plus remote credentials, and
   every pre-existing local test passes unchanged.
 - The blocking pool carries all remote I/O; heavy remote scans consume
   blocking threads, not async workers — the same trade the geocoder makes.
+
+## Review — 2026-12
+
+Good design: per-backend dispatch inside `Storage` is the right seam, and
+`sanitize_remote_sub_path` + per-segment encoding is solid. Gaps found:
+
+- **Plaintext app password** — replaced by encryption at rest under the
+  master key (ADR 0009); the entity no longer derives `Debug`/`Serialize` with
+  the secret visible.
+- **Buffered bodies** — known consequence, now worse than stated: `ureq` 3's
+  `read_to_vec` has a 10 MB default limit, so remote files above it likely fail
+  to hash, thumbnail or download (to verify with a test). Streaming GET/PUT is
+  required for the router, not just an optimisation.
+- **No DB sync on writes** — not Nextcloud-specific: REST and DAV writes do not
+  update `entry` rows (rename/delete/put), and remote storages have no inotify
+  to compensate. Addressed by ADR 0011 (single write path).

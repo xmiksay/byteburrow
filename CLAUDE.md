@@ -84,7 +84,7 @@ Full module map, request flow, OpenAPI tag grouping, and key patterns (auth, DB 
 
 ## Architecture Decision Records
 
-Significant, hard-to-reverse engineering decisions (plugin FFI shape, module splits, test/CI strategy, etc.) are recorded in [`docs/adr/`](docs/adr/). Check there before re-litigating a decision; add a new ADR for the next one.
+Significant, hard-to-reverse engineering decisions (plugin FFI shape, module splits, test/CI strategy, etc.) are recorded in [`docs/adr/`](docs/adr/). Check there before re-litigating a decision; add a new ADR for the next one. ADRs go `Proposed` → `Validated` (code + tests that prove each invariant, named in a `Validated by:` line) → `Accepted`; the lens is good design for the Turris Omnia target *and* code that actually enforces it — see [`docs/adr/README.md`](docs/adr/README.md).
 
 ## Maintaining This File
 

@@ -1,6 +1,7 @@
 # 0009. One master secret key: keyed token hashing and at-rest encryption
 
-Status: Accepted
+Status: Validated
+Validated by: PR fix/secrets — `src/crypto.rs` unit tests (round trip, wrong key, tampering, redacted Debug), `src/config` Debug-redaction tests, `tests/storage_secret_at_rest_integration.rs`, `tests/nextcloud_integration.rs` (exact Basic credentials after decryption)
 Date: 2026-12-27
 
 Supersedes the global-salt token hashing and the legacy SHA-256 password

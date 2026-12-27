@@ -1,0 +1,29 @@
+# 0012. PostgreSQL stays the only database, also on the router
+
+Status: Accepted
+Validated by: current code — all entities and migrations are PostgreSQL-only
+Date: 2026-12-27
+
+## Context
+
+The core is targeted at a Turris Omnia (1–2 GB RAM). PostgreSQL costs roughly
+100–200 MB resident plus one backend process per pooled connection; SQLite
+would be cheaper. The schema relies on PostgreSQL features: integer arrays
+(`shared.user_ids`, `shared.group_ids`, `meta.tags`), `bytea` embeddings,
+`ON CONFLICT` upserts and, with ADR 0010, row-level queue semantics.
+
+## Decision
+
+PostgreSQL remains the only supported database, including on the router. No
+SQLite backend. To bound its cost on the router the core caps the connection
+pool explicitly (small fixed `max_connections`, e.g. 4) instead of sqlx's
+default of 10, and deployment docs give a low-memory `postgresql.conf`
+profile (`shared_buffers`, `work_mem`, `max_connections`).
+
+## Consequences
+
+- One SQL dialect, no feature emulation; array columns and upserts stay.
+- The router carries the Postgres footprint; memory budgeting for the core
+  (streaming I/O, no image work — ADR 0010/0011) has to leave room for it.
+- Revisit only with measurements from the router showing Postgres as the
+  limiting factor.

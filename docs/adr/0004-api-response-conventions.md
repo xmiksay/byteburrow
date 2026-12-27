@@ -68,3 +68,14 @@ surface is what makes a generated client worth having.
   paginated; the REST rename is *not* done. These are follow-ups, not
   regressions — the conventions and machinery (`Pagination`, `Page<T>`,
   `MessageResponse`) are now in place for them to adopt.
+
+## Review — 2026-12
+
+Code matches: `MessageResponse`, typed responses and `Page<T>` are in use
+(users, groups, tags, storages, face lists). Still unpaginated, as this ADR
+states: photo lists and filesystem directory/share listings. Good design for
+the target — bounded payloads matter more on the router than elsewhere.
+Internal-error bodies are not yet covered by the convention: `ApiError::Internal`
+returns raw DB/I/O error text to clients (`src/web/mod.rs`); the fix (generic
+message + `x-request-id`, details only in logs) extends this ADR's single
+error shape.
