@@ -35,7 +35,7 @@ apps) is unnecessary for photo sync.
      `/remote.php/webdav/`) — PROPFIND (incl. `oc:` / `nc:` props the app
      requests: `oc:fileid`, `oc:permissions`, `oc:size`, `getetag`,
      quota), GET, PUT, MKCOL, MOVE, DELETE — the same DAV code as ADR 0005's
-     gateway, mounted on the user's sync root.
+     gateway, mounted on the virtual root of decision 4.
    - **Chunked upload v2** at `/remote.php/dav/uploads/{user}/{id}/`: MKCOL,
      PUT numbered chunks, `MOVE .file` with `Destination` + `OC-Total-Length`.
      Chunks are **streamed to disk** in a temp directory on the target
@@ -43,17 +43,23 @@ apps) is unnecessary for photo sync.
      write path (ADR 0011), hashing while writing. No chunk is held in memory.
 3. **Auth**: Basic with `{user}` + app password only (the app always sends
    it); account passwords are refused on this surface.
-4. **Sync root (open question, decided before implementation)**: which
-   storage/folder `/remote.php/dav/files/{user}/` maps to. Proposal: a
-   per-user setting *Nextcloud root = (storage, folder)*, default unset → the
-   endpoint answers 403 until configured; the app's "Instant upload" folder is
-   created below it.
+4. **Virtual root.** `/remote.php/dav/files/{user}/` lists every storage the
+   user can access (own, group, admin-granted; share recipients see the
+   shared subtree) as a top-level folder named after the storage (names made
+   unique and path-safe; the mapping is stable). The root itself is
+   read-only: PUT/MKCOL/MOVE/DELETE at the top level → 403. Everything below a
+   storage folder is that storage, with the usual ADR 0005 authorization.
+   The app's upload folder must therefore be chosen once inside a storage
+   (e.g. `/Family/Photos`); the default `/InstantUpload` fails with a clear
+   403 and the setup docs say so. No per-user configuration.
 5. Stale chunk directories are purged after 24 h.
 
 ## To validate in code before accepting
 
 - The current Nextcloud Android and iOS apps complete login, show the root and
-  auto-upload a photo and a > 1 GB video (chunked) against a test instance.
+  auto-upload a photo and a > 1 GB video (chunked) into a folder chosen
+  inside a storage, against a test instance; writing to the virtual root is
+  refused.
 - Peak RSS on the router stays flat during a chunked upload.
 - A revoked app password stops the app on the next request.
 
