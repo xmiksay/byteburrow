@@ -11,10 +11,10 @@ use sea_orm::{ColumnTrait, DatabaseConnection, EntityTrait, QueryFilter, Transac
 
 use super::EntryStat;
 use super::Storage;
-use super::rows::{
-    NewRow, find_row, gc_hashes, norm, remove_thumbnails, row_for_update, same_stat,
-};
-use super::write::{WriteError, is_temp_name};
+use super::gc::{gc_hashes, remove_thumbnails};
+use super::rows::{NewRow, find_row, lock_path_row, norm, row_for_update, same_stat};
+use super::temp::{is_temp_name, sweep_if_stale};
+use super::write::WriteError;
 use crate::entity::entry::{self, EntryType};
 use crate::job::queue;
 
@@ -74,7 +74,7 @@ impl Storage {
 
         let txn = db.begin().await?;
         let parent_id = self.ensure_ancestors(&txn, rel).await?;
-        let existing = row_for_update(&txn, self.model.id, rel).await?;
+        let existing = lock_path_row(&txn, self.model.id, rel).await?;
         let mut stale = Vec::new();
         let (outcome, row) = match existing {
             Some(row) if row.entry_type == stat.entry_type => {
@@ -241,7 +241,12 @@ impl Storage {
             let on_disk: HashSet<&str> = children.iter().map(|c| c.path.as_str()).collect();
             self.forget_vanished(db, &rel, &on_disk).await?;
             for child in &children {
-                if !skip(&child.path) {
+                if is_temp_name(&child.path) {
+                    // Left behind by a crash mid-upload/copy once stale.
+                    if let Ok(full) = self.resolve_safe_path_lexical(&child.path).await {
+                        sweep_if_stale(&full).await;
+                    }
+                } else if !skip(&child.path) {
                     let descend = child.entry_type == EntryType::Directory;
                     stack.push((child.path.clone(), descend));
                 }

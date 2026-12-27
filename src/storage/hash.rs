@@ -8,7 +8,8 @@ use sha2::{Digest, Sha256};
 use tracing::info;
 
 use super::Storage;
-use super::rows::{gc_hashes, remove_thumbnails};
+use super::gc::{gc_hashes, remove_thumbnails};
+use super::rows::same_stat;
 use crate::entity::entry;
 use crate::job::queue;
 
@@ -46,6 +47,15 @@ impl Storage {
         };
         if current.path != row.path {
             return Err(io::Error::other("entry moved while hashing").into());
+        }
+        // Re-check the disk under the row lock: a write-path `put` may have
+        // replaced the file (and recorded its hash) since we hashed it.
+        let now = storage.stat_entry(&row.path).await?;
+        if now != after {
+            if current.hash.is_some() && same_stat(&current, &now) {
+                return Ok(()); // the row already describes the new content
+            }
+            return Err(io::Error::other("file changed while hashing").into());
         }
         let stale: Vec<Vec<u8>> = current.hash.filter(|h| *h != hash).into_iter().collect();
         entry::Entity::update_many()

@@ -55,6 +55,7 @@ Config is read from the environment (a `.env` file in the project root is loaded
 - `BYTEBURROW__REVERSE_GEOCODE_API_KEY` (optional): Key substituted into `{key}`. Google requires one; keyless templates ignore it. When the template contains `{key}` and this is empty, lookups are skipped
 - `BYTEBURROW__REVERSE_GEOCODE_TIMEOUT` (optional): Defaults to `10` seconds per reverse-geocode request
 - `BYTEBURROW__TASK_CONCURRENCY` (optional): Defaults to `1`. How many queued tasks (re-hashing, metadata extraction, face re-match) core runs at once
+- `BYTEBURROW__MAX_UPLOAD_BYTES` (optional): Defaults to `4294967296` (4 GiB). Largest file body an upload (REST update, share update, WebDAV PUT) may stream; a larger one is refused with 413 and its temp file removed
 
 The frontend is **not** served from a runtime path: its build output (`frontend/dist`) is embedded into the server binary at compile time via `rust_embed`, so there is no `FRONTEND_DIST` variable — rebuild the binary to pick up frontend changes.
 

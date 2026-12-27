@@ -19,7 +19,11 @@ directory renames paired, ids and the share kept; new file tracked after the
 debounce; delete forgotten), `tests/storage_hash_integration.rs`, and the unit
 tests of `src/inotify/events.rs` (rename pairing, unpaired fallback, debounce,
 `MOVE_SELF` delay), `src/storage/rows.rs` (`LIKE` escaping, mtime tolerance),
-`src/storage/write.rs` (streamed hashing) and `src/job/queue.rs` (backoff)
+`src/storage/write.rs` (streamed hashing, upload cap), `src/storage/rename.rs`
+(source/destination nesting) and `src/job/queue.rs` (backoff). The write path's
+guard rails are in `tests/write_path_safety_integration.rs` (no move/copy onto an
+ancestor, plain renames never overwrite, copies skip symlinks, upload cap,
+re-hash tasks and storage content collected on delete)
 Date: 2026-12-27
 
 ## Context

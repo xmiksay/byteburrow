@@ -327,7 +327,12 @@ async fn put_handler(
     // Streamed to disk and hashed on the way; the row is written in the
     // same transaction (ADR 0011).
     let row = storage
-        .put(&state.db, path, body.into_data_stream())
+        .put(
+            &state.db,
+            path,
+            body.into_data_stream(),
+            state.config.max_upload_bytes,
+        )
         .await
         .map_err(|e| map_write_err(e, path))?;
     let etag = weak_etag(row.size as u64, row.modified_at.and_utc());
@@ -450,9 +455,9 @@ async fn copy_move_handler(
     // One transaction each: rows move with their ids (shares survive) or
     // copies carry the source's hash.
     if is_move {
-        storage.rename(&state.db, src, dest_path).await
+        storage.rename(&state.db, src, dest_path, overwrite).await
     } else {
-        storage.copy(&state.db, src, dest_path).await
+        storage.copy(&state.db, src, dest_path, overwrite).await
     }
     .map_err(|e| map_write_err(e, src))?;
 
@@ -862,6 +867,9 @@ fn map_io_to_api(e: std::io::Error, path: &str) -> ApiError {
 /// Map a failed write-path call (`Storage::put`/`mkdir`/`rename`/…).
 pub(super) fn map_write_err(e: WriteError, path: &str) -> ApiError {
     match e {
+        WriteError::Io(e) if e.kind() == std::io::ErrorKind::FileTooLarge => {
+            ApiError::TooLarge { msg: e.to_string() }
+        }
         WriteError::Io(e) => map_io_to_api(e, path),
         WriteError::Db(e) => ApiError::Db(e),
     }

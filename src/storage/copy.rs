@@ -7,20 +7,27 @@ use std::path::Path;
 use sea_orm::{DatabaseConnection, TransactionTrait};
 use tokio::fs;
 
-use super::Storage;
-use super::rows::{NewRow, find_row, gc_hashes, norm, parent_of, remove_thumbnails, same_stat};
-use super::write::{WriteError, check_pair, remove_fs};
+use super::gc::{gc_hashes, remove_thumbnails};
+use super::rename::check_pair;
+use super::rows::{NewRow, find_row, norm, parent_of, same_stat};
+use super::temp::{TMP_PREFIX, TempGuard, temp_path};
+use super::write::{WriteError, remove_fs};
+use super::{EntryStat, Storage, entry_stat};
 use crate::job::queue;
 
 impl Storage {
-    /// Copy a file or directory tree to `to` (replacing what is there). Rows
-    /// of copied files carry the source's hash when the source row is
-    /// current, so the copy needs no processing (ADR 0011 decision 1).
+    /// Copy a file or directory tree to `to`. An existing destination is
+    /// replaced only with `overwrite` (as in [`Self::rename`]). Rows of
+    /// copied files carry the source's hash when the source row is current,
+    /// so the copy needs no processing (ADR 0011 decision 1). The tree is
+    /// copied to a temp sibling first, so the transaction (and its locks)
+    /// only spans the swap into place, not the copying.
     pub async fn copy(
         &self,
         db: &DatabaseConnection,
         from: &str,
         to: &str,
+        overwrite: bool,
     ) -> Result<(), WriteError> {
         let (from, to) = (norm(from), norm(to));
         check_pair(from, to)?;
@@ -29,7 +36,12 @@ impl Storage {
         }
         let (src_full, _) = self.resolve_entry(from).await?;
         let dst_full = self.prepare_destination(to).await?;
-        let dst_exists = self.stat_entry(to).await.is_ok();
+        let dst_exists = self.destination_stat(to, overwrite).await?.is_some();
+        let dir = dst_full
+            .parent()
+            .ok_or_else(|| super::write::invalid("no parent directory"))?;
+        let mut tmp = TempGuard::new(temp_path(dir));
+        let pairs = copy_tree(&src_full, tmp.path(), from, to).await?;
 
         let txn = db.begin().await?;
         let top_parent = self.ensure_ancestors(&txn, to).await?;
@@ -38,9 +50,10 @@ impl Storage {
             stale = self.delete_rows(&txn, to).await?;
             remove_fs(&dst_full).await?;
         }
-        let pairs = copy_tree(&src_full, &dst_full, from, to).await?;
+        fs::rename(tmp.path(), &dst_full).await?;
+        tmp.disarm();
         let mut ids: HashMap<String, i32> = HashMap::new();
-        for (src_rel, dst_rel) in pairs {
+        for (src_rel, dst_rel, src_stat) in pairs {
             let stat = self.stat_entry(&dst_rel).await?;
             let parent_id = if dst_rel == to {
                 top_parent
@@ -50,7 +63,7 @@ impl Storage {
             let hash = if stat.is_dir() {
                 None
             } else {
-                self.current_hash(&txn, &src_rel).await?
+                self.current_hash(&txn, &src_rel, &src_stat).await?
             };
             let row = self
                 .upsert_row(
@@ -80,28 +93,37 @@ impl Storage {
         Ok(())
     }
 
-    /// The source row's hash, if the row still describes the file on disk.
+    /// The source row's hash, if the row still describes the file on disk
+    /// and the file is unchanged since it was copied (`copied`).
     async fn current_hash<C: sea_orm::ConnectionTrait>(
         &self,
         db: &C,
         path: &str,
+        copied: &EntryStat,
     ) -> Result<Option<Vec<u8>>, WriteError> {
         let Some(row) = find_row(db, self.model.id, path).await? else {
             return Ok(None);
         };
-        let stat = self.stat_entry(path).await?;
-        Ok(row.hash.clone().filter(|_| same_stat(&row, &stat)))
+        let Ok(stat) = self.stat_entry(path).await else {
+            return Ok(None); // gone meanwhile: hash the copy instead
+        };
+        let current = stat == *copied && same_stat(&row, &stat);
+        Ok(row.hash.clone().filter(|_| current))
     }
 }
 
 /// Copy `src` (file or tree) to `dst`; returns the copied `(src_rel,
-/// dst_rel)` pairs, parents before children.
+/// dst_rel, source stat before copying)`, parents before children.
+/// Symlinks inside the tree are skipped, never followed: one pointing
+/// outside the storage must not pull foreign content in, and one pointing at
+/// an ancestor must not recurse forever (the scan does not descend into them
+/// either). Special files and in-flight temps are skipped too.
 async fn copy_tree(
     src: &Path,
     dst: &Path,
     src_rel: &str,
     dst_rel: &str,
-) -> io::Result<Vec<(String, String)>> {
+) -> io::Result<Vec<(String, String, EntryStat)>> {
     let mut pairs = Vec::new();
     let mut stack = vec![(
         src.to_path_buf(),
@@ -110,12 +132,19 @@ async fn copy_tree(
         dst_rel.to_string(),
     )];
     while let Some((s, d, s_rel, d_rel)) = stack.pop() {
-        if fs::metadata(&s).await?.is_dir() {
+        let meta = fs::symlink_metadata(&s).await?;
+        if !meta.is_dir() && !meta.is_file() {
+            continue; // symlink, fifo, socket, device
+        }
+        if meta.is_dir() {
             fs::create_dir_all(&d).await?;
-            pairs.push((s_rel.clone(), d_rel.clone()));
+            pairs.push((s_rel.clone(), d_rel.clone(), entry_stat(&meta)));
             let mut read_dir = fs::read_dir(&s).await?;
             while let Some(child) = read_dir.next_entry().await? {
                 let name = child.file_name().to_string_lossy().into_owned();
+                if name.starts_with(TMP_PREFIX) {
+                    continue;
+                }
                 stack.push((
                     child.path(),
                     d.join(&name),
@@ -125,7 +154,7 @@ async fn copy_tree(
             }
         } else {
             fs::copy(&s, &d).await?;
-            pairs.push((s_rel, d_rel));
+            pairs.push((s_rel, d_rel, entry_stat(&meta)));
         }
     }
     Ok(pairs)

@@ -11,14 +11,19 @@ use tracing::instrument;
 
 mod content_type;
 mod copy;
+mod gc;
 mod hash;
 mod reconcile;
+mod rename;
 mod rows;
+mod temp;
 pub mod thumbnail;
 mod write;
 pub use content_type::determine_content_type;
+pub use gc::purge_storage;
 pub use reconcile::{Reconciled, ScanSummary};
-pub use write::{TMP_PREFIX, WriteError, is_temp_name};
+pub use temp::{TMP_PREFIX, is_temp_name};
+pub use write::WriteError;
 
 #[derive(Debug)]
 pub struct Storage {

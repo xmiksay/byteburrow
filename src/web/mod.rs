@@ -192,6 +192,8 @@ pub enum ApiError {
     /// (429 Too Many Requests). Carries the window length so the response can
     /// advise the client how long to wait via `Retry-After`. (M1 + H16.)
     RateLimited { retry_after_secs: u64 },
+    /// The request body exceeds the configured limit (413 Content Too Large).
+    TooLarge { msg: String },
     /// Any other internal failure (500 Internal Server Error).
     Internal { msg: String },
 }
@@ -222,6 +224,7 @@ impl IntoResponse for ApiError {
             ),
             ApiError::UnauthorizedMsg { msg } => (StatusCode::UNAUTHORIZED, msg.clone()),
             ApiError::Gone { msg } => (StatusCode::GONE, msg.clone()),
+            ApiError::TooLarge { msg } => (StatusCode::PAYLOAD_TOO_LARGE, msg.clone()),
             ApiError::Locked { lock_token } => {
                 // RFC 4918 §10.6: a 423 response carries an XML error body
                 // naming the lock that blocked the request.

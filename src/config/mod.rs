@@ -73,6 +73,10 @@ pub struct Config {
     /// once. Defaults to 1 — the router has little CPU and RAM to spare.
     #[serde(default = "defaults::task_concurrency")]
     pub task_concurrency: usize,
+    /// Largest file body accepted by an upload (REST, share, WebDAV PUT), in
+    /// bytes; a larger one is refused with 413. Defaults to 4 GiB.
+    #[serde(default = "defaults::max_upload_bytes")]
+    pub max_upload_bytes: u64,
 }
 
 mod defaults {
@@ -118,6 +122,9 @@ mod defaults {
     }
     pub fn task_concurrency() -> usize {
         1
+    }
+    pub fn max_upload_bytes() -> u64 {
+        4 << 30
     }
 }
 

@@ -1,0 +1,104 @@
+//! Garbage collection of per-content data (ADR 0011 decision 6): when the
+//! last entry referencing a hash goes away, its meta, photo, faces and tasks
+//! go in the same transaction, its thumbnails after commit.
+
+use sea_orm::{
+    ColumnTrait, ConnectionTrait, DatabaseConnection, DbBackend, DbErr, EntityTrait,
+    FromQueryResult, QueryFilter, Statement, TransactionTrait,
+};
+
+use crate::entity::{entry, face_reference, meta, photo, storage};
+
+/// Of `hashes`, delete the per-content data (meta, photo, face_reference,
+/// tasks) of those no entry references any more, in the caller's
+/// transaction (ADR 0011 decision 6). Returns the orphaned hashes so their
+/// thumbnails can be removed after commit ([`remove_thumbnails`]).
+pub(crate) async fn gc_hashes<C: ConnectionTrait>(
+    db: &C,
+    hashes: Vec<Vec<u8>>,
+) -> Result<Vec<Vec<u8>>, DbErr> {
+    let mut hashes = hashes;
+    hashes.sort();
+    hashes.dedup();
+    let mut orphans = Vec::new();
+    for hash in hashes {
+        crate::job::queue::lock_hash(db, &hash).await?;
+        let referenced = entry::Entity::find()
+            .filter(entry::Column::Hash.eq(hash.clone()))
+            .one(db)
+            .await?
+            .is_some();
+        if !referenced {
+            orphans.push(hash);
+        }
+    }
+    if orphans.is_empty() {
+        return Ok(orphans);
+    }
+    meta::Entity::delete_many()
+        .filter(meta::Column::Hash.is_in(orphans.clone()))
+        .exec(db)
+        .await?;
+    photo::Entity::delete_many()
+        .filter(photo::Column::Hash.is_in(orphans.clone()))
+        .exec(db)
+        .await?;
+    face_reference::Entity::delete_many()
+        .filter(face_reference::Column::Hash.is_in(orphans.clone()))
+        .exec(db)
+        .await?;
+    crate::job::queue::delete_for_hashes(db, &orphans).await?;
+    Ok(orphans)
+}
+
+/// Best-effort removal of the thumbnails of garbage-collected content; call
+/// after the transaction that dropped the last reference committed.
+pub(crate) async fn remove_thumbnails(hashes: &[Vec<u8>]) {
+    if hashes.is_empty() {
+        return;
+    }
+    let dir = std::path::PathBuf::from(&crate::config::Config::get().thumbnail_storage);
+    for hash in hashes {
+        let hex = hex::encode(hash);
+        for size in super::thumbnail::SIZES {
+            let path = super::thumbnail::get_thumbnail_path(&dir, &hex, size);
+            match tokio::fs::remove_file(&path).await {
+                Ok(()) => {}
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                Err(e) => {
+                    tracing::warn!(hash = %hex, size, error = %e, "Failed to remove thumbnail")
+                }
+            }
+        }
+    }
+}
+
+/// Delete storage `storage_id` with all of its entry rows, garbage-collecting
+/// the content only it referenced (the DB-level cascade alone would skip
+/// that). Returns whether the storage existed.
+pub async fn purge_storage(db: &DatabaseConnection, storage_id: i32) -> Result<bool, DbErr> {
+    #[derive(FromQueryResult)]
+    struct Deleted {
+        id: i32,
+        hash: Option<Vec<u8>>,
+    }
+    let txn = db.begin().await?;
+    let rows = Deleted::find_by_statement(Statement::from_sql_and_values(
+        DbBackend::Postgres,
+        "DELETE FROM entry WHERE storage_id = $1 RETURNING id, hash",
+        [storage_id.into()],
+    ))
+    .all(&txn)
+    .await?;
+    let ids: Vec<i32> = rows.iter().map(|r| r.id).collect();
+    crate::job::queue::delete_rehash_tasks(&txn, &ids).await?;
+    let orphans = gc_hashes(&txn, rows.into_iter().filter_map(|r| r.hash).collect()).await?;
+    let deleted = storage::Entity::delete_by_id(storage_id)
+        .exec(&txn)
+        .await?
+        .rows_affected
+        > 0;
+    txn.commit().await?;
+    remove_thumbnails(&orphans).await;
+    Ok(deleted)
+}

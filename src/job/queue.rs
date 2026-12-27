@@ -257,6 +257,25 @@ pub async fn delete_for_hashes<C: ConnectionTrait>(
     Ok(())
 }
 
+/// Delete the `hash` tasks of deleted entries (keyed by entry id, not by
+/// content, so [`delete_for_hashes`] does not reach them).
+pub async fn delete_rehash_tasks<C: ConnectionTrait>(
+    db: &C,
+    entry_ids: &[i32],
+) -> Result<(), DbErr> {
+    if entry_ids.is_empty() {
+        return Ok(());
+    }
+    let keys: Vec<String> = entry_ids.iter().map(i32::to_string).collect();
+    db.execute_raw(Statement::from_sql_and_values(
+        DbBackend::Postgres,
+        "DELETE FROM task WHERE kind = $1 AND params_key = ANY($2)",
+        [KIND_HASH.into(), Value::from(keys)],
+    ))
+    .await?;
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -226,6 +226,9 @@ fn map_path_err(e: std::io::Error, path: &str) -> ApiError {
 /// Map a failed write-path call (`Storage::put`/`mkdir`/`rename`/`remove`).
 fn write_err(e: WriteError, path: &str) -> ApiError {
     match e {
+        WriteError::Io(e) if e.kind() == std::io::ErrorKind::FileTooLarge => {
+            ApiError::TooLarge { msg: e.to_string() }
+        }
         WriteError::Io(e) => map_path_err(e, path),
         WriteError::Db(e) => ApiError::Db(e),
     }
@@ -770,9 +773,9 @@ async fn delete_storage_handler(
         )));
     }
 
-    storage::Entity::delete_by_id(storage_id)
-        .exec(&state.db)
-        .await?;
+    // Rows created since the count (inotify, scan) go with their per-hash
+    // data instead of being dropped by the cascade alone.
+    crate::storage::purge_storage(&state.db, storage_id).await?;
 
     Ok(message(format!(
         "Storage '{}' deleted successfully",
@@ -1009,7 +1012,12 @@ pub(crate) async fn update_file_content_handler(
 
     // Streamed to disk and hashed on the way (ADR 0011); `..` is rejected.
     storage
-        .put(&state.db, &path, body.into_data_stream())
+        .put(
+            &state.db,
+            &path,
+            body.into_data_stream(),
+            state.config.max_upload_bytes,
+        )
         .await
         .map_err(|e| write_err(e, &path))?;
 
@@ -1106,7 +1114,7 @@ pub(crate) async fn rename_entry_handler(
     require_storage_path_write_access(&auth, &storage.model, &payload.new_path, &state.db).await?;
 
     storage
-        .rename(&state.db, &old_path, &payload.new_path)
+        .rename(&state.db, &old_path, &payload.new_path, false)
         .await
         .map_err(|e| write_err(e, &old_path))?;
 
@@ -2090,7 +2098,12 @@ pub(crate) async fn share_update_handler(
     require_within_share(&entry_model.path, &full_path)?;
 
     storage
-        .put(&state.db, &full_path, body.into_data_stream())
+        .put(
+            &state.db,
+            &full_path,
+            body.into_data_stream(),
+            state.config.max_upload_bytes,
+        )
         .await
         .map_err(|e| write_err(e, &path))?;
 
@@ -2183,7 +2196,7 @@ pub(crate) async fn share_rename_handler(
     require_within_share(&entry_model.path, &new_full_path)?;
 
     storage
-        .rename(&state.db, &old_full_path, &new_full_path)
+        .rename(&state.db, &old_full_path, &new_full_path, false)
         .await
         .map_err(|e| write_err(e, &path))?;
 

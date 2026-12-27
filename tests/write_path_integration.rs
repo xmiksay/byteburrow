@@ -288,7 +288,10 @@ fn gc_removes_per_hash_data_only_with_the_last_reference() {
             .await
             .unwrap();
         let hash = a.hash.clone().expect("hashed while writing");
-        storage.copy(db, "a.txt", "copy/b.txt").await.unwrap();
+        storage
+            .copy(db, "a.txt", "copy/b.txt", false)
+            .await
+            .unwrap();
         let b = row(db, stor.id, "copy/b.txt").await.unwrap();
         assert_eq!(
             b.hash.as_deref(),
