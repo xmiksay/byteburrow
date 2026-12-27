@@ -1,5 +1,8 @@
 use std::path::{Path, PathBuf};
 
+/// Every thumbnail size that may exist for a hash.
+pub const SIZES: [&str; 3] = ["mini", "small", "large"];
+
 /// Returns the path to a thumbnail based on its hash and size
 /// Structure: {thumbnail_dir}/{first_4_chars}/{next_2_chars}/{rest_of_hash}_{size}.png
 pub fn get_thumbnail_path(thumbnail_dir: &Path, hash: &str, size: &str) -> PathBuf {

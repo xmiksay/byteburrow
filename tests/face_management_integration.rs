@@ -1,13 +1,11 @@
 //! Integration tests for the contacts/faces management API (issues #26/#27):
 //! contact CRUD, detected-face listing with per-user visibility, the human
-//! assignment + confirm step, and the synchronous backfill re-match endpoint.
+//! assignment + confirm step, and the queued backfill re-match endpoint.
 //!
-//! Concurrency note: `make_app_state` wires a live (forgotten) `JobRunner`,
-//! so the scoped re-match jobs queued by the confirm endpoints may execute
-//! concurrently with the test body. Every assertion below is either on a
-//! specific row's own fields or on a convergent end state (the queued job and
-//! the explicit `POST /rematch` compute the same deterministic decision), so
-//! the async jobs can't flip an assertion.
+//! Re-matches (scoped ones queued by the confirm endpoints and the explicit
+//! `POST /rematch`) are durable `face_rematch` tasks (ADR 0010 decision 6);
+//! nothing runs them unless a test drains the queue, and the queued and
+//! explicit passes compute the same deterministic decision.
 
 mod common;
 
@@ -18,7 +16,6 @@ use byteburrow::config::Config;
 use byteburrow::entity::entry::EntryType;
 use byteburrow::entity::{contact, entry, face_reference, group, meta, storage, user};
 use byteburrow::face_match::floats_to_bytes;
-use byteburrow::job::JobRunner;
 use byteburrow::migration::Migrator;
 use byteburrow::web::{AppState, face as face_web};
 use minijinja::Environment;
@@ -135,7 +132,6 @@ async fn make_entry(
         hash: Set(hash),
         entry_type: Set(EntryType::File),
         notify: Set(false),
-        skip_plugins: Set(false),
         size: Set(0),
         modified_at: Set(now),
         created_at: Set(now),
@@ -225,14 +221,10 @@ async fn bearer_token(db: &DatabaseConnection, user: user::Model) -> String {
 }
 
 fn make_app_state(db: DatabaseConnection) -> Arc<AppState> {
-    let (job_runner, job_sender) = JobRunner::new(db.clone());
-    std::mem::forget(job_runner);
-
     Arc::new(AppState {
         db,
         config: (*Config::get()).clone(),
         jinja: Environment::new(),
-        job_sender,
         notify_reload: std::sync::Arc::new(tokio::sync::Notify::new()),
     })
 }
@@ -536,12 +528,11 @@ fn confirm_then_rematch_backfills_assignments() {
         assert!(f0.confirmed && f0.pinned);
         assert_eq!(f0.contact_id, Some(contact.id));
 
-        // Explicit synchronous re-match. It must be idempotent with the
-        // scoped re-match job the confirm endpoint queued — that job may
-        // already have run by now, in which case `assigned` is legitimately 0;
-        // the row/meta assertions below prove the backfill either way.
+        // Explicit re-match: queued (202), then run by the task queue.
         let (st, body) = call(&app, "POST", "/rematch", &token, None).await;
-        assert_eq!(st, StatusCode::OK, "body: {body}");
+        assert_eq!(st, StatusCode::ACCEPTED, "body: {body}");
+        let task = common::run_task(db, &[], "face_rematch", "*").await;
+        assert_eq!(task.status, "done", "re-match task: {task:?}");
 
         // The already-processed face is retroactively Alice's — as a
         // suggestion, not an exemplar.

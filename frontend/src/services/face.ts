@@ -3,7 +3,6 @@ import type {
   Contact,
   FaceRef,
   Page,
-  RematchResult,
   CreateContactRequest,
   RenameContactRequest,
   AssignFaceRequest,
@@ -69,7 +68,8 @@ export const faceService = {
     return api.delete<{ message: string }>(`/api/face/refs/${id}/confirm`)
   },
 
-  async rematch(): Promise<RematchResult> {
-    return api.post<RematchResult>('/api/face/rematch')
+  /** Queue a full re-match; it runs in the background (202 Accepted). */
+  async rematch(): Promise<{ message: string }> {
+    return api.post<{ message: string }>('/api/face/rematch')
   },
 }

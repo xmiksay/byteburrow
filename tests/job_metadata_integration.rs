@@ -1,13 +1,14 @@
-//! The job runner still extracts EXIF metadata after the plugin pipeline left
-//! core (#88): a `ProcessFile` job for an image with GPS + capture date lands
-//! in the `photo` and `meta` rows, with no plugins and no thumbnails involved.
+//! Core still extracts EXIF metadata after the plugin pipeline left core
+//! (#88): writing an image with GPS + capture date through the write path
+//! queues a `metadata` task for its hash, which lands in the `photo` and
+//! `meta` rows (ADR 0011 — hashed while writing, processed once per hash).
 
 mod common;
 
 use std::io::Cursor;
 
 use byteburrow::entity::{meta, photo};
-use byteburrow::job::{Job, JobRunner, ProcessMode};
+use byteburrow::storage::Storage;
 use common::{make_storage, make_user, runtime, test_db};
 use sea_orm::EntityTrait;
 use sha2::{Digest, Sha256};
@@ -70,33 +71,30 @@ fn jpeg_with_exif() -> Vec<u8> {
 }
 
 #[test]
-fn process_file_job_extracts_exif_into_photo_and_meta() {
+fn written_image_gets_metadata_task_that_extracts_exif() {
     runtime().block_on(async {
         let db = test_db().await.clone();
         let owner = make_user(&db, "exif", "pw").await;
         let (stor, root) = make_storage(&db, &owner).await;
 
-        let bytes = jpeg_with_exif();
-        std::fs::write(root.join("photo.jpg"), &bytes).expect("write fixture");
+        // Unique trailing bytes after EOI: a fresh hash per run, so the
+        // task really runs (a done task of known content is never redone).
+        let mut bytes = jpeg_with_exif();
+        bytes.extend_from_slice(common::uniq().as_bytes());
         let hash = Sha256::digest(&bytes).to_vec();
 
-        let (runner, sender) = JobRunner::new(db.clone());
-        let runner_thread = std::thread::spawn(move || runner.run());
-        sender
-            .send(Job::ProcessFile {
-                storage_id: stor.id,
-                path: "photo.jpg".into(),
-                mode: ProcessMode::Auto,
-            })
+        let row = Storage::new(stor.clone())
+            .put_bytes(&db, "photo.jpg", &bytes)
             .await
-            .expect("enqueue job");
-        // Closing the channel makes `run` drain the in-flight job and return.
-        drop(sender);
-        tokio::task::spawn_blocking(move || runner_thread.join().expect("runner thread"))
-            .await
-            .expect("join runner");
+            .expect("put photo");
+        assert_eq!(
+            row.hash.as_deref(),
+            Some(hash.as_slice()),
+            "hashed while writing"
+        );
+        let task = common::run_task(&db, &hash, "metadata", "").await;
+        assert_eq!(task.status, "done", "metadata task: {task:?}");
 
-        // The runner thread is joined, so the job has fully finished.
         let row = photo::Entity::find_by_id(hash.clone())
             .one(&db)
             .await

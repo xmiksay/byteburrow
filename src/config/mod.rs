@@ -69,6 +69,10 @@ pub struct Config {
     /// Reverse-geocode request timeout in seconds.
     #[serde(default = "defaults::reverse_geocode_timeout")]
     pub reverse_geocode_timeout: u64,
+    /// How many queued tasks (hashing, metadata, face re-match) core runs at
+    /// once. Defaults to 1 — the router has little CPU and RAM to spare.
+    #[serde(default = "defaults::task_concurrency")]
+    pub task_concurrency: usize,
 }
 
 mod defaults {
@@ -111,6 +115,9 @@ mod defaults {
     }
     pub fn reverse_geocode_timeout() -> u64 {
         10
+    }
+    pub fn task_concurrency() -> usize {
+        1
     }
 }
 

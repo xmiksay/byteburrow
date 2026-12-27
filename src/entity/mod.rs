@@ -10,5 +10,6 @@ pub mod photo;
 pub mod shared;
 pub mod storage;
 pub mod tag;
+pub mod task;
 pub mod token;
 pub mod user;

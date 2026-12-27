@@ -2,7 +2,7 @@ use crate::entity::entry::{self, EntryType};
 use crate::entity::storage;
 use anyhow::{Context, Result};
 use chrono::{DateTime, TimeZone, Utc};
-use sea_orm::{ActiveModelTrait, ColumnTrait, EntityTrait, QueryFilter, Set};
+use sea_orm::{ColumnTrait, EntityTrait, QueryFilter};
 use serde::{Deserialize, Serialize};
 use std::io;
 use std::path::{Path, PathBuf};
@@ -10,9 +10,15 @@ use tokio::fs;
 use tracing::instrument;
 
 mod content_type;
+mod copy;
 mod hash;
+mod reconcile;
+mod rows;
 pub mod thumbnail;
+mod write;
 pub use content_type::determine_content_type;
+pub use reconcile::{Reconciled, ScanSummary};
+pub use write::{TMP_PREFIX, WriteError, is_temp_name};
 
 #[derive(Debug)]
 pub struct Storage {
@@ -264,26 +270,7 @@ impl Storage {
     pub async fn resolve_entry(&self, sub_path: &str) -> io::Result<(PathBuf, EntryStat)> {
         let full_path = self.resolve_safe_path(sub_path).await?;
         let metadata = tokio::fs::metadata(&full_path).await?;
-        let stat = EntryStat {
-            entry_type: if metadata.is_dir() {
-                EntryType::Directory
-            } else if metadata.is_file() {
-                EntryType::File
-            } else {
-                EntryType::Symlink
-            },
-            size: metadata.len(),
-            modified_at: metadata
-                .modified()
-                .ok()
-                .map(chrono::DateTime::<chrono::Utc>::from)
-                .unwrap_or_else(Utc::now),
-            created_at: metadata
-                .created()
-                .ok()
-                .map(chrono::DateTime::<chrono::Utc>::from),
-        };
-        Ok((full_path, stat))
+        Ok((full_path, entry_stat(&metadata)))
     }
 
     /// Existence probe; an unresolvable path counts as absent.
@@ -414,253 +401,34 @@ impl Storage {
         }
         full
     }
+}
 
-    /// Save file content, creating missing parent directories.
-    ///
-    /// The sub-path is resolved safely (lexical, since the file may not exist
-    /// yet) and verified to stay within the storage root.
-    #[instrument(skip(data))]
-    pub async fn save_file(&self, sub_path: &str, data: &[u8]) -> io::Result<()> {
-        let full_path = self.resolve_safe_path_lexical(sub_path).await?;
-
-        // Ensure parent directory exists
-        if let Some(parent) = full_path.parent() {
-            tokio::fs::create_dir_all(parent).await?;
-        }
-
-        tokio::fs::write(full_path, data).await
-    }
-
-    /// Create a new directory (`fs::create_dir_all`).
-    ///
-    /// The sub-path is resolved safely (lexical) and verified to stay within
-    /// the storage root.
-    #[instrument]
-    pub async fn create_directory(&self, sub_path: &str) -> io::Result<()> {
-        let full_path = self.resolve_safe_path_lexical(sub_path).await?;
-        tokio::fs::create_dir_all(full_path).await
-    }
-
-    /// Create an empty file (`File::create`).
-    ///
-    /// The sub-path is resolved safely (lexical) and verified to stay within
-    /// the storage root.
-    #[instrument]
-    pub async fn create_file(&self, sub_path: &str) -> io::Result<()> {
-        let full_path = self.resolve_safe_path_lexical(sub_path).await?;
-
-        // Ensure parent directory exists
-        if let Some(parent) = full_path.parent() {
-            tokio::fs::create_dir_all(parent).await?;
-        }
-
-        tokio::fs::File::create(full_path).await?;
-        Ok(())
-    }
-
-    /// Rename or move an entry (`fs::rename`).
-    ///
-    /// Both source and destination are resolved safely (lexical) and verified
-    /// to stay within the storage root.
-    #[instrument]
-    pub async fn rename_entry(&self, old_path: &str, new_path: &str) -> io::Result<()> {
-        let old_full_path = self.resolve_safe_path(old_path).await?;
-        let new_full_path = self.resolve_safe_path_lexical(new_path).await?;
-
-        // Ensure parent directory for the new path exists
-        if let Some(parent) = new_full_path.parent() {
-            tokio::fs::create_dir_all(parent).await?;
-        }
-
-        tokio::fs::rename(old_full_path, new_full_path).await
-    }
-
-    /// Remove an entry (`remove_dir_all` / `remove_file`).
-    ///
-    /// The sub-path is resolved safely and verified to stay within the storage
-    /// root.
-    #[instrument]
-    pub async fn remove_entry(&self, sub_path: &str) -> io::Result<()> {
-        let full_path = self.resolve_safe_path(sub_path).await?;
-        let metadata = tokio::fs::metadata(&full_path).await?;
-
-        if metadata.is_dir() {
-            tokio::fs::remove_dir_all(full_path).await
+/// [`EntryStat`] of `fs::metadata` output.
+pub(crate) fn entry_stat(metadata: &std::fs::Metadata) -> EntryStat {
+    EntryStat {
+        entry_type: if metadata.is_dir() {
+            EntryType::Directory
+        } else if metadata.is_file() {
+            EntryType::File
         } else {
-            tokio::fs::remove_file(full_path).await
-        }
-    }
-
-    /// Copy an entry (file or whole directory tree) within this storage.
-    /// Used by the DAV gateway's COPY handler.
-    #[instrument]
-    pub async fn copy_entry(&self, src: &str, dest: &str) -> io::Result<()> {
-        let src_full = self.resolve_safe_path(src).await?;
-        let dest_full = self.resolve_safe_path_lexical(dest).await?;
-
-        let meta = tokio::fs::metadata(&src_full).await?;
-        if meta.is_dir() {
-            copy_dir_recursive(&src_full, &dest_full).await
-        } else {
-            if let Some(parent) = dest_full.parent() {
-                tokio::fs::create_dir_all(parent).await?;
-            }
-            tokio::fs::copy(&src_full, &dest_full).await.map(|_| ())
-        }
-    }
-
-    /// Get or create the parent directory entry for a given sub-path.
-    /// Returns the parent's ID. For paths without a `/`, returns the ID of
-    /// the entry matching `sub_path` itself (treated as root-level directory).
-    /// Recursively creates ancestor entries as needed.
-    pub async fn get_parent_id(
-        &self,
-        db: &sea_orm::DatabaseConnection,
-        sub_path: &str,
-    ) -> Result<i32> {
-        let target_path = sub_path.trim_matches('/');
-
-        // Determine the directory path we need to resolve
-        let dir_path = match target_path.rfind('/') {
-            Some(pos) => &target_path[..pos],
-            None => target_path,
-        };
-
-        // Check if the directory entry already exists in DB
-        let existing = entry::Entity::find()
-            .filter(entry::Column::StorageId.eq(self.model.id))
-            .filter(entry::Column::Path.eq(dir_path))
-            .one(db)
-            .await?;
-
-        if let Some(m) = existing {
-            return Ok(m.id);
-        }
-
-        // Recursively ensure the parent of this directory exists
-        let parent_id = if let Some(pos) = dir_path.rfind('/') {
-            let ancestor_path = &dir_path[..pos];
-            Some(Box::pin(self.get_parent_id(db, ancestor_path)).await?)
-        } else {
-            None
-        };
-
-        // Gather metadata from disk if available (a missing ancestor just
-        // falls back to now).
-        let modified_at = self
-            .stat_entry(dir_path)
-            .await
+            EntryType::Symlink
+        },
+        size: metadata.len(),
+        modified_at: metadata
+            .modified()
             .ok()
-            .map(|s| s.modified_at.naive_utc())
-            .unwrap_or_else(|| Utc::now().naive_utc());
-
-        let active = entry::ActiveModel {
-            storage_id: Set(self.model.id),
-            user_id: Set(self.model.default_user),
-            group_id: Set(self.model.default_group),
-            parent_id: Set(parent_id),
-            path: Set(dir_path.to_string()),
-            entry_type: Set(EntryType::Directory),
-            notify: Set(false),
-            size: Set(0),
-            modified_at: Set(modified_at),
-            created_at: Set(Utc::now().naive_utc()),
-            ..Default::default()
-        };
-
-        let inserted = active.insert(db).await?;
-        Ok(inserted.id)
-    }
-
-    /// Find or create a database entry for a given sub-path.
-    ///
-    /// The sub-path is resolved safely (rejecting traversal escapes) and
-    /// metadata comes from `stat_entry` (async `fs::metadata`, no blocking
-    /// `std::fs` call).
-    #[instrument(skip(self, db))]
-    pub async fn ensure_entry(
-        &self,
-        db: &sea_orm::DatabaseConnection,
-        sub_path: &str,
-    ) -> Result<entry::Model> {
-        let normalized_path = sub_path.trim_matches('/').to_string();
-        let stat = self.stat_entry(&normalized_path).await.map_err(|e| {
-            if e.kind() == io::ErrorKind::NotFound {
-                anyhow::anyhow!("Path {} not found on disk", sub_path)
-            } else {
-                anyhow::Error::new(e).context(format!("Cannot access path {}", sub_path))
-            }
-        })?;
-
-        let existing = entry::Entity::find()
-            .filter(entry::Column::StorageId.eq(self.model.id))
-            .filter(entry::Column::Path.eq(&normalized_path))
-            .one(db)
-            .await?;
-
-        if let Some(model) = existing {
-            return Ok(model);
-        }
-
-        let parent_id = if normalized_path.contains('/') {
-            Some(self.get_parent_id(db, &normalized_path).await?)
-        } else {
-            None
-        };
-
-        let active = entry::ActiveModel {
-            storage_id: Set(self.model.id),
-            user_id: Set(self.model.default_user),
-            group_id: Set(self.model.default_group),
-            parent_id: Set(parent_id),
-            path: Set(normalized_path),
-            entry_type: Set(stat.entry_type),
-            notify: Set(false),
-            size: Set(stat.size as i64),
-            modified_at: Set(stat.modified_at.naive_utc()),
-            created_at: Set(Utc::now().naive_utc()),
-            ..Default::default()
-        };
-
-        Ok(active.insert(db).await?)
-    }
-
-    /// Set the notify flag on a directory entry, creating it if it doesn't exist
-    #[instrument(skip(db))]
-    pub async fn set_notify(
-        &self,
-        db: &sea_orm::DatabaseConnection,
-        sub_path: &str,
-        notify: bool,
-    ) -> Result<i32> {
-        let model = self.ensure_entry(db, sub_path).await?;
-        let mut active: entry::ActiveModel = model.into();
-        active.notify = Set(notify);
-        Ok(active.update(db).await?.id)
+            .map(chrono::DateTime::<chrono::Utc>::from)
+            .unwrap_or_else(Utc::now),
+        created_at: metadata
+            .created()
+            .ok()
+            .map(chrono::DateTime::<chrono::Utc>::from),
     }
 }
 
 /// Check if a path exists on the filesystem
 pub fn path_exists(path: &str) -> bool {
     PathBuf::from(path).exists()
-}
-
-/// Recursively copy a local directory tree (`src` → `dest`).
-///
-/// The DAV gateway's COPY handler uses it through [`Storage::copy_entry`].
-async fn copy_dir_recursive(src: &Path, dest: &Path) -> io::Result<()> {
-    tokio::fs::create_dir_all(dest).await?;
-    let mut read_dir = fs::read_dir(src).await?;
-    while let Some(entry) = read_dir.next_entry().await? {
-        let path = entry.path();
-        let target = dest.join(entry.file_name());
-        if entry.metadata().await?.is_dir() {
-            Box::pin(copy_dir_recursive(&path, &target)).await?;
-        } else {
-            tokio::fs::copy(&path, &target).await?;
-        }
-    }
-    Ok(())
 }
 
 /// Validate that a path exists and is a readable directory.
@@ -777,16 +545,6 @@ mod tests {
         assert!(resolved.starts_with(&root));
     }
 
-    #[tokio::test]
-    async fn save_file_rejects_traversal_escape() {
-        let storage = temp_storage().await;
-        let err = storage
-            .save_file("../pwned.txt", b"data")
-            .await
-            .expect_err("write outside root must be rejected");
-        assert_eq!(err.kind(), io::ErrorKind::PermissionDenied);
-    }
-
     // ── list_directory_fs (filesystem only, no DB) ────────────────
 
     /// Build a storage rooted at a fresh temp dir with one file + one subdir.
@@ -854,6 +612,7 @@ mod tests {
 
     use crate::entity::{group, user};
     use crate::test_support;
+    use sea_orm::{ActiveModelTrait, Set};
 
     /// Insert a user, group, and storage row, returning a `Storage` whose
     /// `model.id` exists in the DB (satisfying the `entry.storage_id` FK).
@@ -908,42 +667,6 @@ mod tests {
         .expect("insert storage");
 
         Storage::new(s)
-    }
-
-    #[test]
-    fn get_parent_id_creates_ancestor_chain_and_is_idempotent() {
-        test_support::runtime().block_on(async {
-            let storage = db_storage_with_tree().await;
-            let db = test_support::test_db().await;
-            // Create nested on-disk dirs so get_parent_id can read metadata.
-            fs::create_dir_all(storage.model.path.clone() + "/a/b/c")
-                .await
-                .unwrap();
-
-            // get_parent_id("a/b/c/file.txt") → dir_path "a/b/c" → id of "a/b/c".
-            let c_id = storage
-                .get_parent_id(db, "a/b/c/file.txt")
-                .await
-                .expect("get_parent_id resolves a/b/c");
-
-            // get_parent_id("a/b/c") → dir_path "a/b" → id of "a/b" (c's parent).
-            let b_id = storage
-                .get_parent_id(db, "a/b/c")
-                .await
-                .expect("get_parent_id resolves a/b");
-
-            // Re-calling the same path returns the existing id (no duplicate).
-            let c_id_again = storage.get_parent_id(db, "a/b/c/file.txt").await.unwrap();
-            assert_eq!(c_id, c_id_again, "idempotent re-call returns same id");
-            assert_ne!(c_id, b_id, "a/b/c and its parent a/b are distinct entries");
-
-            // Walk up: get_parent_id("a/b") → "a" → get_parent_id("a") → "a" root.
-            let a_id = storage.get_parent_id(db, "a/b").await.unwrap();
-            let root_id = storage.get_parent_id(db, "a").await.unwrap();
-            assert_ne!(b_id, a_id);
-            // "a" has no '/', so get_parent_id("a") returns the id of "a" itself.
-            assert_eq!(a_id, root_id, "root-level dir resolves to itself");
-        });
     }
 
     #[test]

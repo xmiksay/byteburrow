@@ -22,7 +22,6 @@ use axum::http::{Request, StatusCode};
 use byteburrow::auth::Auth;
 use byteburrow::config::Config;
 use byteburrow::entity::{entry, group, storage, user};
-use byteburrow::job::JobRunner;
 use byteburrow::migration::Migrator;
 use byteburrow::web::{AppState, storage as storage_web};
 use sea_orm::{
@@ -148,16 +147,10 @@ async fn make_storage_with_tree(
 }
 
 fn make_app_state(db: DatabaseConnection) -> Arc<AppState> {
-    let (job_runner, job_sender) = JobRunner::new(db.clone());
-    // Never started → nothing drains the job channel, so `queued` counts in
-    // scan responses are deterministic.
-    std::mem::forget(job_runner);
-
     Arc::new(AppState {
         db,
         config: (*Config::get()).clone(),
         jinja: minijinja::Environment::new(),
-        job_sender,
         notify_reload: std::sync::Arc::new(tokio::sync::Notify::new()),
     })
 }

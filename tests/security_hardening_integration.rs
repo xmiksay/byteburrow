@@ -16,7 +16,6 @@ use byteburrow::auth::Auth;
 use byteburrow::config::Config;
 use byteburrow::entity::entry::EntryType;
 use byteburrow::entity::{entry, group, shared, storage, user};
-use byteburrow::job::JobRunner;
 use byteburrow::migration::Migrator;
 use byteburrow::web::{AppState, storage as storage_web, ws};
 use sea_orm::{ActiveModelTrait, DatabaseConnection, EntityTrait, Set};
@@ -123,7 +122,6 @@ async fn make_entry(
         hash: Set(hash),
         entry_type: Set(EntryType::File),
         notify: Set(false),
-        skip_plugins: Set(false),
         size: Set(0),
         modified_at: Set(now),
         created_at: Set(now),
@@ -135,14 +133,10 @@ async fn make_entry(
 }
 
 fn make_app_state(db: DatabaseConnection) -> Arc<AppState> {
-    let (job_runner, job_sender) = JobRunner::new(db.clone());
-    std::mem::forget(job_runner);
-
     Arc::new(AppState {
         db,
         config: (*Config::get()).clone(),
         jinja: minijinja::Environment::new(),
-        job_sender,
         notify_reload: std::sync::Arc::new(tokio::sync::Notify::new()),
     })
 }

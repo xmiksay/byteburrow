@@ -138,16 +138,10 @@ async fn create_test_storage(
 fn make_state(db: DatabaseConnection) -> Arc<AppState> {
     use minijinja::Environment;
     let jinja = Environment::new();
-    let (_tx, _rx) = tokio::sync::mpsc::channel(16);
-    // JobSender is a type alias for mpsc::Sender<Job>; build one
-    // directly. The receiver is intentionally dropped — no job runner spins
-    // up in the test.
-    let job_sender = _tx;
     Arc::new(AppState {
         db,
         config: Config::get().as_ref().clone(),
         jinja,
-        job_sender,
         notify_reload: std::sync::Arc::new(tokio::sync::Notify::new()),
     })
 }

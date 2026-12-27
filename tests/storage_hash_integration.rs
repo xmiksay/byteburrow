@@ -1,6 +1,8 @@
-//! Integration tests for `Storage::calculate_hash` — specifically that a
-//! not-yet-hashed entry (nullable `hash` column is `NULL`) is handled without
-//! panicking (regression for issue #4: `unwrap` on a nullable hash column).
+//! Integration tests for re-hashing files changed outside ByteBurrow
+//! (`Storage::reconcile_path` + the `hash` task, `Storage::rehash_entry`):
+//! a not-yet-hashed entry (nullable `hash` is `NULL`) is hashed without
+//! panicking (regression for issue #4), an unchanged file is not re-hashed,
+//! and an external rewrite is detected by size + mtime.
 //!
 //! Shares the process-lifetime runtime/DB setup pattern with the other
 //! `*_integration.rs` tests (see `storage_access_integration.rs`).
@@ -10,7 +12,7 @@ mod common;
 use byteburrow::config::Config;
 use byteburrow::entity::{entry, group, storage, user};
 use byteburrow::migration::Migrator;
-use byteburrow::storage::Storage;
+use byteburrow::storage::{Reconciled, Storage};
 use sea_orm::{ActiveModelTrait, ColumnTrait, DatabaseConnection, EntityTrait, QueryFilter, Set};
 use sea_orm_migration::MigratorTrait;
 use sha2::{Digest, Sha256};
@@ -114,65 +116,65 @@ async fn make_storage(db: &DatabaseConnection) -> (Storage, std::path::PathBuf) 
     (Storage::new(model), root)
 }
 
-/// First call computes the hash for a fresh (NULL-hash) entry; the second call
-/// hits the "hash already present, file unchanged" branch and returns the
-/// stored hash — the path that previously did `model.hash.clone().unwrap()`.
+async fn reload(db: &DatabaseConnection, id: i32) -> entry::Model {
+    entry::Entity::find()
+        .filter(entry::Column::Id.eq(id))
+        .one(db)
+        .await
+        .expect("query")
+        .expect("row exists")
+}
+
+/// A tracked-but-unhashed row (NULL hash) is hashed by the `hash` task; a
+/// following reconcile of the unchanged file is a no-op.
 #[test]
-fn calculate_hash_handles_null_then_cached() {
+fn rehash_fills_null_hash_then_unchanged_file_is_skipped() {
     runtime().block_on(async {
         let db = test_db().await;
         let (storage, _root) = make_storage(db).await;
 
+        let (outcome, row) = storage
+            .reconcile_path(db, "data.txt")
+            .await
+            .expect("reconcile");
+        let created = row.expect("row");
+        assert_eq!(outcome, Reconciled::Created);
+        assert!(created.hash.is_none(), "precondition: hash starts NULL");
+
+        Storage::rehash_entry(db, created.id)
+            .await
+            .expect("hashing a NULL-hash row must not panic");
+        let hashed = reload(db, created.id).await;
         let expected = Sha256::digest(b"hello byteburrow").to_vec();
+        assert_eq!(hashed.hash.as_deref(), Some(expected.as_slice()));
 
-        // Not-yet-hashed row: hash column is NULL.
-        let (updated, hash, entry) = storage
-            .calculate_hash(db, "data.txt")
-            .await
-            .expect("first hash calculation must not panic");
-        assert!(updated, "first pass should compute and persist the hash");
-        assert_eq!(hash, expected);
-        assert_eq!(entry.hash.as_deref(), Some(expected.as_slice()));
-
-        // Second pass: DB row now has a hash and the file is unchanged, so it
-        // returns the cached value instead of recomputing.
-        let (updated, hash, _) = storage
-            .calculate_hash(db, "data.txt")
-            .await
-            .expect("cached hash lookup must not panic");
-        assert!(!updated, "second pass should reuse the stored hash");
-        assert_eq!(hash, expected);
+        let (outcome, _) = storage.reconcile_path(db, "data.txt").await.unwrap();
+        assert_eq!(outcome, Reconciled::Unchanged);
     });
 }
 
-/// A row that already exists with a NULL hash (e.g. inserted by another code
-/// path before hashing) must be hashed on the next call rather than panicking.
+/// An external rewrite (different size) is detected and re-hashed; the
+/// entry keeps its id.
 #[test]
-fn calculate_hash_hashes_preexisting_null_row() {
+fn external_rewrite_is_detected_and_rehashed() {
     runtime().block_on(async {
         let db = test_db().await;
-        let (storage, _root) = make_storage(db).await;
+        let (storage, root) = make_storage(db).await;
+        let row = storage.ensure_entry(db, "data.txt").await.expect("track");
+        Storage::rehash_entry(db, row.id).await.expect("hash");
 
-        // Materialize the entry with an explicit NULL hash.
-        let created = storage
-            .ensure_entry(db, "data.txt")
+        tokio::fs::write(root.join("data.txt"), b"rewritten outside ByteBurrow")
             .await
-            .expect("ensure entry");
-        assert!(created.hash.is_none(), "precondition: hash starts NULL");
+            .unwrap();
+        let (outcome, _) = storage.reconcile_path(db, "data.txt").await.unwrap();
+        assert_eq!(outcome, Reconciled::Changed);
 
-        let (updated, hash, _) = storage
-            .calculate_hash(db, "data.txt")
-            .await
-            .expect("hashing a NULL-hash row must not panic");
-        assert!(updated);
-        assert_eq!(hash, Sha256::digest(b"hello byteburrow").to_vec());
-
-        let reloaded = entry::Entity::find()
-            .filter(entry::Column::Id.eq(created.id))
-            .one(db)
-            .await
-            .expect("query")
-            .expect("row exists");
-        assert_eq!(reloaded.hash.as_deref(), Some(hash.as_slice()));
+        Storage::rehash_entry(db, row.id).await.expect("rehash");
+        let hashed = reload(db, row.id).await;
+        assert_eq!(
+            hashed.hash,
+            Some(Sha256::digest(b"rewritten outside ByteBurrow").to_vec())
+        );
+        assert_eq!(hashed.size, 28);
     });
 }

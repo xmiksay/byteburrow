@@ -37,7 +37,6 @@ pub struct Model {
     pub hash: Option<Vec<u8>>,
     pub entry_type: EntryType,
     pub notify: bool,
-    pub skip_plugins: bool,
     pub size: i64,
     pub modified_at: DateTime,
     pub created_at: DateTime,

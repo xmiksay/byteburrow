@@ -1,7 +1,7 @@
 use std::sync::Arc;
 
 use byteburrow::{
-    config::Config, db_connect, inotify::InotifyHandler, job::JobRunner, migration::Migrator,
+    config::Config, db_connect, inotify::InotifyHandler, job::TaskRunner, migration::Migrator,
 };
 use sea_orm_migration::MigratorTrait;
 use tracing_subscriber::{layer::SubscriberExt, util::SubscriberInitExt};
@@ -43,23 +43,22 @@ async fn main() {
         tracing::warn!("Failed to reload WebDAV locks from DB: {e}");
     }
 
-    let (job_runner, job_sender) = JobRunner::new(db.clone());
+    let task_runner = TaskRunner::new(db.clone(), config.task_concurrency);
     let notify_reload = Arc::new(tokio::sync::Notify::new());
-    let inotify_handler =
-        InotifyHandler::new(db.clone(), job_sender.clone(), notify_reload.clone());
+    let inotify_handler = InotifyHandler::new(db.clone(), notify_reload.clone());
 
-    // Run the job runner on a dedicated OS thread — it owns its own
-    // low-priority tokio runtime and blocks until the channel closes.
+    // Run the task runner on a dedicated OS thread — it owns its own
+    // low-priority tokio runtime and claims tasks from the durable queue.
     std::thread::Builder::new()
         .name("job-runner".into())
-        .spawn(move || job_runner.run())
+        .spawn(move || task_runner.run())
         .expect("Failed to spawn job runner thread");
 
     // The main tokio runtime handles only the web server and inotify
     // watcher, keeping request handling at normal OS priority.
     tokio::select! {
         _ = inotify_handler.run() => tracing::warn!("Inotify handler exited"),
-        res = byteburrow::web::run(config, db, job_sender, notify_reload) => match res {
+        res = byteburrow::web::run(config, db, notify_reload) => match res {
             Ok(()) => tracing::warn!("Web server exited"),
             Err(e) => tracing::error!("Web server failed: {e:#}"),
         },

@@ -13,7 +13,6 @@ pub mod ws;
 
 use crate::auth::Auth;
 use crate::config::Config;
-use crate::job::JobSender;
 use crate::storage::format_size;
 use axum::{
     Json, Router,
@@ -790,7 +789,6 @@ pub struct AppState {
     pub db: DatabaseConnection,
     pub config: Config,
     pub jinja: Environment<'static>,
-    pub job_sender: JobSender,
     /// Signal to the inotify handler that watched entries changed and should
     /// be reloaded immediately (H12 — avoids up to a 60s delay before a newly
     /// watched directory is actually watched).
@@ -929,7 +927,6 @@ pub struct AppState {
             face::UpdateContactRequest,
             face::AssignFaceRequest,
             face::ConfirmFaceRequest,
-            face::RematchResponse,
             Page<face::FaceRefResponse>,
         )
     ),
@@ -1251,7 +1248,6 @@ pub fn build_jinja() -> anyhow::Result<Environment<'static>> {
 pub async fn run(
     config: Config,
     db: DatabaseConnection,
-    job_sender: JobSender,
     notify_reload: Arc<tokio::sync::Notify>,
 ) -> anyhow::Result<()> {
     use anyhow::Context;
@@ -1261,7 +1257,6 @@ pub async fn run(
         db,
         config: config.clone(),
         jinja,
-        job_sender,
         notify_reload: notify_reload.clone(),
     });
 

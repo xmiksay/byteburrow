@@ -6,7 +6,7 @@ import { useAuth } from '../composables/useAuth'
 import { errorMessage } from '../utils/errors'
 import FaceContactsPanel from './FaceContactsPanel.vue'
 import FaceReviewQueue from './FaceReviewQueue.vue'
-import type { Contact, RematchResult } from '../api'
+import type { Contact } from '../api'
 
 const { user } = useAuth()
 const isAdmin = computed(() => user.value?.admin === true)
@@ -24,10 +24,6 @@ const refreshKey = ref(0)
 
 const rematching = ref(false)
 const rematchSummary = ref<string | null>(null)
-
-const describeRematch = (r: RematchResult) =>
-  `considered ${r.considered} · assigned ${r.assigned} · cleared ${r.cleared}` +
-  ` · unchanged ${r.unchanged} · skipped ${r.skipped} · metas updated ${r.metas_updated}`
 
 const fetchContacts = async () => {
   try {
@@ -51,9 +47,7 @@ const runRematch = async () => {
     rematching.value = true
     rematchSummary.value = null
     const result = await faceService.rematch()
-    rematchSummary.value = describeRematch(result)
-    refreshKey.value++
-    await fetchContacts()
+    rematchSummary.value = result.message
   } catch (err: unknown) {
     alert('Re-match failed: ' + errorMessage(err))
   } finally {
@@ -87,7 +81,7 @@ onMounted(fetchContacts)
     </div>
 
     <p v-if="rematchSummary" class="rematch-summary glass-panel">
-      Re-match finished — {{ rematchSummary }}
+      {{ rematchSummary }} — labels update once it has run.
     </p>
 
     <div class="tabs">

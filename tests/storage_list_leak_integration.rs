@@ -14,7 +14,6 @@ use axum::http::{Request, StatusCode};
 use byteburrow::auth::Auth;
 use byteburrow::config::Config;
 use byteburrow::entity::{group, group_user, storage, user};
-use byteburrow::job::JobRunner;
 use byteburrow::migration::Migrator;
 use byteburrow::web::{AppState, storage as storage_web};
 use minijinja::Environment;
@@ -113,14 +112,10 @@ async fn make_storage(db: &DatabaseConnection, owner: i32, default_group: i32) -
 /// runtime from async code), so it's leaked rather than dropped — acceptable
 /// for a short-lived test process.
 fn make_app_state(db: DatabaseConnection) -> Arc<AppState> {
-    let (job_runner, job_sender) = JobRunner::new(db.clone());
-    std::mem::forget(job_runner);
-
     Arc::new(AppState {
         db,
         config: (*Config::get()).clone(),
         jinja: Environment::new(),
-        job_sender,
         notify_reload: std::sync::Arc::new(tokio::sync::Notify::new()),
     })
 }

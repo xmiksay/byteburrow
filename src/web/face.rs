@@ -19,7 +19,7 @@
 
 use crate::auth::Auth;
 use crate::entity::{contact, entry, face_reference};
-use crate::job::{Job, sync_face_meta};
+use crate::job::{queue, sync_face_meta};
 use crate::web::{
     ApiError, AppState, ErrorResponse, MessageResponse, Page, Pagination, accessible_storage_ids,
     bad_request, conflict, internal, message, not_found, require_admin, require_contact_exists,
@@ -141,17 +141,6 @@ impl FaceRefQuery {
             per_page: self.per_page,
         }
     }
-}
-
-/// Outcome of a re-match pass (issue #27), mirrored from the job layer.
-#[derive(Debug, Serialize, utoipa::ToSchema)]
-pub struct RematchResponse {
-    pub considered: usize,
-    pub assigned: usize,
-    pub cleared: usize,
-    pub unchanged: usize,
-    pub skipped: usize,
-    pub metas_updated: usize,
 }
 
 pub fn router() -> Router<Arc<AppState>> {
@@ -349,7 +338,7 @@ async fn delete_contact_handler(
         .await?;
 
     // The exemplar pool changed (rows cascaded away) — re-decide suggestions.
-    queue_rematch(&state, None)?;
+    queue_rematch(&state, None).await?;
 
     Ok(message(format!(
         "Contact '{}' deleted; face re-match queued",
@@ -468,7 +457,7 @@ async fn assign_face_handler(
         .map_err(|e| internal(format!("failed to sync face meta: {e}")))?;
 
     if was_confirmed && payload.contact_id.is_none() {
-        queue_rematch(&state, Some((face.model_id, face.model_version)))?;
+        queue_rematch(&state, Some((face.model_id, face.model_version))).await?;
     }
 
     Ok(Json(FaceRefResponse::from(updated)))
@@ -527,7 +516,7 @@ async fn confirm_face_handler(
 
     // Pool grew — re-decide suggestions of this embedding model only (the
     // exact slice this confirmation can change).
-    queue_rematch(&state, Some((face.model_id, face.model_version)))?;
+    queue_rematch(&state, Some((face.model_id, face.model_version))).await?;
 
     Ok((
         StatusCode::OK,
@@ -571,24 +560,24 @@ async fn unconfirm_face_handler(
     active.update(&state.db).await?;
 
     // Pool shrank — re-decide suggestions of this embedding model.
-    queue_rematch(&state, Some((face.model_id, face.model_version)))?;
+    queue_rematch(&state, Some((face.model_id, face.model_version))).await?;
 
     Ok(message(
         "Exemplar withdrawn; re-match queued for this embedding model",
     ))
 }
 
-/// Run a full backfill re-match synchronously and report what changed
-/// (issue #27). Re-decides every machine-suggested face against the current
-/// exemplar pool and syncs the affected files' meta. Embeddings are already
-/// stored, so this is vector math + writes, not re-extraction.
+/// Queue a full backfill re-match (issue #27, ADR 0010 decision 6): the
+/// queued `face_rematch` task re-decides every machine-suggested face against
+/// the current exemplar pool and syncs the affected files' meta. Repeated
+/// requests while one is pending collapse into one task.
 /// POST /api/face/rematch
 #[utoipa::path(
     post,
     path = "/api/face/rematch",
     tag = "face",
     responses(
-        (status = 200, description = "Re-match complete", body = RematchResponse),
+        (status = 202, description = "Re-match queued", body = MessageResponse),
         (status = 403, description = "Admin access required", body = ErrorResponse),
     ),
     security(("bearer" = []))
@@ -596,40 +585,21 @@ async fn unconfirm_face_handler(
 async fn rematch_handler(
     auth: Auth,
     State(state): State<Arc<AppState>>,
-) -> Result<Json<RematchResponse>, ApiError> {
+) -> Result<impl IntoResponse, ApiError> {
     require_admin(&auth)?;
-
-    let outcome = crate::job::rematch_unconfirmed_faces(
-        &state.db,
-        crate::face_match::MatchParams {
-            threshold: state.config.face_match_threshold,
-            margin: state.config.face_match_margin,
-        },
-        None,
-    )
-    .await
-    .map_err(|e| internal(format!("face re-match failed: {e}")))?;
-
-    Ok(Json(RematchResponse {
-        considered: outcome.considered,
-        assigned: outcome.assigned,
-        cleared: outcome.cleared,
-        unchanged: outcome.unchanged,
-        skipped: outcome.skipped,
-        metas_updated: outcome.metas_updated,
-    }))
+    queue_rematch(&state, None).await?;
+    Ok((StatusCode::ACCEPTED, message("Face re-match queued")))
 }
 
 // ---------------------------------------------------------------------------
 // Shared helpers
 // ---------------------------------------------------------------------------
 
-/// Queue a re-match job; `None` scope re-decides every suggestion.
-fn queue_rematch(state: &AppState, scope: Option<(String, String)>) -> Result<(), ApiError> {
-    state
-        .job_sender
-        .try_send(Job::RematchFaces { scope })
-        .map_err(|_| internal("Job queue is full or closed"))
+/// Queue a re-match task; `None` scope re-decides every suggestion.
+async fn queue_rematch(state: &AppState, scope: Option<(String, String)>) -> Result<(), ApiError> {
+    queue::enqueue_face_rematch(&state.db, scope).await?;
+    queue::wake();
+    Ok(())
 }
 
 /// Contact name uniqueness check (API-level; the table has no unique index).

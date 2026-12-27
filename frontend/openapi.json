@@ -524,15 +524,15 @@
         "tags": [
           "face"
         ],
-        "summary": "Run a full backfill re-match synchronously and report what changed\n(issue #27). Re-decides every machine-suggested face against the current\nexemplar pool and syncs the affected files' meta. Embeddings are already\nstored, so this is vector math + writes, not re-extraction.\nPOST /api/face/rematch",
+        "summary": "Queue a full backfill re-match (issue #27, ADR 0010 decision 6): the\nqueued `face_rematch` task re-decides every machine-suggested face against\nthe current exemplar pool and syncs the affected files' meta. Repeated\nrequests while one is pending collapse into one task.\nPOST /api/face/rematch",
         "operationId": "rematch_handler",
         "responses": {
-          "200": {
-            "description": "Re-match complete",
+          "202": {
+            "description": "Re-match queued",
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/RematchResponse"
+                  "$ref": "#/components/schemas/MessageResponse"
                 }
               }
             }
@@ -2477,7 +2477,7 @@
         "tags": [
           "storage"
         ],
-        "summary": "Scan a storage tree: ensure every non-ignored path has an `entry` row and\nqueue background processing (`ProcessFile { mode: Auto }`) for unhashed\nfiles.",
+        "summary": "Scan a storage tree (`Storage::scan`, the reconciler for changes made\noutside ByteBurrow): every non-ignored path gets an `entry` row, files\nthat are new or changed by size + mtime get a queued `hash` task, rows of\nvanished paths are dropped. Unchanged files are not read.",
         "description": "This is the explicit replacement for the GET-triggered hashing that used\nto live in the directory-listing handlers (issue #37): listing endpoints\nare now side-effect free; only this POST (and the inotify watcher /\nper-file `POST /{id}/hash/{*path}`) enqueues work.\n\nLike the inotify initial scan, the walk runs to completion within the\nrequest — bounded by the storage tree, with the storage's ignore patterns\napplied. Symlinked directories are classified as `EntryType::Symlink` and\ntherefore not recursed into, so the walk cannot cycle or escape the tree.\nPOST /api/storage/{id}/scan",
         "operationId": "scan_storage_handler",
         "parameters": [
@@ -4963,44 +4963,6 @@
           }
         }
       },
-      "RematchResponse": {
-        "type": "object",
-        "description": "Outcome of a re-match pass (issue #27), mirrored from the job layer.",
-        "required": [
-          "considered",
-          "assigned",
-          "cleared",
-          "unchanged",
-          "skipped",
-          "metas_updated"
-        ],
-        "properties": {
-          "assigned": {
-            "type": "integer",
-            "minimum": 0
-          },
-          "cleared": {
-            "type": "integer",
-            "minimum": 0
-          },
-          "considered": {
-            "type": "integer",
-            "minimum": 0
-          },
-          "metas_updated": {
-            "type": "integer",
-            "minimum": 0
-          },
-          "skipped": {
-            "type": "integer",
-            "minimum": 0
-          },
-          "unchanged": {
-            "type": "integer",
-            "minimum": 0
-          }
-        }
-      },
       "RenameEntryRequest": {
         "type": "object",
         "description": "Rename entry request",
@@ -5028,7 +4990,7 @@
           },
           "queued": {
             "type": "integer",
-            "description": "Number of unhashed files for which a `ProcessFile` job was queued.",
+            "description": "Number of new or changed files whose hashing was queued.",
             "minimum": 0
           }
         }

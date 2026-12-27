@@ -15,11 +15,11 @@ use base64::Engine;
 use byteburrow::auth::Auth;
 use byteburrow::config::Config;
 use byteburrow::entity::entry::EntryType;
-use byteburrow::entity::{entry, group, shared, storage, user};
+use byteburrow::entity::{entry, group, shared, storage, task, user};
 use byteburrow::migration::Migrator;
 use byteburrow::web::AppState;
 use chrono::Utc;
-use sea_orm::{ActiveModelTrait, DatabaseConnection, Set};
+use sea_orm::{ActiveModelTrait, ColumnTrait, DatabaseConnection, EntityTrait, QueryFilter, Set};
 use sea_orm_migration::MigratorTrait;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Once, OnceLock};
@@ -137,7 +137,6 @@ pub async fn share_dir(
         path: Set(path.to_string()),
         entry_type: Set(EntryType::Directory),
         notify: Set(false),
-        skip_plugins: Set(false),
         size: Set(0),
         modified_at: Set(now),
         created_at: Set(now),
@@ -166,12 +165,10 @@ pub async fn share_dir(
 /// `AppState` with a dangling job channel — none of these routes enqueue
 /// work that a test waits on.
 pub fn make_state(db: DatabaseConnection) -> Arc<AppState> {
-    let (job_sender, _rx) = tokio::sync::mpsc::channel(16);
     Arc::new(AppState {
         db,
         config: Config::get().as_ref().clone(),
         jinja: byteburrow::web::build_jinja().expect("compile templates"),
-        job_sender,
         notify_reload: Arc::new(tokio::sync::Notify::new()),
     })
 }
@@ -202,4 +199,34 @@ pub async fn send(app: Router, req: Request<Body>) -> (StatusCode, axum::http::H
         headers,
         String::from_utf8_lossy(&bytes).into_owned(),
     )
+}
+
+/// Run the durable task queue until the task `(hash, kind, params_key)`
+/// reached a final state (`done` / `failed`) and return it. Other tests'
+/// tasks may run too — the queue is shared — which is harmless.
+pub async fn run_task(
+    db: &DatabaseConnection,
+    hash: &[u8],
+    kind: &str,
+    params_key: &str,
+) -> task::Model {
+    for _ in 0..200 {
+        byteburrow::job::run_until_idle(db)
+            .await
+            .expect("run task queue");
+        let found = task::Entity::find()
+            .filter(task::Column::Hash.eq(hash.to_vec()))
+            .filter(task::Column::Kind.eq(kind))
+            .filter(task::Column::ParamsKey.eq(params_key))
+            .one(db)
+            .await
+            .expect("query task");
+        if let Some(t) = found
+            && (t.status == "done" || t.status == "failed")
+        {
+            return t;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    panic!("task ({kind}, {params_key}) never finished");
 }

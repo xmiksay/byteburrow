@@ -1,53 +1,68 @@
 use std::path::Path;
 
 use anyhow::Context;
-use sea_orm::{ActiveModelTrait, DatabaseConnection, EntityTrait, Set};
+use sea_orm::{
+    ColumnTrait, ConnectionTrait, DatabaseConnection, DbBackend, EntityTrait, QueryFilter,
+    Statement,
+};
 use tracing::info;
 
-use crate::entity::{entry, meta, photo};
+use crate::entity::entry;
 use crate::storage::{Storage, determine_content_type};
 
 use super::exif::{self, ExifMetadata};
 
-/// Extract host-native metadata (EXIF, then reverse geocoding) for an image
-/// and persist it to `meta.custom` / `photo`. Non-images are a no-op.
-/// Sole caller: `JobRunner::process_file`.
+/// The `metadata` task: extract host-native metadata (EXIF, then reverse
+/// geocoding) for the content `hash` and persist it to `meta.custom` /
+/// `photo`. Non-images are a no-op, and so is content no entry references
+/// any more (it was garbage-collected meanwhile).
 ///
-/// ML classification (faces, keywords, colours) and thumbnails left core in
-/// #88; they return with the processing worker (ADR 0010).
-pub(super) async fn extract_metadata(
+/// The content is read through any entry holding the hash — per-content work
+/// runs once per hash, whichever path it lives at (ADR 0011 decision 1).
+pub(super) async fn extract_metadata(db: &DatabaseConnection, hash: &[u8]) -> anyhow::Result<()> {
+    let entries = entry::Entity::find()
+        .filter(entry::Column::Hash.eq(hash.to_vec()))
+        .all(db)
+        .await?;
+    let Some(entry) = entries.first() else {
+        return Ok(());
+    };
+    let storage = Storage::find_by_id(db, entry.storage_id).await?;
+    extract_from(db, &storage, &entry.path, hash).await
+}
+
+async fn extract_from(
     db: &DatabaseConnection,
     storage: &Storage,
-    entry: &entry::Model,
-    hash_bytes: &[u8],
+    path: &str,
+    hash: &[u8],
 ) -> anyhow::Result<()> {
     // Determine MIME from a bounded header read instead of slurping the whole
     // file. The header read also surfaces unreadable/missing files early
     // (issue #6) instead of silently treating them as empty.
     let header = storage
-        .read_file_prefix(&entry.path, MIME_HEADER_LEN)
+        .read_file_prefix(path, MIME_HEADER_LEN)
         .await
-        .with_context(|| format!("reading file header for metadata: {}", entry.path))?;
+        .with_context(|| format!("reading file header for metadata: {path}"))?;
     // Extension lookup works off the relative path; magic bytes off `header`.
     // A wrong extension with image magic bytes still qualifies.
-    let mime_type = determine_content_type(Path::new(&entry.path), &header);
+    let mime_type = determine_content_type(Path::new(path), &header);
     if !mime_type.starts_with("image/") {
         return Ok(());
     }
-    info!(
-        path = &entry.path,
-        mime = mime_type,
-        "Extracting image metadata"
-    );
+    info!(path, mime = mime_type, "Extracting image metadata");
 
-    let exif = exif::extract_exif(&storage.get_full_path(&entry.path));
-    persist_meta(db, hash_bytes, &exif).await?;
-    persist_photo(db, hash_bytes, &exif).await?;
+    let full_path = storage.resolve_safe_path(path).await?;
+    let exif = tokio::task::spawn_blocking(move || exif::extract_exif(&full_path))
+        .await
+        .context("EXIF extraction panicked")?;
+    persist_meta(db, hash, &exif).await?;
+    persist_photo(db, hash, &exif).await?;
 
     // Resolve the photo's EXIF coordinates into a place name (#2). Best
-    // effort: a provider outage must never fail the job.
+    // effort: a provider outage must never fail the task.
     let config = crate::config::Config::get();
-    if let Err(e) = crate::geo::resolve_photo_place(db, hash_bytes, &config).await {
+    if let Err(e) = crate::geo::resolve_photo_place(db, hash, &config).await {
         tracing::warn!(error = %e, "photo location resolution skipped");
     }
 
@@ -58,54 +73,35 @@ pub(super) async fn extract_metadata(
 /// for headroom. Bounded so we never load large media just to sniff its type.
 const MIME_HEADER_LEN: u64 = 64;
 
-/// Merge the EXIF `custom` keys into the `meta` row for `hash_bytes`
-/// (creating it if needed). Existing keys not produced here — tags,
-/// keywords, `face_embeddings` — are left untouched.
-async fn persist_meta(
-    db: &DatabaseConnection,
-    hash_bytes: &[u8],
+/// Merge the EXIF `custom` keys into the `meta` row for `hash` (creating it
+/// if needed). Existing keys not produced here — tags, keywords,
+/// `face_embeddings` — are left untouched.
+async fn persist_meta<C: ConnectionTrait>(
+    db: &C,
+    hash: &[u8],
     exif: &ExifMetadata,
 ) -> anyhow::Result<()> {
     if exif.custom.is_empty() {
         return Ok(());
     }
-
-    let existing = meta::Entity::find_by_id(hash_bytes.to_vec())
-        .one(db)
-        .await?;
-
-    match existing {
-        Some(m) => {
-            let mut custom = match m.custom {
-                serde_json::Value::Object(map) => map,
-                _ => serde_json::Map::new(),
-            };
-            custom.extend(exif.custom.clone());
-            let active = meta::ActiveModel {
-                hash: Set(hash_bytes.to_vec()),
-                custom: Set(serde_json::Value::Object(custom)),
-                ..Default::default()
-            };
-            active.update(db).await?;
-        }
-        None => {
-            let active = meta::ActiveModel {
-                hash: Set(hash_bytes.to_vec()),
-                tags: Set(vec![]),
-                keywords: Set(vec![]),
-                custom: Set(serde_json::Value::Object(exif.custom.clone())),
-            };
-            active.insert(db).await?;
-        }
-    }
-
+    db.execute_raw(Statement::from_sql_and_values(
+        DbBackend::Postgres,
+        "INSERT INTO meta (hash, tags, keywords, custom) VALUES ($1, '{}', '{}', $2) \
+         ON CONFLICT (hash) DO UPDATE SET custom = meta.custom || EXCLUDED.custom",
+        [
+            hash.to_vec().into(),
+            serde_json::Value::Object(exif.custom.clone()).into(),
+        ],
+    ))
+    .await?;
     Ok(())
 }
 
-/// Upsert the `photo` row (geo + date) for `hash_bytes`.
-async fn persist_photo(
-    db: &DatabaseConnection,
-    hash_bytes: &[u8],
+/// Upsert the `photo` row (geo + date) for `hash`; keywords and the resolved
+/// place of an existing row are kept.
+async fn persist_photo<C: ConnectionTrait>(
+    db: &C,
+    hash: &[u8],
     exif: &ExifMetadata,
 ) -> anyhow::Result<()> {
     if exif.latitude.is_none() && exif.longitude.is_none() && exif.date_unix.is_none() {
@@ -116,42 +112,29 @@ async fn persist_photo(
         .date_unix
         .and_then(|ts| chrono::DateTime::from_timestamp(ts, 0).map(|dt| dt.naive_utc()));
 
-    let existing = photo::Entity::find_by_id(hash_bytes.to_vec())
-        .one(db)
-        .await?;
-
-    match existing {
-        Some(_) => {
-            let active = photo::ActiveModel {
-                hash: Set(hash_bytes.to_vec()),
-                latitude: Set(exif.latitude),
-                longitude: Set(exif.longitude),
-                date: Set(date),
-                ..Default::default()
-            };
-            active.update(db).await?;
-        }
-        None => {
-            let active = photo::ActiveModel {
-                hash: Set(hash_bytes.to_vec()),
-                latitude: Set(exif.latitude),
-                longitude: Set(exif.longitude),
-                date: Set(date),
-                keywords: Set(vec![]),
-                // Resolved afterwards by geo::resolve_photo_place (#2).
-                place: Set(None),
-            };
-            active.insert(db).await?;
-        }
-    }
-
+    db.execute_raw(Statement::from_sql_and_values(
+        DbBackend::Postgres,
+        "INSERT INTO photo (hash, latitude, longitude, date, keywords, place) \
+         VALUES ($1, $2, $3, $4, '{}', NULL) \
+         ON CONFLICT (hash) DO UPDATE SET latitude = EXCLUDED.latitude, \
+             longitude = EXCLUDED.longitude, date = EXCLUDED.date",
+        [
+            hash.to_vec().into(),
+            exif.latitude.into(),
+            exif.longitude.into(),
+            date.into(),
+        ],
+    ))
+    .await?;
     Ok(())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::entity::meta;
     use crate::test_support::{runtime, test_db};
+    use sea_orm::{ActiveModelTrait, Set};
 
     /// Regression test for issue #6: an unreadable file must surface a read
     /// error instead of being silently classified as empty data.
@@ -159,26 +142,7 @@ mod tests {
     fn unreadable_file_propagates_error() {
         runtime().block_on(async {
             let db = test_db().await;
-            let epoch = chrono::DateTime::from_timestamp(0, 0)
-                .expect("epoch timestamp")
-                .naive_utc();
-            let entry = entry::Model {
-                id: 1,
-                storage_id: 1,
-                user_id: 1,
-                group_id: 1,
-                parent_id: None,
-                path: "does-not-exist.jpg".to_string(),
-                hash: None,
-                entry_type: entry::EntryType::File,
-                notify: false,
-                skip_plugins: false,
-                size: 0,
-                modified_at: epoch,
-                created_at: epoch,
-            };
-
-            let result = extract_metadata(
+            let result = extract_from(
                 db,
                 // A local storage whose root does not exist: the bounded
                 // header read must fail rather than treat it as empty.
@@ -191,7 +155,7 @@ mod tests {
                     default_group: 1,
                     ignore_patterns: String::new(),
                 }),
-                &entry,
+                "does-not-exist.jpg",
                 b"unreadable-file-hash",
             )
             .await;
@@ -200,6 +164,16 @@ mod tests {
                 result.is_err(),
                 "unreadable file must produce an error, not empty metadata"
             );
+        });
+    }
+
+    /// Content no entry references any more is skipped, not failed.
+    #[test]
+    fn unreferenced_hash_is_a_no_op() {
+        runtime().block_on(async {
+            let db = test_db().await;
+            let hash = format!("metadata-orphan-{}", uuid::Uuid::new_v4()).into_bytes();
+            extract_metadata(db, &hash).await.expect("no-op");
         });
     }
 
@@ -228,6 +202,8 @@ mod tests {
                 ..Default::default()
             };
             persist_meta(db, &hash, &exif).await.expect("persist meta");
+            // Upsert twice: the second run must not conflict.
+            persist_meta(db, &hash, &exif).await.expect("persist again");
 
             let stored = meta::Entity::find_by_id(hash)
                 .one(db)

@@ -133,10 +133,10 @@ export interface paths {
         get?: never;
         put?: never;
         /**
-         * Run a full backfill re-match synchronously and report what changed
-         *     (issue #27). Re-decides every machine-suggested face against the current
-         *     exemplar pool and syncs the affected files' meta. Embeddings are already
-         *     stored, so this is vector math + writes, not re-extraction.
+         * Queue a full backfill re-match (issue #27, ADR 0010 decision 6): the
+         *     queued `face_rematch` task re-decides every machine-suggested face against
+         *     the current exemplar pool and syncs the affected files' meta. Repeated
+         *     requests while one is pending collapse into one task.
          *     POST /api/face/rematch
          */
         post: operations["rematch_handler"];
@@ -747,9 +747,10 @@ export interface paths {
         get?: never;
         put?: never;
         /**
-         * Scan a storage tree: ensure every non-ignored path has an `entry` row and
-         *     queue background processing (`ProcessFile { mode: Auto }`) for unhashed
-         *     files.
+         * Scan a storage tree (`Storage::scan`, the reconciler for changes made
+         *     outside ByteBurrow): every non-ignored path gets an `entry` row, files
+         *     that are new or changed by size + mtime get a queued `hash` task, rows of
+         *     vanished paths are dropped. Unchanged files are not read.
          * @description This is the explicit replacement for the GET-triggered hashing that used
          *     to live in the directory-listing handlers (issue #37): listing endpoints
          *     are now side-effect free; only this POST (and the inotify watcher /
@@ -1573,15 +1574,6 @@ export interface components {
             /** Format: int32 */
             storage_id?: number | null;
         };
-        /** @description Outcome of a re-match pass (issue #27), mirrored from the job layer. */
-        RematchResponse: {
-            assigned: number;
-            cleared: number;
-            considered: number;
-            metas_updated: number;
-            skipped: number;
-            unchanged: number;
-        };
         /** @description Rename entry request */
         RenameEntryRequest: {
             new_path: string;
@@ -1590,7 +1582,7 @@ export interface components {
         ScanResponse: {
             /** @description Number of `entry` rows the scan created. */
             created: number;
-            /** @description Number of unhashed files for which a `ProcessFile` job was queued. */
+            /** @description Number of new or changed files whose hashing was queued. */
             queued: number;
         };
         /**
@@ -2093,13 +2085,13 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
-            /** @description Re-match complete */
-            200: {
+            /** @description Re-match queued */
+            202: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["RematchResponse"];
+                    "application/json": components["schemas"]["MessageResponse"];
                 };
             };
             /** @description Admin access required */
