@@ -19,7 +19,7 @@ import {
   KeyRound,
   Camera,
   ScanFace
-} from 'lucide-vue-next'
+} from '@lucide/vue'
 import Login from './components/Login.vue'
 import ChangePasswordDialog from './components/ChangePasswordDialog.vue'
 import { useAuth } from './composables/useAuth'

@@ -9,7 +9,7 @@ import {
   ImageIcon,
   Info,
   Tag as TagIcon
-} from 'lucide-vue-next'
+} from '@lucide/vue'
 import { tagService } from '../services/tag'
 import { useAuth } from '../composables/useAuth'
 import TagDialog from './TagDialog.vue'

@@ -13,13 +13,13 @@ import {
   Unlock,
   FolderPlus,
   FilePlus,
-  Edit2,
-  Trash2,
+  Pen,
+  Trash,
   X,
   Save,
   Tag as TagIcon,
   Search
-} from 'lucide-vue-next'
+} from '@lucide/vue'
 import { useRoute, useRouter } from 'vue-router'
 import { storageService } from '../services/storage'
 import { tagService } from '../services/tag'
@@ -485,13 +485,13 @@ onMounted(() => {
               </template>
               <template v-if="canWrite">
                 <button class="btn-icon-sm" @click.stop="startRename(entry)" title="Rename">
-                  <Edit2 :size="16" />
+                  <Pen :size="16" />
                 </button>
                 <button class="btn-icon-sm" @click.stop="openTagsModal(entry)" title="Manage Tags">
                   <TagIcon :size="16" />
                 </button>
                 <button class="btn-icon-sm danger" @click.stop="confirmDelete(entry)" title="Delete">
-                  <Trash2 :size="16" />
+                  <Trash :size="16" />
                 </button>
               </template>
             </div>

@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { ref, onMounted } from 'vue'
-import { Users, Edit, Trash2, X, Save, Plus } from 'lucide-vue-next'
+import { Users, SquarePen, Trash, X, Save, Plus } from '@lucide/vue'
 import { groupService } from '../services/group'
 import type { Group, CreateGroupRequest, UpdateGroupRequest } from '../types'
 
@@ -177,10 +177,10 @@ onMounted(() => {
             <td>
               <div class="actions">
                 <button class="btn-icon" @click="openEditModal(group)" title="Edit group">
-                  <Edit :size="16" />
+                  <SquarePen :size="16" />
                 </button>
                 <button class="btn-icon danger" @click="deleteGroup(group.id, group.name)" title="Delete group">
-                  <Trash2 :size="16" />
+                  <Trash :size="16" />
                 </button>
               </div>
             </td>

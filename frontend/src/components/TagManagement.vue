@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { ref, onMounted } from 'vue'
-import { Tag as TagIcon, Plus, Trash2, Edit2, X, Save } from 'lucide-vue-next'
+import { Tag as TagIcon, Plus, Trash, Pen, X, Save } from '@lucide/vue'
 import { tagService } from '../services/tag'
 import { useAuth } from '../composables/useAuth'
 import type { Tag, CreateTagRequest, UpdateTagRequest } from '../types'
@@ -115,10 +115,10 @@ onMounted(fetchTags)
         <div v-if="user?.admin" class="card-footer">
           <div class="card-actions">
             <button class="btn-icon-sm" @click="openEditModal(tag)" title="Edit Tag">
-              <Edit2 :size="16" />
+              <Pen :size="16" />
             </button>
             <button class="btn-icon-sm danger" @click="deleteTag(tag)" title="Delete Tag">
-              <Trash2 :size="16" />
+              <Trash :size="16" />
             </button>
           </div>
         </div>

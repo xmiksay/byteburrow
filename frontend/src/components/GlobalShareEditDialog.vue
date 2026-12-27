@@ -6,7 +6,7 @@ import {
   Globe, 
   UserPlus,
   Users as GroupsIcon
-} from 'lucide-vue-next'
+} from '@lucide/vue'
 import { storageService } from '../services/storage'
 import type { Shared } from '../types'
 import UserSelect from './UserSelect.vue'

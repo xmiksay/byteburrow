@@ -3,13 +3,13 @@ import { ref, onMounted } from 'vue'
 import { useRouter } from 'vue-router'
 import { 
   Share2, 
-  Trash2, 
+  Trash, 
   Globe, 
   Users as GroupsIcon, 
   Clock,
   Link as LinkIcon,
   ArrowRight
-} from 'lucide-vue-next'
+} from '@lucide/vue'
 import { storageService } from '../services/storage'
 import type { Shared } from '../types'
 import GlobalShareEditDialog from './GlobalShareEditDialog.vue'
@@ -171,7 +171,7 @@ onMounted(fetchShares)
               <Share2 :size="18" />
             </button>
           <button class="btn-icon danger" @click="revokeShare(share.id)" title="Revoke Share">
-            <Trash2 :size="18" />
+            <Trash :size="18" />
           </button>
         </div>
       </div>

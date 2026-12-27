@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed } from 'vue'
-import { BadgeCheck, Undo2 } from 'lucide-vue-next'
+import { BadgeCheck, Undo2 } from '@lucide/vue'
 import type { Contact, FaceRef } from '../api'
 
 const props = defineProps<{

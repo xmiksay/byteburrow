@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { ref, onMounted } from 'vue'
-import { Database, Edit, Trash2, X, Save, Plus, Scan } from 'lucide-vue-next'
+import { Database, SquarePen, Trash, X, Save, Plus, Scan } from '@lucide/vue'
 import { api } from '../utils/api'
 import { storageService } from '../services/storage'
 import { userService } from '../services/user'
@@ -271,10 +271,10 @@ onMounted(() => {
                   <Scan :size="16" :class="{ spinning: scanningId === storage.id }" />
                 </button>
                 <button class="btn-icon" @click="openEditModal(storage)" title="Edit storage">
-                  <Edit :size="16" />
+                  <SquarePen :size="16" />
                 </button>
                 <button class="btn-icon danger" @click="deleteStorage(storage.id, storage.name)" title="Delete storage">
-                  <Trash2 :size="16" />
+                  <Trash :size="16" />
                 </button>
               </div>
             </td>

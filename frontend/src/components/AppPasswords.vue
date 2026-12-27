@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { ref, onMounted } from 'vue'
-import { KeyRound, Plus, Trash2, Copy, Check, AlertTriangle } from 'lucide-vue-next'
+import { KeyRound, Plus, Trash, Copy, Check, TriangleExclamationPoint } from '@lucide/vue'
 import { appPasswordService } from '../services/appPassword'
 import { errorMessage } from '../utils/errors'
 import type { AppPassword, CreatedAppPassword } from '../types'
@@ -97,7 +97,7 @@ onMounted(fetchItems)
 
     <div v-if="created" class="token-panel glass-panel" role="alert">
       <div class="token-warning">
-        <AlertTriangle :size="18" />
+        <TriangleExclamationPoint :size="18" />
         <span>
           Copy the password for <strong>{{ created.name }}</strong> now — it will not be shown again.
         </span>
@@ -136,7 +136,7 @@ onMounted(fetchItems)
           </span>
         </div>
         <button class="btn-icon-sm danger" :title="`Revoke ${item.name}`" @click="revoke(item)">
-          <Trash2 :size="16" />
+          <Trash :size="16" />
         </button>
       </li>
     </ul>
