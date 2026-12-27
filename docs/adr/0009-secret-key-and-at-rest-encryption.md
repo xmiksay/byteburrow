@@ -85,3 +85,12 @@ backwards compatibility is required.
   fresh database).
 - Every deployment must set the new variable; a missing key is a hard
   startup error rather than a silent weak default.
+
+## Review (2026-12-27)
+
+The only at-rest ciphertext today is `storage.remote_password` of the
+Nextcloud backend, which phase 2 removes (ADR 0008 rejected). The
+ChaCha20-Poly1305 subkey and the `v1:` format stay: the S3 backend (ADR 0015)
+will store remote S3 credentials the same way. Until then the at-rest
+encryption has no caller, and its validation tests move to that backend. The
+token-HMAC subkey is unaffected.

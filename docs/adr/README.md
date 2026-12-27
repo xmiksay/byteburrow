@@ -18,7 +18,7 @@ Write an ADR when a change is hard to reverse, affects multiple modules, or trad
 
 `Proposed` → `Validated` (code + tests exist) → `Accepted` · terminal: `Rejected`, `Deprecated`, `Superseded by NNNN`
 
-ADRs are judged through one lens: **is it good design for the deployment target, and does the code actually enforce it?** The primary target is a Turris Omnia (ARMv7, 1–2 GB RAM, static musl); expensive work runs on a separate stateless worker (ADR 0010).
+ADRs are judged through one lens: **is it good design for the deployment target, and does the code actually enforce it?** The primary target is a Turris Omnia (ARMv7, 1–2 GB RAM, static musl); expensive work runs on a separate stateless worker (ADR 0010). The overall shape — access methods, storage backends, worker — is ADR 0015; the delivery plan is [`docs/roadmap.md`](../roadmap.md).
 
 ## Index
 
@@ -27,14 +27,18 @@ ADRs are judged through one lens: **is it good design for the deployment target,
 | [0001](0001-record-architecture-decisions.md) | Record architecture decisions | Accepted |
 | [0002](0002-code-quality-remediation.md) | Code quality remediation: DRY/KISS/tests/CI | Superseded by issue tracker |
 | [0003](0003-argon2id-password-hashing.md) | Migrate password hashing to Argon2id | Accepted — global salt + legacy SHA-256 path superseded by 0009 |
-| [0004](0004-api-response-conventions.md) | API response conventions: envelopes, pagination, RPC naming | Accepted |
-| [0005](0005-share-access-scope.md) | Share access scope: entry-subtree, not storage-level | Validated |
+| [0004](0004-api-response-conventions.md) | API response conventions: envelopes, pagination, RPC naming | Accepted — decision 5 superseded by 0016 |
+| [0005](0005-share-access-scope.md) | Share access scope: entry-subtree, not storage-level | Validated — surface 2 amended by 0016 |
 | [0006](0006-plugin-ffi-contract.md) | Plugin FFI contract: accept Rust-ABI coupling, harden the host | Deprecated (pending 0010) |
 | [0007](0007-external-ml-provider-seam.md) | External ML provider seam: per-plugin enum, not a host trait | Deprecated (pending 0010) |
-| [0008](0008-nextcloud-connector.md) | Nextcloud connector: full remote storage backend over WebDAV | Accepted — gaps, see Review |
+| [0008](0008-nextcloud-connector.md) | Nextcloud connector: full remote storage backend over WebDAV | Rejected — misread of issue #1, see 0017 |
 | [0009](0009-secret-key-and-at-rest-encryption.md) | One master secret key: keyed token hashing and at-rest encryption | Validated |
 | [0010](0010-stateless-processing-worker.md) | Stateless processing worker with static plugins; core owns hashing, tree and queue | Proposed |
 | [0011](0011-content-identity-single-write-path.md) | Content identity by hash; single transactional write path | Proposed |
 | [0012](0012-postgresql-on-the-router.md) | PostgreSQL stays the only database, also on the router | Accepted |
 | [0013](0013-basic-auth-hardening.md) | Basic-auth hardening for DAV clients | Validated |
 | [0014](0014-app-passwords.md) | App passwords: named per-device credentials for DAV and API clients | Validated |
+| [0015](0015-target-architecture.md) | Target architecture: access methods, storage backends, external worker | Proposed |
+| [0016](0016-storage-api-shares-as-auth-scope.md) | Storage API with the path as a query; shares as an auth scope | Proposed |
+| [0017](0017-nextcloud-photo-sync-endpoint.md) | Nextcloud-compatible endpoint for mobile photo sync | Proposed |
+| [0018](0018-ftp-for-scanners.md) | FTP access for scan-to-FTP devices | Proposed |

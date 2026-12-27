@@ -85,8 +85,8 @@ Supersedes ADR 0006 (plugin model kept, FFI loading dropped) and ADR 0007 (once 
 
 ## To validate in the prototype before accepting
 
-- Streaming a large original (and a Nextcloud-backed file) from core to the
-  worker keeps Omnia memory flat.
+- Streaming a large original from core to the worker keeps Omnia memory
+  flat (local storage in phase 2; an S3-backed object later, ADR 0015).
 - One `/analyze` round-trip per image is fast enough; timeouts for llama.cpp
   sized so a slow keyword call doesn't block faces (split ops if not).
 - Pipeline passes the decoded image between plugins without copies; peak

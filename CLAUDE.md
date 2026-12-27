@@ -64,7 +64,7 @@ The frontend is **not** served from a runtime path: its build output (`frontend/
 
 Axum HTTP layer (`src/web/`) → `Auth` extractor → handlers → `Storage` wrapper / SeaORM entities. A background job runner (`src/job/`) runs on its own OS thread with a dedicated low-priority (`nice 10`) multi-threaded Tokio runtime; it processes file classification through a multi-pass plugin pipeline (`src/plugin/` + `plugins/*` cdylib crates, loaded via `byteburrow-plugin-api`'s FFI contract). On the main runtime, only the inotify watcher and the web server are arms of the `tokio::select!`.
 
-Storages are **not always local directories**: each `storage` row has a `backend` (`local` filesystem, or `nextcloud` over WebDAV — ADR 0008). All content access goes through the `Storage` wrapper, which dispatches per backend; remote storages have no local path and no inotify (they are refreshed by the scan endpoint).
+Storages are **not always local directories**: each `storage` row has a `backend` (`local` filesystem, or `nextcloud` over WebDAV — ADR 0008, **rejected**; removed in phase 2, after which storages are local FS and later S3 — ADR 0015). All content access goes through the `Storage` wrapper, which dispatches per backend; remote storages have no local path and no inotify (they are refreshed by the scan endpoint).
 
 Full module map, request flow, OpenAPI tag grouping, and key patterns (auth, DB access, error responses, plugin system, background jobs): **[docs/architecture.md](docs/architecture.md)**.
 
@@ -95,7 +95,7 @@ Full module map, request flow, OpenAPI tag grouping, and key patterns (auth, DB 
 
 ## Architecture Decision Records
 
-Significant, hard-to-reverse engineering decisions (plugin FFI shape, module splits, test/CI strategy, etc.) are recorded in [`docs/adr/`](docs/adr/). Check there before re-litigating a decision; add a new ADR for the next one. ADRs go `Proposed` → `Validated` (code + tests that prove each invariant, named in a `Validated by:` line) → `Accepted`; the lens is good design for the Turris Omnia target *and* code that actually enforces it — see [`docs/adr/README.md`](docs/adr/README.md).
+Significant, hard-to-reverse engineering decisions (plugin FFI shape, module splits, test/CI strategy, etc.) are recorded in [`docs/adr/`](docs/adr/). Check there before re-litigating a decision; add a new ADR for the next one. ADRs go `Proposed` → `Validated` (code + tests that prove each invariant, named in a `Validated by:` line) → `Accepted`; the lens is good design for the Turris Omnia target *and* code that actually enforces it — see [`docs/adr/README.md`](docs/adr/README.md). The target architecture (access methods, storage backends, external worker) is ADR 0015; the phased plan — design → simplify → extend, no backward compatibility — is [`docs/roadmap.md`](docs/roadmap.md).
 
 ## Maintaining This File
 

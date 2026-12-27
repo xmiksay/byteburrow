@@ -29,8 +29,10 @@ recorded as a decision, and the code does not hold it together:
 1. **Hash = content identity; entry = location.** All per-content data is
    keyed by hash and shared by every entry with that hash. Dedup is a core
    property: per-content work runs once per hash (ADR 0010 `task(hash, kind)`).
-2. **One write path.** Every mutation — REST, share routes, DAV, inotify,
-   scan — goes through `Storage` write methods (`put`, `rename`, `copy`,
+2. **One write path.** Every mutation — from every access method of ADR 0015
+   (REST incl. share-scoped calls (ADR 0016), the index, DAV/CalDAV/CardDAV,
+   the Nextcloud endpoint (ADR 0017), FTP (ADR 0018), S3 export) and from
+   inotify and scan — goes through `Storage` write methods (`put`, `rename`, `copy`,
    `remove`, `mkdir`) that change the backend **and** the `entry` rows in one
    DB transaction (subtree rename = one `UPDATE … path = new || substr(path…)`),
    then enqueue work. Handlers never write `entry` directly.
@@ -60,7 +62,11 @@ recorded as a decision, and the code does not hold it together:
 
 - Every write door gets identical semantics; inotify becomes a reconciler for
   external changes instead of the primary sync mechanism.
-- Remote (Nextcloud) storages stay consistent for writes made through
-  ByteBurrow; external changes still need a scan.
+- Phase 2 implements this for the local backend only (the Nextcloud backend
+  is removed, ADR 0008 rejected). The `Storage` write methods stay
+  object-store friendly so an S3 backend (ADR 0015) fits later; for S3,
+  external changes need a scan.
+- New access methods (ADR 0017, 0018) are adapters over these methods and
+  never touch `entry` themselves.
 - Handlers lose direct `entry` access — a large refactor of `web/storage.rs`
   and `dav/webdav.rs`, which also serves the 400-line split.

@@ -1,7 +1,17 @@
 # 0008. Nextcloud connector: full remote storage backend over WebDAV
 
-Status: Accepted
+Status: Rejected (2026-12-27) — see the note below; superseded by 0015 (target architecture) and 0017 (Nextcloud-compatible endpoint)
 Date: 2026-09-18
+
+> **Rejection note (2026-12-27).** This ADR misread issue #1. Nextcloud was
+> never meant to be a *storage* ByteBurrow writes into; the wanted feature is
+> a **Nextcloud-compatible endpoint** — ByteBurrow acting as the server the
+> Nextcloud mobile app syncs photos to (ADR 0017). The remote backend below
+> adds a second storage kind, the per-backend dispatch in `Storage`, blocking
+> `ureq` I/O with a 10 MB read cap and encrypted remote credentials, for a use
+> case nobody has. The code is removed in phase 2 (`docs/roadmap.md`); storage
+> backends are local FS now and S3 later (ADR 0015). The text below is kept as
+> the record of what was built.
 
 ## Context
 
