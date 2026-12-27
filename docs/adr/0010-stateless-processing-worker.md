@@ -34,7 +34,7 @@ A PC on the LAN already runs the face-embedding service and will run llama.cpp
    restarts; nothing is dropped.
 3. **`byteburrow-worker` is stateless and context-free, and it connects to
    core (pull)** — core never calls the worker, so a worker can run anywhere
-   that reaches core (same host, the desktop/home server, behind NAT), and
+   that reaches core (same host, another host, behind NAT), and
    several workers can share one queue. The worker has no DB, no persistent
    state, no paths, no knowledge of users or storages; its config is its own
    env (core URL + worker token, embed-service URL, llama.cpp URL, model

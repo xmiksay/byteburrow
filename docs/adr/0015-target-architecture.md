@@ -45,10 +45,10 @@ ByteBurrow is **one core** (on the router) with three layers:
    host; core owns hashing, the tree, dedup, the durable queue and every
    decision that needs context (e.g. which person a face is, ADR 0020).
 
-**Hosts**: the core runs on the router (Turris Omnia) with the disks;
-PostgreSQL with `pgvector` (ADR 0019), the worker, the embedding service and
-llama.cpp run on the always-on home server (today the desktop). Everything
-on one home server is equally supported.
+**Communication**: the core is the only component clients talk to. The
+worker connects to the core (pull, ADR 0010); the core connects to
+PostgreSQL with `pgvector` (ADR 0019) over `DATABASE_URL`. Where each runs is
+a deployment choice, not part of the design.
 
 Delivery order (`docs/roadmap.md`): **phase 1** design (this set of ADRs),
 **phase 2** simplify the current code to this shape (no new features),

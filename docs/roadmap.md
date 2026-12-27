@@ -43,8 +43,7 @@ implements it lands with the tests it names.
 1. #94 **Worker** `byteburrow-worker` (ADR 0010): pulls tasks from core's
    `/api/worker/…` API with a worker token; thumbnails, faces, colours,
    keywords via llama.cpp.
-   **Face recognition on pgvector** (ADR 0019/0020): DB on the home server
-   with `pgvector`, `halfvec` embeddings, SQL kNN matching, rematch and
+   **Face recognition on pgvector** (ADR 0019/0020): `pgvector` required, `halfvec` embeddings, SQL kNN matching, rematch and
    unknown-face clustering; CI/test Postgres with `pgvector`.
 2. #95 **Nextcloud-compatible photo-sync endpoint** (ADR 0017).
 3. #96 **FTP for scanners** (ADR 0018).

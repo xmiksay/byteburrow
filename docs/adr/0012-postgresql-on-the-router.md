@@ -30,6 +30,6 @@ profile (`shared_buffers`, `work_mem`, `max_connections`).
 
 ## Review (2026-12-27)
 
-Superseded in part by ADR 0019: the database moves to the always-on home
-server and requires `pgvector` (face search, ADR 0020). "PostgreSQL only" and
+Superseded in part by ADR 0019: the database is a network service that need
+not run on the router, and it requires `pgvector` (face search, ADR 0020). "PostgreSQL only" and
 the small pool stand.
