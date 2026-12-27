@@ -63,8 +63,8 @@ Common commands are wrapped in the root `Makefile` (`make help` for the full lis
 | `make frontend-typecheck` | Type-check the frontend (`vue-tsc --noEmit`) |
 | `make frontend-lint` | Lint the frontend (ESLint flat config, Vue 3 + TS) |
 | `make lint` | `fmt-check` + `clippy` + `frontend-typecheck` + `frontend-lint` |
-| `make test-unit` | In-module `#[cfg(test)]` unit tests (no DB needed) |
-| `make test-integration` | Integration tests under `tests/*.rs` — needs `DATABASE_URL` pointing at a scratch Postgres (migrations run automatically) |
+| `make test-unit` | In-module `#[cfg(test)]` unit tests (DB-backed ones use `TEST_DATABASE_URL`) |
+| `make test-integration` | Integration tests under `tests/*.rs` — run against `TEST_DATABASE_URL` (migrations run automatically) |
 | `make frontend-test` | Frontend unit tests (Vitest) |
 | `make test` | `test-unit` + `test-integration` + `frontend-test` |
 | `make verify` | Pre-"done" gate: `lint` + `test` |
@@ -77,8 +77,8 @@ Common commands are wrapped in the root `Makefile` (`make help` for the full lis
 
 ### Testing & CI
 
-- **Unit tests** live next to the code they cover (`#[cfg(test)] mod tests` — see `src/auth/mod.rs`, `src/job/mod.rs`, `src/plugin/mod.rs`). They don't touch a database and run in CI on every push/MR.
-- **Integration tests** live under `tests/` (e.g. `tests/auth_integration.rs`) and exercise real DB round trips against a scratch Postgres — run locally with `docker-compose up -d db` and `DATABASE_URL=postgres://user:password@localhost:5432/cloud_db make test-integration`.
+- **Unit tests** live next to the code they cover (`#[cfg(test)] mod tests` — see `src/auth/mod.rs`, `src/job/mod.rs`, `src/plugin/mod.rs`); a few (`src/test_support.rs`) use the test database.
+- **Integration tests** live under `tests/` (e.g. `tests/auth_integration.rs`) and exercise real DB round trips against a local Postgres test database. Set `TEST_DATABASE_URL` in `.env` (e.g. `postgres:///byteburrow_test?host=/run/postgresql`); `make test-unit` / `make test-integration` export it as `DATABASE_URL` via `scripts/test-db.sh`, which refuses any database whose name does not end in `_test`. CI sets `DATABASE_URL` directly.
 - **Frontend tests** use [Vitest](https://vitest.dev/) + `@vue/test-utils` and live next to the code they cover as `*.test.ts` (e.g. `frontend/src/utils/file.test.ts`, `frontend/src/composables/useAuth.test.ts`). Run them with `make frontend-test`. Frontend linting uses ESLint (flat config, Vue 3 + TS) via `make frontend-lint`.
 - Run `make install-hooks` once per clone to enable a `pre-push` git hook (`.githooks/pre-push`) that runs `make test-unit` before every push.
 - GitLab CI (`.gitlab-ci.yml`) runs `fmt-check` + `clippy` + `frontend-typecheck` + `frontend-lint` + `test-unit`/`test-integration` + `frontend-test` on every push and MR; a `coverage` job runs `cargo-llvm-cov` and publishes an HTML report, gated to tag pipelines (releases).
@@ -86,9 +86,9 @@ Common commands are wrapped in the root `Makefile` (`make help` for the full lis
 ## 📦 Installation & Setup
 
 ### Prerequisites
-- Rust (Latest Stable)
+- Rust 1.101.0, edition 2024 — pinned in `rust-toolchain.toml` (rustup installs it automatically; CI uses the same pin)
 - PostgreSQL
-- Node.js & npm (Use `nvm use` in the `frontend` directory to use the version specified in `.nvmrc`)
+- Node.js 26 & npm (pinned in `frontend/.nvmrc`; `make frontend-*` targets run `nvm use` for you)
 
 ### Backend Configuration
 1. Create a `.env` file in the root directory (copy from [`.env.example`](.env.example)). Config is read with the `BYTEBURROW__` prefix, so every variable is named `BYTEBURROW__<NAME>`:
