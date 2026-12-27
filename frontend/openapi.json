@@ -1098,53 +1098,6 @@
         ]
       }
     },
-    "/api/photo/regenerate/{hash}": {
-      "post": {
-        "tags": [
-          "photo"
-        ],
-        "summary": "Regenerate thumbnail for a photo\nPOST /api/photo/regenerate/{hash}",
-        "operationId": "regenerate_thumbnail",
-        "parameters": [
-          {
-            "name": "hash",
-            "in": "path",
-            "description": "Photo hash",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          }
-        ],
-        "responses": {
-          "202": {
-            "description": "Regeneration queued",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/MessageResponse"
-                }
-              }
-            }
-          },
-          "404": {
-            "description": "Photo not found",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            }
-          }
-        },
-        "security": [
-          {
-            "bearer": []
-          }
-        ]
-      }
-    },
     "/api/storage": {
       "get": {
         "tags": [

@@ -12,7 +12,6 @@ pub mod inotify;
 pub mod job;
 pub mod migration;
 pub mod password_input;
-pub mod plugin;
 pub mod storage;
 pub mod web;
 pub mod xml;

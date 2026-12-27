@@ -1,7 +1,6 @@
-mod classify;
 mod exif;
 mod face;
-mod thumb;
+mod metadata;
 
 // Re-exported for the face-management API (`src/web/face.rs`) and the CLI
 // (`src/bin/byteburrow_cli.rs`): the confirm/assign endpoints sync per-file
@@ -11,18 +10,16 @@ mod thumb;
 pub use face::{RematchOutcome, RematchScope, rematch_unconfirmed_faces, sync_face_meta};
 
 use std::future::Future;
-use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
-use sea_orm::{ColumnTrait, DatabaseConnection, EntityTrait, QueryFilter};
+use sea_orm::DatabaseConnection;
 use tokio::sync::{Semaphore, mpsc};
 use tracing::{error, info, instrument, warn};
 
 use crate::config::Config;
 use crate::entity::entry;
-use crate::plugin::PluginRegistry;
-use crate::storage::{Storage, thumbnail};
+use crate::storage::Storage;
 
 /// Default nice value for background job threads (lower priority than web server).
 /// Range: 0 (normal) to 19 (lowest priority). 10 is a reasonable background level.
@@ -31,26 +28,25 @@ const JOB_THREAD_NICE: i32 = 10;
 /// Controls what processing to perform on a file.
 #[derive(Debug, Clone, Copy)]
 pub enum ProcessMode {
-    /// Check if file changed (hash differs). If yes, rehash AND run plugins.
-    /// Respects the entry's `skip_plugins` flag.
+    /// Check if file changed (hash differs). If yes, rehash AND extract
+    /// metadata. Respects the entry's `skip_plugins` flag, which since #88
+    /// gates metadata extraction (the column is renamed/dropped in #89/#93).
     Auto,
-    /// Force re-run the plugin classification cycle regardless of whether
-    /// the file hash changed. Ignores the `skip_plugins` flag.
-    ForceClassify,
-    /// Only recalculate hash, never run plugins.
+    /// Re-extract metadata regardless of whether the file hash changed.
+    /// Ignores the `skip_plugins` flag.
+    Force,
+    /// Only recalculate hash, never extract metadata.
     HashOnly,
 }
 
 #[derive(Debug)]
 pub enum Job {
-    /// Unified file processing: check hash, optionally run plugin classification.
+    /// Unified file processing: check hash, optionally extract metadata.
     ProcessFile {
         storage_id: i32,
         path: String,
         mode: ProcessMode,
     },
-    /// Generate thumbnails for an entry identified by hash.
-    CreateThumbnail { hash: Vec<u8>, regenerate: bool },
     /// Re-run face matching over stored embeddings (issue #27). `scope`
     /// restricts the pass to one embedding model — the exact slice a single
     /// confirmation can change; `None` re-decides every machine-suggested
@@ -60,7 +56,7 @@ pub enum Job {
 
 /// Bounded channel capacity — prevents OOM under bulk file copy (M8). Jobs
 /// that can't be enqueued immediately are rejected (the sender logs and drops
-/// them); this is the safe backpressure behavior for a background classifier.
+/// them); this is the safe backpressure behavior for a background processor.
 const JOB_CHANNEL_CAPACITY: usize = 1024;
 
 // ===== Retry policy + dead-letter (issue #19) =====
@@ -123,8 +119,8 @@ impl std::error::Error for IgnoredPath {}
 ///   or was replaced by a directory between the inotify event and
 ///   processing — expected churn, not a fault).
 /// - **Permanent**: the [`IgnoredPath`] marker, `RecordNotFound`,
-///   vanished-file io errors, and anything unrecognized (plugin/FFI
-///   failures, image decode errors, …).
+///   vanished-file io errors, and anything unrecognized (logic
+///   errors, malformed input, …).
 ///
 /// The first recognizable type in the chain wins; mixed chains do not
 /// occur in practice because each failure site produces one root cause.
@@ -222,13 +218,6 @@ fn dead_letter(job: &Job, attempts: u32, err: &anyhow::Error) {
             error = %err,
             "Dead-lettering job: retries exhausted"
         ),
-        Job::CreateThumbnail { hash, .. } => error!(
-            job = ?job,
-            hash = %hex::encode(hash),
-            attempts,
-            error = %err,
-            "Dead-lettering job: retries exhausted"
-        ),
         Job::RematchFaces { scope } => error!(
             job = ?job,
             scope = ?scope,
@@ -245,12 +234,11 @@ pub struct JobRunner {
     rx: mpsc::Receiver<Job>,
     db: Arc<DatabaseConnection>,
     semaphore: Arc<Semaphore>,
-    plugins: Arc<PluginRegistry>,
     runtime: tokio::runtime::Runtime,
 }
 
 impl JobRunner {
-    pub fn new(db: DatabaseConnection, plugins: PluginRegistry) -> (Self, JobSender) {
+    pub fn new(db: DatabaseConnection) -> (Self, JobSender) {
         let (tx, rx) = mpsc::channel(JOB_CHANNEL_CAPACITY);
         let workers = std::thread::available_parallelism()
             .map(|n| n.get())
@@ -275,7 +263,6 @@ impl JobRunner {
                 rx,
                 db: Arc::new(db),
                 semaphore: Arc::new(Semaphore::new(workers)),
-                plugins: Arc::new(plugins),
                 runtime,
             },
             tx,
@@ -312,14 +299,10 @@ impl JobRunner {
                     .await
                     .expect("semaphore is never closed");
                 let db = self.db.clone();
-                let plugins = self.plugins.clone();
                 tasks.spawn(async move {
                     info!(?job, "Processing job");
-                    match run_with_retries(
-                        || Self::process_job(&db, &plugins, &job),
-                        retry_backoff_secs,
-                    )
-                    .await
+                    match run_with_retries(|| Self::process_job(&db, &job), retry_backoff_secs)
+                        .await
                     {
                         RetryOutcome::Succeeded { attempts } if attempts > 1 => {
                             info!(?job, attempts, "Job succeeded after retry");
@@ -343,23 +326,15 @@ impl JobRunner {
         });
     }
 
-    #[instrument(skip(db, plugins))]
-    async fn process_job(
-        db: &DatabaseConnection,
-        plugins: &PluginRegistry,
-        job: &Job,
-    ) -> anyhow::Result<()> {
+    #[instrument(skip(db))]
+    async fn process_job(db: &DatabaseConnection, job: &Job) -> anyhow::Result<()> {
         match job {
             Job::ProcessFile {
                 storage_id,
                 path,
                 mode,
             } => {
-                Self::process_file(db, plugins, *storage_id, path, *mode).await?;
-            }
-
-            Job::CreateThumbnail { hash, regenerate } => {
-                Self::create_thumbnail(db, hash, *regenerate).await?;
+                Self::process_file(db, *storage_id, path, *mode).await?;
             }
 
             Job::RematchFaces { scope } => {
@@ -382,7 +357,6 @@ impl JobRunner {
 
     async fn process_file(
         db: &DatabaseConnection,
-        plugins: &PluginRegistry,
         storage_id: i32,
         path: &str,
         mode: ProcessMode,
@@ -404,85 +378,21 @@ impl JobRunner {
             return Ok(());
         }
 
-        if Self::should_classify(&entry, mode) {
-            classify::run_classification(db, plugins, &storage, &entry, &hash).await?;
-        }
-
-        if is_image_file(&entry.path) {
-            let hash_hex = hex::encode(&hash);
-            thumb::generate_thumbnails(&storage, &entry.path, &hash_hex).await?;
+        if Self::should_extract_metadata(&entry, mode) {
+            metadata::extract_metadata(db, &storage, &entry, &hash).await?;
         }
 
         Ok(())
     }
 
-    /// Decide whether the classification pipeline should run for this entry
-    /// under the given [`ProcessMode`].
-    fn should_classify(entry: &entry::Model, mode: ProcessMode) -> bool {
+    /// Decide whether metadata extraction should run for this entry under
+    /// the given [`ProcessMode`].
+    fn should_extract_metadata(entry: &entry::Model, mode: ProcessMode) -> bool {
         match mode {
             ProcessMode::HashOnly => false,
             ProcessMode::Auto => !entry.skip_plugins,
-            ProcessMode::ForceClassify => true,
+            ProcessMode::Force => true,
         }
-    }
-
-    async fn create_thumbnail(
-        db: &DatabaseConnection,
-        hash_bytes: &[u8],
-        regenerate: bool,
-    ) -> anyhow::Result<()> {
-        let hash_hex = hex::encode(hash_bytes);
-
-        let entry = entry::Entity::find()
-            .filter(entry::Column::Hash.eq(hash_bytes.to_vec()))
-            .one(db)
-            .await?;
-
-        let entry = match entry {
-            Some(e) => e,
-            None => {
-                warn!(hash = %hash_hex, "No entry found for hash");
-                return Ok(());
-            }
-        };
-
-        if !is_image_file(&entry.path) {
-            return Ok(());
-        }
-
-        let storage = Storage::find_by_id(db, entry.storage_id).await?;
-
-        if regenerate {
-            let config = Config::get();
-            let thumbnail_dir = std::path::PathBuf::from(&config.thumbnail_storage);
-            for size in ["mini", "small", "large"] {
-                let path = thumbnail::get_thumbnail_path(&thumbnail_dir, &hash_hex, size);
-                let _ = tokio::fs::remove_file(&path).await;
-            }
-        }
-
-        thumb::generate_thumbnails(&storage, &entry.path, &hash_hex).await
-    }
-}
-
-fn is_image_file(path: &str) -> bool {
-    let path = Path::new(path);
-    match path.extension().and_then(|e| e.to_str()) {
-        Some(ext) => matches!(
-            ext.to_lowercase().as_str(),
-            "jpg"
-                | "jpeg"
-                | "png"
-                | "gif"
-                | "webp"
-                | "bmp"
-                | "tiff"
-                | "tif"
-                | "heic"
-                | "heif"
-                | "avif"
-        ),
-        None => false,
     }
 }
 
@@ -491,62 +401,47 @@ mod tests {
     use super::*;
 
     #[test]
-    fn is_image_file_recognizes_known_extensions() {
-        for ext in [
-            "jpg", "jpeg", "png", "gif", "webp", "bmp", "tiff", "tif", "heic", "heif", "avif",
-        ] {
-            assert!(is_image_file(&format!("photo.{ext}")), "ext {ext}");
-            assert!(
-                is_image_file(&format!("photo.{}", ext.to_uppercase())),
-                "uppercase ext {ext}"
-            );
-        }
-    }
-
-    #[test]
-    fn is_image_file_rejects_non_image_extensions() {
-        assert!(!is_image_file("document.pdf"));
-        assert!(!is_image_file("archive.zip"));
-        assert!(!is_image_file("no_extension"));
-        assert!(!is_image_file(""));
-    }
-
-    #[test]
-    fn is_image_file_handles_nested_paths() {
-        assert!(is_image_file("a/b/c/photo.PNG"));
-        assert!(!is_image_file("a/b/c/readme"));
-    }
-
-    #[test]
-    fn should_classify_hash_only_never_classifies() {
+    fn should_extract_metadata_hash_only_never_extracts() {
         let entry = make_entry(false);
-        assert!(!JobRunner::should_classify(&entry, ProcessMode::HashOnly));
-
-        let entry = make_entry(true);
-        assert!(!JobRunner::should_classify(&entry, ProcessMode::HashOnly));
-    }
-
-    #[test]
-    fn should_classify_auto_respects_skip_plugins_flag() {
-        let entry = make_entry(false);
-        assert!(JobRunner::should_classify(&entry, ProcessMode::Auto));
-
-        let entry = make_entry(true);
-        assert!(!JobRunner::should_classify(&entry, ProcessMode::Auto));
-    }
-
-    #[test]
-    fn should_classify_force_classify_always_classifies() {
-        let entry = make_entry(true);
-        assert!(JobRunner::should_classify(
+        assert!(!JobRunner::should_extract_metadata(
             &entry,
-            ProcessMode::ForceClassify
+            ProcessMode::HashOnly
+        ));
+
+        let entry = make_entry(true);
+        assert!(!JobRunner::should_extract_metadata(
+            &entry,
+            ProcessMode::HashOnly
+        ));
+    }
+
+    #[test]
+    fn should_extract_metadata_auto_respects_skip_plugins_flag() {
+        let entry = make_entry(false);
+        assert!(JobRunner::should_extract_metadata(
+            &entry,
+            ProcessMode::Auto
+        ));
+
+        let entry = make_entry(true);
+        assert!(!JobRunner::should_extract_metadata(
+            &entry,
+            ProcessMode::Auto
+        ));
+    }
+
+    #[test]
+    fn should_extract_metadata_force_always_extracts() {
+        let entry = make_entry(true);
+        assert!(JobRunner::should_extract_metadata(
+            &entry,
+            ProcessMode::Force
         ));
 
         let entry = make_entry(false);
-        assert!(JobRunner::should_classify(
+        assert!(JobRunner::should_extract_metadata(
             &entry,
-            ProcessMode::ForceClassify
+            ProcessMode::Force
         ));
     }
 
@@ -621,7 +516,7 @@ mod tests {
     fn unrecognized_errors_default_to_permanent() {
         // A bare bail! (string error) has no recognizable cause — retrying
         // a logic bug would only burn workers, so it must not retry.
-        assert!(!is_transient(&anyhow::anyhow!("plugin panicked")));
+        assert!(!is_transient(&anyhow::anyhow!("logic bug")));
         let err: anyhow::Error = std::fmt::Error.into();
         assert!(!is_transient(&err));
     }
@@ -728,7 +623,7 @@ mod tests {
     }
 
     #[test]
-    fn dead_letter_handles_both_job_variants() {
+    fn dead_letter_handles_every_job_variant() {
         // tracing macros are no-ops without a subscriber; this exercises
         // the field-extraction match arms end to end.
         dead_letter(
@@ -741,10 +636,7 @@ mod tests {
             &anyhow::anyhow!("boom"),
         );
         dead_letter(
-            &Job::CreateThumbnail {
-                hash: vec![0xde, 0xad],
-                regenerate: false,
-            },
+            &Job::RematchFaces { scope: None },
             MAX_JOB_ATTEMPTS,
             &anyhow::anyhow!("boom"),
         );

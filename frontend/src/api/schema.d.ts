@@ -295,26 +295,6 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/api/photo/regenerate/{hash}": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get?: never;
-        put?: never;
-        /**
-         * Regenerate thumbnail for a photo
-         *     POST /api/photo/regenerate/{hash}
-         */
-        post: operations["regenerate_thumbnail"];
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
     "/api/storage": {
         parameters: {
             query?: never;
@@ -2485,38 +2465,6 @@ export interface operations {
             };
             /** @description Invalid date */
             400: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ErrorResponse"];
-                };
-            };
-        };
-    };
-    regenerate_thumbnail: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                /** @description Photo hash */
-                hash: string;
-            };
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Regeneration queued */
-            202: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["MessageResponse"];
-                };
-            };
-            /** @description Photo not found */
-            404: {
                 headers: {
                     [name: string]: unknown;
                 };

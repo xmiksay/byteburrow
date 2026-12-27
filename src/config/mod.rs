@@ -28,8 +28,6 @@ pub struct Config {
     pub token_expiration_days: i64,
     #[serde(default = "defaults::token_length")]
     pub token_length: usize,
-    #[serde(default = "defaults::plugin_dir")]
-    pub plugin_dir: String,
     #[serde(default = "defaults::ignore_patterns")]
     pub ignore_patterns: Vec<String>,
     /// Comma-separated list of origins allowed to make cross-origin requests
@@ -55,16 +53,6 @@ pub struct Config {
     /// people are almost equally close. Set to `0.0` to disable the guard.
     #[serde(default = "defaults::face_match_margin")]
     pub face_match_margin: f32,
-    /// Free-form key/value configuration handed to every classifier plugin's
-    /// `init`. Populated from `BYTEBURROW__PLUGIN__<KEY>` environment variables
-    /// (e.g. `BYTEBURROW__PLUGIN__OLLAMA_URL` → key `ollama_url`); each plugin
-    /// reads the keys it recognizes and ignores the rest. The keys every
-    /// bundled plugin accepts are documented in `docs/architecture.md` and
-    /// `.env.example`.
-    #[serde(default)]
-    /// Values are secrets (API keys may live here); they are exposed only
-    /// where the map is handed to plugin `init`.
-    pub plugin: HashMap<String, SecretString>,
     /// Reverse-geocoding URL template for photo locations (#2, `src/geo`).
     /// `{lat}`, `{lng}` and `{key}` are substituted before the request. The
     /// default is the Google Maps Geocoding API format; a self-hosted
@@ -98,9 +86,6 @@ mod defaults {
     }
     pub fn token_length() -> usize {
         32
-    }
-    pub fn plugin_dir() -> String {
-        "/etc/byteburrow/plugins".to_string()
     }
     pub fn face_match_threshold() -> f32 {
         0.8
@@ -183,7 +168,6 @@ pub const TEST_SECRET_KEY: &str = "QUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUE="
 #[cfg(test)]
 mod tests {
     use super::*;
-    use secrecy::ExposeSecret;
 
     fn base_vars() -> Vec<(&'static str, &'static str)> {
         vec![
@@ -198,60 +182,15 @@ mod tests {
         Config::from_vars(vars).expect("valid config")
     }
 
-    fn plugin_value(config: &Config, key: &str) -> Option<String> {
-        config
-            .plugin
-            .get(key)
-            .map(|v| v.expose_secret().to_string())
-    }
-
-    #[test]
-    fn plugin_section_collects_prefixed_vars() {
-        // BYTEBURROW__PLUGIN__<KEY> lands in the `plugin` map as `<key>`, which
-        // is exactly what the host forwards into every plugin's `init`.
-        let config = config_with(&[
-            ("BYTEBURROW__PLUGIN__OLLAMA_URL", "http://ollama:11434"),
-            ("BYTEBURROW__PLUGIN__OLLAMA_MODEL", "llava"),
-            ("BYTEBURROW__PLUGIN__FACE_MAX_DIM", "1024"),
-        ]);
-
-        assert_eq!(
-            plugin_value(&config, "ollama_url").as_deref(),
-            Some("http://ollama:11434")
-        );
-        assert_eq!(
-            plugin_value(&config, "ollama_model").as_deref(),
-            Some("llava")
-        );
-        assert_eq!(
-            plugin_value(&config, "face_max_dim").as_deref(),
-            Some("1024")
-        );
-    }
-
-    #[test]
-    fn plugin_section_defaults_empty_and_does_not_swallow_plugin_dir() {
-        // `PLUGIN_DIR` (single underscore) is a top-level key, not part of the
-        // `PLUGIN__` (double underscore) plugin section.
-        let config = config_with(&[("BYTEBURROW__PLUGIN_DIR", "/opt/plugins")]);
-
-        assert!(config.plugin.is_empty());
-        assert_eq!(config.plugin_dir, "/opt/plugins");
-    }
-
     #[test]
     fn debug_output_redacts_every_secret() {
-        let config = config_with(&[
-            ("BYTEBURROW__PLUGIN__OLLAMA_URL", "http://plugin-secret-abc"),
-            ("BYTEBURROW__REVERSE_GEOCODE_API_KEY", "geo-key-secret-123"),
-        ]);
+        let config = config_with(&[("BYTEBURROW__REVERSE_GEOCODE_API_KEY", "geo-key-secret-123")]);
         let debug = format!("{config:?}");
 
         for secret in [
             "db-pass-xyz",
             "postgres://",
             TEST_SECRET_KEY,
-            "plugin-secret-abc",
             "geo-key-secret-123",
         ] {
             assert!(!debug.contains(secret), "Debug leaks {secret}: {debug}");
@@ -277,6 +216,17 @@ mod tests {
         let msg = format!("{err:#}");
         assert!(msg.contains("openssl rand -base64 32"), "{msg}");
         assert!(!msg.contains("c2hvcnQta2V5"), "{msg}");
+    }
+
+    #[test]
+    fn removed_plugin_settings_are_ignored() {
+        // Removed with #88; stale variables must not break startup.
+        let config = config_with(&[
+            ("BYTEBURROW__PLUGIN_DIR", "/opt/plugins"),
+            ("BYTEBURROW__PLUGIN__OLLAMA_URL", "http://ollama:11434"),
+        ]);
+        let debug = format!("{config:?}");
+        assert!(!debug.contains("plugin"), "{debug}");
     }
 
     #[test]

@@ -18,7 +18,6 @@ use byteburrow::entity::entry::EntryType;
 use byteburrow::entity::{entry, group, shared, storage, user};
 use byteburrow::job::JobRunner;
 use byteburrow::migration::Migrator;
-use byteburrow::plugin::PluginRegistry;
 use byteburrow::web::{AppState, storage as storage_web, ws};
 use sea_orm::{ActiveModelTrait, DatabaseConnection, EntityTrait, Set};
 use sea_orm_migration::MigratorTrait;
@@ -136,10 +135,7 @@ async fn make_entry(
 }
 
 fn make_app_state(db: DatabaseConnection) -> Arc<AppState> {
-    let plugin_dir = std::env::temp_dir().join(format!("byteburrow_test_plugins_{}", uniq()));
-    std::fs::create_dir_all(&plugin_dir).expect("create empty plugin dir");
-    let registry = PluginRegistry::load_from_directory(&plugin_dir, &Default::default());
-    let (job_runner, job_sender) = JobRunner::new(db.clone(), registry);
+    let (job_runner, job_sender) = JobRunner::new(db.clone());
     std::mem::forget(job_runner);
 
     Arc::new(AppState {

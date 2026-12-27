@@ -4,30 +4,31 @@ use std::path::Path;
 use chrono::{FixedOffset, NaiveDate, TimeZone};
 use tracing::warn;
 
-use crate::plugin::MergedClassification;
-
 /// Key under which EXIF camera metadata is nested in `meta.custom`.
 ///
 /// Identical to the key the (removed, issue #20) `exif-classifier` plugin
-/// emitted, so rows written before the consolidation — and any chained
-/// plugin reading `custom["exif"]` (face-detector/face-embedder read
-/// `custom["exif"]["orientation"]`) — keep working unchanged.
+/// emitted, so rows written before the consolidation keep working unchanged.
 const EXIF_CUSTOM_KEY: &str = "exif";
 
-/// Host-native EXIF extraction (issue #20).
-///
-/// The single EXIF code path: it runs for every image whether or not plugins
-/// are loaded, so GPS, capture date and camera metadata work even with an
-/// empty plugin directory. Sole caller: `classify::classify_or_exif`, which
-/// seeds the plugin pipeline's shared custom map with the result and then
-/// merges it *under* the plugin output (plugins win, native EXIF fills the
-/// gaps).
-pub(super) fn extract_exif(full_path: &Path) -> MergedClassification {
+/// What EXIF extraction yields for one image: the structured `photo` fields
+/// plus the `meta.custom` keys (camera metadata under [`EXIF_CUSTOM_KEY`]).
+#[derive(Debug, Default)]
+pub(super) struct ExifMetadata {
+    pub custom: serde_json::Map<String, serde_json::Value>,
+    pub latitude: Option<f64>,
+    pub longitude: Option<f64>,
+    pub date_unix: Option<i64>,
+}
+
+/// Host-native EXIF extraction (issue #20). Sole caller:
+/// `classify::run_classification`. Unreadable files and images without
+/// (parseable) EXIF yield an empty result rather than an error.
+pub(super) fn extract_exif(full_path: &Path) -> ExifMetadata {
     let file = match std::fs::File::open(full_path) {
         Ok(f) => f,
         Err(e) => {
             warn!(error = %e, "Failed to open file for EXIF");
-            return MergedClassification::default();
+            return ExifMetadata::default();
         }
     };
 
@@ -36,7 +37,7 @@ pub(super) fn extract_exif(full_path: &Path) -> MergedClassification {
         Err(e) => {
             // Not an error — many images simply carry no (or unparseable) EXIF.
             warn!(error = %e, "Failed to parse EXIF data");
-            return MergedClassification::default();
+            return ExifMetadata::default();
         }
     };
 
@@ -45,7 +46,7 @@ pub(super) fn extract_exif(full_path: &Path) -> MergedClassification {
 
 /// Pure field extraction from already-parsed EXIF data — split from the file
 /// I/O above so tests can drive it with in-memory fixtures.
-fn parse_exif(exif_data: &exif::Exif) -> MergedClassification {
+fn parse_exif(exif_data: &exif::Exif) -> ExifMetadata {
     // GPS. Each coordinate is extracted independently: a file with only one
     // of the two tags still yields the one it has.
     let latitude = extract_gps_coord(exif_data, exif::Tag::GPSLatitude, exif::Tag::GPSLatitudeRef);
@@ -117,12 +118,11 @@ fn parse_exif(exif_data: &exif::Exif) -> MergedClassification {
         );
     }
 
-    MergedClassification {
+    ExifMetadata {
+        custom,
         latitude,
         longitude,
         date_unix,
-        custom,
-        ..Default::default()
     }
 }
 
@@ -512,7 +512,6 @@ mod tests {
         let exif_data = parse_fields(&[field(exif::Tag::ImageDescription, ascii(b"a caption\0"))]);
 
         let merged = parse_exif(&exif_data);
-        assert!(merged.keywords.is_empty());
         assert!(merged.custom.is_empty());
         assert!(merged.latitude.is_none());
         assert!(merged.longitude.is_none());
@@ -522,7 +521,6 @@ mod tests {
     #[test]
     fn unreadable_file_yields_an_empty_result() {
         let merged = extract_exif(Path::new("/nonexistent/byteburrow-test.jpg"));
-        assert!(merged.keywords.is_empty());
         assert!(merged.custom.is_empty());
         assert!(merged.latitude.is_none());
         assert!(merged.longitude.is_none());

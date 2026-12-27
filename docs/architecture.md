@@ -59,15 +59,17 @@ Deep reference for ByteBurrow's module layout, request flow, and key patterns. S
   - Core entities: `user`, `group`, `storage`, `entry`, `tag`, `token`, `photo`, `shared`, `meta`
   - `app_password`: named per-device credentials (`user_id` FK cascade, unique `token_hash`, `last_used_at`); no `Serialize`, redacting `Debug` (ADR 0014)
   - `group_user`: many-to-many relationship between groups and users
-  - `contact`, `face_reference`: support the face-recognition plugin pipeline (see Plugin System below). Each `face_reference` stores the embedding **plus its model identity** (`model_id`, `model_version`, `dim`); recognition refuses to compare embeddings across different model identities so a model swap can't silently corrupt matches (see `src/face_match.rs`).
+  - `contact`, `face_reference`: face-recognition data (see "Face recognition confirmation flow" below). Since #88 core has no producer of new faces — detection/embedding returns with the processing worker (ADR 0010, ADR 0020) — but existing rows, labeling and re-matching keep working. Each `face_reference` stores the embedding **plus its model identity** (`model_id`, `model_version`, `dim`); recognition refuses to compare embeddings across different model identities so a model swap can't silently corrupt matches (see `src/face_match.rs`).
 
-- **`src/face_match.rs`**: The single host-side "is this a known person?" routine. Both the classification job (`src/job/face.rs`) and the CLI `face_match` tool route through `match_embedding`, so the threshold and ambiguity rules live in one place instead of two disconnected matchers with disagreeing hardcoded thresholds. It scores each contact by its nearest confirmed exemplar and applies two configurable guards: a **similarity threshold** (`BYTEBURROW__FACE_MATCH_THRESHOLD`, default 0.8) and a **margin** (`BYTEBURROW__FACE_MATCH_MARGIN`, default 0.05) rejecting matches where a different contact is almost equally close. Cross-model exemplars are refused (not scored 0); cosine similarity returns `None` on a dimension mismatch rather than a silent 0.
+- **`src/face_match.rs`**: The single host-side "is this a known person?" routine. The re-match pass (`src/job/face.rs`, also behind `POST /api/face/rematch`) and the CLI `face-match` tool route through `match_embedding`, so the threshold and ambiguity rules live in one place instead of two disconnected matchers with disagreeing hardcoded thresholds. It scores each contact by its nearest confirmed exemplar and applies two configurable guards: a **similarity threshold** (`BYTEBURROW__FACE_MATCH_THRESHOLD`, default 0.8) and a **margin** (`BYTEBURROW__FACE_MATCH_MARGIN`, default 0.05) rejecting matches where a different contact is almost equally close. Cross-model exemplars are refused (not scored 0); cosine similarity returns `None` on a dimension mismatch rather than a silent 0.
 
-- **`src/geo.rs`**: The photo-location provider seam (#2). After classification persists a photo's EXIF coordinates, `resolve_photo_place` reverse-geocodes them into a human-readable place stored on `photo.place` (surfaced as `PhotoResponse.place`). The provider is a **URL template** (`BYTEBURROW__REVERSE_GEOCODE_URL`) with `{lat}`/`{lng}`/`{key}` substitution — the default is the Google Maps Geocoding API format (needs `BYTEBURROW__REVERSE_GEOCODE_API_KEY`); a self-hosted Nominatim template works unchanged because both response shapes are parsed. Results are cached per coordinate (rounded to ~11 m), failures are memoized and never fail classification, and empty URL disables the feature. Existing libraries backfill via `byteburrow_cli photo-geocode [--limit N]`. Same external-service seam pattern as the face embedder (ADR-0007).
+- **`src/geo.rs`**: The photo-location provider seam (#2). After the job runner persists a photo's EXIF coordinates, `resolve_photo_place` reverse-geocodes them into a human-readable place stored on `photo.place` (surfaced as `PhotoResponse.place`). The provider is a **URL template** (`BYTEBURROW__REVERSE_GEOCODE_URL`) with `{lat}`/`{lng}`/`{key}` substitution — the default is the Google Maps Geocoding API format (needs `BYTEBURROW__REVERSE_GEOCODE_API_KEY`); a self-hosted Nominatim template works unchanged because both response shapes are parsed. Results are cached per coordinate (rounded to ~11 m), failures are memoized and never fail the job, and empty URL disables the feature. Existing libraries backfill via `byteburrow_cli photo-geocode [--limit N]`.
 
 - **`src/job/`**: Background job runner
   - Asynchronous job processing with configurable concurrency (based on CPU cores), running on a dedicated low-priority Tokio runtime
-  - Job types: `Job::ProcessFile { storage_id, path, mode }` (`ProcessMode`: `Auto` — check-then-classify respecting `skip_plugins`; `ForceClassify` — re-run plugins regardless of change; `HashOnly` — recalculate hash only), `Job::CreateThumbnail { hash, regenerate }`, and `Job::RematchFaces { scope }` (backfill face re-match, scoped to one embedding model or all)
+  - Job types: `Job::ProcessFile { storage_id, path, mode }` (`ProcessMode`: `Auto` — rehash, and extract metadata if the file changed, respecting `skip_plugins`; `Force` — re-extract metadata regardless of change; `HashOnly` — recalculate hash only) and `Job::RematchFaces { scope }` (backfill face re-match, scoped to one embedding model or all)
+  - `ProcessFile` = hashing + host-native metadata only: `metadata.rs` sniffs the MIME type from a bounded header read and, for images, runs EXIF extraction (`exif.rs`: GPS, capture date, camera info into `photo` and `meta.custom["exif"]`) and reverse geocoding (`src/geo.rs`). The `skip_plugins` entry flag now gates this extraction; the column is cleaned up with the queue redesign (#89/#93)
+  - No ML classification and no thumbnail generation in core (removed in #88 together with the FFI plugin system, ADR 0006/0007): they return with the stateless processing worker (ADR 0010, phase 3)
   - Runs on a **dedicated OS thread** that owns its own multi-threaded Tokio runtime, with every worker thread set to `nice 10` so the OS scheduler always prefers the web server (main runtime) over background work
   - Only the inotify watcher and the web server are the two arms of the main runtime's `tokio::select!`; the job runner is **not** an arm of that select — it blocks on its own thread, draining jobs from the channel on its low-priority runtime until the sender side is dropped
 
@@ -75,30 +77,12 @@ Deep reference for ByteBurrow's module layout, request flow, and key patterns. S
   - SeaORM migration system
   - Migration files follow pattern: `m{timestamp}_{description}.rs`
 
-- **`src/plugin/`**: Dynamic plugin system
-  - `PluginRegistry` (`mod.rs`): loads `.so` files at startup, version-gates them, and dispatches `classify` under `catch_unwind` (see the Plugin System section / ADR 0006)
-  - `MergedClassification` (`merge.rs`): accumulates all plugins' results for one file
-  - Multi-pass classification with dependency resolution between plugins
-  - Integrates with the job system — plugins run during `Job::ProcessFile` processing
-
-- **`byteburrow-plugin-api/`**: Lightweight plugin API crate (workspace member)
-  - `ClassifierPlugin` trait — implemented by all plugins
-  - `FileContext`, `ClassificationResult`, `KindFlags` — shared types
-  - FFI contract via the `declare_plugin!` macro (`extern "C"` constructor + destructor); not C-stable (see ADR 0006)
-  - No heavy dependencies (only `serde` + `serde_json`)
-
-- **`plugins/`**: Plugin implementations (each is a `cdylib` crate)
-  - EXIF extraction (GPS, date, camera info) is **host-native** in `src/job/exif.rs` (issue #20) — the `exif-classifier` plugin was removed
-  - `face-detector/`: face bounding-box detection on classified photos
-  - `face-embedder/`: face embedding vectors for recognition (ships a standalone ONNX inference microservice at `face-embedder/service/`, its own Cargo workspace)
-  - `keyword-extractor/`: image keyword/tag extraction
-  - `color-classifier/`: dominant color classification
-  - Plugins that delegate ML to external services follow one pattern — see [plugins-external-services.md](plugins-external-services.md) and [ADR 0007](adr/0007-external-ml-provider-seam.md)
+- **`services/face-embed/`**: standalone face-embedding HTTP service (ONNX via tract), **excluded from the workspace** with its own `Cargo.lock`. Nothing in core calls it; the future processing worker will (ADR 0010)
 
 - **`src/config/`**: Configuration management
   - Global singleton config loaded from environment variables (`Config::from_env()` returns an error instead of panicking; `Config::from_vars` builds one from explicit variables for tests)
   - Access via `Config::get()` throughout the application
-  - Secrets are `secrecy::SecretString` (`database_url`, `reverse_geocode_api_key`, every `plugin` value) or `crypto::Keys` (`secret_key`); `Config` derives a redacting `Debug` and is not `Serialize`
+  - Secrets are `secrecy::SecretString` (`database_url`, `reverse_geocode_api_key`) or `crypto::Keys` (`secret_key`); `Config` derives a redacting `Debug` and is not `Serialize`
 - **`src/crypto.rs`**: Keys derived from `BYTEBURROW__SECRET_KEY` (ADR 0009) — HKDF-SHA256 expands the 32-byte master key into a token-HMAC subkey (`Keys::hash_token`) and a ChaCha20-Poly1305 subkey (`Keys::encrypt`/`decrypt`, stored as `v1:` + base64(nonce ‖ ciphertext)). `Keys` has a redacted `Debug`
 - **`src/xml.rs`**: Shared `quick-xml` text helper. quick-xml reports entity/char references (`&amp;`, `&#233;`) as separate `GeneralRef` events, so every parser (DAV request bodies) accumulates text across `Text` + `GeneralRef` via `push_general_ref` and trims the whole value — never per fragment
 - **`src/password_input.rs`**: CLI password input (hidden TTY prompt via `rpassword`, or one stdin line) — passwords are never CLI arguments
@@ -121,7 +105,7 @@ Deep reference for ByteBurrow's module layout, request flow, and key patterns. S
 
 ## Application Flow
 
-1. **Startup**: `src/bin/byteburrow.rs` initializes tracing, loads config, connects to database, runs pending migrations, loads plugins
+1. **Startup**: `src/bin/byteburrow.rs` initializes tracing, loads config, connects to database, runs pending migrations
 2. **Concurrent execution**: the job runner is spawned on its own OS thread with a dedicated low-priority (`nice 10`) multi-threaded Tokio runtime (`src/job/mod.rs`); the main Tokio runtime then runs the inotify watcher and web server concurrently via `tokio::select!`
 3. **Request handling**: Axum router → Auth extractor → Handler → Database/Filesystem → Response
 4. **State management**: `AppState` contains DB connection, config, Jinja templates, and job sender
@@ -142,9 +126,9 @@ All API endpoints are annotated with `#[utoipa::path(...)]` and grouped by tags.
 | `file` | File content operations (show, download, update) | `src/web/storage.rs` |
 | `entry` | Entry management (create, rename, remove, list directory) | `src/web/storage.rs` |
 | `share` | Sharing operations (create, list, update, delete, share-based access) | `src/web/storage.rs` |
-| `thumbnail` | Thumbnail serving and hash trigger | `src/web/storage.rs` |
+| `thumbnail` | Thumbnail serving (stored thumbnails only — none are generated in core since #88) and hash/processing trigger | `src/web/storage.rs` |
 | `meta` | File meta lookup + service `health`/`version` | `src/web/storage.rs`, `src/web/mod.rs` |
-| `photo` | Photo listing and thumbnail regeneration | `src/web/photo.rs` |
+| `photo` | Photo listing by date | `src/web/photo.rs` |
 
 **When adding a new endpoint:**
 1. Add `#[utoipa::path(..., tag = "...", ...)]` annotation to the handler
@@ -227,8 +211,12 @@ these headers are trivially spoofable by any direct client.
 
 `GET /api/ws` and `GET /api/storage/thumbnail/{hash}/{size}` both require
 `Auth` — the thumbnail route additionally calls the same `require_hash_access`
-gate as `GET /api/storage/meta/{hash}` (below), since thumbnails are otherwise
-content-addressable and guessable.
+gate as `GET /api/storage/meta/{hash}` (below). It serves a thumbnail only if
+one exists under `BYTEBURROW__THUMBNAIL_STORAGE` (hash-sharded layout,
+`storage::thumbnail::get_thumbnail_path`) and 404s otherwise; core no longer
+generates thumbnails (#88), and the frontend shows a placeholder icon on 404.
+The final design — a public, content-hash-addressed `/thumbnail/{hash}/{size}`
+fed by the worker — is recorded in ADR 0010.
 
 Admin-only routes additionally call `require_admin(&auth)` (which also
 rejects app-password callers, ADR 0014).
@@ -344,65 +332,14 @@ let bytes = storage.read_file(sub_path).await?;
 ```
 `get_full_path` only joins lexically — use `resolve_safe_path*` for anything driven by request input.
 
-### Plugin System
-Plugins are dynamic libraries (`.so`) that classify files. Each plugin implements `ClassifierPlugin` from the `byteburrow-plugin-api` crate.
-
-**Plugin trait key methods:**
-- `mime_interests()` — MIME prefixes the plugin handles (e.g. `&["image/"]`)
-- `custom_requires()` — custom metadata keys that must exist (for chaining)
-- `needs_file_data()` — whether the host must load the full file bytes; return `false` for plugins that do their own path-based I/O (default `true`)
-- `classify(&FileContext) -> Result<Option<ClassificationResult>>` — main logic
-
-**Deterministic order:** `read_dir` listing order is not stable, so at load the host sorts plugins by `(custom_requires().len(), name())` — plugins with fewer dependencies first, ties broken by name. Combined with the multi-pass loop this makes classification results independent of the filesystem's listing order.
-
-**`needs_file_data` honoring:** the host sniffs MIME from a bounded header read, then loads the full file only when some applicable plugin declares `needs_file_data()`. Plugins that do their own path I/O (and the inline-EXIF fallback) skip the whole-file read (`src/job/classify.rs`).
-
-**Multi-pass execution:** Plugins declare dependencies via `custom_requires()`. The host runs them in iterative passes until no new plugins become eligible:
-```
-Pass 1: face detection (image/*) → adds custom["faces"] (host-native EXIF, `src/job/exif.rs`, has already seeded custom["exif"] before any pass runs)
-Pass 2: Face embedding/recognition (requires custom "faces") → adds custom["people"]
-Pass N: Keyword extraction, color classification (image/*) → add custom["keywords"], custom["colors"]
-```
-
-**Plugin configuration:** the host forwards a single `PluginConfig`
-(`HashMap<String, String>`) into every plugin's `init()`. It is the `plugin`
-section of `Config`, populated from `BYTEBURROW__PLUGIN__<KEY>` environment
-variables (the trailing segment after `PLUGIN__` becomes a lowercased key, e.g.
-`BYTEBURROW__PLUGIN__OLLAMA_URL` → `ollama_url`). The same map is passed to
-every plugin; keys are globally namespaced by convention, and each plugin reads
-only the keys it recognizes. For backward compatibility each plugin still falls
-back to a legacy `BYTEBURROW_<KEY>` process env var and then a built-in default
-when a key is absent, but the config map takes precedence. Keys accepted by the
-bundled plugins:
-
-| Plugin | Key | Default | Meaning |
-|--------|-----|---------|---------|
-| keyword-extractor | `ollama_url` | `http://127.0.0.1:11434` | Ollama base URL |
-| keyword-extractor | `ollama_model` | `qwen3.5:9b` | vision model name |
-| keyword-extractor | `ollama_timeout` | `120` | request timeout (seconds) |
-| face-detector | `face_max_dim` | `640` | longest image edge (px) before downscaling for detection |
-| face-embedder | `face_embed_model` | `/etc/byteburrow/models/recognition_resnet27.onnx` | path to the ONNX embedding model |
-
-**Creating a new plugin:**
-1. Create a new crate in `plugins/` with `crate-type = ["cdylib"]`
-2. Depend on `byteburrow-plugin-api`
-3. Implement `ClassifierPlugin` trait
-4. Export the FFI surface with the macro: `byteburrow_plugin_api::declare_plugin!(MyPlugin::new());` — it generates the matching `byteburrow_create_plugin` constructor and `byteburrow_destroy_plugin` destructor. Don't hand-write these.
-5. Build with `make build-plugins`
-
-**FFI contract (see [ADR 0006](adr/0006-plugin-ffi-contract.md)):** The boundary passes a `dyn ClassifierPlugin` fat pointer — **not** a C-stable ABI. Host and plugins must be compiled with the same Rust compiler version and same `byteburrow-plugin-api` crate version. The host hardens against this coupling:
-- **Version gate** (`check_api_version`): major must match; the plugin's minor must be `<=` the host's (current API `0.3`).
-- **Panic isolation:** every constructor/`init`/`classify` call runs under `catch_unwind`; a plugin that panics in `classify` is disabled for the rest of the process instead of aborting the server (a panic across `extern "C"` is UB).
-- **Destructor:** the plugin frees its own allocation via `byteburrow_destroy_plugin` (pre-0.3 plugins without the symbol fall back to a host-side drop with a warning).
-
 ### Background Jobs
 Enqueue jobs via the job sender available in AppState:
 ```rust
-// Auto: check if changed, then classify (respects skip_plugins flag)
+// Auto: rehash; if changed, extract EXIF/geocode (respects skip_plugins flag)
 state.job_sender.send(Job::ProcessFile { storage_id, path, mode: ProcessMode::Auto }).ok();
-// ForceClassify: re-run plugins regardless of change, ignores skip_plugins
-state.job_sender.send(Job::ProcessFile { storage_id, path, mode: ProcessMode::ForceClassify }).ok();
-// HashOnly: only recalculate hash, never run plugins
+// Force: re-extract metadata regardless of change, ignores skip_plugins
+state.job_sender.send(Job::ProcessFile { storage_id, path, mode: ProcessMode::Force }).ok();
+// HashOnly: only recalculate hash, never extract metadata
 state.job_sender.send(Job::ProcessFile { storage_id, path, mode: ProcessMode::HashOnly }).ok();
 // Backfill face re-match, scoped to one embedding model (None = all)
 state.job_sender.send(Job::RematchFaces { scope: Some((model_id, model_version)) }).ok();
@@ -413,8 +350,8 @@ state.job_sender.send(Job::RematchFaces { scope: Some((model_id, model_version))
 Recognition is a three-state loop over `face_reference` rows, closed by the
 `face` API (`src/web/face.rs`, issues #26/#27):
 
-1. **Detection/classification** (`src/job/face.rs`) stores every detected
-   face's embedding as a row with `confirmed = false, pinned = false` — a
+1. **Detection** (the processing worker, ADR 0010/0020 — no in-core producer
+   since #88) stores every detected face's embedding as a row with `confirmed = false, pinned = false` — a
    *machine suggestion*. Suggestions are (re)computed by the matcher and
    mirrored into `meta.custom["face_embeddings"]` (the per-file contact array
    the UI reads; rebuilt by `job::sync_face_meta`).

@@ -2308,7 +2308,7 @@ pub(crate) async fn trigger_hash_handler(
     require_admin(&auth)?;
 
     let mode = match query.mode.as_deref() {
-        Some("force") => crate::job::ProcessMode::ForceClassify,
+        Some("force") => crate::job::ProcessMode::Force,
         Some("hash_only") => crate::job::ProcessMode::HashOnly,
         _ => crate::job::ProcessMode::Auto,
     };

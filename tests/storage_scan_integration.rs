@@ -24,7 +24,6 @@ use byteburrow::config::Config;
 use byteburrow::entity::{entry, group, storage, user};
 use byteburrow::job::JobRunner;
 use byteburrow::migration::Migrator;
-use byteburrow::plugin::PluginRegistry;
 use byteburrow::web::{AppState, storage as storage_web};
 use sea_orm::{
     ActiveModelTrait, ColumnTrait, DatabaseConnection, EntityTrait, PaginatorTrait, QueryFilter,
@@ -149,10 +148,7 @@ async fn make_storage_with_tree(
 }
 
 fn make_app_state(db: DatabaseConnection) -> Arc<AppState> {
-    let plugin_dir = std::env::temp_dir().join(format!("byteburrow_test_plugins_{}", uniq()));
-    std::fs::create_dir_all(&plugin_dir).expect("create empty plugin dir");
-    let registry = PluginRegistry::load_from_directory(&plugin_dir, &Default::default());
-    let (job_runner, job_sender) = JobRunner::new(db.clone(), registry);
+    let (job_runner, job_sender) = JobRunner::new(db.clone());
     // Never started → nothing drains the job channel, so `queued` counts in
     // scan responses are deterministic.
     std::mem::forget(job_runner);

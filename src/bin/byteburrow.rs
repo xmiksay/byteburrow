@@ -1,9 +1,7 @@
-use std::path::Path;
 use std::sync::Arc;
 
 use byteburrow::{
     config::Config, db_connect, inotify::InotifyHandler, job::JobRunner, migration::Migrator,
-    plugin::PluginRegistry,
 };
 use sea_orm_migration::MigratorTrait;
 use tracing_subscriber::{layer::SubscriberExt, util::SubscriberInitExt};
@@ -45,14 +43,7 @@ async fn main() {
         tracing::warn!("Failed to reload WebDAV locks from DB: {e}");
     }
 
-    // Load classifier plugins, forwarding the `[plugin]` config section
-    // (from BYTEBURROW__PLUGIN__* env vars) into each plugin's `init`.
-    let plugins =
-        PluginRegistry::load_from_directory(Path::new(&config.plugin_dir), &config.plugin);
-
-    plugins.log_summary();
-
-    let (job_runner, job_sender) = JobRunner::new(db.clone(), plugins);
+    let (job_runner, job_sender) = JobRunner::new(db.clone());
     let notify_reload = Arc::new(tokio::sync::Notify::new());
     let inotify_handler =
         InotifyHandler::new(db.clone(), job_sender.clone(), notify_reload.clone());

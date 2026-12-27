@@ -21,10 +21,6 @@ services:
       # BYTEBURROW_SECRET_KEY="$(openssl rand -base64 32)" before `up`. Left
       # empty, the server refuses to start with a clear error (ADR 0009).
       BYTEBURROW__SECRET_KEY: ${BYTEBURROW_SECRET_KEY:-}
-      # Delegate face embedding to the face-embedder service below. Commented out
-      # because in-process embedding is the default; uncomment to use the service
-      # (and add face-embedder to depends_on if you want strict start ordering).
-      # BYTEBURROW__PLUGIN__FACE_EMBED_ENDPOINT: http://face-embedder:8090/
     ports:
       - "3000:3000"
     depends_on:
@@ -41,12 +37,13 @@ services:
     depends_on:
       - db
 
-  # Standalone face-embedding microservice (plugins/face-embedder/service).
+  # Standalone face-embedding microservice (services/face-embed). Nothing in
+  # core calls it since #88; the processing worker will (ADR 0010).
   # The ONNX model is not part of the repo — place it on the host and point
   # FACE_EMBED_MODEL_PATH at it (defaults to ./models/recognition_resnet27.onnx).
   face-embedder:
     build:
-      context: ./plugins/face-embedder/service
+      context: ./services/face-embed
     restart: unless-stopped
     environment:
       LISTEN_ADDR: 0.0.0.0:8090

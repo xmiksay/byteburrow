@@ -874,7 +874,6 @@ pub struct AppState {
         photo::list_by_year,
         photo::list_by_year_month,
         photo::list_by_year_month_day,
-        photo::regenerate_thumbnail,
         // Face endpoints (contacts/faces management, #26/#27)
         face::list_contacts_handler,
         face::create_contact_handler,
