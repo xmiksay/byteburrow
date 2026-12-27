@@ -38,6 +38,14 @@ ByteBurrow is **one core** (on the router) with three layers:
 2. **Storage backends** — a storage is **local filesystem** or (later)
    **S3**. Nothing else; no WebDAV/Nextcloud backend. The `Storage` API is the
    only code that touches backend content and `entry` rows.
+   Every access method reads content through that API, independent of the
+   backend: `stat` (size, mtime, ETag, content type, file/directory) and a
+   ranged byte stream. The index, raw downloads, DAV GET, public share links,
+   the Nextcloud endpoint, FTP and worker content all serve local and S3
+   storages the same way, with Range support. Backend-specific rules stay in
+   the backend: the local one serves only regular files and refuses symlinks
+   that leave the storage root; `ServeFile` is its implementation detail, not
+   something handlers call.
 
 3. **Processing** — an **external stateless worker** (ADR 0010) does
    expensive work (thumbnails, faces, colours, keywords). It **connects to
