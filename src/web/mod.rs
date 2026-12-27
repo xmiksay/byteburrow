@@ -1369,7 +1369,7 @@ pub async fn health_handler(State(state): State<Arc<AppState>>) -> Json<HealthRe
     let db_backend = state.db.get_database_backend();
     let db_status = match state
         .db
-        .execute(Statement::from_string(db_backend, "SELECT 1"))
+        .execute_raw(Statement::from_string(db_backend, "SELECT 1"))
         .await
     {
         Ok(_) => "ok",

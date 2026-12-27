@@ -14,7 +14,9 @@ documentation.workspace = true
 [dependencies]
 axum = { workspace = true, features = ["ws"] }
 tokio = { workspace = true, features = ["full"] }
-sea-orm = { workspace = true, features = ["sqlx-postgres", "runtime-tokio-rustls", "macros"] }
+# `postgres-use-serial-pk`: SeaORM 2 emits IDENTITY for auto-increment keys;
+# keep the existing (append-only) migrations producing the same `serial` DDL.
+sea-orm = { workspace = true, features = ["sqlx-postgres", "runtime-tokio-rustls", "macros", "postgres-use-serial-pk"] }
 serde = { workspace = true, features = ["derive"] }
 serde_json = { workspace = true }
 clap = { workspace = true, features = ["derive"] }
@@ -65,7 +67,7 @@ documentation = "https://gitlab.com/xmiksay/byteburrow#"
 [workspace.dependencies]
 axum = { version = "0.8.9" }
 tokio = { version = "1.0" }
-sea-orm = { version = "1.0" }
+sea-orm = { version = "2.0.4" }
 serde = { version = "1.0" }
 serde_json = "1.0"
 clap = { version = "4.0" }
@@ -74,7 +76,7 @@ dotenvy = "0.15"
 config = { version = "0.14", default-features = false }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3" }
-sea-orm-migration = { version = "1.0", features = ["runtime-tokio-rustls", "sqlx-postgres"] }
+sea-orm-migration = { version = "2.0.4", features = ["runtime-tokio-rustls", "sqlx-postgres"] }
 uuid = { version = "1.23.0" }
 sha2 = "0.10"
 tower = "0.5"
