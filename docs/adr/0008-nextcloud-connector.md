@@ -11,7 +11,7 @@ Date: 2026-09-18
 > `ureq` I/O with a 10 MB read cap and encrypted remote credentials, for a use
 > case nobody has. The code is removed in phase 2 (`docs/roadmap.md`); storage
 > backends are local FS now and S3 later (ADR 0015). The text below is kept as
-> the record of what was built.
+> the record of what was built. Code removed in #87.
 
 ## Context
 

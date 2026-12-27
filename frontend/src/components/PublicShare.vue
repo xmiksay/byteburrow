@@ -50,8 +50,7 @@ const mockStorage = computed<Storage>(() => ({
   description: '',
   default_user: 0,
   default_group: 0,
-  ignore_patterns: '',
-  backend: 'local'
+  ignore_patterns: ''
 }))
 
 const breadcrumbs = computed(() => {

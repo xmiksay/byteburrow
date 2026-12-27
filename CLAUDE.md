@@ -41,7 +41,7 @@ Frontend uses **nvm** — `make frontend-*` targets handle `nvm use` automatical
 
 Config is read from the environment (a `.env` file in the project root is loaded automatically) with the `BYTEBURROW__` prefix — every variable below must be set as `BYTEBURROW__<NAME>` (e.g. `BYTEBURROW__DATABASE_URL=...`). See `.env.example`.
 - `BYTEBURROW__DATABASE_URL` (required): PostgreSQL connection string
-- `BYTEBURROW__SECRET_KEY` (required): master key — 32 random bytes, base64-encoded; generate with `openssl rand -base64 32`. Startup fails with a clear error if it is missing or not 32 bytes. HKDF-SHA256 derives two subkeys from it (`src/crypto.rs`): the HMAC-SHA256 key for hashing session/share tokens at rest and the ChaCha20-Poly1305 key encrypting Nextcloud app passwords in `storage.remote_password` (ADR 0009). Rotating it invalidates every session/share token and makes stored app passwords undecryptable — re-enter them
+- `BYTEBURROW__SECRET_KEY` (required): master key — 32 random bytes, base64-encoded; generate with `openssl rand -base64 32`. Startup fails with a clear error if it is missing or not 32 bytes. HKDF-SHA256 derives two subkeys from it (`src/crypto.rs`): the HMAC-SHA256 key for hashing session/share tokens at rest and the ChaCha20-Poly1305 key for encrypting secrets stored in the DB (no column uses it yet; kept for the planned S3 backend credentials — ADR 0009). Rotating it invalidates every session/share token
 - `BYTEBURROW__SERVER_ADDR` (optional): Defaults to `0.0.0.0:3000`
 - `BYTEBURROW__THUMBNAIL_STORAGE` (optional): Defaults to `/tmp/thumbnails`
 - `BYTEBURROW__BASE_URL` (optional): Defaults to `http://localhost:3000`
@@ -64,7 +64,7 @@ The frontend is **not** served from a runtime path: its build output (`frontend/
 
 Axum HTTP layer (`src/web/`) → `Auth` extractor → handlers → `Storage` wrapper / SeaORM entities. A background job runner (`src/job/`) runs on its own OS thread with a dedicated low-priority (`nice 10`) multi-threaded Tokio runtime; it processes file classification through a multi-pass plugin pipeline (`src/plugin/` + `plugins/*` cdylib crates, loaded via `byteburrow-plugin-api`'s FFI contract). On the main runtime, only the inotify watcher and the web server are arms of the `tokio::select!`.
 
-Storages are **not always local directories**: each `storage` row has a `backend` (`local` filesystem, or `nextcloud` over WebDAV — ADR 0008, **rejected**; removed in phase 2, after which storages are local FS and later S3 — ADR 0015). All content access goes through the `Storage` wrapper, which dispatches per backend; remote storages have no local path and no inotify (they are refreshed by the scan endpoint).
+Storages are **local filesystem directories** (the Nextcloud backend of ADR 0008 was rejected and removed in #87; an S3 backend may follow — ADR 0015). All content access goes through the `Storage` wrapper; besides inotify, the scan endpoint (`POST /api/storage/{id}/scan`) refreshes a storage's entries.
 
 Full module map, request flow, OpenAPI tag grouping, and key patterns (auth, DB access, error responses, plugin system, background jobs): **[docs/architecture.md](docs/architecture.md)**.
 
@@ -87,7 +87,7 @@ Full module map, request flow, OpenAPI tag grouping, and key patterns (auth, DB 
 - The application uses `build.rs` to embed the current git commit hash into the binary (accessible via `env!("GIT_COMMIT")`)
 - Frontend assets are embedded into the server binary at compile time via `rust_embed` (`#[folder = "frontend/dist"]` in `src/web/mod.rs`) and served by a fallback handler with SPA `index.html` routing — there is no runtime asset directory
 - CORS is opt-in and driven by `BYTEBURROW__CORS_ALLOWED_ORIGINS` (`build_cors_layer` in `src/web/mod.rs`); it is empty by default, so cross-origin access is disabled unless explicitly configured
-- Secrets (DB URL, `SECRET_KEY`, geocode API key, plugin config values, passwords in request DTOs, Nextcloud credentials) are `secrecy::SecretString` and exposed only at the point of use; `Config` and the `user`/`storage` entities have redacting `Debug` and no `Serialize`
+- Secrets (DB URL, `SECRET_KEY`, geocode API key, plugin config values, passwords in request DTOs) are `secrecy::SecretString` and exposed only at the point of use; `Config` and the `user` entity have redacting `Debug` and no `Serialize`
 - Request paths (REST storage/share routes, DAV incl. the `Destination` header) with a `.`/`..` segment or a control character are rejected with 400 at the router boundary (`src/web/safe_path.rs`, ADR 0005) — authz helpers never see them
 - 500 responses carry only `"Internal server error"`; the detail is logged in the request span tagged with the `x-request-id` header every response carries (`src/web/request_id.rs`)
 - Basic auth and login verify passwords via `src/auth/basic.rs` (ADR 0013): Argon2 in `spawn_blocking`, 5-min verified-credential cache, dummy hash for unknown users, failed attempts limited per IP and per username (429 + `Retry-After`)

@@ -1,7 +1,7 @@
 # 0009. One master secret key: keyed token hashing and at-rest encryption
 
 Status: Validated
-Validated by: PR fix/secrets — `src/crypto.rs` unit tests (round trip, wrong key, tampering, redacted Debug), `src/config` Debug-redaction tests, `tests/storage_secret_at_rest_integration.rs`, `tests/nextcloud_integration.rs` (exact Basic credentials after decryption)
+Validated by: PR fix/secrets — `src/crypto.rs` unit tests (round trip, wrong key, tampering, plaintext rejection, pre-upgrade golden values, redacted Debug), `src/config` Debug-redaction tests (the storage-level at-rest tests were removed with the Nextcloud backend in #87)
 Date: 2026-12-27
 
 Supersedes the global-salt token hashing and the legacy SHA-256 password
@@ -94,3 +94,11 @@ ChaCha20-Poly1305 subkey and the `v1:` format stay: the S3 backend (ADR 0015)
 will store remote S3 credentials the same way. Until then the at-rest
 encryption has no caller, and its validation tests move to that backend. The
 token-HMAC subkey is unaffected.
+
+#87 removed the Nextcloud backend together with `storage.remote_password`,
+`tests/storage_secret_at_rest_integration.rs` and `tests/nextcloud_integration.rs`.
+The at-rest encryption is now covered only by the `src/crypto.rs` unit tests
+(`encrypt_roundtrips_with_fresh_nonce`,
+`decrypt_rejects_wrong_key_tampering_and_plaintext`,
+`pre_upgrade_token_hash_and_ciphertext_still_match`) until the S3 backend
+stores credentials again.

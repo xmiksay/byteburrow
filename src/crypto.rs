@@ -3,8 +3,9 @@
 //! The master key (32 random bytes, base64) never lives past
 //! [`Keys::from_master`]: HKDF-SHA256 expands it into two independent
 //! subkeys — one keys the HMAC that hashes session/share tokens at rest, the
-//! other the ChaCha20-Poly1305 cipher that encrypts secrets stored in the DB
-//! (Nextcloud app passwords). Distinct info labels keep the subkeys
+//! other the ChaCha20-Poly1305 cipher that encrypts secrets stored in the DB.
+//! No column uses the cipher since the Nextcloud backend was removed (#87);
+//! it stays for the planned S3 backend's credentials (ADR 0009). Distinct info labels keep the subkeys
 //! independent, so neither use can leak material useful to the other.
 
 use anyhow::{Context, Result, anyhow, bail};

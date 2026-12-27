@@ -25,7 +25,6 @@ use sea_orm::{
     ActiveModelTrait, ColumnTrait, Condition, EntityTrait, PaginatorTrait, QueryFilter, Set,
     sea_query::Expr,
 };
-use secrecy::{ExposeSecret, SecretString};
 use serde::Deserialize;
 use std::sync::Arc;
 use tokio::fs;
@@ -35,26 +34,16 @@ use tower_http::services::ServeFile;
 use tracing::instrument;
 
 /// Storage response
-///
-/// `remote_password` is **never** included — the app password is write-only
-/// (ADR 0008). `remote_url`/`remote_username` are echoed so the UI can label
-/// the connector.
 #[derive(Debug, serde::Serialize, utoipa::ToSchema)]
 pub struct StorageResponse {
     pub id: i32,
     pub name: String,
     pub description: Option<String>,
-    /// Local: filesystem root. Nextcloud: canonical DAV base URL.
+    /// Filesystem root of the storage.
     pub path: String,
     pub default_user: i32,
     pub default_group: i32,
     pub ignore_patterns: String,
-    /// Backend discriminator: `local` or `nextcloud`.
-    pub backend: String,
-    /// Nextcloud server base URL (nextcloud storages only).
-    pub remote_url: Option<String>,
-    /// Nextcloud login name (nextcloud storages only).
-    pub remote_username: Option<String>,
 }
 
 impl From<storage::Model> for StorageResponse {
@@ -67,9 +56,6 @@ impl From<storage::Model> for StorageResponse {
             default_user: storage.default_user,
             default_group: storage.default_group,
             ignore_patterns: storage.ignore_patterns,
-            backend: crate::storage::normalize_backend(&storage.backend).to_string(),
-            remote_url: storage.remote_url,
-            remote_username: storage.remote_username,
         }
     }
 }
@@ -79,35 +65,14 @@ impl From<storage::Model> for StorageResponse {
 pub struct CreateStorageRequest {
     pub name: String,
     pub description: Option<String>,
-    /// Local: filesystem directory path. Nextcloud: arbitrary identifier
-    /// (the canonical DAV base URL is derived and stored as `path`).
+    /// Filesystem directory path.
     pub path: String,
     pub default_user: i32,
     pub default_group: i32,
     pub ignore_patterns: Option<String>,
-    /// Backend to use. Defaults to `local`.
-    #[serde(default)]
-    pub backend: Option<String>,
-    /// Nextcloud server base URL (e.g. `https://cloud.example.org`).
-    /// Required when `backend == "nextcloud"`.
-    pub remote_url: Option<String>,
-    /// Nextcloud login name. Required when `backend == "nextcloud"`.
-    pub remote_username: Option<String>,
-    /// Nextcloud **app password**. Required when `backend == "nextcloud"`,
-    /// write-only (never returned), encrypted at rest.
-    #[schema(value_type = Option<String>)]
-    pub remote_password: Option<SecretString>,
 }
 
-/// Sentinel for "clear the stored app password" on update: any other string
-/// replaces it, `Some("")` clears it, `None` leaves it untouched.
-pub const CLEAR_PASSWORD: &str = "";
-
 /// Update storage request (all fields optional)
-///
-/// `remote_password` semantics: absent → unchanged; empty string → cleared;
-/// any other value → replaced. This is the "Optional-with-sentinel" contract
-/// required because the stored password is never echoed back.
 #[derive(Debug, Deserialize, utoipa::ToSchema)]
 pub struct UpdateStorageRequest {
     pub name: Option<String>,
@@ -116,11 +81,6 @@ pub struct UpdateStorageRequest {
     pub default_user: Option<i32>,
     pub default_group: Option<i32>,
     pub ignore_patterns: Option<String>,
-    pub backend: Option<String>,
-    pub remote_url: Option<String>,
-    pub remote_username: Option<String>,
-    #[schema(value_type = Option<String>)]
-    pub remote_password: Option<SecretString>,
 }
 
 /// Create entry request
@@ -196,10 +156,7 @@ async fn serve_file_response(
     res
 }
 
-/// Serve one file's content, backend-neutral (ADR 0008).
-///
-/// Local storages keep the `ServeFile` path (streamed, range requests); remote
-/// (nextcloud) storages GET the bytes over WebDAV and serve them buffered.
+/// Serve one file's content via `ServeFile` (streamed, range requests).
 /// `forced_content_type` skips detection (raw downloads).
 async fn serve_storage_file(
     storage: &StorageWrapper,
@@ -218,28 +175,16 @@ async fn serve_storage_file(
         )));
     }
 
-    if storage.is_local() {
-        // Canonicalizing resolution rejects `..` traversal escaping the root.
-        let full_path = storage
-            .resolve_safe_path(path)
-            .await
-            .map_err(|e| map_path_err(e, path))?;
-        let content_type = match forced_content_type {
-            Some(ct) => ct,
-            None => detect_content_type(&full_path).await,
-        };
-        return Ok(serve_file_response(full_path, content_type, req).await);
-    }
-
-    let data = storage
-        .read_file(path)
+    // Canonicalizing resolution rejects `..` traversal escaping the root.
+    let full_path = storage
+        .resolve_safe_path(path)
         .await
         .map_err(|e| map_path_err(e, path))?;
     let content_type = match forced_content_type {
         Some(ct) => ct,
-        None => determine_content_type(std::path::Path::new(path), &data),
+        None => detect_content_type(&full_path).await,
     };
-    Ok((StatusCode::OK, [(header::CONTENT_TYPE, content_type)], data).into_response())
+    Ok(serve_file_response(full_path, content_type, req).await)
 }
 
 /// Detect content type from a file's first kilobyte, falling back to
@@ -293,12 +238,6 @@ async fn require_hash_access(auth: &Auth, hash: &[u8], state: &AppState) -> Resu
     }
 
     Err(forbidden("Access denied to this content"))
-}
-
-/// Encrypt a Nextcloud app password for the `storage.remote_password` column.
-fn encrypt_password(password: &SecretString) -> Result<String, ApiError> {
-    storage::encrypt_remote_password(&crate::config::Config::get().secret_key, password)
-        .map_err(|e| internal(format!("Failed to encrypt remote password: {e:#}")))
 }
 
 /// Generate a new public-link share token: a fresh random plaintext (UUIDv4,
@@ -602,33 +541,11 @@ async fn create_storage_handler(
 ) -> Result<Json<StorageResponse>, ApiError> {
     require_admin(&auth)?;
 
-    let backend = crate::storage::normalize_backend(payload.backend.as_deref().unwrap_or("local"))
-        .to_string();
-
-    // Backend-aware validation + canonical path.
-    // Local: the directory must exist and be readable (unchanged behavior).
-    // Nextcloud: PROPFIND Depth 0 on the DAV base must succeed with the given
-    // app password; `path` becomes the canonical DAV base URL so the existing
-    // path-uniqueness check keeps meaning (ADR 0008).
-    let canonical_path = match backend.as_str() {
-        crate::storage::BACKEND_LOCAL => {
-            validate_storage_path(&payload.path)
-                .await
-                .map_err(|e| bad_request(e.to_string()))?;
-            payload.path
-        }
-        crate::storage::BACKEND_NEXTCLOUD => {
-            let url = payload.remote_url.as_deref().unwrap_or("");
-            let username = payload.remote_username.as_deref().unwrap_or("");
-            let password = payload.remote_password.clone().unwrap_or_default();
-            crate::storage::validate_remote_storage(url, username, &password)
-                .await
-                .map_err(|e| bad_request(e.to_string()))?;
-            crate::storage::nextcloud::dav_base_url(url, username)
-                .map_err(|e| bad_request(e.to_string()))?
-        }
-        other => return Err(bad_request(format!("Unknown storage backend: {other}"))),
-    };
+    // The directory must exist and be readable.
+    validate_storage_path(&payload.path)
+        .await
+        .map_err(|e| bad_request(e.to_string()))?;
+    let canonical_path = payload.path;
 
     // DRY-2: uniqueness checks
     if storage_path_taken(&state.db, &canonical_path).await? {
@@ -652,12 +569,6 @@ async fn create_storage_handler(
         .ignore_patterns
         .unwrap_or_else(|| crate::config::Config::get().ignore_patterns.join(","));
 
-    // Write-only and encrypted at rest (ADR 0009); never echoed back.
-    let remote_password = match (backend.as_str(), &payload.remote_password) {
-        (crate::storage::BACKEND_NEXTCLOUD, Some(password)) => Some(encrypt_password(password)?),
-        _ => None,
-    };
-
     let new_storage = storage::ActiveModel {
         name: Set(payload.name),
         description: Set(payload.description),
@@ -665,14 +576,6 @@ async fn create_storage_handler(
         default_user: Set(payload.default_user),
         default_group: Set(payload.default_group),
         ignore_patterns: Set(ignore_patterns),
-        backend: Set(backend.clone()),
-        remote_url: Set(if backend == crate::storage::BACKEND_NEXTCLOUD {
-            Some(payload.remote_url.unwrap_or_default())
-        } else {
-            None
-        }),
-        remote_username: Set(payload.remote_username),
-        remote_password: Set(remote_password),
         ..Default::default()
     };
 
@@ -742,43 +645,6 @@ async fn update_storage_handler(
         .await?
         .ok_or_else(|| not_found("Storage", storage_id))?;
 
-    // Effective (post-update) backend and remote settings, so validation
-    // always checks the resulting configuration, not just the delta.
-    let current_backend = crate::storage::normalize_backend(&storage.backend).to_string();
-    let new_backend = payload
-        .backend
-        .as_deref()
-        .map(crate::storage::normalize_backend)
-        .unwrap_or(&current_backend)
-        .to_string();
-    if !matches!(
-        new_backend.as_str(),
-        crate::storage::BACKEND_LOCAL | crate::storage::BACKEND_NEXTCLOUD
-    ) {
-        return Err(bad_request(format!(
-            "Unknown storage backend: {new_backend}"
-        )));
-    }
-
-    let effective_remote_url = payload
-        .remote_url
-        .clone()
-        .or_else(|| storage.remote_url.clone());
-    let effective_username = payload
-        .remote_username
-        .clone()
-        .or_else(|| storage.remote_username.clone());
-    // Sentinel semantics: absent → keep the stored password (it is never
-    // echoed back, so "unchanged" cannot be expressed any other way);
-    // empty string → clear it; anything else → replace it.
-    let effective_password = match &payload.remote_password {
-        None => storage
-            .decrypt_remote_password(&crate::config::Config::get().secret_key)
-            .map_err(|e| internal(format!("Stored remote password is unreadable: {e:#}")))?,
-        Some(p) if p.expose_secret() == CLEAR_PASSWORD => None,
-        Some(p) => Some(p.clone()),
-    };
-
     // Validate + derive the effective canonical path.
     let current_path_changed = payload.path.as_deref() != Some(storage.path.as_str());
     let effective_path = if let Some(ref new_path) = payload.path {
@@ -787,30 +653,13 @@ async fn update_storage_handler(
         storage.path.clone()
     };
 
-    let canonical_path = match new_backend.as_str() {
-        crate::storage::BACKEND_LOCAL => {
-            if current_path_changed {
-                validate_storage_path(&effective_path)
-                    .await
-                    .map_err(|e| bad_request(e.to_string()))?;
-            }
-            effective_path
-        }
-        crate::storage::BACKEND_NEXTCLOUD => {
-            let url = effective_remote_url.clone().unwrap_or_default();
-            let username = effective_username.clone().unwrap_or_default();
-            let password = effective_password.clone().unwrap_or_default();
-            crate::storage::validate_remote_storage(&url, &username, &password)
-                .await
-                .map_err(|e| bad_request(e.to_string()))?;
-            crate::storage::nextcloud::dav_base_url(&url, &username)
-                .map_err(|e| bad_request(e.to_string()))?
-        }
-        other => return Err(bad_request(format!("Unknown storage backend: {other}"))),
-    };
+    if current_path_changed {
+        validate_storage_path(&effective_path)
+            .await
+            .map_err(|e| bad_request(e.to_string()))?;
+    }
+    let canonical_path = effective_path;
 
-    // Validate path if being changed (both branches: the canonical DAV base
-    // of a nextcloud storage participates in the same uniqueness check).
     if canonical_path != storage.path && storage_path_taken(&state.db, &canonical_path).await? {
         return Err(conflict(format!(
             "Storage with path '{}' already exists",
@@ -862,25 +711,6 @@ async fn update_storage_handler(
     if let Some(ignore_patterns) = payload.ignore_patterns {
         active_storage.ignore_patterns = Set(ignore_patterns);
     }
-
-    // Backend switch / remote credential updates.
-    active_storage.backend = Set(new_backend.clone());
-    active_storage.remote_url = Set(if new_backend == crate::storage::BACKEND_NEXTCLOUD {
-        effective_remote_url
-    } else {
-        None
-    });
-    active_storage.remote_username = Set(if new_backend == crate::storage::BACKEND_NEXTCLOUD {
-        effective_username
-    } else {
-        None
-    });
-    active_storage.remote_password = Set(match effective_password {
-        Some(password) if new_backend == crate::storage::BACKEND_NEXTCLOUD => {
-            Some(encrypt_password(&password)?)
-        }
-        _ => None,
-    });
 
     let updated_storage = save_or_err(active_storage, &state.db).await?;
 
@@ -1031,21 +861,12 @@ async fn directory_index_impl(
     // Authorization: must have access to this path within the storage.
     require_storage_path_access(auth, &storage.model, normalized_path, &state.db).await?;
 
-    // If it's a file, serve it directly with content-type (any backend).
-    if !storage.is_local() {
-        if let Ok(stat) = storage.stat_entry(normalized_path).await
-            && !stat.is_dir()
-        {
-            return Ok(serve_storage_file(&storage, normalized_path, None, req)
-                .await?
-                .into_response());
-        }
-    } else if let Ok(full_path) = storage.get_full_path(normalized_path)
-        && full_path.is_file()
+    // If it's a file, serve it directly with content-type.
+    if let Ok(stat) = storage.stat_entry(normalized_path).await
+        && !stat.is_dir()
     {
-        let content_type = detect_content_type(&full_path).await;
-        return Ok(serve_file_response(full_path, content_type, req)
-            .await
+        return Ok(serve_storage_file(&storage, normalized_path, None, req)
+            .await?
             .into_response());
     }
 
@@ -1138,9 +959,8 @@ async fn serve_file_with_content_type(
 
     require_storage_path_access(auth, &storage.model, &path, &state.db).await?;
 
-    // Backend-neutral serving: local `ServeFile` (streamed, range requests)
-    // or a buffered WebDAV GET for remote storages (ADR 0008). Traversal
-    // (`..`) escapes are rejected inside both branches.
+    // `ServeFile` (streamed, range requests); traversal (`..`) escapes are
+    // rejected inside.
     let res = serve_storage_file(&storage, &path, forced_content_type, req).await?;
     Ok(res)
 }
@@ -2138,21 +1958,12 @@ async fn share_index_impl(
         return Err(bad_request("Invalid path: traversal detected"));
     }
 
-    // If it's a file, serve it directly (any backend)
-    if !storage.is_local() {
-        if let Ok(stat) = storage.stat_entry(&full_path).await
-            && !stat.is_dir()
-        {
-            return Ok(serve_storage_file(&storage, &full_path, None, req)
-                .await?
-                .into_response());
-        }
-    } else if let Ok(abs_path) = storage.get_full_path(&full_path)
-        && abs_path.is_file()
+    // If it's a file, serve it directly.
+    if let Ok(stat) = storage.stat_entry(&full_path).await
+        && !stat.is_dir()
     {
-        let content_type = detect_content_type(&abs_path).await;
-        return Ok(serve_file_response(abs_path, content_type, req)
-            .await
+        return Ok(serve_storage_file(&storage, &full_path, None, req)
+            .await?
             .into_response());
     }
 
@@ -2229,7 +2040,7 @@ pub(crate) async fn share_show_handler(
         return Err(bad_request("Invalid path: traversal detected"));
     }
 
-    // 404 unless it's an existing file (any backend).
+    // 404 unless it's an existing file.
     let is_file = match storage.stat_entry(&relative_path).await {
         Ok(stat) => !stat.is_dir(),
         Err(_) => false,

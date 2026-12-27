@@ -49,14 +49,11 @@ Deep reference for ByteBurrow's module layout, request flow, and key patterns. S
   - `src/auth/app_password.rs` — app passwords (ADR 0014): `bbapp_` + 32 random bytes base64url, stored as `Auth::hash_token`; accepted as the Basic password (owner's username required, checked before and instead of Argon2 for `bbapp_` values) and as a Bearer token; no cache, so revocation is immediate; failures feed `auth_failure_limiter`; `last_used_at` written at most once a minute
   - `src/auth/basic.rs` — password verification for Basic auth and `POST /api/user/login` (ADR 0013): Argon2 in `spawn_blocking`; a 5-min, 1024-entry cache of successful verifications keyed by the HMAC of `username\0password` (a hit is re-checked against the user's current password hash and `enabled`); a dummy Argon2 verification for unknown usernames; failed attempts rate-limited per client IP and per username (429 + `Retry-After`)
 
-- **`src/storage/`**: Core storage abstraction — local filesystem **and remote backends**
-  - `Storage` wrapper; every seam (`list_directory_fs`, `save_file`, `create_directory`, `rename_entry`, `remove_entry`, hashing, `stat_entry`, `read_file`) dispatches per `storage.backend` (ADR 0008)
-  - Backend-neutral accessors for callers that must work without a local path: `stat_entry -> EntryStat`, `entry_exists`, `read_file`, `read_file_prefix`, `copy_entry`
-  - `src/storage/nextcloud.rs`: the remote backend — a WebDAV client for Nextcloud's `remote.php/dav/files/<user>/<...>` endpoint (PROPFIND/GET/PUT/MKCOL/DELETE/MOVE/COPY, Basic auth with an app password, `ureq` inside `spawn_blocking`, 207 Multi-Status parsed with `quick-xml`). The app password is encrypted at rest in `storage.remote_password` and decrypted into a `SecretString` only when a client is built (`storage::Model::decrypt_remote_password`, ADR 0009); the client holds the Basic-auth header as a `SecretString`
+- **`src/storage/`**: Core storage abstraction — local filesystem only (the Nextcloud backend of ADR 0008 was removed in #87; ADR 0015)
+  - `Storage` wrapper: `list_directory_fs`, `save_file`, `create_directory`, `rename_entry`, `remove_entry`, `copy_entry`, hashing, `stat_entry -> EntryStat`, `entry_exists`, `read_file`, `read_file_prefix`; every user-driven path goes through `resolve_safe_path*` (canonicalized, traversal rejected)
   - `DirectoryEntry` type for representing files/folders
   - Helper modules: `content_type.rs`, `hash.rs`, `thumbnail.rs`
-  - Handles synchronization between the storage backend and database state
-  - Remote storages have **no inotify** (nothing local to watch); they stay current via the scan endpoint. `get_full_path` errors for them — callers use the neutral accessors.
+  - Handles synchronization between the filesystem and database state (inotify, plus the explicit scan endpoint)
 
 - **`src/entity/`**: SeaORM database models
   - Core entities: `user`, `group`, `storage`, `entry`, `tag`, `token`, `photo`, `shared`, `meta`
@@ -103,7 +100,7 @@ Deep reference for ByteBurrow's module layout, request flow, and key patterns. S
   - Access via `Config::get()` throughout the application
   - Secrets are `secrecy::SecretString` (`database_url`, `reverse_geocode_api_key`, every `plugin` value) or `crypto::Keys` (`secret_key`); `Config` derives a redacting `Debug` and is not `Serialize`
 - **`src/crypto.rs`**: Keys derived from `BYTEBURROW__SECRET_KEY` (ADR 0009) — HKDF-SHA256 expands the 32-byte master key into a token-HMAC subkey (`Keys::hash_token`) and a ChaCha20-Poly1305 subkey (`Keys::encrypt`/`decrypt`, stored as `v1:` + base64(nonce ‖ ciphertext)). `Keys` has a redacted `Debug`
-- **`src/xml.rs`**: Shared `quick-xml` text helper. quick-xml reports entity/char references (`&amp;`, `&#233;`) as separate `GeneralRef` events, so every parser (DAV request bodies, the Nextcloud Multi-Status parser) accumulates text across `Text` + `GeneralRef` via `push_general_ref` and trims the whole value — never per fragment
+- **`src/xml.rs`**: Shared `quick-xml` text helper. quick-xml reports entity/char references (`&amp;`, `&#233;`) as separate `GeneralRef` events, so every parser (DAV request bodies) accumulates text across `Text` + `GeneralRef` via `push_general_ref` and trims the whole value — never per fragment
 - **`src/password_input.rs`**: CLI password input (hidden TTY prompt via `rpassword`, or one stdin line) — passwords are never CLI arguments
 
 ## Frontend Structure
@@ -339,13 +336,13 @@ by walking pages through `api.getAll()`.
 > deferred to the H1 generated-client cutover. See ADR 0004.
 
 ### File Operations
-Use the `Storage` wrapper instead of direct filesystem/HTTP access to maintain database consistency — the same calls work for local and nextcloud storages (ADR 0008):
+Use the `Storage` wrapper instead of direct filesystem access to maintain database consistency:
 ```rust
 let storage = Storage::find_by_id(&db, storage_id).await?;
-let entries = storage.list_directory_fs(sub_path).await?;   // read_dir | PROPFIND
-let bytes = storage.read_file(sub_path).await?;              // fs::read  | WebDAV GET
+let entries = storage.list_directory_fs(sub_path).await?;
+let bytes = storage.read_file(sub_path).await?;
 ```
-Only call `get_full_path`/`resolve_safe_path*` on `storage.is_local()` rows — remote storages have no local path.
+`get_full_path` only joins lexically — use `resolve_safe_path*` for anything driven by request input.
 
 ### Plugin System
 Plugins are dynamic libraries (`.so`) that classify files. Each plugin implements `ClassifierPlugin` from the `byteburrow-plugin-api` crate.

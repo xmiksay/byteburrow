@@ -110,7 +110,7 @@ BYTEBURROW__TRUST_FORWARDED_HEADERS=false
 |----------|----------|---------|-------------|
 | `BYTEBURROW__DATABASE_URL` | Yes | — | PostgreSQL connection string |
 | `BYTEBURROW__SERVER_ADDR` | No | `0.0.0.0:3000` | Address and port the server binds to |
-| `BYTEBURROW__SECRET_KEY` | Yes | — | Master key, 32 random bytes base64 (`openssl rand -base64 32`). Keys token hashing and at-rest encryption of Nextcloud app passwords (ADR 0009) |
+| `BYTEBURROW__SECRET_KEY` | Yes | — | Master key, 32 random bytes base64 (`openssl rand -base64 32`). Keys token hashing and at-rest secret encryption (ADR 0009) |
 | `BYTEBURROW__THUMBNAIL_STORAGE` | No | `/tmp/thumbnails` | Directory where generated image thumbnails are stored |
 | `BYTEBURROW__BASE_URL` | No | `http://localhost:3000` | Public base URL of the application |
 | `BYTEBURROW__TOKEN_EXPIRATION_DAYS` | No | `30` | How long auth tokens remain valid |

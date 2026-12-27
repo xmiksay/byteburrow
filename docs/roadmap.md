@@ -13,6 +13,7 @@ implements it lands with the tests it names.
 - Security fixes: path safety, DAV MOVE/COPY authz, generic 500 + request id (ADR 0005).
 - Basic-auth hardening (ADR 0013) and app passwords (ADR 0014).
 - ADR consolidation; toolchain pin and dependency upgrade (Rust 1.101, edition 2024, axum 0.8, SeaORM 2).
+- Phase 2 step 1 (#87): Nextcloud storage backend removed.
 
 ## Phase 1 — design (docs only)
 
@@ -21,9 +22,10 @@ implements it lands with the tests it names.
 
 ## Phase 2 — simplify (no new features)
 
-1. #87 **Remove the Nextcloud storage backend** and the per-backend dispatch;
-   `Storage` is local-only (`storage.backend`/`remote_*` columns, `ureq`,
-   `src/storage/nextcloud.rs`, its tests). ADR 0008.
+1. ~~#87 **Remove the Nextcloud storage backend** and the per-backend dispatch;
+   `Storage` is local-only (`storage.backend`/`remote_*` columns,
+   `src/storage/nextcloud.rs`, its tests). ADR 0008.~~ Done — `ureq` stays
+   (reverse geocoding uses it).
 2. #88 **Remove FFI plugins and ML from core**: `src/plugin`, `plugins/*`,
    `byteburrow-plugin-api`, `libloading`, `BYTEBURROW__PLUGIN__*`, in-core
    classification. EXIF and geocoding stay. Thumbnails/classification return

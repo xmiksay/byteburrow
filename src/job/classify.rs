@@ -13,13 +13,6 @@ use super::{exif, face};
 
 /// Classify a file (host-native EXIF + plugin pipeline) and persist the results.
 /// Sole caller: `JobRunner::process_file`.
-///
-/// Backend-neutral since ADR 0008: bytes come from the storage backend
-/// (`read_file_prefix` / `read_file`), which is a local FS read or a remote
-/// WebDAV GET. Plugins still receive a `full_path: &Path` (FFI contract,
-/// ADR 0006); for remote storages that is a virtual path under the storage's
-/// DAV base — path-based plugins fail to open it and are skipped, while
-/// `needs_file_data()` plugins keep working off the fetched bytes.
 pub(super) async fn run_classification(
     db: &DatabaseConnection,
     plugins: &PluginRegistry,
@@ -39,16 +32,10 @@ pub(super) async fn run_classification(
     let mime_type = determine_content_type(Path::new(&entry.path), &header);
     info!(path = &entry.path, mime = mime_type, "Classifying file");
 
-    // The local EXIF extractor reads the file itself (path-based, no double
-    // read); a remote backend has no path, so image bytes are needed up front.
-    let is_image = mime_type.starts_with("image/");
-    let exif_needs_bytes = is_image && !storage.is_local();
-
     // Honor `ClassifierPlugin::needs_file_data()`: only load the whole file
-    // when a plugin that will run actually needs the bytes (or remote EXIF
-    // does). Plugins that do their own path-based I/O never touch this buffer,
+    // when a plugin that will run actually needs the bytes. Plugins that do their own path-based I/O never touch this buffer,
     // so reading it would be wasted I/O — significant for large media.
-    let data = if plugins.needs_file_data(mime_type) || exif_needs_bytes {
+    let data = if plugins.needs_file_data(mime_type) {
         storage
             .read_file(&entry.path)
             .await
@@ -87,24 +74,6 @@ pub(super) async fn run_classification(
 /// for headroom. Bounded so we never load large media just to sniff its type.
 const MIME_HEADER_LEN: u64 = 64;
 
-/// The `full_path` handed to the plugin pipeline (FFI contract, ADR 0006):
-/// the real on-disk path for local storages, or a virtual path under the
-/// storage's DAV base for remote ones. Path-based plugins fail to open the
-/// virtual path and skip themselves; `needs_file_data()` plugins use `data`.
-fn plugin_full_path(storage: &Storage, entry_path: &str) -> anyhow::Result<std::path::PathBuf> {
-    if storage.is_local() {
-        storage
-            .get_full_path(entry_path)
-            .map_err(anyhow::Error::from)
-    } else {
-        // Virtual marker path: never touches the local filesystem.
-        Ok(std::path::PathBuf::from(format!(
-            "{}/{entry_path}",
-            storage.model.path.trim_end_matches('/')
-        )))
-    }
-}
-
 /// Run the plugin classification pipeline (when plugins are loaded) layered
 /// over host-native EXIF extraction.
 ///
@@ -128,15 +97,10 @@ async fn classify_or_exif(
     // bytes still qualifies (`determine_content_type` sniffs both).
     let is_image = mime_type.starts_with("image/");
 
+    let full_path = storage.get_full_path(&entry.path);
     let native = if is_image {
-        if storage.is_local() {
-            // Path-based read (no second copy of the bytes in memory).
-            let full_path = storage.get_full_path(&entry.path)?;
-            exif::extract_exif(&full_path)
-        } else {
-            // Remote: EXIF from the fetched bytes.
-            exif::extract_exif_from_memory(data)
-        }
+        // Path-based read (no second copy of the bytes in memory).
+        exif::extract_exif(&full_path)
     } else {
         MergedClassification::default()
     };
@@ -157,7 +121,7 @@ async fn classify_or_exif(
     // native keys are folded back in below.
     let existing_custom: HashMap<String, serde_json::Value> =
         native.custom.clone().into_iter().collect();
-    let full_path = plugin_full_path(storage, &entry.path)?;
+
     let ctx = byteburrow_plugin_api::FileContext {
         path: &entry.path,
         full_path: &full_path,
@@ -403,10 +367,6 @@ mod tests {
                     default_user: 1,
                     default_group: 1,
                     ignore_patterns: String::new(),
-                    backend: crate::storage::BACKEND_LOCAL.to_string(),
-                    remote_url: None,
-                    remote_username: None,
-                    remote_password: None,
                 }),
                 &entry,
                 b"unreadable-file-hash",
