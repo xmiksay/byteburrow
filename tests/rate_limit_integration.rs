@@ -1,30 +1,31 @@
-//! Integration tests for the H16 share-lookup rate limiter middleware.
+//! Integration tests for the H16 share-token lookup throttle
+//! (`rate_limit::share_token_lookup`).
 //!
-//! Mounts the real `share_rate_limit` middleware over trivial handlers and
-//! drives it with `oneshot` requests, proving the middleware:
-//!  - counts only failed token lookups (responses marked `ShareTokenMiss`),
-//!    so heavy traffic over a valid link is never throttled,
-//!  - starts returning 429 once the per-IP budget of misses is exhausted,
-//!  - stamps a `Retry-After` header on the 429, and
-//!  - keys independently by client IP, and
-//!  - counts an attempt before the handler runs, so concurrent misses cannot
-//!    all pass before the first one is recorded.
+//! Mounts handlers that run the real throttle around stand-in lookups and
+//! drives them over HTTP, proving that:
+//!  - only failed lookups count, so a valid link is never throttled — not
+//!    even with more requests in flight than the miss budget;
+//!  - once an IP is over its budget of misses, every token request from it
+//!    gets 429 with `Retry-After`, keyed per IP;
+//!  - a request cancelled mid-lookup (client gone) leaves no trace.
 //!
 //! No database is required: `/hit` stands for a resolved token, `/miss` for an
-//! unknown one. Because the
-//! limiter is a process-global `OnceLock`, these tests use a throwaway `ip` per
-//! run to avoid cross-test interference with whatever quota state earlier tests
-//! in the binary may have left behind.
+//! unknown one, `/pending` for a lookup that never finishes. Because the
+//! limiter is a process-global `OnceLock`, each test uses IPs of its own.
 
 use axum::Router;
 use axum::body::Body;
-use axum::http::{Request, StatusCode, header};
-use axum::middleware::from_fn;
-use axum::response::IntoResponse;
+use axum::extract::ConnectInfo;
+use axum::http::{HeaderMap, Request, StatusCode, header};
+use axum::response::{IntoResponse, Response};
 use axum::routing::get;
+use axum::{Extension, extract::Path};
 use byteburrow::config::Config;
-use byteburrow::web::rate_limit::{ShareTokenMiss, share_rate_limit};
+use byteburrow::web::rate_limit::share_token_lookup;
+use byteburrow::web::{ApiError, not_found_msg};
+use std::net::SocketAddr;
 use std::sync::{Arc, Once};
+use std::time::Duration;
 use tower::ServiceExt;
 
 static CONFIG_INIT: Once = Once::new();
@@ -47,30 +48,33 @@ fn ensure_config() {
     });
 }
 
-/// The share rate-limit middleware over a handler that resolved its token
-/// (`/hit`) and one that did not (`/miss`, marked like `rate_limit::token_miss`).
+/// The stand-in lookup each route runs inside the throttle.
+async fn lookup(kind: &str) -> Result<(), ApiError> {
+    match kind {
+        // Still looking the token up while the others arrive.
+        "hit" => {
+            tokio::time::sleep(Duration::from_millis(200)).await;
+            Ok(())
+        }
+        "miss" => Err(not_found_msg("Share not found")),
+        _ => std::future::pending().await,
+    }
+}
+
+async fn handler(
+    Path(kind): Path<String>,
+    connect_info: Option<Extension<ConnectInfo<SocketAddr>>>,
+    headers: HeaderMap,
+) -> Response {
+    let ci = connect_info.map(|Extension(c)| c.0);
+    match share_token_lookup(&headers, ci, lookup(&kind)).await {
+        Ok(()) => "ok".into_response(),
+        Err(response) => response,
+    }
+}
+
 fn test_router() -> Router {
-    Router::new()
-        .route("/hit", get(|| async { "ok" }))
-        .route(
-            "/miss",
-            get(|| async {
-                let mut res = StatusCode::NOT_FOUND.into_response();
-                res.extensions_mut().insert(ShareTokenMiss);
-                res
-            }),
-        )
-        .route(
-            "/slow-miss",
-            get(|| async {
-                // Still looking the token up while the others arrive.
-                tokio::time::sleep(std::time::Duration::from_millis(200)).await;
-                let mut res = StatusCode::NOT_FOUND.into_response();
-                res.extensions_mut().insert(ShareTokenMiss);
-                res
-            }),
-        )
-        .layer(from_fn(share_rate_limit))
+    Router::new().route("/{kind}", get(handler))
 }
 
 /// A request to `uri` whose `ConnectInfo` extension carries the given client
@@ -85,19 +89,27 @@ fn request_from(ip: &str, uri: &str) -> Request<Body> {
         .unwrap()
 }
 
+async fn status(app: &Router, ip: &str, uri: &str) -> StatusCode {
+    app.clone()
+        .oneshot(request_from(ip, uri))
+        .await
+        .unwrap()
+        .status()
+}
+
 #[tokio::test]
-async fn resolved_tokens_are_never_throttled() {
+async fn valid_links_are_never_throttled_however_many_are_in_flight() {
     ensure_config();
     let app = test_router();
-    // Far over the budget: a video player seeking, `wget -r` over a folder.
-    for _ in 0..200 {
-        let resp = app
-            .clone()
-            .oneshot(request_from("10.0.0.1", "/hit"))
-            .await
-            .unwrap();
-        assert_eq!(resp.status(), StatusCode::OK);
-    }
+    // More lookups in flight at once than the miss budget (60): a video
+    // player seeking, `wget -r` over a folder.
+    let calls = (0..80).map(|_| status(&app, "10.0.0.1", "/hit"));
+    let statuses = futures_util::future::join_all(calls).await;
+    assert!(
+        statuses.iter().all(|s| *s == StatusCode::OK),
+        "{statuses:?}"
+    );
+    assert_eq!(status(&app, "10.0.0.1", "/hit").await, StatusCode::OK);
 }
 
 #[tokio::test]
@@ -108,12 +120,10 @@ async fn over_limit_misses_return_429_with_retry_after() {
     // The first SHARE_MAX (60) misses pass through; then every request from
     // that IP — even one for a valid token — is throttled with 429.
     for _ in 0..60 {
-        let resp = app
-            .clone()
-            .oneshot(request_from("10.0.0.2", "/miss"))
-            .await
-            .unwrap();
-        assert_eq!(resp.status(), StatusCode::NOT_FOUND, "under the limit");
+        assert_eq!(
+            status(&app, "10.0.0.2", "/miss").await,
+            StatusCode::NOT_FOUND
+        );
     }
     for uri in ["/miss", "/hit"] {
         let blocked = app
@@ -135,45 +145,39 @@ async fn over_limit_misses_return_429_with_retry_after() {
 async fn limits_are_keyed_per_ip() {
     ensure_config();
     let app = test_router();
-
     for _ in 0..60 {
-        let _ = app
-            .clone()
-            .oneshot(request_from("10.0.0.3", "/miss"))
-            .await
-            .unwrap();
+        status(&app, "10.0.0.3", "/miss").await;
     }
-    let blocked = app
-        .clone()
-        .oneshot(request_from("10.0.0.3", "/hit"))
-        .await
-        .unwrap();
-    assert_eq!(blocked.status(), StatusCode::TOO_MANY_REQUESTS);
-
+    assert_eq!(
+        status(&app, "10.0.0.3", "/hit").await,
+        StatusCode::TOO_MANY_REQUESTS
+    );
     // A *different* IP still has its own, untouched budget.
-    let other = app.oneshot(request_from("10.0.0.4", "/hit")).await.unwrap();
-    assert_eq!(other.status(), StatusCode::OK);
+    assert_eq!(status(&app, "10.0.0.4", "/hit").await, StatusCode::OK);
 }
 
 #[tokio::test]
-async fn concurrent_misses_cannot_exceed_the_budget() {
+async fn a_cancelled_request_leaves_no_trace() {
     ensure_config();
     let app = test_router();
-    // 70 lookups in flight at once: the first 60 are admitted, the rest are
-    // refused before any of the admitted ones has finished.
-    let calls = (0..70).map(|_| {
-        let app = app.clone();
-        async move {
-            app.oneshot(request_from("10.0.0.5", "/slow-miss"))
+    // The client disconnects while the lookup is still running.
+    for _ in 0..100 {
+        let call = status(&app, "10.0.0.5", "/pending");
+        assert!(
+            tokio::time::timeout(Duration::from_millis(5), call)
                 .await
-                .unwrap()
-                .status()
-        }
-    });
-    let statuses = futures_util::future::join_all(calls).await;
-    let refused = statuses
-        .iter()
-        .filter(|s| **s == StatusCode::TOO_MANY_REQUESTS)
-        .count();
-    assert_eq!(refused, 10, "{statuses:?}");
+                .is_err()
+        );
+    }
+    // Nothing was counted or held: the whole miss budget is still there.
+    for _ in 0..60 {
+        assert_eq!(
+            status(&app, "10.0.0.5", "/miss").await,
+            StatusCode::NOT_FOUND
+        );
+    }
+    assert_eq!(
+        status(&app, "10.0.0.5", "/miss").await,
+        StatusCode::TOO_MANY_REQUESTS
+    );
 }

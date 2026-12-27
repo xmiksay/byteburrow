@@ -17,11 +17,10 @@ use crate::entity::entry::{self, EntryType};
 use crate::entity::shared;
 use crate::storage::{DirectoryEntry, Storage};
 use crate::web::content::read_err;
-use crate::web::rate_limit::token_miss;
 use crate::web::storage::storage_lookup_err;
 use crate::web::{
-    ApiError, AppState, bad_request, forbidden, not_found_msg, require_storage_path_write_access,
-    safe_path, storage_path_access, unauthorized_msg,
+    ApiError, AppState, bad_request, forbidden, not_found_msg, rate_limit,
+    require_storage_path_write_access, safe_path, storage_path_access, unauthorized_msg,
 };
 use axum::extract::{FromRequestParts, RawPathParams};
 use axum::http::request::Parts;
@@ -302,7 +301,12 @@ impl FromRequestParts<Arc<AppState>> for Scope {
             .get(SHARE_TOKEN_HEADER)
             .and_then(|v| v.to_str().ok())
             .ok_or_else(|| unauthorized_msg("X-Share-Token header required").into_response())?;
-        Self::for_token(token, &state.db).await.map_err(token_miss)
+        let connect_info = parts
+            .extensions
+            .get::<axum::extract::ConnectInfo<std::net::SocketAddr>>()
+            .map(|ci| ci.0);
+        let lookup = Self::for_token(token, &state.db);
+        rate_limit::share_token_lookup(&parts.headers, connect_info, lookup).await
     }
 }
 

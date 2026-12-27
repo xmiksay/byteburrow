@@ -143,11 +143,17 @@ fn real_token_routers_throttle_only_token_misses_per_ip() {
         let (db, token, _) = fixture().await;
         // IPs of their own: the limiter is process-global.
         let (bad, good) = ("10.77.0.1", "10.77.0.2");
-        // Hits over a valid link never count.
-        for _ in 0..70 {
+        // Hits over a valid link never count nor hold a slot, however many
+        // are in flight at once.
+        let hits = (0..70).map(|_| {
             let req = from_ip(good, &format!("/s/{token}/notes.txt"), None);
-            assert_eq!(send(full_app(&db), req).await.0, StatusCode::OK);
+            send(full_app(&db), req)
+        });
+        for (s, _, _) in futures_util::future::join_all(hits).await {
+            assert_eq!(s, StatusCode::OK);
         }
+        let req = from_ip(good, &format!("/s/{token}/notes.txt"), None);
+        assert_eq!(send(full_app(&db), req).await.0, StatusCode::OK);
         for i in 0..60 {
             let req = from_ip(bad, &format!("/s/unknown-{i}/"), None);
             assert_eq!(send(full_app(&db), req).await.0, StatusCode::NOT_FOUND);

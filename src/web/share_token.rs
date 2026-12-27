@@ -7,14 +7,15 @@
 
 use crate::entity::entry;
 use crate::web::scope::Scope;
-use crate::web::{ApiError, AppState, ErrorResponse, entries, forbidden, rate_limit, safe_path};
+use crate::web::{ApiError, AppState, ErrorResponse, entries, forbidden, safe_path};
 use axum::{Json, Router, middleware::from_fn, routing::get};
 use std::sync::Arc;
 use tracing::instrument;
 
 /// `/api/share`: the share-token JSON API (token in `X-Share-Token`). The
 /// same handlers as `/api/storage/{id}/…`, scoped to the share's subtree with
-/// share-relative paths; rate-limited per IP (token access only).
+/// share-relative paths; failed token lookups are
+/// rate-limited per IP (`Scope`, `rate_limit::share_token_lookup`).
 pub fn router() -> Router<Arc<AppState>> {
     Router::new()
         .route("/", get(share_info_handler))
@@ -34,7 +35,6 @@ pub fn router() -> Router<Arc<AppState>> {
             "/raw/{*path}",
             get(entries::get_raw_handler).put(entries::put_raw_handler),
         )
-        .layer(from_fn(rate_limit::share_rate_limit))
         .layer(from_fn(safe_path::reject_unsafe_paths))
 }
 
