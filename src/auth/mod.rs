@@ -1,3 +1,4 @@
+pub mod app_password;
 pub mod basic;
 
 use crate::entity::{group, token, user};
@@ -129,7 +130,7 @@ impl FromRequestParts<Arc<AppState>> for Auth {
         if let Ok(TypedHeader(Authorization(basic))) =
             parts.extract::<TypedHeader<Authorization<Basic>>>().await
         {
-            let user = basic::authenticate(
+            let user = app_password::authenticate_basic(
                 &state.db,
                 basic.username(),
                 basic.password(),
@@ -142,6 +143,11 @@ impl FromRequestParts<Arc<AppState>> for Auth {
         let token = extract_token(parts)
             .await
             .ok_or(AuthError::MissingCredentials)?;
+        if let Some(user) =
+            app_password::authenticate_bearer(&state.db, &token, ip_address.as_deref()).await?
+        {
+            return Ok(Auth::new(user));
+        }
         Self::from_token(&token, &state.db, user_agent, ip_address).await
     }
 }
