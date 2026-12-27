@@ -1,3 +1,4 @@
+pub mod app_password;
 pub mod dav;
 pub mod face;
 pub mod group;
@@ -931,6 +932,7 @@ pub struct AppState {
             Page<face::FaceRefResponse>,
         )
     ),
+    nest((path = "/api/user/me", api = app_password::AppPasswordApi)),
     modifiers(&SecurityAddon),
     tags(
         (name = "user", description = "User management endpoints"),
@@ -1266,7 +1268,7 @@ pub async fn run(
         .route("/health", get(health_handler))
         .route("/version", get(version_handler))
         .route("/ws", get(ws::ws_handler))
-        .nest("/user", user::router())
+        .nest("/user", user::router().merge(app_password::router()))
         .nest("/group", group::router())
         .nest("/storage", storage::router())
         .nest("/tag", tag::router())
