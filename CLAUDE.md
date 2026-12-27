@@ -33,7 +33,7 @@ Frontend uses **nvm** — `make frontend-*` targets handle `nvm use` automatical
 
 Config is read from the environment (a `.env` file in the project root is loaded automatically) with the `BYTEBURROW__` prefix — every variable below must be set as `BYTEBURROW__<NAME>` (e.g. `BYTEBURROW__DATABASE_URL=...`). See `.env.example`.
 - `BYTEBURROW__DATABASE_URL` (required): PostgreSQL connection string
-- `BYTEBURROW__SALT` (required): Secret string for password hashing
+- `BYTEBURROW__SECRET_KEY` (required): master key — 32 random bytes, base64-encoded; generate with `openssl rand -base64 32`. Startup fails with a clear error if it is missing or not 32 bytes. HKDF-SHA256 derives two subkeys from it (`src/crypto.rs`): the HMAC-SHA256 key for hashing session/share tokens at rest and the ChaCha20-Poly1305 key encrypting Nextcloud app passwords in `storage.remote_password` (ADR 0009). Rotating it invalidates every session/share token and makes stored app passwords undecryptable — re-enter them
 - `BYTEBURROW__SERVER_ADDR` (optional): Defaults to `0.0.0.0:3000`
 - `BYTEBURROW__THUMBNAIL_STORAGE` (optional): Defaults to `/tmp/thumbnails`
 - `BYTEBURROW__BASE_URL` (optional): Defaults to `http://localhost:3000`
@@ -63,10 +63,10 @@ Full module map, request flow, OpenAPI tag grouping, and key patterns (auth, DB 
 ## Binary Targets
 
 - **`byteburrow`**: Main application server (runs both web server and job runner)
-- **`byteburrow-migration`**: Database migration CLI tool
+- **`byteburrow_migration`**: Database migration CLI tool (`up [--num N]` (default), `down [--num N]`, `status`, `fresh`, `refresh`, `reset`); connects with `BYTEBURROW__DATABASE_URL` directly
 - **`byteburrow_cli`**: Administrative CLI (underscore, per the binary target in `src/bin/`). Subcommands:
-  - `test-db` — check the database connection
-  - `user add|list|delete|toggle` — user CRUD/enable-disable
+  - `test-db` — check the database connection (never prints the URL)
+  - `user add|list|delete|toggle` — user CRUD/enable-disable. `user add` never takes the password as an argument: hidden prompt (asked twice) on a TTY, otherwise one line from stdin
   - `fixtures` — reset schema and seed admin user + admin group
   - `openapi` — dump the OpenAPI spec JSON to stdout (source for `make openapi-generate`)
   - `face-list` — list all `face_reference` rows with model identity
@@ -79,6 +79,7 @@ Full module map, request flow, OpenAPI tag grouping, and key patterns (auth, DB 
 - The application uses `build.rs` to embed the current git commit hash into the binary (accessible via `env!("GIT_COMMIT")`)
 - Frontend assets are embedded into the server binary at compile time via `rust_embed` (`#[folder = "frontend/dist"]` in `src/web/mod.rs`) and served by a fallback handler with SPA `index.html` routing — there is no runtime asset directory
 - CORS is opt-in and driven by `BYTEBURROW__CORS_ALLOWED_ORIGINS` (`build_cors_layer` in `src/web/mod.rs`); it is empty by default, so cross-origin access is disabled unless explicitly configured
+- Secrets (DB URL, `SECRET_KEY`, geocode API key, plugin config values, passwords in request DTOs, Nextcloud credentials) are `secrecy::SecretString` and exposed only at the point of use; `Config` and the `user`/`storage` entities have redacting `Debug` and no `Serialize`
 - Structured logging via `tracing` with environment-based filtering (default: `byteburrow=debug,tower_http=debug,sea_orm=info,sqlx=warn`)
 
 ## Architecture Decision Records

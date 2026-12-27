@@ -26,13 +26,13 @@ Deep reference for ByteBurrow's module layout, request flow, and key patterns. S
 - **`src/auth/mod.rs`**: Authentication system
   - `Auth` extractor for Axum handlers (supports Bearer tokens, Basic auth, and the `session_token` cookie; `?token=` query auth was removed as a leakage vector, issue #36)
   - Token-based authentication with expiration and activity tracking
-  - Password hashing using Argon2id with a per-user random salt (`Auth::hash_password` / `Auth::verify_password`); legacy SHA256 + global-salt hashes are still verified and transparently rehashed to Argon2id on next successful login. SHA256 + global salt (`Auth::hash_string`) remains in use only for hashing high-entropy session tokens.
+  - Password hashing using Argon2id with a per-user random salt (`Auth::hash_password` / `Auth::verify_password`); only Argon2id PHC hashes verify (the legacy SHA-256 path was removed, ADR 0009). Session and share tokens are hashed at rest with `Auth::hash_token` — HMAC-SHA256 keyed by the token subkey derived from `BYTEBURROW__SECRET_KEY`.
   - User session management
 
 - **`src/storage/`**: Core storage abstraction — local filesystem **and remote backends**
   - `Storage` wrapper; every seam (`list_directory_fs`, `save_file`, `create_directory`, `rename_entry`, `remove_entry`, hashing, `stat_entry`, `read_file`) dispatches per `storage.backend` (ADR 0008)
   - Backend-neutral accessors for callers that must work without a local path: `stat_entry -> EntryStat`, `entry_exists`, `read_file`, `read_file_prefix`, `copy_entry`
-  - `src/storage/nextcloud.rs`: the remote backend — a WebDAV client for Nextcloud's `remote.php/dav/files/<user>/<...>` endpoint (PROPFIND/GET/PUT/MKCOL/DELETE/MOVE/COPY, Basic auth with an app password, `ureq` inside `spawn_blocking`, 207 Multi-Status parsed with `quick-xml`)
+  - `src/storage/nextcloud.rs`: the remote backend — a WebDAV client for Nextcloud's `remote.php/dav/files/<user>/<...>` endpoint (PROPFIND/GET/PUT/MKCOL/DELETE/MOVE/COPY, Basic auth with an app password, `ureq` inside `spawn_blocking`, 207 Multi-Status parsed with `quick-xml`). The app password is encrypted at rest in `storage.remote_password` and decrypted into a `SecretString` only when a client is built (`storage::Model::decrypt_remote_password`, ADR 0009); the client holds the Basic-auth header as a `SecretString`
   - `DirectoryEntry` type for representing files/folders
   - Helper modules: `content_type.rs`, `hash.rs`, `thumbnail.rs`
   - Handles synchronization between the storage backend and database state
@@ -78,8 +78,11 @@ Deep reference for ByteBurrow's module layout, request flow, and key patterns. S
   - Plugins that delegate ML to external services follow one pattern — see [plugins-external-services.md](plugins-external-services.md) and [ADR 0007](adr/0007-external-ml-provider-seam.md)
 
 - **`src/config/`**: Configuration management
-  - Global singleton config loaded from environment variables
+  - Global singleton config loaded from environment variables (`Config::from_env()` returns an error instead of panicking; `Config::from_vars` builds one from explicit variables for tests)
   - Access via `Config::get()` throughout the application
+  - Secrets are `secrecy::SecretString` (`database_url`, `reverse_geocode_api_key`, every `plugin` value) or `crypto::Keys` (`secret_key`); `Config` derives a redacting `Debug` and is not `Serialize`
+- **`src/crypto.rs`**: Keys derived from `BYTEBURROW__SECRET_KEY` (ADR 0009) — HKDF-SHA256 expands the 32-byte master key into a token-HMAC subkey (`Keys::hash_token`) and a ChaCha20-Poly1305 subkey (`Keys::encrypt`/`decrypt`, stored as `v1:` + base64(nonce ‖ ciphertext)). `Keys` has a redacted `Debug`
+- **`src/password_input.rs`**: CLI password input (hidden TTY prompt via `rpassword`, or one stdin line) — passwords are never CLI arguments
 
 ## Frontend Structure
 
@@ -228,7 +231,7 @@ storage. This is the model enforced by the three authorization helpers above
 and is recorded in [ADR 0005](adr/0005-share-access-scope.md).
 
 Public-link share tokens (`shared.token`) are hashed at rest with
-`Auth::hash_string` (SHA-256 + config salt) rather than stored as plaintext
+`Auth::hash_token` (HMAC-SHA256 under the derived token key) rather than stored as plaintext
 (issue #10) — the same scheme used for session tokens. Consequently the
 plaintext is only ever known at the moment it's generated: `ShareResponse`
 carries it in `token` right after creation or regeneration, but every
