@@ -23,12 +23,13 @@ A modern, high-performance personal cloud storage and file management system bui
 - **User & Group Management**: Comprehensive tools for managing users and organizational groups.
 - **Storage Administration**: Define and manage multiple storage locations with specific owner/group defaults.
 
-### 🧠 Automatic Photo Classification
-Uploaded photos are classified through a multi-pass plugin pipeline (dynamically loaded `.so` plugins, see `docs/architecture.md`):
+### 🧠 Photo Metadata
+New and changed photos are processed in the background:
 - **EXIF extraction**: GPS, capture date, camera info.
-- **Face detection & recognition**: detects faces and matches them against known contacts.
-- **Keyword extraction**: automatic image keyword/tagging.
-- **Color classification**: dominant color tagging.
+- **Reverse geocoding**: EXIF coordinates resolved into a place name.
+- **Face contacts**: label and confirm stored faces; confirmations re-match the rest.
+
+Face detection, keyword and colour classification, and thumbnail generation return with the stateless processing worker ([ADR 0010](docs/adr/0010-stateless-processing-worker.md)).
 
 ## 🛠️ Tech Stack
 
@@ -53,9 +54,9 @@ Common commands are wrapped in the root `Makefile` (`make help` for the full lis
 
 | Target | Description |
 |--------|-------------|
-| `make build` | Release build (plugins + frontend + server) |
+| `make build` | Release build (frontend + server) |
 | `make run` | Build and run everything in release mode |
-| `make dev` | Build plugins, run the server in debug mode (no frontend build) |
+| `make dev` | Run the server in debug mode (no frontend build) |
 | `make frontend-dev` | Frontend dev server with hot reload |
 | `make check` | Fast workspace typecheck |
 | `make fmt` / `make fmt-check` | Apply / verify rustfmt formatting |
@@ -73,11 +74,11 @@ Common commands are wrapped in the root `Makefile` (`make help` for the full lis
 | `make migrate-up` / `make migrate-down` | Apply / roll back database migrations |
 | `make clean` | Remove build artifacts |
 
-`build-plugins` builds all `plugins/*` crates in release and symlinks the resulting `.so` files into `target/plugins/`; the `frontend-*` targets handle the frontend's `nvm use` step.
+The `frontend-*` targets handle the frontend's `nvm use` step.
 
 ### Testing & CI
 
-- **Unit tests** live next to the code they cover (`#[cfg(test)] mod tests` — see `src/auth/mod.rs`, `src/job/mod.rs`, `src/plugin/mod.rs`); a few (`src/test_support.rs`) use the test database.
+- **Unit tests** live next to the code they cover (`#[cfg(test)] mod tests` — see `src/auth/mod.rs`, `src/job/mod.rs`, `src/job/exif.rs`); a few (`src/test_support.rs`) use the test database.
 - **Integration tests** live under `tests/` (e.g. `tests/auth_integration.rs`) and exercise real DB round trips against a local Postgres test database. Set `TEST_DATABASE_URL` in `.env` (e.g. `postgres:///byteburrow_test?host=/run/postgresql`); `make test-unit` / `make test-integration` export it as `DATABASE_URL` via `scripts/test-db.sh`, which refuses any database whose name does not end in `_test`. CI sets `DATABASE_URL` directly.
 - **Frontend tests** use [Vitest](https://vitest.dev/) + `@vue/test-utils` and live next to the code they cover as `*.test.ts` (e.g. `frontend/src/utils/file.test.ts`, `frontend/src/composables/useAuth.test.ts`). Run them with `make frontend-test`. Frontend linting uses ESLint (flat config, Vue 3 + TS) via `make frontend-lint`.
 - Run `make install-hooks` once per clone to enable a `pre-push` git hook (`.githooks/pre-push`) that runs `make test-unit` before every push.
@@ -111,11 +112,10 @@ BYTEBURROW__TRUST_FORWARDED_HEADERS=false
 | `BYTEBURROW__DATABASE_URL` | Yes | — | PostgreSQL connection string |
 | `BYTEBURROW__SERVER_ADDR` | No | `0.0.0.0:3000` | Address and port the server binds to |
 | `BYTEBURROW__SECRET_KEY` | Yes | — | Master key, 32 random bytes base64 (`openssl rand -base64 32`). Keys token hashing and at-rest secret encryption (ADR 0009) |
-| `BYTEBURROW__THUMBNAIL_STORAGE` | No | `/tmp/thumbnails` | Directory where generated image thumbnails are stored |
+| `BYTEBURROW__THUMBNAIL_STORAGE` | No | `/tmp/thumbnails` | Directory thumbnails are served from (not generated in core; the worker will, ADR 0010) |
 | `BYTEBURROW__BASE_URL` | No | `http://localhost:3000` | Public base URL of the application |
 | `BYTEBURROW__TOKEN_EXPIRATION_DAYS` | No | `30` | How long auth tokens remain valid |
 | `BYTEBURROW__TOKEN_LENGTH` | No | `32` | Length of generated auth tokens |
-| `BYTEBURROW__PLUGIN_DIR` | No | `/etc/byteburrow/plugins` | Directory the plugin loader scans for classifier cdylibs |
 | `BYTEBURROW__IGNORE_PATTERNS` | No | `.git,.cache,node_modules,.DS_Store,__pycache__,.Trash` | Comma-separated glob patterns skipped during indexing |
 | `BYTEBURROW__CORS_ALLOWED_ORIGINS` | No | (empty) | Comma-separated list of origins allowed to make cross-origin requests. Same-origin requests are unaffected |
 | `BYTEBURROW__TRUST_FORWARDED_HEADERS` | No | `false` | Trust `X-Forwarded-For`/`X-Real-IP` for client-IP logging; only enable behind a reverse proxy that sets them itself |
@@ -167,8 +167,8 @@ All endpoints are grouped by resource tags:
 | `file` | File content operations (view, download, update) |
 | `entry` | Entry management (create, rename, remove, list directory) |
 | `share` | Sharing (create, list, update, delete, share-based file access) |
-| `thumbnail` | Thumbnail serving and hash calculation |
-| `photo` | Photo listing by date and thumbnail regeneration |
+| `thumbnail` | Thumbnail serving (stored thumbnails only) and hash calculation |
+| `photo` | Photo listing by date |
 
 ## 🏗️ Architecture
 
@@ -176,7 +176,8 @@ The system is designed with a clear separation of concerns:
 - **`src/web/`**: Axum routers and handlers for users, groups, and storage.
 - **`src/storage/`**: Core logic for filesystem interaction, including `StorageWrapper` for atomic operations.
 - **`src/entity/`**: Database models and shared types.
-- **`src/plugin/` + `plugins/*`**: dynamically-loaded classification pipeline (EXIF, face detection/recognition, keyword extraction, color classification).
+- **`src/job/`**: background runner — hashing, EXIF extraction, reverse geocoding, face re-match.
+- **`services/face-embed/`**: standalone face-embedding service for the future processing worker (not part of the workspace).
 - **`frontend/src/components/`**: Reusable Vue components (FileExplorer, FileViewer, UserSelect, etc.).
 
 Full module map, request flow, and key patterns: [`docs/architecture.md`](docs/architecture.md). Engineering rules and dev commands: [`CLAUDE.md`](CLAUDE.md). Architecture decisions: [`docs/adr/`](docs/adr/).

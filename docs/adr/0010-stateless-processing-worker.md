@@ -101,8 +101,78 @@ A PC on the LAN already runs the face-embedding service and will run llama.cpp
    tasks it holds a lease on. Content requests count as data access of the
    task's storage owner for logging, but a worker token can reach no other
    API, path or file.
+8. **Thumbnails: stored by core, served publicly, icon fallback by type.**
+   Thumbnails the worker returns are stored by core under
+   `BYTEBURROW__THUMBNAIL_STORAGE` (hash-sharded layout,
+   `storage::thumbnail::get_thumbnail_path`) and served **without login** at
+   `GET /thumbnail/{hash}/{size}`, outside `/api` and outside the share rate
+   limit. Both segments are validated before any filesystem access — `hash`
+   exactly 64 lowercase hex characters, `size` one of a fixed enum — else 400;
+   missing → 404. The file is streamed with the right content type and
+   `Cache-Control: public, max-age=31536000, immutable` (content-addressed, so
+   it never changes). The SHA-256 content hash is the capability: unguessable
+   without the file. Accepted consequences: anyone who already has a file can
+   check whether this server holds a thumbnail of it; and because the content
+   hash appears in every listing (including share listings), anyone who has
+   seen a listing — including the recipient of a share that is later revoked
+   or expires — keeps access to that file's thumbnails without login. This is
+   accepted because, while they had access, they could already have
+   downloaded the file itself.
+   Every entry shows either its thumbnail or an icon by data type: listings
+   expose the content type and whether a thumbnail exists, and the SPA and
+   the HTML/Kodi index render the thumbnail when present, otherwise a bundled
+   static icon for the type category (image, video, audio, PDF, text/code,
+   archive, office document, generic). The worker produces thumbnails for
+   the types it can render (images first; video frames and PDF pages may
+   follow). Implemented with the worker (#94); until then the authenticated
+   `GET /api/storage/thumbnail/{hash}/{size}` serves whatever exists and the
+   frontend shows a placeholder on 404.
+9. **Everything a task needs travels with the task; the worker has no
+   access to the DB or to storages.** Examples beyond images: a video frame
+   or PDF page, film metadata and poster, subtitles.
+   - **Task parameters**: `task(hash, kind, params)`; dedup is per
+     `(hash, kind, params key)` (generalises ADR 0020's per-model key), so
+     e.g. subtitles in another language are a separate task. The claim
+     response carries the params plus only the inputs the op needs — e.g. the
+     file's base name for title/year parsing; never the full path or the
+     storage.
+   - **Content** is read through `GET /api/worker/tasks/{id}/content` with
+     Range — a subtitle hash (first/last 64 KB + size) or one video frame
+     never downloads the whole file.
+   - **Where settings live**: deployment config and secrets (external API
+     keys, model / llama.cpp URLs) in the worker's env — core never sees them;
+     policy and preferences (subtitle languages, which storage is a film or
+     series library, which ops are enabled) in core, sent per task; quotas of
+     external APIs are state, so core rate-limits per kind and a worker
+     report of a 429 reschedules the task.
+   - **Results are stored by core only**: typed tables (e.g. `video(hash,
+     title, year, external_id, …)`), posters/frames in `THUMBNAIL_STORAGE`
+     like thumbnails, and files that belong next to the content — subtitles
+     as `Film.cs.srt` for Kodi — written into the user's storage by core
+     through the single write path (ADR 0011).
+   - **What triggers tasks**: rules in core by content type (video → frame),
+     by library kind (films → metadata) and user actions (fetch subtitles in
+     a language).
+   - **Why no DB access**: a DB credential on the worker host would expose
+     users, credential hashes, shares and permissions; it would bypass the
+     single write path, dedup, GC, result validation and the face decisions
+     (ADR 0020); and it would tie every schema migration to a lockstep worker
+     deploy. This holds even when the worker runs on the DB host — the
+     boundary is the `/api/worker/…` contract, not the location.
 
 Supersedes ADR 0006 (plugin model kept, FFI loading dropped) and ADR 0007 (once Accepted).
+
+**Step done in #88 (2026-12):** everything decision 5 lists as "removed from
+core" is gone, together with the bundled plugin crates and in-core thumbnail
+generation (`image` crate). The job runner keeps hashing, EXIF and reverse
+geocoding; face data, the matcher and re-match stay (ADR 0020). The
+face-embed HTTP service moved to `services/face-embed/` (workspace-excluded),
+ready for the worker to call. Lessons from the removed plugins worth keeping
+for the worker: every tunable comes from the worker's own config with a
+built-in default, `init` fails loudly on invalid values and warns on merely
+unusual ones; every embedding carries `model_id`/`model_version`/`dim`, and
+the local and remote embedding backends must share bit-identical
+preprocessing (documented in `services/face-embed/README.md`).
 
 ## To validate in the prototype before accepting
 

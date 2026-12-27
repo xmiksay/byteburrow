@@ -16,7 +16,6 @@ use byteburrow::config::Config;
 use byteburrow::entity::{group, group_user, storage, user};
 use byteburrow::job::JobRunner;
 use byteburrow::migration::Migrator;
-use byteburrow::plugin::PluginRegistry;
 use byteburrow::web::{AppState, storage as storage_web};
 use minijinja::Environment;
 use sea_orm::{ActiveModelTrait, DatabaseConnection, Set};
@@ -109,15 +108,12 @@ async fn make_storage(db: &DatabaseConnection, owner: i32, default_group: i32) -
 
 /// Build an `AppState` sufficient to exercise the storage router. The job
 /// runner is constructed but never started; these requests never reach the
-/// hashing/classification path. Its inner runtime can't be dropped from
+/// hashing/metadata-extraction path. Its inner runtime can't be dropped from
 /// within the test's own async context (tokio forbids dropping a multi-thread
 /// runtime from async code), so it's leaked rather than dropped — acceptable
 /// for a short-lived test process.
 fn make_app_state(db: DatabaseConnection) -> Arc<AppState> {
-    let plugin_dir = std::env::temp_dir().join(format!("byteburrow_test_plugins_{}", uniq()));
-    std::fs::create_dir_all(&plugin_dir).expect("create empty plugin dir");
-    let registry = PluginRegistry::load_from_directory(&plugin_dir, &Default::default());
-    let (job_runner, job_sender) = JobRunner::new(db.clone(), registry);
+    let (job_runner, job_sender) = JobRunner::new(db.clone());
     std::mem::forget(job_runner);
 
     Arc::new(AppState {

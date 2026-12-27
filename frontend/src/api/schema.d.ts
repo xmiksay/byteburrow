@@ -136,7 +136,7 @@ export interface paths {
          * Run a full backfill re-match synchronously and report what changed
          *     (issue #27). Re-decides every machine-suggested face against the current
          *     exemplar pool and syncs the affected files' meta. Embeddings are already
-         *     stored, so this is vector math + writes, not reclassification.
+         *     stored, so this is vector math + writes, not re-extraction.
          *     POST /api/face/rematch
          */
         post: operations["rematch_handler"];
@@ -289,26 +289,6 @@ export interface paths {
         get: operations["list_by_year_month_day"];
         put?: never;
         post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/photo/regenerate/{hash}": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get?: never;
-        put?: never;
-        /**
-         * Regenerate thumbnail for a photo
-         *     POST /api/photo/regenerate/{hash}
-         */
-        post: operations["regenerate_thumbnail"];
         delete?: never;
         options?: never;
         head?: never;
@@ -2485,38 +2465,6 @@ export interface operations {
             };
             /** @description Invalid date */
             400: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ErrorResponse"];
-                };
-            };
-        };
-    };
-    regenerate_thumbnail: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                /** @description Photo hash */
-                hash: string;
-            };
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Regeneration queued */
-            202: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["MessageResponse"];
-                };
-            };
-            /** @description Photo not found */
-            404: {
                 headers: {
                     [name: string]: unknown;
                 };

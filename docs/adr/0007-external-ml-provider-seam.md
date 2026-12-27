@@ -85,3 +85,7 @@ image, each ~100 MB for a 24 MP photo. Face detection and colour
 classification have no remote backend at all. The model-identity discipline
 (`model_id`/`model_version`/`dim`) is sound and carries over to ADR 0010.
 Deprecated; becomes `Superseded by 0010` when 0010 is accepted.
+
+**Review — 2026-12-27:** the plugins implementing this seam were removed in
+#88; the face-embed HTTP service survives as `services/face-embed/` for the
+worker (ADR 0010). Status stays Deprecated until ADR 0010 is accepted.

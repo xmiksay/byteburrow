@@ -14,6 +14,7 @@ import { tagService } from '../services/tag'
 import { useAuth } from '../composables/useAuth'
 import TagDialog from './TagDialog.vue'
 import FileMetaPanel from './FileMetaPanel.vue'
+import Thumb from './Thumb.vue'
 import type { Storage, DirectoryEntry, Tag } from '../types'
 import { isVideo as isVideoFile, isAudio as isAudioFile, isImage as isImageFile, getBasename, getThumbnailUrl } from '../utils/file'
 import { onMounted } from 'vue'
@@ -125,8 +126,9 @@ onMounted(fetchTags)
 
           <div v-else-if="isAudio" class="audio-wrapper">
             <div class="audio-art glass-panel">
-              <img v-if="entry.hash" :src="getThumbnailUrl(entry, 'large')!" class="album-art" @error="(e) => (e.target as HTMLImageElement).style.display = 'none'" />
-              <Music :size="80" class="music-icon" />
+              <Thumb :src="getThumbnailUrl(entry, 'large')" :alt="getBasename(entry.path)" class="album-art">
+                <template #fallback><Music :size="80" class="music-icon" /></template>
+              </Thumb>
             </div>
             <audio
               ref="audioRef"
@@ -350,14 +352,13 @@ onMounted(fetchTags)
   justify-content: center;
   border-radius: 24px;
   background: rgba(255, 255, 255, 0.03);
+  position: relative;
 }
 
 .music-icon {
   color: var(--accent-color);
   opacity: 0.5;
   filter: drop-shadow(0 0 20px var(--accent-glow));
-  position: absolute;
-  z-index: 1;
 }
 
 .album-art {
@@ -365,8 +366,8 @@ onMounted(fetchTags)
   height: 100%;
   object-fit: cover;
   border-radius: 20px;
-  z-index: 2;
   position: absolute;
+  inset: 0;
 }
 
 .audio-player {

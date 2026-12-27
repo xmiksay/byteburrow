@@ -85,3 +85,7 @@ deployment. Deprecated; ADR 0010 keeps the plugin model but moves it into the
 stateless worker as statically compiled modules (no `dlopen`, one decode per
 image). Becomes `Superseded by 0010` when 0010 is
 accepted.
+
+**Review — 2026-12-27:** the code this ADR describes was removed in #88
+(`src/plugin`, `byteburrow-plugin-api`, `plugins/*`, `libloading`,
+`BYTEBURROW__PLUGIN__*`). Status stays Deprecated until ADR 0010 is accepted.

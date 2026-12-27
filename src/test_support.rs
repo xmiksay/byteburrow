@@ -5,7 +5,7 @@
 //! unusable `database_url`, so DB tests must build their own local `Config`,
 //! share a single `tokio::Runtime`, and migrate once.
 //!
-//! Pattern (see `src/job/classify.rs`):
+//! Pattern (see `src/job/metadata.rs`):
 //!   ```ignore
 //!   test_support::runtime().block_on(async {
 //!       let db = test_support::test_db().await;

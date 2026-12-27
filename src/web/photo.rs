@@ -1,16 +1,10 @@
 use crate::auth::Auth;
 use crate::entity::{entry, photo};
-use crate::job::Job;
-use crate::web::{
-    ApiError, AppState, ErrorResponse, MessageResponse, accessible_storage_ids, bad_request,
-    internal, message, not_found_msg, require_admin,
-};
+use crate::web::{ApiError, AppState, ErrorResponse, accessible_storage_ids, bad_request};
 use axum::{
     Json, Router,
     extract::{Path, State},
-    http::StatusCode,
-    response::IntoResponse,
-    routing::{get, post},
+    routing::get,
 };
 use chrono::{NaiveDate, NaiveDateTime};
 use sea_orm::{ColumnTrait, EntityTrait, QueryFilter, QueryOrder};
@@ -39,7 +33,6 @@ pub fn router() -> Router<Arc<AppState>> {
         .route("/list/{year}", get(list_by_year))
         .route("/list/{year}/{month}", get(list_by_year_month))
         .route("/list/{year}/{month}/{day}", get(list_by_year_month_day))
-        .route("/regenerate/{hash}", post(regenerate_thumbnail))
 }
 
 async fn enrich_photos(
@@ -282,48 +275,5 @@ pub(crate) async fn list_by_year_month_day(
 
     Ok(Json(
         enrich_photos(&state.db, photos, accessible.as_deref()).await?,
-    ))
-}
-
-/// Regenerate thumbnail for a photo
-/// POST /api/photo/regenerate/{hash}
-#[utoipa::path(
-    post,
-    path = "/api/photo/regenerate/{hash}",
-    tag = "photo",
-    params(("hash" = String, Path, description = "Photo hash")),
-    responses(
-        (status = 202, description = "Regeneration queued", body = MessageResponse),
-        (status = 404, description = "Photo not found", body = ErrorResponse),
-    ),
-    security(("bearer" = []))
-)]
-pub(crate) async fn regenerate_thumbnail(
-    auth: Auth,
-    Path(hash): Path<String>,
-    State(state): State<Arc<AppState>>,
-) -> Result<impl IntoResponse, ApiError> {
-    require_admin(&auth)?;
-
-    let hash_bytes = hex::decode(&hash).map_err(|_| bad_request("Invalid hash"))?;
-
-    // Verify the photo exists
-    photo::Entity::find_by_id(hash_bytes.clone())
-        .one(&state.db)
-        .await?
-        .ok_or_else(|| not_found_msg("Photo not found"))?;
-
-    // Dispatch job to regenerate thumbnails
-    state
-        .job_sender
-        .try_send(Job::CreateThumbnail {
-            hash: hash_bytes,
-            regenerate: true,
-        })
-        .map_err(|_| internal("Job queue is full or closed"))?;
-
-    Ok((
-        StatusCode::ACCEPTED,
-        message("Thumbnail regeneration queued"),
     ))
 }

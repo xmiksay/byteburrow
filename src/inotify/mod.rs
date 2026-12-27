@@ -388,8 +388,9 @@ impl InotifyHandler {
                     error!(hash = %hash_hex, error = %e, "Failed to delete face_reference rows");
                 }
 
-                // Best-effort: remove the on-disk thumbnails. Missing files or
-                // I/O errors are logged but not fatal.
+                // Best-effort: remove the on-disk thumbnails. A missing file is
+                // the normal case (no thumbnail was ever generated) and is
+                // skipped silently; other I/O errors are logged but not fatal.
                 let thumbnail_dir =
                     std::path::PathBuf::from(&crate::config::Config::get().thumbnail_storage);
                 for size in ["mini", "small", "large"] {
@@ -398,9 +399,12 @@ impl InotifyHandler {
                         &hash_hex,
                         size,
                     );
-                    if let Err(e) = tokio::fs::remove_file(&thumb_path).await {
-                        // NotFound is expected when no thumbnail existed.
-                        warn!(hash = %hash_hex, size, error = %e, "Failed to remove thumbnail");
+                    match tokio::fs::remove_file(&thumb_path).await {
+                        Ok(()) => {}
+                        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                        Err(e) => {
+                            warn!(hash = %hash_hex, size, error = %e, "Failed to remove thumbnail");
+                        }
                     }
                 }
 

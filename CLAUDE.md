@@ -4,17 +4,16 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## Project Overview
 
-ByteBurrow is a modern personal cloud storage and file management system built with Rust (backend) and Vue 3 (frontend). It provides file management, user/group administration, WebDAV/CalDAV/CardDAV gateways onto its storages (authenticated with the account password or a named per-device app password — ADR 0014), and a file classification pipeline (host-native EXIF extraction in `src/job/exif.rs`, plus face detection/recognition, keyword extraction, and color classification plugins).
+ByteBurrow is a modern personal cloud storage and file management system built with Rust (backend) and Vue 3 (frontend). It provides file management, user/group administration, WebDAV/CalDAV/CardDAV gateways onto its storages (authenticated with the account password or a named per-device app password — ADR 0014), a photo library fed by host-native EXIF extraction (`src/job/exif.rs`) and reverse geocoding, and face contacts/labeling over stored face data. ML classification (faces, keywords, colours) and thumbnail generation are not in core: they return with the stateless processing worker (ADR 0010, phase 3).
 
 ## Development Commands
 
 All common commands are wrapped in the root `Makefile` — run `make help` for the full list. Highlights:
 
 ```bash
-make run              # Build and run everything (plugins + frontend + server) in release mode
-make dev              # Build plugins, run the server in debug mode (no frontend build)
+make run              # Build and run everything (frontend + server) in release mode
+make dev              # Run the server in debug mode (no frontend build)
 make build            # Build everything for release
-make build-plugins    # Build all plugins and symlink to target/plugins/
 make frontend-dev     # Frontend dev server with hot reload
 make lint             # cargo fmt --check + clippy -D warnings + openapi drift check + frontend typecheck
 make test             # test-unit + test-integration
@@ -43,11 +42,10 @@ Config is read from the environment (a `.env` file in the project root is loaded
 - `BYTEBURROW__DATABASE_URL` (required): PostgreSQL connection string
 - `BYTEBURROW__SECRET_KEY` (required): master key — 32 random bytes, base64-encoded; generate with `openssl rand -base64 32`. Startup fails with a clear error if it is missing or not 32 bytes. HKDF-SHA256 derives two subkeys from it (`src/crypto.rs`): the HMAC-SHA256 key for hashing session/share tokens at rest and the ChaCha20-Poly1305 key for encrypting secrets stored in the DB (no column uses it yet; kept for the planned S3 backend credentials — ADR 0009). Rotating it invalidates every session/share token
 - `BYTEBURROW__SERVER_ADDR` (optional): Defaults to `0.0.0.0:3000`
-- `BYTEBURROW__THUMBNAIL_STORAGE` (optional): Defaults to `/tmp/thumbnails`
+- `BYTEBURROW__THUMBNAIL_STORAGE` (optional): Defaults to `/tmp/thumbnails`. Directory thumbnails are served from (hash-sharded, `src/storage/thumbnail.rs`); core does not generate them — the worker will (ADR 0010)
 - `BYTEBURROW__BASE_URL` (optional): Defaults to `http://localhost:3000`
 - `BYTEBURROW__TOKEN_EXPIRATION_DAYS` (optional): Defaults to 30
 - `BYTEBURROW__TOKEN_LENGTH` (optional): Defaults to 32
-- `BYTEBURROW__PLUGIN_DIR` (optional): Defaults to `/etc/byteburrow/plugins` (`make` targets set this to `target/plugins`)
 - `BYTEBURROW__IGNORE_PATTERNS` (optional): Comma-separated glob patterns to skip during indexing. Defaults to `.git,.cache,node_modules,.DS_Store,__pycache__,.Trash`
 - `BYTEBURROW__CORS_ALLOWED_ORIGINS` (optional): Comma-separated list of origins allowed to make cross-origin requests. Defaults to empty (no cross-origin access) — same-origin requests (including the Vite dev proxy) are unaffected; only set this when the frontend is hosted on a different origin than the API
 - `BYTEBURROW__TRUST_FORWARDED_HEADERS` (optional): Defaults to `false`. Only set to `true` when the server sits behind a reverse proxy that sets `X-Forwarded-For`/`X-Real-IP` itself — otherwise these are ignored and the real TCP peer address is used, since any client can spoof them
@@ -56,17 +54,16 @@ Config is read from the environment (a `.env` file in the project root is loaded
 - `BYTEBURROW__REVERSE_GEOCODE_URL` (optional): URL template for resolving photo locations from EXIF coordinates (`src/geo.rs`). `{lat}`, `{lng}`, `{key}` are substituted. Defaults to the Google Maps Geocoding API format; a self-hosted Nominatim (`.../reverse?lat={lat}&lon={lng}&format=json`) works too since both response shapes are parsed. Empty disables the feature
 - `BYTEBURROW__REVERSE_GEOCODE_API_KEY` (optional): Key substituted into `{key}`. Google requires one; keyless templates ignore it. When the template contains `{key}` and this is empty, lookups are skipped
 - `BYTEBURROW__REVERSE_GEOCODE_TIMEOUT` (optional): Defaults to `10` seconds per reverse-geocode request
-- `BYTEBURROW__PLUGIN__<KEY>` (optional): Any variable with this prefix is collected into the plugin config map (`Config::plugin`, key = lowercased `<KEY>`) and passed into every classifier plugin's `init()`. Each plugin reads the keys it recognizes and ignores the rest; every key still falls back to a legacy `BYTEBURROW_<KEY>` process env var and then a built-in default. Recognized keys: `ollama_url` / `ollama_model` / `ollama_timeout` / `keyword_prompt` / `keyword_max_concurrent` (keyword-extractor), `face_max_dim` / `face_score_threshold` / `face_portrait_area_threshold` (face-detector), `face_embed_endpoint` / `face_embed_timeout` / `face_embed_backend` / `face_embed_model` (face-embedder). See `.env.example` for defaults, `docs/architecture.md` for details, and `docs/plugins-external-services.md` for the external-service plugin pattern
 
 The frontend is **not** served from a runtime path: its build output (`frontend/dist`) is embedded into the server binary at compile time via `rust_embed`, so there is no `FRONTEND_DIST` variable — rebuild the binary to pick up frontend changes.
 
 ## Architecture
 
-Axum HTTP layer (`src/web/`) → `Auth` extractor → handlers → `Storage` wrapper / SeaORM entities. A background job runner (`src/job/`) runs on its own OS thread with a dedicated low-priority (`nice 10`) multi-threaded Tokio runtime; it processes file classification through a multi-pass plugin pipeline (`src/plugin/` + `plugins/*` cdylib crates, loaded via `byteburrow-plugin-api`'s FFI contract). On the main runtime, only the inotify watcher and the web server are arms of the `tokio::select!`.
+Axum HTTP layer (`src/web/`) → `Auth` extractor → handlers → `Storage` wrapper / SeaORM entities. A background job runner (`src/job/`) runs on its own OS thread with a dedicated low-priority (`nice 10`) multi-threaded Tokio runtime; it hashes files and extracts EXIF + reverse-geocoded place for images, and runs the face re-match backfill. The FFI plugin system was removed in #88; `services/face-embed/` is a standalone (workspace-excluded) face-embedding service the future worker calls. On the main runtime, only the inotify watcher and the web server are arms of the `tokio::select!`.
 
 Storages are **local filesystem directories** (the Nextcloud backend of ADR 0008 was rejected and removed in #87; an S3 backend may follow — ADR 0015). All content access goes through the `Storage` wrapper; besides inotify, the scan endpoint (`POST /api/storage/{id}/scan`) refreshes a storage's entries.
 
-Full module map, request flow, OpenAPI tag grouping, and key patterns (auth, DB access, error responses, plugin system, background jobs): **[docs/architecture.md](docs/architecture.md)**.
+Full module map, request flow, OpenAPI tag grouping, and key patterns (auth, DB access, error responses, background jobs): **[docs/architecture.md](docs/architecture.md)**.
 
 ## Binary Targets
 
@@ -87,7 +84,7 @@ Full module map, request flow, OpenAPI tag grouping, and key patterns (auth, DB 
 - The application uses `build.rs` to embed the current git commit hash into the binary (accessible via `env!("GIT_COMMIT")`)
 - Frontend assets are embedded into the server binary at compile time via `rust_embed` (`#[folder = "frontend/dist"]` in `src/web/mod.rs`) and served by a fallback handler with SPA `index.html` routing — there is no runtime asset directory
 - CORS is opt-in and driven by `BYTEBURROW__CORS_ALLOWED_ORIGINS` (`build_cors_layer` in `src/web/mod.rs`); it is empty by default, so cross-origin access is disabled unless explicitly configured
-- Secrets (DB URL, `SECRET_KEY`, geocode API key, plugin config values, passwords in request DTOs) are `secrecy::SecretString` and exposed only at the point of use; `Config` and the `user` entity have redacting `Debug` and no `Serialize`
+- Secrets (DB URL, `SECRET_KEY`, geocode API key, passwords in request DTOs) are `secrecy::SecretString` and exposed only at the point of use; `Config` and the `user` entity have redacting `Debug` and no `Serialize`
 - Request paths (REST storage/share routes, DAV incl. the `Destination` header) with a `.`/`..` segment or a control character are rejected with 400 at the router boundary (`src/web/safe_path.rs`, ADR 0005) — authz helpers never see them
 - 500 responses carry only `"Internal server error"`; the detail is logged in the request span tagged with the `x-request-id` header every response carries (`src/web/request_id.rs`)
 - Basic auth and login verify passwords via `src/auth/basic.rs` (ADR 0013): Argon2 in `spawn_blocking`, 5-min verified-credential cache, dummy hash for unknown users, failed attempts limited per IP and per username (429 + `Retry-After`)
@@ -95,7 +92,7 @@ Full module map, request flow, OpenAPI tag grouping, and key patterns (auth, DB 
 
 ## Architecture Decision Records
 
-Significant, hard-to-reverse engineering decisions (plugin FFI shape, module splits, test/CI strategy, etc.) are recorded in [`docs/adr/`](docs/adr/). Check there before re-litigating a decision; add a new ADR for the next one. ADRs go `Proposed` → `Validated` (code + tests that prove each invariant, named in a `Validated by:` line) → `Accepted`; the lens is good design for the Turris Omnia target *and* code that actually enforces it — see [`docs/adr/README.md`](docs/adr/README.md). The target architecture (access methods, storage backends, external worker) is ADR 0015; the phased plan — design → simplify → extend, no backward compatibility — is [`docs/roadmap.md`](docs/roadmap.md). The worker connects to core (pull, ADR 0010); the database must have `pgvector` and may run on another host (ADR 0019).
+Significant, hard-to-reverse engineering decisions (processing-worker shape, module splits, test/CI strategy, etc.) are recorded in [`docs/adr/`](docs/adr/). Check there before re-litigating a decision; add a new ADR for the next one. ADRs go `Proposed` → `Validated` (code + tests that prove each invariant, named in a `Validated by:` line) → `Accepted`; the lens is good design for the Turris Omnia target *and* code that actually enforces it — see [`docs/adr/README.md`](docs/adr/README.md). The target architecture (access methods, storage backends, external worker) is ADR 0015; the phased plan — design → simplify → extend, no backward compatibility — is [`docs/roadmap.md`](docs/roadmap.md). The worker connects to core (pull, ADR 0010); the database must have `pgvector` and may run on another host (ADR 0019).
 
 ## Maintaining This File
 

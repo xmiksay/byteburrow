@@ -295,8 +295,8 @@ impl Storage {
         }
     }
 
-    /// Read a whole file's bytes. Used by hashing, classification,
-    /// thumbnails and the download/show endpoints.
+    /// Read a whole file's bytes. Used by hashing and the
+    /// download/show endpoints.
     #[instrument(skip_all)]
     pub async fn read_file(&self, sub_path: &str) -> io::Result<Vec<u8>> {
         let full_path = self.resolve_safe_path(sub_path).await?;

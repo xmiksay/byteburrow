@@ -173,7 +173,7 @@ const deleteStorage = async (storageId: number, name: string) => {
   }
 }
 
-// POST /api/storage/:id/scan — discover files and queue hashing/classification
+// POST /api/storage/:id/scan — discover files and queue hashing/metadata extraction
 // (listings are side-effect free, so discovery is an explicit action now).
 const scanStorage = async (storageId: number) => {
   try {

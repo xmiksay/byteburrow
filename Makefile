@@ -1,8 +1,7 @@
 export CARGO_BUILD_JOBS ?= 4
-export BYTEBURROW__PLUGIN_DIR ?= target/plugins
 
 .DEFAULT_GOAL := help
-.PHONY: help build run dev build-plugins frontend-install frontend-dev frontend-build frontend-dist-stub \
+.PHONY: help build run dev frontend-install frontend-dev frontend-build frontend-dist-stub \
         check fmt fmt-check clippy lint frontend-typecheck frontend-lint \
         test test-guard test-unit test-integration frontend-test verify coverage install-hooks \
         openapi-spec openapi-generate openapi-check \
@@ -15,30 +14,14 @@ help: ## Show this help
 
 ## --- Build & run ---
 
-build: build-plugins frontend-build ## Build everything for release (plugins + frontend + server)
+build: frontend-build ## Build everything for release (frontend + server)
 	cargo build --release
 
-run: build-plugins frontend-build ## Build and run everything in release mode
+run: frontend-build ## Build and run everything in release mode
 	cargo run --release --bin byteburrow
 
-dev: build-plugins frontend-dist-stub ## Build plugins, run the server in debug mode (no frontend build)
+dev: frontend-dist-stub ## Run the server in debug mode (no frontend build)
 	cargo run --bin byteburrow
-
-build-plugins: ## Build all plugins as release cdylibs and symlink to target/plugins/
-	@mkdir -p target/plugins
-	@cargo build --release $$(for dir in plugins/*/; do \
-		[ -f "$$dir/Cargo.toml" ] && echo "-p $$(grep '^name' "$$dir/Cargo.toml" | head -1 | sed 's/.*= *"\(.*\)"/\1/')"; \
-	done)
-	@for dir in plugins/*/; do \
-		[ -f "$$dir/Cargo.toml" ] || continue; \
-		name=$$(grep '^name' "$$dir/Cargo.toml" | head -1 | sed 's/.*= *"\(.*\)"/\1/' | tr '-' '_'); \
-		so="target/release/lib$${name}.so"; \
-		if [ -f "$$so" ]; then \
-			ln -sf "../../$$so" "target/plugins/lib$${name}.so"; \
-			echo "  -> target/plugins/lib$${name}.so"; \
-		fi; \
-	done
-	@echo "Plugins ready in target/plugins"
 
 frontend-install: ## Install frontend dependencies (nvm + npm)
 	cd frontend && . "$$NVM_DIR/nvm.sh" && nvm use && npm install

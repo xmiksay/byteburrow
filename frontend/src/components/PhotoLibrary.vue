@@ -1,13 +1,12 @@
 <script setup lang="ts">
 import { ref, computed, onMounted, onUnmounted, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import { Camera, ChevronLeft, ChevronRight, Calendar, MapPin, X, RefreshCw } from '@lucide/vue'
+import { Camera, ChevronLeft, ChevronRight, Calendar, MapPin, X, Image as ImageIcon } from '@lucide/vue'
 import { photoService } from '../services/photo'
-import { useAuth } from '../composables/useAuth'
 import type { Photo } from '../types'
 import { getBasename } from '../utils/file'
+import Thumb from './Thumb.vue'
 
-const { user } = useAuth()
 
 const route = useRoute()
 const router = useRouter()
@@ -179,20 +178,6 @@ const openLightbox = (photo: Photo) => {
 
 const closeLightbox = () => {
   lightboxPhoto.value = null
-}
-
-const regenerating = ref(false)
-
-const regenerateThumbnail = async () => {
-  if (!lightboxPhoto.value || regenerating.value) return
-  regenerating.value = true
-  try {
-    await photoService.regenerateThumbnail(lightboxPhoto.value.hash)
-  } catch (err: any) {
-    console.error('Failed to regenerate thumbnail:', err)
-  } finally {
-    regenerating.value = false
-  }
 }
 
 // Flat list of all photos for prev/next navigation
@@ -399,12 +384,14 @@ onUnmounted(() => {
             class="photo-card"
             @click="openLightbox(photo)"
           >
-            <img
+            <!-- The placeholder shows when the thumbnail 404s (no thumbnail generated yet) -->
+            <Thumb
               :src="thumbnailUrl(photo)"
               :alt="photo.path ? getBasename(photo.path) : photo.hash"
               loading="lazy"
-              @error="(e) => (e.target as HTMLImageElement).style.display = 'none'"
-            />
+            >
+              <template #fallback><ImageIcon :size="32" class="photo-placeholder" /></template>
+            </Thumb>
             <div v-if="photo.latitude && photo.longitude" class="photo-location">
               <MapPin :size="10" />
             </div>
@@ -416,9 +403,6 @@ onUnmounted(() => {
     <!-- Lightbox -->
     <div v-if="lightboxPhoto" class="lightbox-overlay" @click.self="closeLightbox">
       <div class="lightbox-top-actions">
-        <button v-if="user?.admin" class="lightbox-action" :class="{ spinning: regenerating }" @click="regenerateThumbnail" title="Regenerate Thumbnail">
-          <RefreshCw :size="20" />
-        </button>
         <button class="lightbox-close" @click="closeLightbox">
           <X :size="24" />
         </button>
@@ -435,11 +419,15 @@ onUnmounted(() => {
           :src="originalUrl(lightboxPhoto)!"
           :alt="lightboxPhoto.path ? getBasename(lightboxPhoto.path) : lightboxPhoto.hash"
         />
-        <img
-          v-else
-          :src="thumbnailUrl(lightboxPhoto, 'large')"
-          :alt="lightboxPhoto.hash"
-        />
+        <div v-else class="lightbox-thumb">
+          <Thumb
+            :key="lightboxPhoto.hash"
+            :src="thumbnailUrl(lightboxPhoto, 'large')"
+            :alt="lightboxPhoto.hash"
+          >
+            <template #fallback><ImageIcon :size="96" class="photo-placeholder" /></template>
+          </Thumb>
+        </div>
       </div>
       <div class="lightbox-info glass-panel">
         <p v-if="lightboxPhoto.path" class="lightbox-name">{{ getBasename(lightboxPhoto.path) }}</p>
@@ -664,8 +652,24 @@ onUnmounted(() => {
   object-fit: cover;
 }
 
+.photo-placeholder {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  transform: translate(-50%, -50%);
+  color: var(--text-secondary);
+  opacity: 0.5;
+}
+
+.lightbox-thumb {
+  position: relative;
+  min-width: 200px;
+  min-height: 200px;
+}
+
 .photo-location {
   position: absolute;
+  z-index: 2;
   bottom: 4px;
   right: 4px;
   padding: 2px 4px;
@@ -697,8 +701,7 @@ onUnmounted(() => {
   z-index: 4001;
 }
 
-.lightbox-close,
-.lightbox-action {
+.lightbox-close {
   padding: 8px;
   background: rgba(255, 255, 255, 0.1);
   border: none;
@@ -710,13 +713,8 @@ onUnmounted(() => {
   align-items: center;
 }
 
-.lightbox-close:hover,
-.lightbox-action:hover {
+.lightbox-close:hover {
   background: rgba(255, 255, 255, 0.2);
-}
-
-.lightbox-action.spinning {
-  animation: spin 1s linear infinite;
 }
 
 .lightbox-nav {

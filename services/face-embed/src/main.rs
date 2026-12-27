@@ -19,9 +19,9 @@ const DEFAULT_LISTEN_ADDR: &str = "0.0.0.0:8090";
 /// Generous cap for an uploaded face crop (it is resized to 128×128 anyway).
 const MAX_BODY_BYTES: usize = 32 * 1024 * 1024;
 
-/// Identity of the embedding vector space. Must mirror the host-side plugin
-/// (`plugins/face-embedder/src/lib.rs`) so the recognition side can tell which
-/// model produced a persisted embedding and refuse to compare foreign vectors.
+/// Identity of the embedding vector space. Must match the legacy identity of
+/// core's `face_reference` rows so the recognition side can tell which model
+/// produced a persisted embedding and refuse to compare foreign vectors.
 const MODEL_ID: &str = "faceonnx-recognition-resnet27";
 const MODEL_VERSION: &str = "1";
 
@@ -242,8 +242,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn health_payload_reports_the_host_plugin_model_identity() {
-        // Mirrors MODEL_ID / MODEL_VERSION in plugins/face-embedder/src/lib.rs.
+    fn health_payload_reports_the_model_identity() {
         let info = HealthInfo {
             model_id: MODEL_ID,
             model_version: MODEL_VERSION,

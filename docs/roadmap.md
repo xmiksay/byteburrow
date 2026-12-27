@@ -26,10 +26,14 @@ implements it lands with the tests it names.
    `Storage` is local-only (`storage.backend`/`remote_*` columns,
    `src/storage/nextcloud.rs`, its tests). ADR 0008.~~ Done — `ureq` stays
    (reverse geocoding uses it).
-2. #88 **Remove FFI plugins and ML from core**: `src/plugin`, `plugins/*`,
+2. ~~#88 **Remove FFI plugins and ML from core**: `src/plugin`, `plugins/*`,
    `byteburrow-plugin-api`, `libloading`, `BYTEBURROW__PLUGIN__*`, in-core
    classification. EXIF and geocoding stay. Thumbnails/classification return
-   with the worker (phase 3). ADR 0010 decision 5.
+   with the worker (phase 3). ADR 0010 decision 5.~~ Done — thumbnail
+   generation (and the `image` crate) left core too; stored thumbnails are
+   still served. The face-embed service moved to `services/face-embed/`.
+   The `entry.skip_plugins` column now gates EXIF extraction; renamed or
+   dropped with #89/#93.
 3. #89 **Single transactional write path + durable task queue** (ADR 0011,
    ADR 0010 decisions 1–2): unique `(storage_id, path)`, `Storage` write
    methods own `entry` rows, hash while writing, `task(hash, kind)`.
@@ -62,5 +66,4 @@ implements it lands with the tests it names.
 - Validate a client-supplied `x-request-id` (length/charset).
 - `Auth::hash_password` in `web/user.rs` runs Argon2 on async threads — move to `spawn_blocking`.
 - Bearer app-password failures without a client IP are not counted.
-- Plugins `eprintln!` endpoint URLs (goes away with phase 2 step 2).
 - AEAD without associated data (bind ciphertext to row/column when S3 credentials arrive).

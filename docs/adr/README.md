@@ -29,8 +29,8 @@ ADRs are judged through one lens: **is it good design for the deployment target,
 | [0003](0003-argon2id-password-hashing.md) | Migrate password hashing to Argon2id | Accepted — global salt + legacy SHA-256 path superseded by 0009 |
 | [0004](0004-api-response-conventions.md) | API response conventions: envelopes, pagination, RPC naming | Accepted — decision 5 superseded by 0016 |
 | [0005](0005-share-access-scope.md) | Share access scope: entry-subtree, not storage-level | Validated — surface 2 amended by 0016 |
-| [0006](0006-plugin-ffi-contract.md) | Plugin FFI contract: accept Rust-ABI coupling, harden the host | Deprecated (pending 0010) |
-| [0007](0007-external-ml-provider-seam.md) | External ML provider seam: per-plugin enum, not a host trait | Deprecated (pending 0010) |
+| [0006](0006-plugin-ffi-contract.md) | Plugin FFI contract: accept Rust-ABI coupling, harden the host | Deprecated (pending 0010) — code removed in #88 |
+| [0007](0007-external-ml-provider-seam.md) | External ML provider seam: per-plugin enum, not a host trait | Deprecated (pending 0010) — code removed in #88 |
 | [0008](0008-nextcloud-connector.md) | Nextcloud connector: full remote storage backend over WebDAV | Rejected — misread of issue #1, see 0017 |
 | [0009](0009-secret-key-and-at-rest-encryption.md) | One master secret key: keyed token hashing and at-rest encryption | Validated |
 | [0010](0010-stateless-processing-worker.md) | Stateless processing worker (pulls tasks from core) with static plugins; core owns hashing, tree and queue | Proposed |
