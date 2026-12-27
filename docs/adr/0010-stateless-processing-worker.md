@@ -64,6 +64,20 @@ A PC on the LAN already runs the face-embedding service and will run llama.cpp
    Removed from core: `src/plugin`, `libloading`, `plugin_dir`,
    `make build-plugins`, `BYTEBURROW__PLUGIN__*`, the `image` crate. Core
    config gains `WORKER_URL` (+ optional token, a `SecretString`).
+   **Worker layout is flat and minimal** — one crate, no plugin-api crate,
+   no registry/loader layer, no per-plugin crates:
+   ```
+   worker/src/
+     main.rs       env config, axum routes (/thumbnails, /analyze, /health)
+     pipeline.rs   Plugin trait, decode once, run enabled plugins in order
+     thumbs.rs     thumbnail sizes
+     faces.rs      detect + crop + embed-service client
+     colors.rs     colour classification
+     keywords.rs   llama.cpp client
+   ```
+   A "plugin" is just a type implementing `Plugin` listed in `pipeline.rs`
+   behind its cargo feature; shared HTTP plumbing stays in the module that uses
+   it until a second user appears.
 6. `POST /api/face/rematch` becomes a queued core job instead of running inside
    the request.
 
