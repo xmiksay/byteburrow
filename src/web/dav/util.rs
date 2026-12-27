@@ -60,7 +60,7 @@ impl PropFind {
         loop {
             match reader.read_event_into(&mut buf) {
                 Ok(Event::Empty(e)) | Ok(Event::Start(e)) => {
-                    let local = local_name_owned(e.name().into_inner());
+                    let local = e.local_name().as_ref().to_string();
                     match local.as_str() {
                         "allprop" => pf.allprop = true,
                         "propname" => {
@@ -81,7 +81,7 @@ impl PropFind {
                     }
                 }
                 Ok(Event::End(e)) => {
-                    let local = local_name_owned(e.name().into_inner());
+                    let local = e.local_name().as_ref().to_string();
                     if local == "prop" {
                         in_prop = false;
                     }
@@ -108,14 +108,6 @@ impl PropFind {
     pub fn wants(&self, prop: &str) -> bool {
         self.allprop || self.props.iter().any(|p| p == prop)
     }
-}
-
-/// Strip the namespace prefix from an XML element name and return it as an
-/// owned `String`: `D:displayname` → `displayname`, `resourcetype` →
-/// `resourcetype`. Returns `""` on invalid UTF-8.
-pub fn local_name_owned(name: &[u8]) -> String {
-    let s = std::str::from_utf8(name).unwrap_or("");
-    s.rsplit(':').next().unwrap_or(s).to_string()
 }
 
 // ---------------------------------------------------------------------------

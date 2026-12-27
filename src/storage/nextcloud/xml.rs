@@ -5,6 +5,7 @@
 //! ByteBurrow needs: `href`, `resourcetype` (collection flag),
 //! `getcontentlength` and `getlastmodified`.
 
+use crate::xml::push_general_ref;
 use chrono::{DateTime, Utc};
 use quick_xml::Reader;
 use quick_xml::events::Event;
@@ -23,20 +24,15 @@ pub struct DavResource {
     pub last_modified: Option<DateTime<Utc>>,
 }
 
-/// Strip the namespace prefix from an XML element name: `d:href` → `href`.
-fn local_name(name: &[u8]) -> String {
-    let s = std::str::from_utf8(name).unwrap_or("");
-    s.rsplit(':').next().unwrap_or(s).to_string()
-}
-
 /// Parse a Multi-Status body into its `<d:response>` elements.
 ///
 /// Tolerant by design: unknown properties are skipped, a missing/unparseable
 /// property stays `None`, and a malformed body yields an empty vector rather
 /// than an error (remote listings degrade like local ones do on I/O races).
 pub fn parse_multistatus(xml: &str) -> Vec<DavResource> {
+    // No `trim_text`: captured values are trimmed whole, so the spaces around
+    // an entity reference survive (see `crate::xml`).
     let mut reader = Reader::from_str(xml);
-    reader.config_mut().trim_text(true);
 
     let mut resources = Vec::new();
     let mut current = DavResource {
@@ -53,7 +49,7 @@ pub fn parse_multistatus(xml: &str) -> Vec<DavResource> {
 
     loop {
         match reader.read_event() {
-            Ok(Event::Start(e)) => match local_name(e.name().as_ref()).as_str() {
+            Ok(Event::Start(e)) => match e.local_name().as_ref() {
                 "response" => {
                     in_response = true;
                     current = DavResource {
@@ -72,16 +68,21 @@ pub fn parse_multistatus(xml: &str) -> Vec<DavResource> {
                 _ => {}
             },
             Ok(Event::Empty(e)) => {
-                if in_resourcetype && local_name(e.name().as_ref()) == "collection" {
+                if in_resourcetype && e.local_name().as_ref() == "collection" {
                     current.is_collection = true;
                 }
             }
             Ok(Event::Text(t)) => {
                 if capturing.is_some() {
-                    text.push_str(&t.unescape().unwrap_or_default());
+                    text.push_str(&t.xml10_content());
                 }
             }
-            Ok(Event::End(e)) => match local_name(e.name().as_ref()).as_str() {
+            Ok(Event::GeneralRef(r)) => {
+                if capturing.is_some() {
+                    push_general_ref(&mut text, &r);
+                }
+            }
+            Ok(Event::End(e)) => match e.local_name().as_ref() {
                 "response" => {
                     resources.push(std::mem::take(&mut current));
                     in_response = false;
@@ -90,7 +91,7 @@ pub fn parse_multistatus(xml: &str) -> Vec<DavResource> {
                 other => {
                     if capturing.as_deref() == Some(other) {
                         match other {
-                            "href" => current.href = text.clone(),
+                            "href" => current.href = text.trim().to_string(),
                             "getcontentlength" => {
                                 current.content_length = text.trim().parse().ok();
                             }
@@ -203,5 +204,18 @@ mod tests {
         assert_eq!(rs.len(), 1);
         assert_eq!(rs[0].content_length, None);
         assert_eq!(rs[0].last_modified, None);
+    }
+
+    /// quick-xml reports `&amp;` as a separate event: the href must still be
+    /// reassembled with the spaces around it intact.
+    #[test]
+    fn href_with_entity_reference_is_reassembled() {
+        let xml = r#"<d:multistatus xmlns:d="DAV:"><d:response>
+            <d:href> /remote.php/dav/files/admin/a &amp; b.txt </d:href>
+            <d:propstat><d:prop><d:resourcetype/></d:prop></d:propstat>
+        </d:response></d:multistatus>"#;
+        let rs = parse_multistatus(xml);
+        assert_eq!(rs.len(), 1);
+        assert_eq!(rs[0].href, "/remote.php/dav/files/admin/a & b.txt");
     }
 }

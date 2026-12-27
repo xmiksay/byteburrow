@@ -1458,13 +1458,13 @@ fn generate_directory_index(
     });
 
     let template = state.jinja.get_template("directory_index.html")?;
-    template.render(serde_json::json!({
-        "title": title,
-        "storage_id": storage_id,
-        "path": path,
-        "parent_path": parent_path.unwrap_or(""),
-        "entries": sorted_entries,
-    }))
+    template.render(minijinja::context! {
+        title,
+        storage_id,
+        path,
+        parent_path => parent_path.unwrap_or(""),
+        entries => minijinja::value::Serde(&sorted_entries),
+    })
 }
 
 // ---------------------------------------------------------------------------
