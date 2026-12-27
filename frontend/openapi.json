@@ -3401,6 +3401,16 @@
                 }
               }
             }
+          },
+          "403": {
+            "description": "Authenticated with an app password",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
           }
         },
         "security": [
@@ -3455,6 +3465,16 @@
                 }
               }
             }
+          },
+          "403": {
+            "description": "Authenticated with an app password",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
           }
         },
         "security": [
@@ -3496,6 +3516,16 @@
           },
           "401": {
             "description": "Not authenticated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Authenticated with an app password",
             "content": {
               "application/json": {
                 "schema": {
@@ -3748,8 +3778,18 @@
           "200": {
             "description": "Password changed successfully"
           },
+          "400": {
+            "description": "Password too short or app-password shaped",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
           "403": {
-            "description": "Permission denied",
+            "description": "Permission denied or app-password auth",
             "content": {
               "application/json": {
                 "schema": {

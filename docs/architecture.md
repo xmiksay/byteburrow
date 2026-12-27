@@ -5,8 +5,9 @@ Deep reference for ByteBurrow's module layout, request flow, and key patterns. S
 ## Backend Structure
 
 - **`src/web/`**: Axum HTTP layer
+  - `mod.rs` — `routes()` assembles every route (API under `/api`, DAV, Swagger, SPA fallback); `run()` adds the CSRF/CORS/security-header layers and serves it. Integration tests that need the real nesting use `routes()`
   - Route modules: `user.rs`, `app_password.rs`, `group.rs`, `storage.rs`, `tag.rs`, `photo.rs`, `face.rs`
-  - `app_password.rs` — the caller's own app passwords (tag `user`, merged into the `/api/user` router): `GET`/`POST /api/user/me/app-passwords`, `DELETE /api/user/me/app-passwords/:id` (404 for another user's id, admins included). The plaintext token is only in the create response (ADR 0014). Its OpenAPI fragment (`AppPasswordApi`) is nested into `ApiDoc` under `/api/user/me`.
+  - `app_password.rs` — the caller's own app passwords (tag `user`, merged into the `/api/user` router): `GET`/`POST /api/user/me/app-passwords`, `DELETE /api/user/me/app-passwords/:id` (404 for another user's id, admins included; 403 when called with an app password). The plaintext token is only in the create response (ADR 0014). Its OpenAPI fragment (`AppPasswordApi`) is nested into `ApiDoc` under `/api/user/me`.
   - `face.rs` — the contacts/faces management API (tag `face`, mounted at `/api/face`): contact CRUD, paginated listing of detected faces (`GET /refs`, filtered by `contact_id`/`confirmed`/`unassigned`), the human assignment (`PUT /refs/:id/assignment`) and confirm step (`POST`/`DELETE /refs/:id/confirm`), and the synchronous backfill (`POST /rematch`). Reads follow the thumbnail/meta hash-access rule (a face is visible iff the caller can access a storage holding an entry with that hash); every mutation is admin-only, like tag management. See "Face recognition confirmation flow" below.
   - WebSocket support in `ws/`
   - **DAV gateway** (`dav/`): WebDAV (RFC 4918), CalDAV (RFC 4791), and
@@ -195,8 +196,12 @@ Requests authenticating *only* via `?token=` are rejected with 401.
 token starting with `bbapp_` is resolved by its HMAC in `app_password`
 (`auth::app_password`) — the owner must be enabled and, for Basic, carry the
 given username; it never falls back to the account password. Revocation is
-immediate (no cache). Users manage them under `/api/user/me/app-passwords`
-(frontend: *App Passwords* in the user menu).
+immediate (no cache). Only the `Authorization` header carries one (never the
+cookie). Users manage them under `/api/user/me/app-passwords` (frontend: *App
+Passwords* in the user menu). An app-password caller is marked
+`Auth::via_app_password` and gets 403 from `web::app_password::require_session`
+on credential management (app-password CRUD, password change) and, via
+`require_admin`, on every admin route — data access only.
 
 Other Basic credentials (sent on every DAV request) are verified through
 `auth::basic::authenticate` — see ADR 0013 for the verified-credential cache,
@@ -225,7 +230,8 @@ these headers are trivially spoofable by any direct client.
 gate as `GET /api/storage/meta/:hash` (below), since thumbnails are otherwise
 content-addressable and guessable.
 
-Admin-only routes additionally call `require_admin(&auth)`.
+Admin-only routes additionally call `require_admin(&auth)` (which also
+rejects app-password callers, ADR 0014).
 
 Handlers that touch a specific storage or entry must additionally enforce
 ownership to avoid IDOR — the `Auth` extractor only proves *who* the caller
