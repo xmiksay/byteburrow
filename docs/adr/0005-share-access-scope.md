@@ -1,6 +1,7 @@
 # 0005. Share access scope: entry-subtree, not storage-level
 
-Status: Accepted
+Status: Validated
+Validated by: branch fix/security-critical — `tests/path_safety_integration.rs` (share recipient on the generic REST routes `show`/`raw`/`list`/`index`/`update`/`remove`/`rename` with raw `..`, `%2e%2e`/`%2E%2E` and `%2F`-encoded traversal, NUL/control characters; share-by-id routes; WebDAV GET/PUT/DELETE/PROPFIND; COPY/MOVE with `..` in `Destination`; MOVE needs write on source and destination; cross-storage COPY/MOVE rejected), `tests/storage_share_scope_integration.rs` (subtree scope, read-only shares), `tests/share_traversal_integration.rs` (share-token routes), `src/web/safe_path.rs` and `src/web/dav/destination.rs` unit tests
 Date: 2026-07-23
 
 ## Context
@@ -83,3 +84,30 @@ metadata.**
 - Regression coverage lives in `tests/storage_share_scope_integration.rs`
   (shares scoped to subtree; read-only shares denied write via the generic
   endpoints).
+
+## Review — 2026-12
+
+The model (share ⇒ subtree of the shared entry) is the right design and stays.
+**The enforcement does not fully hold:**
+
+- `require_storage_path_access` authorizes the **raw** request path.
+  `path_prefixes` (`src/web/mod.rs`) does not collapse `..`, and
+  `resolve_safe_path` only confines to the *storage* root. A share recipient of
+  `shared/` can therefore reach `shared/../private/x` through the generic
+  `/api/storage/:id/...` routes. `tests/share_traversal_integration.rs` covers
+  only the share-token routes, which normalize via `normalize_lexical`.
+- WebDAV MOVE authorizes only **read** on the source
+  (`src/web/dav/webdav.rs`), so content can be moved out of a read-only share.
+
+Required for this ADR to count as validated: paths are validated once at the
+request boundary (any `.`/`..` segment, NUL or control character → 400) so no
+authz helper ever sees an unnormalized path; MOVE requires write on source and
+destination; regression tests on the generic REST routes and every DAV verb.
+
+**Resolved (2026-12-27, branch fix/security-critical):** `src/web/safe_path.rs`
+rejects `.`/`..` segments, NUL and control characters — after
+percent-decoding, in the path and the DAV `Destination` header — with 400 as a
+layer on the storage and DAV routers, before `Auth` or any handler; the path
+authz helpers re-validate their input. WebDAV MOVE requires write on source
+and destination, cross-storage COPY/MOVE is rejected, and `Destination` is
+percent-decoded (`src/web/dav/destination.rs`). Status moved to Validated.

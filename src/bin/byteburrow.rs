@@ -68,6 +68,9 @@ async fn main() {
     // watcher, keeping request handling at normal OS priority.
     tokio::select! {
         _ = inotify_handler.run() => tracing::warn!("Inotify handler exited"),
-        _ = byteburrow::web::run(config, db, job_sender, notify_reload) => tracing::warn!("Web server exited"),
+        res = byteburrow::web::run(config, db, job_sender, notify_reload) => match res {
+            Ok(()) => tracing::warn!("Web server exited"),
+            Err(e) => tracing::error!("Web server failed: {e:#}"),
+        },
     }
 }

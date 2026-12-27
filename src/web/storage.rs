@@ -8,9 +8,9 @@ use crate::storage::{
 use crate::web::{
     bad_request, conflict, forbidden, internal, message, not_found, not_found_msg, require_admin,
     require_entry_owner, require_group_exists, require_storage_access, require_storage_path_access,
-    require_storage_path_write_access, require_user_exists, save_or_err, storage_name_taken,
-    storage_path_taken, unauthorized_msg, user_group_ids, ApiError, AppState, ErrorResponse,
-    MessageResponse, Page, Pagination,
+    require_storage_path_write_access, require_user_exists, safe_path, save_or_err,
+    storage_name_taken, storage_path_taken, unauthorized_msg, user_group_ids, ApiError, AppState,
+    ErrorResponse, MessageResponse, Page, Pagination,
 };
 use axum::{
     body::Body,
@@ -406,8 +406,8 @@ pub fn router() -> Router<Arc<AppState>> {
     // That makes the `{share_id}` segment a brute-force/enumeration target
     // (H16), so this group is wrapped in the per-IP share rate limiter.
     // Authenticated share-management routes (`/share`, `/share/with-me`,
-    // `/:id/share/…`) deliberately live outside this group and are not
-    // throttled, since they require a valid session.
+    // `/:id/share/…`) live outside it: they require a session. All routes
+    // reject `.`/`..`/control-char paths up front (`safe_path`, ADR 0005).
     let share_access = Router::new()
         .route(
             "/share/:share_id",
@@ -470,6 +470,7 @@ pub fn router() -> Router<Arc<AppState>> {
         .merge(share_access)
         .route("/thumbnail/:hash/:size", get(thumbnail_handler))
         .route("/meta/:hash", get(get_meta_handler))
+        .layer(axum::middleware::from_fn(safe_path::reject_unsafe_paths))
 }
 
 // ---------------------------------------------------------------------------
@@ -2336,11 +2337,10 @@ pub(crate) async fn share_rename_handler(
     Json(payload): Json<RenameEntryRequest>,
 ) -> Result<impl IntoResponse, ApiError> {
     let (share, entry_model, storage) = get_share_context(&share_id, auth.as_ref(), &state).await?;
-
     if !share.can_write {
         return Err(forbidden("This share does not allow write access"));
     }
-
+    safe_path::validate(&payload.new_path)?;
     let base_path = entry_model.path.trim_matches('/');
     let old_full_path = join_share_path(base_path, &path);
     let new_full_path = join_share_path(base_path, &payload.new_path);

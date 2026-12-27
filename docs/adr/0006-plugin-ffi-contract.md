@@ -1,6 +1,6 @@
 # 0006. Plugin FFI contract: accept Rust-ABI coupling, harden the host
 
-Status: Accepted
+Status: Deprecated (pending 0010 — see Review)
 Date: 2026-07-23
 
 ## Context
@@ -71,3 +71,17 @@ Concretely:
   and a new ADR; the `declare_plugin!` macro is the seam where it would land.
 - `MergedClassification` moved to `src/plugin/merge.rs` to keep `mod.rs` under
   the 400-line cap after the added loader/dispatch logic.
+
+## Review — 2026-12
+
+The hardening is implemented as described (`src/plugin/guard.rs`
+`catch_unwind`, `declare_plugin!`, version gate). The **decision itself does
+not fit the deployment target**: the argument "plugins are built and deployed
+together from one workspace" ignored that the router build is a static musl
+binary (`armv7-unknown-linux-musleabihf`), which cannot `dlopen` cdylibs. On
+the target the plugin directory loads nothing; the hardening protects a path
+that never runs. The plugins also pull every ML dependency into the
+deployment. Deprecated; ADR 0010 keeps the plugin model but moves it into the
+stateless worker as statically compiled modules (no `dlopen`, one decode per
+image). Becomes `Superseded by 0010` when 0010 is
+accepted.

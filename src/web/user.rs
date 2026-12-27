@@ -172,6 +172,7 @@ async fn change_password_handler(
         (status = 200, description = "Login successful", body = LoginResponse),
         (status = 401, description = "Invalid credentials", body = ErrorResponse),
         (status = 403, description = "User disabled", body = ErrorResponse),
+        (status = 429, description = "Too many attempts (see Retry-After)", body = ErrorResponse),
     )
 )]
 async fn login_handler(
@@ -201,13 +202,16 @@ async fn login_handler(
         )));
     }
 
-    // Authenticate user
-    let auth = Auth::from_user_password(
+    // Authenticate user (Argon2 off the runtime, failures rate-limited per
+    // IP and username — ADR 0013).
+    let auth = crate::auth::basic::authenticate(
+        &state.db,
         &payload.username,
         payload.password.expose_secret(),
-        &state.db,
+        ip_address.as_deref(),
     )
     .await
+    .map(Auth::new)
     .map_err(AuthOrApiError::Auth)?;
 
     // Create token with user agent and IP address

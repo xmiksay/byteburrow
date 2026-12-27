@@ -21,3 +21,19 @@ Passwords were hashed with SHA-256 plus a single global salt (`Auth::hash_string
 - No forced password reset and no DB migration/version column; the hash format itself carries the version, and coverage shifts to Argon2id incrementally as users log in.
 - Stale accounts that never authenticate again keep a weaker hash indefinitely — acceptable since it matches current risk (an inactive account was already not gaining any benefit from a forced reset it can't act on).
 - Every password verification now costs an Argon2id run instead of a SHA-256 hash — intentional, since that cost is what makes offline brute-forcing expensive.
+
+## Review — 2026-12
+
+- Argon2id with default (OWASP) parameters remains the right choice and is
+  kept, also on the router.
+- Gap the decision missed: WebDAV/CalDAV/CardDAV clients send Basic auth on
+  **every** request, so every DAV request pays a full Argon2id run (~19 MiB,
+  ~100 ms+ on ARMv7) on an async worker thread with no rate limit, and unknown
+  usernames skip the hash (user-enumeration timing). To be addressed by a
+  verified-credential cache, `spawn_blocking`, a dummy hash for unknown users,
+  rate limiting, and per-device app passwords (security ADR, pending).
+  *Addressed by [0013](0013-basic-auth-hardening.md) (cache, `spawn_blocking`,
+  dummy hash, rate limit); app passwords are 0013's follow-up.*
+- The legacy SHA-256 + global-salt path and the global salt itself are removed
+  by ADR 0009 (fresh deployment, no accounts to migrate); the Argon2id part of
+  this decision stands.

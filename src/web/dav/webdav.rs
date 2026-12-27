@@ -7,7 +7,7 @@
 use axum::{
     body::{Body, Bytes},
     extract::{Path as AxumPath, Request, State},
-    http::{header, HeaderMap, HeaderName, HeaderValue, Method, StatusCode, Uri},
+    http::{header, HeaderMap, HeaderName, HeaderValue, Method, StatusCode},
     response::{IntoResponse, Response},
 };
 use chrono::{DateTime, Utc};
@@ -34,7 +34,6 @@ const MAX_DAV_BODY: usize = 256 * 1024 * 1024;
 // Non-standard header names used by WebDAV (RFC 4918 §10).
 const H_DAV: HeaderName = HeaderName::from_static("dav");
 const H_DEPTH: HeaderName = HeaderName::from_static("depth");
-const H_DESTINATION: HeaderName = HeaderName::from_static("destination");
 const H_IF: HeaderName = HeaderName::from_static("if");
 const H_LOCK_TOKEN: HeaderName = HeaderName::from_static("lock-token");
 const H_OVERWRITE: HeaderName = HeaderName::from_static("overwrite");
@@ -180,7 +179,7 @@ async fn get_handler(
         // one (RFC 4918 §8.3). Many clients rely on this to know the resource
         // is a collection.
         if !trailing_slash && !path.is_empty() {
-            return Ok(redirect_to_collection(storage.model.id, path));
+            return redirect_to_collection(storage.model.id, path);
         }
         return Ok(directory_listing(storage, path).await);
     }
@@ -226,15 +225,9 @@ async fn serve_file(
         let content_type = determine_content_type(std::path::Path::new(path), &data);
         let mut resp = (StatusCode::OK, Body::from(data)).into_response();
         let headers = resp.headers_mut();
-        headers.insert(
-            header::CONTENT_TYPE,
-            HeaderValue::from_str(content_type).unwrap(),
-        );
-        headers.insert(header::ETAG, HeaderValue::from_str(&etag).unwrap());
-        headers.insert(
-            header::CONTENT_LENGTH,
-            HeaderValue::from_str(&stat.size.to_string()).unwrap(),
-        );
+        headers.insert(header::CONTENT_TYPE, header_value(content_type)?);
+        headers.insert(header::ETAG, header_value(&etag)?);
+        headers.insert(header::CONTENT_LENGTH, HeaderValue::from(stat.size));
         return Ok(resp);
     }
 
@@ -258,11 +251,8 @@ async fn serve_file(
         .into_response();
 
     let headers = resp.headers_mut();
-    headers.insert(
-        header::CONTENT_TYPE,
-        HeaderValue::from_str(content_type).unwrap(),
-    );
-    headers.insert(header::ETAG, HeaderValue::from_str(&etag).unwrap());
+    headers.insert(header::CONTENT_TYPE, header_value(content_type)?);
+    headers.insert(header::ETAG, header_value(&etag)?);
     headers.insert(header::ACCEPT_RANGES, HeaderValue::from_static("bytes"));
 
     Ok(resp)
@@ -307,11 +297,18 @@ async fn directory_listing(storage: &Storage, path: &str) -> Response {
     (StatusCode::OK, headers, html).into_response()
 }
 
-fn redirect_to_collection(storage_id: i32, path: &str) -> Response {
-    let loc = format!("/dav/storage/{storage_id}/{path}/");
+fn redirect_to_collection(storage_id: i32, path: &str) -> Result<Response, ApiError> {
+    // The path is user-controlled: percent-encode it so it is always a valid
+    // header value (and a valid URL).
+    let loc = format!("/dav/storage/{storage_id}/{}/", encode_path_segment(path));
     let mut headers = HeaderMap::new();
-    headers.insert(header::LOCATION, HeaderValue::from_str(&loc).unwrap());
-    (StatusCode::MOVED_PERMANENTLY, headers, Body::empty()).into_response()
+    headers.insert(header::LOCATION, header_value(&loc)?);
+    Ok((StatusCode::MOVED_PERMANENTLY, headers, Body::empty()).into_response())
+}
+
+/// Build a header value from a computed string without panicking.
+fn header_value(s: &str) -> Result<HeaderValue, ApiError> {
+    HeaderValue::from_str(s).map_err(|e| internal(format!("invalid header value: {e}")))
 }
 
 // ---------------------------------------------------------------------------
@@ -357,7 +354,7 @@ async fn put_handler(
     };
 
     let mut headers = HeaderMap::new();
-    headers.insert(header::ETAG, HeaderValue::from_str(&etag).unwrap());
+    headers.insert(header::ETAG, header_value(&etag)?);
     Ok((StatusCode::CREATED, headers, Body::empty()).into_response())
 }
 
@@ -442,36 +439,17 @@ async fn copy_move_handler(
         return Err(bad_request("Source path required"));
     }
 
-    // Parse Destination — it's a full URI; we only care about the path.
-    let dest = parse_destination(headers)?;
-    let dest = dest
-        .strip_prefix("/dav/storage/")
-        .ok_or_else(|| bad_request("Destination must be under /dav/storage/"))?;
-    let (dest_storage_id, rest) = dest
-        .split_once('/')
-        .ok_or_else(|| bad_request("Destination must include a storage id and path"))?;
-    let dest_storage_id: i32 = dest_storage_id
-        .parse()
-        .map_err(|_| bad_request("Invalid storage id in Destination"))?;
-    let dest_path = rest.trim_end_matches('/');
+    let dest_path = super::destination::parse(headers, storage.model.id)?;
+    let dest_path = dest_path.as_str();
 
-    if dest_storage_id != storage.model.id && is_move {
-        return Err(bad_request("Cross-storage MOVE not supported"));
-    }
-
-    // Authorize: read the source, write the destination.
-    require_storage_path_access(auth, &storage.model, src, &state.db).await?;
-    if dest_storage_id == storage.model.id {
-        require_storage_path_write_access(auth, &storage.model, dest_path, &state.db).await?;
+    // Authorize: MOVE removes the source, so it needs write there; COPY only
+    // reads it. Both write the destination.
+    if is_move {
+        require_storage_path_write_access(auth, &storage.model, src, &state.db).await?;
     } else {
-        let dst_storage = Storage::find_by_id(&state.db, dest_storage_id)
-            .await
-            .map_err(|e| match e {
-                sea_orm::DbErr::RecordNotFound(_) => not_found_msg("Destination storage not found"),
-                other => internal(other.to_string()),
-            })?;
-        require_storage_path_write_access(auth, &dst_storage.model, dest_path, &state.db).await?;
+        require_storage_path_access(auth, &storage.model, src, &state.db).await?;
     }
+    require_storage_path_write_access(auth, &storage.model, dest_path, &state.db).await?;
 
     // C4 Part B: enforce exclusive locks. MOVE removes the source, so it needs
     // a lock check on both src and dest; COPY only needs the dest check.
@@ -479,7 +457,7 @@ async fn copy_move_handler(
     if is_move {
         enforce_lock_for_write(storage.model.id, src, auth, &if_tokens)?;
     }
-    enforce_lock_for_write(dest_storage_id, dest_path, auth, &if_tokens)?;
+    enforce_lock_for_write(storage.model.id, dest_path, auth, &if_tokens)?;
 
     let overwrite = headers
         .get(&H_OVERWRITE)
@@ -512,18 +490,6 @@ async fn copy_move_handler(
         StatusCode::CREATED
     };
     Ok(status.into_response())
-}
-
-fn parse_destination(headers: &HeaderMap) -> Result<String, ApiError> {
-    let raw = headers
-        .get(&H_DESTINATION)
-        .ok_or_else(|| bad_request("Destination header required"))?
-        .to_str()
-        .map_err(|_| bad_request("Invalid Destination header"))?;
-    let parsed: Uri = raw
-        .parse()
-        .map_err(|_| bad_request("Invalid Destination URI"))?;
-    Ok(parsed.path().to_string())
 }
 
 // ---------------------------------------------------------------------------
@@ -841,10 +807,7 @@ async fn lock_handler(
         header::CONTENT_TYPE,
         HeaderValue::from_static("application/xml; charset=utf-8"),
     );
-    hdrs.insert(
-        H_LOCK_TOKEN,
-        HeaderValue::from_str(&format!("<{}>", token)).unwrap(),
-    );
+    hdrs.insert(H_LOCK_TOKEN, header_value(&format!("<{token}>"))?);
     Ok((StatusCode::OK, hdrs, lock_xml).into_response())
 }
 

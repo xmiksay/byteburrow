@@ -1,6 +1,7 @@
 # NNNN. Title
 
-Status: Proposed | Accepted | Rejected | Superseded by NNNN
+Status: Proposed | Validated | Accepted | Rejected | Deprecated | Superseded by NNNN
+Validated by: (commit/PR + the tests that prove each invariant — required before Accepted)
 Date: YYYY-MM-DD
 
 ## Context
