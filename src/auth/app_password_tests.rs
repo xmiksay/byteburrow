@@ -170,3 +170,77 @@ fn wrong_username_and_disabled_owner_are_rejected() {
         assert!(matches!(err, AuthError::InvalidCredentials));
     });
 }
+
+// ---------------------------------------------------------------------------
+// Wiring: failures land in the same global buckets as account passwords
+// ---------------------------------------------------------------------------
+
+fn header_parts(value: &str) -> Parts {
+    axum::http::Request::builder()
+        .header(axum::http::header::AUTHORIZATION, value)
+        .body(())
+        .expect("request")
+        .into_parts()
+        .0
+}
+
+fn basic_header(username: &str, password: &str) -> String {
+    use base64::Engine;
+    let raw = format!("{username}:{password}");
+    format!(
+        "Basic {}",
+        base64::engine::general_purpose::STANDARD.encode(raw)
+    )
+}
+
+/// Send bogus app passwords through `authenticate_header` until it answers
+/// 429, so the global limiter's bucket is full.
+async fn exhaust<C: ConnectionTrait>(db: &C, header: &str, ip: &str) {
+    for _ in 0..100 {
+        let mut parts = header_parts(header);
+        match authenticate_header(&mut parts, db, Some(ip)).await {
+            Err(AuthError::RateLimited { .. }) => return,
+            Err(AuthError::InvalidCredentials) => {}
+            other => panic!(
+                "unexpected result: {:?}",
+                other.map(|a| a.map(|a| a.user.id))
+            ),
+        }
+    }
+    panic!("bucket never filled");
+}
+
+#[test]
+fn basic_app_password_failures_fill_the_account_password_buckets() {
+    crate::auth::tests::init_test_config();
+    test_support::runtime().block_on(async {
+        let db = test_support::test_db().await;
+        let n = UNIQ.fetch_add(1, Ordering::Relaxed);
+        let username = format!("apppw_shared_user_{}_{n}", std::process::id());
+        let bogus = format!("{PREFIX}nope");
+        exhaust(db, &basic_header(&username, &bogus), &format!("ip-a-{n}")).await;
+
+        // Same username, fresh IP: the account-password path is limited by
+        // the `user:` bucket the app-password failures filled.
+        let err = basic::authenticate(db, &username, "pw", Some(&format!("ip-b-{n}")))
+            .await
+            .expect_err("limited");
+        assert!(matches!(err, AuthError::RateLimited { .. }));
+    });
+}
+
+#[test]
+fn bearer_app_password_failures_fill_the_account_password_ip_bucket() {
+    crate::auth::tests::init_test_config();
+    test_support::runtime().block_on(async {
+        let db = test_support::test_db().await;
+        let n = UNIQ.fetch_add(1, Ordering::Relaxed);
+        let ip = format!("ip-bearer-{}-{n}", std::process::id());
+        exhaust(db, &format!("Bearer {PREFIX}nope"), &ip).await;
+
+        let err = basic::authenticate(db, &format!("apppw_other_{n}"), "pw", Some(&ip))
+            .await
+            .expect_err("limited");
+        assert!(matches!(err, AuthError::RateLimited { .. }));
+    });
+}
