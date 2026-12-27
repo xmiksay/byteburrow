@@ -53,7 +53,7 @@ implements it lands with the tests it names.
 5. #98 **S3 API export** of a storage (new ADR).
 6. #99 **UPnP/DLNA** media access (new ADR).
 
-## After phase 2
+## Backlog (unscheduled)
 
 - #103 Storage option `follow_external_symlinks` (off by default; read and write through symlinks that leave the storage root).
 
