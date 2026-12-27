@@ -120,6 +120,9 @@ token is an auth scope (`src/web/scope.rs`): `/api/share/…` with the
 `safe_path` validation, and the joined path must also *resolve* (following
 symlinks) inside the canonical share root (`Storage::resolves_within`), so a
 symlink inside the share pointing elsewhere in the storage does not widen
-it. The
+it. The same resolve check applies to surface 1 when a logged-in caller's
+access comes only from a share (`storage_path_access` → `PathAccess::Share`,
+`src/web/mod.rs`): REST, the index and every DAV verb. The token identifies
+the share (a capability link stored plain, ADR 0016), not a secret. The
 regression tests above were retargeted to the new routes (`?path=` queries,
 bodies, `/api/share/…`, `/s/…`).
