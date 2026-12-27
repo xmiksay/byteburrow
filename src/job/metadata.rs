@@ -3,7 +3,7 @@ use std::path::Path;
 use anyhow::Context;
 use sea_orm::{
     ColumnTrait, ConnectionTrait, DatabaseConnection, DbBackend, EntityTrait, QueryFilter,
-    Statement,
+    Statement, TransactionTrait,
 };
 use tracing::info;
 
@@ -20,11 +20,11 @@ use super::exif::{self, ExifMetadata};
 /// The content is read through any entry holding the hash — per-content work
 /// runs once per hash, whichever path it lives at (ADR 0011 decision 1).
 pub(super) async fn extract_metadata(db: &DatabaseConnection, hash: &[u8]) -> anyhow::Result<()> {
-    let entries = entry::Entity::find()
+    let Some(entry) = entry::Entity::find()
         .filter(entry::Column::Hash.eq(hash.to_vec()))
-        .all(db)
-        .await?;
-    let Some(entry) = entries.first() else {
+        .one(db)
+        .await?
+    else {
         return Ok(());
     };
     let storage = Storage::find_by_id(db, entry.storage_id).await?;
@@ -56,8 +56,22 @@ async fn extract_from(
     let exif = tokio::task::spawn_blocking(move || exif::extract_exif(&full_path))
         .await
         .context("EXIF extraction panicked")?;
-    persist_meta(db, hash, &exif).await?;
-    persist_photo(db, hash, &exif).await?;
+    // Written under the hash lock, and only while an entry still references
+    // the content: a GC that dropped the last reference meanwhile would
+    // otherwise leave these rows behind for good (ADR 0011 decision 6).
+    let txn = db.begin().await?;
+    crate::job::queue::lock_hash(&txn, hash).await?;
+    let referenced = entry::Entity::find()
+        .filter(entry::Column::Hash.eq(hash.to_vec()))
+        .one(&txn)
+        .await?
+        .is_some();
+    if !referenced {
+        return Ok(());
+    }
+    persist_meta(&txn, hash, &exif).await?;
+    persist_photo(&txn, hash, &exif).await?;
+    txn.commit().await?;
 
     // Resolve the photo's EXIF coordinates into a place name (#2). Best
     // effort: a provider outage must never fail the task.

@@ -41,18 +41,29 @@ fn failed_task_is_retried_after_backoff() {
         let storage = Storage::new(stor.clone());
         std::fs::write(root.join("locked.bin"), b"secret bytes").unwrap();
         chmod(&root.join("locked.bin"), 0o000);
+        // Running as root (container CI) reads it anyway and the task would
+        // never fail.
+        assert!(
+            std::fs::read(root.join("locked.bin")).is_err(),
+            "precondition: reading the file fails"
+        );
 
         let row = storage.ensure_entry(db, "locked.bin").await.expect("track");
         let key = row.id.to_string();
-        // Wait until some runner (this test or a concurrent one) tried it.
-        let failed = loop {
+        // Wait until some runner tried it. The queue is shared, so the
+        // runner may execute other tests' tasks too, which is harmless.
+        let mut failed = None;
+        for _ in 0..200 {
             byteburrow::job::run_until_idle(db).await.unwrap();
             let t = find_task(db, queue::KIND_HASH, &key).await.expect("task");
+            assert_ne!(t.status, "done", "the unreadable file was hashed: {t:?}");
             if t.attempts >= 1 && t.status == "pending" {
-                break t;
+                failed = Some(t);
+                break;
             }
             tokio::time::sleep(std::time::Duration::from_millis(20)).await;
-        };
+        }
+        let failed = failed.expect("the re-hash task never failed");
         assert!(failed.last_error.is_some(), "error recorded: {failed:?}");
         assert!(
             failed.next_attempt_at > chrono::Utc::now() + chrono::Duration::seconds(20),

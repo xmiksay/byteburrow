@@ -23,7 +23,11 @@ tests of `src/inotify/events.rs` (rename pairing, unpaired fallback, debounce,
 (source/destination nesting) and `src/job/queue.rs` (backoff). The write path's
 guard rails are in `tests/write_path_safety_integration.rs` (no move/copy onto an
 ancestor, plain renames never overwrite, copies skip symlinks, upload cap,
-re-hash tasks and storage content collected on delete)
+re-hash tasks and storage content collected on delete) and its ordering in
+`tests/write_path_ordering_integration.rs` (a stale row at a rename destination
+does not strand the moved file or its share; a subtree remove racing puts under
+it hits no deadlock; a re-scan keeps a failing re-hash task's attempts; a scan
+racing renames keeps the moved rows)
 Date: 2026-12-27
 
 ## Context
@@ -84,14 +88,25 @@ recorded as a decision, and the code does not hold it together:
 
 ## Implementation notes (#89)
 
-- `src/storage/write.rs` / `copy.rs` hold the write methods, `rows.rs` the
-  row primitives (upserts, subtree move/delete, GC), `reconcile.rs` the
-  inotify/scan side, `hash.rs` the `hash` task; the queue is
-  `src/job/queue.rs` (ADR 0010).
-- Lock order: every write locks the ancestor rows top-down (`FOR KEY SHARE`,
-  not written when present) before its target row, so concurrent writers
-  cannot deadlock; the filesystem operation runs inside the transaction just
-  before commit.
+- `src/storage/write.rs` (put, mkdir, remove), `rename.rs` and `copy.rs` hold
+  the write methods, `rows.rs` the row primitives (upserts, subtree
+  move/delete, path locks), `gc.rs` the per-hash GC, `temp.rs` the in-flight
+  temps, `reconcile.rs` the inotify/scan side, `hash.rs` the `hash` task; the
+  queue is `src/job/queue.rs` (ADR 0010).
+- Order inside a write transaction: every DB statement first, the filesystem
+  operation last, right before commit — a failing statement leaves the disk
+  untouched, a failing filesystem operation rolls the rows back. (A commit
+  failing after the filesystem operation, or a partially failed tree removal,
+  is the remaining window; the next scan reconciles it.)
+- Lock order: ancestors top-down (`FOR KEY SHARE`, not written when present),
+  then the target rows (`lock_path_row`; a rename/copy also locks its
+  destination, two paths in path order), a subtree delete parent-first
+  (`SELECT … ORDER BY path FOR UPDATE`), and the content hashes last, all of a
+  transaction's at once in sorted order (`queue::lock_hashes`). Row locks are
+  thus taken in one consistent order; an ancestor insert that loses a race to
+  a concurrent delete retries.
+- `forget` (a path vanished) re-checks the disk under the path's row lock, so
+  a scan cannot drop a row a concurrent write just moved or created.
 - A hash of content written by ByteBurrow is known at commit; only files
   changed outside it (inotify with a 1.5 s write debounce, scan by size +
   mtime) get a `hash` task, keyed by entry id so it survives renames.

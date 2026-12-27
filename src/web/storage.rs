@@ -2334,7 +2334,18 @@ pub(crate) async fn trigger_hash_handler(
                 .ensure_entry(&state.db, rel)
                 .await
                 .map_err(|e| write_err(e, rel))?;
-            queue::enqueue_rehash(&state.db, row.id).await?;
+            let stat = storage
+                .stat_entry(rel)
+                .await
+                .map_err(|e| write_err(e.into(), rel))?;
+            queue::enqueue_rehash(
+                &state.db,
+                row.id,
+                stat.size,
+                stat.modified_at,
+                queue::OnExisting::Rearm,
+            )
+            .await?;
             if let (true, Some(hash)) = (mode == "force", &row.hash) {
                 queue::enqueue(
                     &state.db,

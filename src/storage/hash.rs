@@ -58,6 +58,9 @@ impl Storage {
             return Err(io::Error::other("file changed while hashing").into());
         }
         let stale: Vec<Vec<u8>> = current.hash.filter(|h| *h != hash).into_iter().collect();
+        let mut touched: Vec<&[u8]> = stale.iter().map(Vec::as_slice).collect();
+        touched.push(&hash);
+        queue::lock_hashes(&txn, &touched).await?;
         entry::Entity::update_many()
             .col_expr(entry::Column::Hash, hash.clone().into())
             .col_expr(entry::Column::Size, (after.size as i64).into())

@@ -2,9 +2,10 @@
 //! storage — from REST, share-scoped REST, DAV, inotify and scan — goes
 //! through these methods, which change the filesystem **and** the `entry`
 //! rows in one DB transaction, garbage-collect content nobody references any
-//! more and enqueue processing. The filesystem operation runs inside the
-//! transaction, just before commit, so a failing operation rolls the rows
-//! back.
+//! more and enqueue processing. Every DB statement runs first; the
+//! filesystem operation is the last step inside the transaction, right
+//! before commit, so neither a failing statement (a constraint, a deadlock)
+//! nor a failing filesystem operation leaves the disk and the rows apart.
 
 use std::io;
 use std::path::Path;
@@ -175,6 +176,9 @@ impl Storage {
             .filter(|h| *h != hash)
             .into_iter()
             .collect();
+        let mut touched: Vec<&[u8]> = stale.iter().map(Vec::as_slice).collect();
+        touched.push(&hash);
+        queue::lock_hashes(&txn, &touched).await?;
         let row = self
             .upsert_row(
                 &txn,
@@ -188,10 +192,10 @@ impl Storage {
                 },
             )
             .await?;
-        fs::rename(tmp.path(), full).await?;
-        tmp.disarm();
         let orphans = gc_hashes(&txn, stale).await?;
         queue::enqueue_content(&txn, &hash).await?;
+        fs::rename(tmp.path(), full).await?;
+        tmp.disarm();
         txn.commit().await?;
         remove_thumbnails(&orphans).await;
         queue::wake();
@@ -252,8 +256,8 @@ impl Storage {
         let full = self.resolve_safe_path_lexical(rel).await?;
         let txn = db.begin().await?;
         let hashes = self.delete_rows(&txn, rel).await?;
-        remove_fs(&full).await?;
         let orphans = gc_hashes(&txn, hashes).await?;
+        remove_fs(&full).await?;
         txn.commit().await?;
         remove_thumbnails(&orphans).await;
         Ok(())

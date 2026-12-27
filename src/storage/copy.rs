@@ -9,7 +9,7 @@ use tokio::fs;
 
 use super::gc::{gc_hashes, remove_thumbnails};
 use super::rename::check_pair;
-use super::rows::{NewRow, find_row, norm, parent_of, same_stat};
+use super::rows::{NewRow, find_row, lock_path_row, norm, parent_of, same_stat};
 use super::temp::{TMP_PREFIX, TempGuard, temp_path};
 use super::write::{WriteError, remove_fs};
 use super::{EntryStat, Storage, entry_stat};
@@ -36,7 +36,7 @@ impl Storage {
         }
         let (src_full, _) = self.resolve_entry(from).await?;
         let dst_full = self.prepare_destination(to).await?;
-        let dst_exists = self.destination_stat(to, overwrite).await?.is_some();
+        self.destination_stat(to, overwrite).await?; // fail before copying
         let dir = dst_full
             .parent()
             .ok_or_else(|| super::write::invalid("no parent directory"))?;
@@ -45,25 +45,35 @@ impl Storage {
 
         let txn = db.begin().await?;
         let top_parent = self.ensure_ancestors(&txn, to).await?;
-        let mut stale = Vec::new();
-        if dst_exists {
-            stale = self.delete_rows(&txn, to).await?;
-            remove_fs(&dst_full).await?;
+        lock_path_row(&txn, self.model.id, to).await?;
+        // Re-checked under the destination lock (the copy took a while).
+        let dst_exists = self.destination_stat(to, overwrite).await?.is_some();
+        let stale = self.delete_rows(&txn, to).await?;
+        let mut hashes = Vec::with_capacity(pairs.len());
+        for (src_rel, _, src_stat) in &pairs {
+            hashes.push(match src_stat.is_dir() {
+                true => None,
+                false => self.current_hash(&txn, src_rel, src_stat).await?,
+            });
         }
-        fs::rename(tmp.path(), &dst_full).await?;
-        tmp.disarm();
+        let touched: Vec<&[u8]> = stale
+            .iter()
+            .chain(hashes.iter().flatten())
+            .map(Vec::as_slice)
+            .collect();
+        queue::lock_hashes(&txn, &touched).await?;
         let mut ids: HashMap<String, i32> = HashMap::new();
-        for (src_rel, dst_rel, src_stat) in pairs {
-            let stat = self.stat_entry(&dst_rel).await?;
+        for ((_, dst_rel, _), hash) in pairs.into_iter().zip(hashes) {
+            // Stat the copy where it still is (the temp tree).
+            let in_tmp = match dst_rel.strip_prefix(&format!("{to}/")) {
+                Some(rest) => tmp.path().join(rest),
+                None => tmp.path().to_path_buf(),
+            };
+            let stat = entry_stat(&fs::symlink_metadata(&in_tmp).await?);
             let parent_id = if dst_rel == to {
                 top_parent
             } else {
                 parent_of(&dst_rel).and_then(|p| ids.get(p).copied())
-            };
-            let hash = if stat.is_dir() {
-                None
-            } else {
-                self.current_hash(&txn, &src_rel, &src_stat).await?
             };
             let row = self
                 .upsert_row(
@@ -81,12 +91,27 @@ impl Storage {
             if !stat.is_dir() {
                 match &hash {
                     Some(h) => queue::enqueue_content(&txn, h).await?,
-                    None => queue::enqueue_rehash(&txn, row.id).await?,
+                    None => {
+                        queue::enqueue_rehash(
+                            &txn,
+                            row.id,
+                            stat.size,
+                            stat.modified_at,
+                            queue::OnExisting::RearmIfChanged,
+                        )
+                        .await?
+                    }
                 }
             }
             ids.insert(dst_rel, row.id);
         }
         let orphans = gc_hashes(&txn, stale).await?;
+        // The filesystem last, so a failing statement above leaves it as is.
+        if dst_exists {
+            remove_fs(&dst_full).await?;
+        }
+        fs::rename(tmp.path(), &dst_full).await?;
+        tmp.disarm();
         txn.commit().await?;
         remove_thumbnails(&orphans).await;
         queue::wake();

@@ -8,9 +8,10 @@ use tokio::fs;
 
 use super::Storage;
 use super::gc::{gc_hashes, remove_thumbnails};
-use super::rows::{norm, parent_of, row_for_update};
+use super::rows::{lock_path_row, norm, parent_of};
 use super::temp::is_temp_name;
 use super::write::{WriteError, invalid, remove_fs};
+use crate::entity::entry;
 use crate::job::queue;
 
 impl Storage {
@@ -34,14 +35,28 @@ impl Storage {
         let (_, src_stat) = self.resolve_entry(from).await?;
         let src_full = self.resolve_safe_path_lexical(from).await?;
         let dst_full = self.prepare_destination(to).await?;
-        let dst_stat = self.destination_stat(to, overwrite).await?;
+        self.destination_stat(to, overwrite).await?; // fail early
 
         let txn = db.begin().await?;
         let parent_id = self.ensure_ancestors(&txn, to).await?;
-        let row = row_for_update(&txn, self.model.id, from).await?;
-        let mut stale = Vec::new();
+        let row = self.lock_pair(&txn, from, to).await?;
+        // Re-checked under the destination lock: a put/mkdir/copy creating
+        // `to` meanwhile is not silently replaced.
+        let dst_stat = self.destination_stat(to, overwrite).await?;
+        // Rows at `to` go even when nothing is on disk there: a row of a
+        // file deleted outside ByteBurrow would block the move (unique path).
+        let stale = self.delete_rows(&txn, to).await?;
+        let rehash = match row {
+            Some(row) => {
+                self.move_rows(&txn, row.id, from, to, parent_id).await?;
+                false
+            }
+            // Untracked source: index the destination like a new path.
+            None => self.track(&txn, to, parent_id, &src_stat).await?,
+        };
+        let orphans = gc_hashes(&txn, stale).await?;
+        // The filesystem last, so a failing statement above leaves it as is.
         if let Some(dst) = dst_stat {
-            stale = self.delete_rows(&txn, to).await?;
             // A file replaces a file atomically; anything involving a
             // directory needs the destination gone first.
             if dst.is_dir() || src_stat.is_dir() {
@@ -49,21 +64,32 @@ impl Storage {
             }
         }
         fs::rename(&src_full, &dst_full).await?;
-        let rehash = match row {
-            Some(row) => {
-                self.move_rows(&txn, row.id, from, to, parent_id).await?;
-                false
-            }
-            // Untracked source: index the destination like a new path.
-            None => self.track(&txn, to, parent_id).await?,
-        };
-        let orphans = gc_hashes(&txn, stale).await?;
         txn.commit().await?;
         remove_thumbnails(&orphans).await;
         if rehash {
             queue::wake();
         }
         Ok(())
+    }
+
+    /// Lock the rows (or, without a row, the paths) `from` and `to` in path
+    /// order — two opposite renames must not deadlock — and return the row
+    /// at `from`.
+    pub(super) async fn lock_pair<C: sea_orm::ConnectionTrait>(
+        &self,
+        db: &C,
+        from: &str,
+        to: &str,
+    ) -> Result<Option<entry::Model>, WriteError> {
+        let id = self.model.id;
+        Ok(if from < to {
+            let row = lock_path_row(db, id, from).await?;
+            lock_path_row(db, id, to).await?;
+            row
+        } else {
+            lock_path_row(db, id, to).await?;
+            lock_path_row(db, id, from).await?
+        })
     }
 
     /// Lexical destination path with its parent directory created.

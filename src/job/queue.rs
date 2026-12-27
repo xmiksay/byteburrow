@@ -12,6 +12,7 @@
 use std::sync::LazyLock;
 use std::time::Duration;
 
+use chrono::{DateTime, Utc};
 use sea_orm::{ConnectionTrait, DbBackend, DbErr, FromQueryResult, Statement, Value};
 use serde_json::json;
 use tokio::sync::Notify;
@@ -65,6 +66,12 @@ pub enum OnExisting {
     Keep,
     /// Reset it to a fresh pending task (the work must run again).
     Rearm,
+    /// [`Self::Rearm`] only when the params differ (the input changed since
+    /// the task was queued) or the task is `done`. A pending or leased task
+    /// for the same input is left alone, and a `failed` one stays failed, so
+    /// repeated scans neither reset the attempts cap nor re-arm a running
+    /// task.
+    RearmIfChanged,
 }
 
 /// Insert a task; see [`OnExisting`] for the conflict policy.
@@ -76,12 +83,14 @@ pub async fn enqueue<C: ConnectionTrait>(
     params_key: &str,
     on_existing: OnExisting,
 ) -> Result<(), DbErr> {
+    const REARM: &str = "DO UPDATE SET params = EXCLUDED.params, status = 'pending', \
+         attempts = 0, next_attempt_at = now(), lease_until = NULL, last_error = NULL";
     let conflict = match on_existing {
-        OnExisting::Keep => "DO NOTHING",
-        OnExisting::Rearm => {
-            "DO UPDATE SET params = EXCLUDED.params, status = 'pending', attempts = 0, \
-             next_attempt_at = now(), lease_until = NULL, last_error = NULL"
-        }
+        OnExisting::Keep => "DO NOTHING".to_string(),
+        OnExisting::Rearm => REARM.to_string(),
+        OnExisting::RearmIfChanged => format!(
+            "{REARM} WHERE task.status = 'done' OR task.params IS DISTINCT FROM EXCLUDED.params"
+        ),
     };
     let sql = format!(
         "INSERT INTO task (hash, kind, params, params_key) VALUES ($1, $2, $3, $4) \
@@ -101,17 +110,30 @@ pub async fn enqueue<C: ConnectionTrait>(
     Ok(())
 }
 
-/// Queue a re-hash of entry `entry_id` (file changed outside ByteBurrow).
-pub async fn enqueue_rehash<C: ConnectionTrait>(db: &C, entry_id: i32) -> Result<(), DbErr> {
+/// Queue a re-hash of entry `entry_id` (file changed outside ByteBurrow),
+/// whose file on disk has `size` and `modified_at`. The stat is part of the
+/// params, so with [`OnExisting::RearmIfChanged`] a re-scan of the same
+/// unhashed file keeps the queued (or failed) task instead of resetting it.
+pub async fn enqueue_rehash<C: ConnectionTrait>(
+    db: &C,
+    entry_id: i32,
+    size: u64,
+    modified_at: DateTime<Utc>,
+    on_existing: OnExisting,
+) -> Result<(), DbErr> {
     enqueue(
         db,
         &[],
         KIND_HASH,
-        json!({ "entry_id": entry_id }),
+        rehash_params(entry_id, size, modified_at),
         &entry_id.to_string(),
-        OnExisting::Rearm,
+        on_existing,
     )
     .await
+}
+
+fn rehash_params(entry_id: i32, size: u64, modified_at: DateTime<Utc>) -> serde_json::Value {
+    json!({ "entry_id": entry_id, "size": size, "mtime": modified_at.timestamp_micros() })
 }
 
 /// Queue the per-content processing for `hash` unless it already ran. Call
@@ -120,6 +142,20 @@ pub async fn enqueue_rehash<C: ConnectionTrait>(db: &C, entry_id: i32) -> Result
 pub async fn enqueue_content<C: ConnectionTrait>(db: &C, hash: &[u8]) -> Result<(), DbErr> {
     lock_hash(db, hash).await?;
     enqueue(db, hash, KIND_METADATA, json!({}), "", OnExisting::Keep).await
+}
+
+/// [`lock_hash`] every hash a transaction is about to touch, once each and in
+/// sorted order. A transaction that locks more than one hash must take them
+/// all through this first (re-locking a held one later is free): two writers
+/// swapping contents A and B would otherwise deadlock.
+pub async fn lock_hashes<C: ConnectionTrait>(db: &C, hashes: &[&[u8]]) -> Result<(), DbErr> {
+    let mut sorted = hashes.to_vec();
+    sorted.sort();
+    sorted.dedup();
+    for hash in sorted {
+        lock_hash(db, hash).await?;
+    }
+    Ok(())
 }
 
 /// Transaction-scoped advisory lock on one content hash. Garbage collection
@@ -300,5 +336,20 @@ mod tests {
             Some(("arcface".to_string(), "1".to_string()))
         );
         assert_eq!(rematch_scope(&json!({})), None);
+    }
+
+    #[test]
+    fn rehash_params_change_with_the_file_stat_only() {
+        let t = DateTime::from_timestamp(1_700_000_000, 123_456_789).unwrap();
+        assert_eq!(rehash_params(7, 10, t), rehash_params(7, 10, t));
+        assert_eq!(
+            rehash_params(7, 10, t)["mtime"],
+            json!(1_700_000_000_123_456_i64)
+        );
+        assert_ne!(rehash_params(7, 10, t), rehash_params(7, 11, t));
+        assert_ne!(
+            rehash_params(7, 10, t),
+            rehash_params(7, 10, t + chrono::Duration::microseconds(1))
+        );
     }
 }

@@ -12,7 +12,7 @@ use sea_orm::{ColumnTrait, DatabaseConnection, EntityTrait, QueryFilter, Transac
 use super::EntryStat;
 use super::Storage;
 use super::gc::{gc_hashes, remove_thumbnails};
-use super::rows::{NewRow, find_row, lock_path_row, norm, row_for_update, same_stat};
+use super::rows::{NewRow, find_row, lock_path_row, norm, same_stat};
 use super::temp::{is_temp_name, sweep_if_stale};
 use super::write::WriteError;
 use crate::entity::entry::{self, EntryType};
@@ -81,7 +81,14 @@ impl Storage {
                 if unchanged(&row, &stat) {
                     (Reconciled::Unchanged, row)
                 } else {
-                    queue::enqueue_rehash(&txn, row.id).await?;
+                    queue::enqueue_rehash(
+                        &txn,
+                        row.id,
+                        stat.size,
+                        stat.modified_at,
+                        queue::OnExisting::RearmIfChanged,
+                    )
+                    .await?;
                     (Reconciled::Changed, row)
                 }
             }
@@ -118,10 +125,20 @@ impl Storage {
         }
     }
 
-    /// Drop the rows of `path` and its subtree (it vanished from disk).
+    /// Drop the rows of `path` and its subtree (it vanished from disk). The
+    /// disk is re-checked under the path's row lock, which the write path
+    /// holds until it commits: a path a concurrent put/rename just created is
+    /// kept, whatever the caller saw before.
     pub async fn forget(&self, db: &DatabaseConnection, path: &str) -> Result<(), WriteError> {
+        let rel = norm(path);
         let txn = db.begin().await?;
-        let hashes = self.delete_rows(&txn, norm(path)).await?;
+        lock_path_row(&txn, self.model.id, rel).await?;
+        match self.stat_entry(rel).await {
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+            Ok(_) => return Ok(()),
+            Err(e) => return Err(e.into()),
+        }
+        let hashes = self.delete_rows(&txn, rel).await?;
         let orphans = gc_hashes(&txn, hashes).await?;
         txn.commit().await?;
         remove_thumbnails(&orphans).await;
@@ -154,13 +171,20 @@ impl Storage {
 
         let txn = db.begin().await?;
         let parent_id = self.ensure_ancestors(&txn, to).await?;
-        let row = row_for_update(&txn, self.model.id, from).await?;
+        let row = self.lock_pair(&txn, from, to).await?;
         match row {
             Some(row) if source_gone && row.entry_type == dst.entry_type => {
                 let stale = self.delete_rows(&txn, to).await?;
                 self.move_rows(&txn, row.id, from, to, parent_id).await?;
                 if row.is_file() && !same_stat(&row, &dst) {
-                    queue::enqueue_rehash(&txn, row.id).await?;
+                    queue::enqueue_rehash(
+                        &txn,
+                        row.id,
+                        dst.size,
+                        dst.modified_at,
+                        queue::OnExisting::RearmIfChanged,
+                    )
+                    .await?;
                 }
                 let orphans = gc_hashes(&txn, stale).await?;
                 txn.commit().await?;
@@ -288,6 +312,19 @@ impl Storage {
         parent_id: Option<i32>,
     ) -> Result<entry::Model, WriteError> {
         let stat = self.stat_entry(path).await?;
+        self.insert_with_stat(db, path, parent_id, &stat).await
+    }
+
+    /// [`Self::insert_untracked`] with the stat given. Hashing is queued
+    /// only when the row has no hash for this stat — an existing row the
+    /// file still matches keeps its hash ([`Self::upsert_row`]).
+    async fn insert_with_stat<C: sea_orm::ConnectionTrait>(
+        &self,
+        db: &C,
+        path: &str,
+        parent_id: Option<i32>,
+        stat: &EntryStat,
+    ) -> Result<entry::Model, WriteError> {
         let row = self
             .upsert_row(
                 db,
@@ -301,21 +338,32 @@ impl Storage {
                 },
             )
             .await?;
-        if row.is_file() {
-            queue::enqueue_rehash(db, row.id).await?;
+        if row.is_file() && !unchanged(&row, stat) {
+            queue::enqueue_rehash(
+                db,
+                row.id,
+                stat.size,
+                stat.modified_at,
+                queue::OnExisting::RearmIfChanged,
+            )
+            .await?;
         }
         Ok(row)
     }
 
-    /// Track an untracked path that the write path just moved into place;
-    /// returns whether hashing was queued.
+    /// Track an untracked path that the write path is moving into place
+    /// (`stat` is the source's); returns whether hashing was queued.
     pub(crate) async fn track<C: sea_orm::ConnectionTrait>(
         &self,
         db: &C,
         path: &str,
         parent_id: Option<i32>,
+        stat: &EntryStat,
     ) -> Result<bool, WriteError> {
-        Ok(self.insert_untracked(db, path, parent_id).await?.is_file())
+        Ok(self
+            .insert_with_stat(db, path, parent_id, stat)
+            .await?
+            .is_file())
     }
 
     /// Set the notify (inotify watch) flag on a directory, tracking it first

@@ -113,7 +113,10 @@ pub(crate) struct NewRow<'a> {
 
 impl Storage {
     /// Insert or update the row at `row.path`; per-entry data (id, shares,
-    /// owner, notify flag) of an existing row is kept.
+    /// owner, notify flag) of an existing row is kept. An unknown hash
+    /// (`None`) keeps the existing row's hash while its kind, size and mtime
+    /// still match: re-indexing a file ByteBurrow just wrote (the inotify
+    /// echo of a put or copy) must not throw its hash away.
     pub(crate) async fn upsert_row<C: ConnectionTrait>(
         &self,
         db: &C,
@@ -126,7 +129,12 @@ impl Storage {
                  entry_type, notify, size, modified_at, created_at) \
              VALUES ($1, $2, $3, $4, $5, $6, $7::entry_type_enum, false, $8, $9, $10) \
              ON CONFLICT (storage_id, path) DO UPDATE SET parent_id = EXCLUDED.parent_id, \
-                 hash = EXCLUDED.hash, entry_type = EXCLUDED.entry_type, \
+                 hash = CASE WHEN EXCLUDED.hash IS NULL \
+                         AND entry.entry_type = EXCLUDED.entry_type \
+                         AND entry.size = EXCLUDED.size \
+                         AND entry.modified_at = EXCLUDED.modified_at \
+                     THEN entry.hash ELSE EXCLUDED.hash END, \
+                 entry_type = EXCLUDED.entry_type, \
                  size = EXCLUDED.size, modified_at = EXCLUDED.modified_at \
              RETURNING *",
             [
@@ -152,8 +160,9 @@ impl Storage {
     /// not written, only `FOR KEY SHARE`-locked (a concurrent delete or
     /// rename of an ancestor waits for this transaction; other writers in the
     /// same directory do not). Every write path takes these locks top-down
-    /// *before* locking its target row, so lock order is consistent and
-    /// concurrent writers cannot deadlock.
+    /// *before* locking its target rows, and subtree deletes lock
+    /// parent-first ([`Self::delete_rows`]), so row locks are taken in one
+    /// consistent order.
     pub(crate) async fn ensure_ancestors<C: ConnectionTrait>(
         &self,
         db: &C,
@@ -173,34 +182,56 @@ impl Storage {
                 .await
                 .map(|s| s.modified_at.naive_utc())
                 .unwrap_or_else(|_| Utc::now().naive_utc());
-            db.execute_raw(Statement::from_sql_and_values(
-                DbBackend::Postgres,
-                "INSERT INTO entry (storage_id, user_id, group_id, parent_id, path, \
-                     entry_type, notify, size, modified_at, created_at) \
-                 VALUES ($1, $2, $3, $4, $5, 'directory', false, 0, $6, $7) \
-                 ON CONFLICT (storage_id, path) DO NOTHING",
-                [
-                    self.model.id.into(),
-                    self.model.default_user.into(),
-                    self.model.default_group.into(),
-                    parent_id.into(),
-                    dir.into(),
-                    modified_at.into(),
-                    Utc::now().naive_utc().into(),
-                ],
-            ))
-            .await?;
-            let row = entry::Model::find_by_statement(Statement::from_sql_and_values(
-                DbBackend::Postgres,
-                "SELECT * FROM entry WHERE storage_id = $1 AND path = $2 FOR KEY SHARE",
-                [self.model.id.into(), dir.into()],
-            ))
-            .one(db)
-            .await?
-            .ok_or_else(|| DbErr::RecordNotFound(format!("ancestor {dir} vanished")))?;
+            // A concurrent delete of the ancestor can commit between the
+            // insert (a no-op: the row still existed) and the lock (which
+            // then finds nothing): insert again.
+            let mut row = None;
+            for _ in 0..3 {
+                self.insert_dir_row(db, dir, parent_id, modified_at).await?;
+                row = entry::Model::find_by_statement(Statement::from_sql_and_values(
+                    DbBackend::Postgres,
+                    "SELECT * FROM entry WHERE storage_id = $1 AND path = $2 FOR KEY SHARE",
+                    [self.model.id.into(), dir.into()],
+                ))
+                .one(db)
+                .await?;
+                if row.is_some() {
+                    break;
+                }
+            }
+            let row =
+                row.ok_or_else(|| DbErr::RecordNotFound(format!("ancestor {dir} vanished")))?;
             parent_id = Some(row.id);
         }
         Ok(parent_id)
+    }
+
+    /// Insert a directory row at `dir` unless one exists.
+    async fn insert_dir_row<C: ConnectionTrait>(
+        &self,
+        db: &C,
+        dir: &str,
+        parent_id: Option<i32>,
+        modified_at: NaiveDateTime,
+    ) -> Result<(), DbErr> {
+        db.execute_raw(Statement::from_sql_and_values(
+            DbBackend::Postgres,
+            "INSERT INTO entry (storage_id, user_id, group_id, parent_id, path, \
+                 entry_type, notify, size, modified_at, created_at) \
+             VALUES ($1, $2, $3, $4, $5, 'directory', false, 0, $6, $7) \
+             ON CONFLICT (storage_id, path) DO NOTHING",
+            [
+                self.model.id.into(),
+                self.model.default_user.into(),
+                self.model.default_group.into(),
+                parent_id.into(),
+                dir.into(),
+                modified_at.into(),
+                Utc::now().naive_utc().into(),
+            ],
+        ))
+        .await?;
+        Ok(())
     }
 
     /// Delete the row at `path` and every descendant, with their pending
@@ -216,6 +247,22 @@ impl Storage {
             id: i32,
             hash: Option<Vec<u8>>,
         }
+        // Lock the subtree parent-first (a path sorts before its
+        // descendants) — the order writers inside it take their
+        // `ensure_ancestors` locks in. A bare DELETE locks in scan order and
+        // can deadlock with a concurrent put under the subtree.
+        db.execute_raw(Statement::from_sql_and_values(
+            DbBackend::Postgres,
+            "SELECT id FROM entry WHERE storage_id = $1 \
+                 AND (path = $2 OR path LIKE $3 ESCAPE '\\') \
+             ORDER BY path COLLATE \"C\" FOR UPDATE",
+            [
+                self.model.id.into(),
+                path.into(),
+                descendants_pattern(path).into(),
+            ],
+        ))
+        .await?;
         let rows = Deleted::find_by_statement(Statement::from_sql_and_values(
             DbBackend::Postgres,
             "DELETE FROM entry WHERE storage_id = $1 \
