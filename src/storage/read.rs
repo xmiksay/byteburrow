@@ -17,6 +17,7 @@ use chrono::{DateTime, Utc};
 use futures_util::Stream;
 use std::io;
 use std::ops::Range;
+use std::path::{Path, PathBuf};
 use std::pin::Pin;
 use tokio::io::{AsyncReadExt, AsyncSeekExt};
 
@@ -162,10 +163,40 @@ impl Storage {
     /// symlink inside the share points elsewhere in the storage.
     pub async fn resolves_within(&self, root: &str, path: &str) -> io::Result<bool> {
         let bound = self.resolve_safe_path(root).await?;
+        self.resolves_under(&bound, path).await
+    }
+
+    /// The canonical location of share root `root`, the `bound` for
+    /// [`Self::resolves_under`]: `None` when it (or the storage root) does
+    /// not exist or resolves outside the storage — a share that reaches
+    /// nothing. Other I/O errors (EIO, EACCES) are returned.
+    pub async fn share_bound(&self, root: &str) -> io::Result<Option<PathBuf>> {
+        let gone = |e: &io::Error| {
+            matches!(
+                e.kind(),
+                io::ErrorKind::NotFound | io::ErrorKind::NotADirectory
+            )
+        };
+        let base = match tokio::fs::canonicalize(&self.model.path).await {
+            Ok(base) => base,
+            Err(e) if gone(&e) => return Ok(None),
+            Err(e) => return Err(e),
+        };
+        match tokio::fs::canonicalize(self.join_sub_path(&base, root)).await {
+            Ok(full) => Ok(full.starts_with(&base).then_some(full)),
+            Err(e) if gone(&e) => Ok(None),
+            Err(e) => Err(e),
+        }
+    }
+
+    /// [`Self::resolves_within`] against an already resolved root (`bound`,
+    /// from [`Self::share_bound`]), so a caller checking many paths resolves
+    /// the root once.
+    pub async fn resolves_under(&self, bound: &Path, path: &str) -> io::Result<bool> {
         let mut probe = path.trim_matches('/');
         loop {
             match self.resolve_safe_path(probe).await {
-                Ok(full) => return Ok(full.starts_with(&bound)),
+                Ok(full) => return Ok(full.starts_with(bound)),
                 Err(e) if e.kind() == io::ErrorKind::PermissionDenied => return Ok(false),
                 Err(e)
                     if !probe.is_empty()

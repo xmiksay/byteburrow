@@ -40,13 +40,14 @@ pub fn router() -> Router<Arc<AppState>> {
 /// with one entry the caller reaches (an admin also sees photos no entry
 /// references). One query joins photos to the entries the caller may read
 /// ([`ContentAccess::entry_filter`]); share-only entries must also resolve
-/// inside their share root.
+/// inside their share root (each root resolved once for the whole list).
 async fn visible_photos(
     auth: &Auth,
     db: &sea_orm::DatabaseConnection,
     date: Condition,
 ) -> Result<Vec<PhotoResponse>, ApiError> {
-    let access = ContentAccess::load(auth, db).await?;
+    let mut access = ContentAccess::load(auth, db).await?;
+    let admin = matches!(access, ContentAccess::All);
     let on_hash = photo::Entity::belongs_to(entry::Entity)
         .from(photo::Column::Hash)
         .to(entry::Column::Hash)
@@ -75,7 +76,7 @@ async fn visible_photos(
     let mut out = Vec::with_capacity(grouped.len());
     for (p, entries) in grouped {
         let reached = access.first_reachable(&entries, false, db).await?;
-        if reached.is_none() && !(entries.is_empty() && access == ContentAccess::All) {
+        if reached.is_none() && !(entries.is_empty() && admin) {
             continue;
         }
         out.push(PhotoResponse {

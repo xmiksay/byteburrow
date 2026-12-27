@@ -2,7 +2,8 @@
 //! photos, faces, meta and thumbnails. Owners, default-group members and
 //! admins keep the whole storage; a recipient sees only what lies under an
 //! unexpired share root (a symlink in the share pointing out of it does not
-//! count; `%`/`_` in a root are literal).
+//! count; `%`/`_` in a root are literal). Contact face counts follow the
+//! same rule; a share root gone from disk reaches nothing (not a 500).
 
 mod common;
 
@@ -132,6 +133,60 @@ fn owner_and_default_group_member_keep_the_whole_storage() {
             assert_eq!(photos.len(), ALL.len(), "{photos:?}");
             assert_eq!(c.meta_status(&auth, "secret").await, StatusCode::OK);
         }
+        c.cleanup();
+    });
+}
+
+#[test]
+fn contact_face_counts_cover_only_faces_the_caller_sees() {
+    runtime().block_on(async {
+        let c = content().await;
+        let r = make_user(&c.db, "cs_counts", "pw").await;
+        c.share("photos", &[r.id], &[], false, None).await;
+        let counts = |auth: String| {
+            let c = &c;
+            async move {
+                let (s, body) = c.get(&auth, "/api/face/contacts").await;
+                assert_eq!(s, StatusCode::OK, "{body}");
+                let v: serde_json::Value = serde_json::from_str(&body).expect("json");
+                let me = v
+                    .as_array()
+                    .expect("array")
+                    .iter()
+                    .find(|x| x["id"] == c.contact.id)
+                    .cloned()
+                    .expect("global contact list");
+                (me["total_faces"].as_i64(), me["confirmed_faces"].as_i64())
+            }
+        };
+        // b and c under photos/.
+        assert_eq!(counts(bearer(&c.db, &r).await).await, (Some(2), Some(0)));
+        let stranger = make_user(&c.db, "cs_counts_none", "pw").await;
+        assert_eq!(
+            counts(bearer(&c.db, &stranger).await).await,
+            (Some(0), Some(0))
+        );
+        let owner = bearer(&c.db, &c.owner).await;
+        let all = i64::try_from(ALL.len()).expect("small");
+        assert_eq!(counts(owner).await, (Some(all), Some(0)));
+        c.cleanup();
+    });
+}
+
+#[test]
+fn a_share_root_gone_from_disk_reaches_nothing() {
+    runtime().block_on(async {
+        let c = content().await;
+        let r = make_user(&c.db, "cs_gone", "pw").await;
+        c.share("photos", &[r.id], &[], false, None).await;
+        c.share("docs/a.jpg", &[r.id], &[], false, None).await;
+        std::fs::remove_dir_all(c.root.join("photos")).expect("rm photos");
+        let auth = bearer(&c.db, &r).await;
+        let photos = c.photos(&auth).await;
+        assert_eq!(photos.keys().copied().collect::<Vec<_>>(), ["a"]);
+        assert_eq!(c.face_keys(&auth).await, keys(&["a"]));
+        assert_eq!(c.meta_status(&auth, "b").await, StatusCode::FORBIDDEN);
+        assert_eq!(c.meta_status(&auth, "a").await, StatusCode::OK);
         c.cleanup();
     });
 }

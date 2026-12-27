@@ -1,0 +1,257 @@
+//! Contacts — named people faces are matched to (#26). The list is global
+//! and open to every logged-in user; its face counts cover only faces the
+//! caller sees (#109). Creating, renaming and deleting are admin-only.
+
+use super::{FACE_HASH, queue_rematch};
+use crate::auth::Auth;
+use crate::entity::{contact, face_reference};
+use crate::web::access::ContentAccess;
+use crate::web::{
+    ApiError, AppState, ErrorResponse, MessageResponse, bad_request, conflict, message, not_found,
+    require_admin,
+};
+use axum::{
+    Json,
+    extract::{Path, State},
+};
+use sea_orm::sea_query::Expr;
+use sea_orm::{
+    ActiveModelTrait, ColumnTrait, EntityTrait, QueryFilter, QueryOrder, QuerySelect, Set,
+};
+use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
+use std::sync::Arc;
+
+// The counts cover only faces the caller sees (#109).
+/// A named person faces can be matched to.
+#[derive(Debug, Serialize, utoipa::ToSchema)]
+pub struct ContactResponse {
+    pub id: i32,
+    pub name: String,
+    /// Faces of this contact that are confirmed exemplars.
+    pub confirmed_faces: i64,
+    /// Faces carrying this contact as a (confirmed, pinned, or suggested)
+    /// label.
+    pub total_faces: i64,
+}
+
+/// Create contact request
+#[derive(Debug, Deserialize, utoipa::ToSchema)]
+pub struct CreateContactRequest {
+    pub name: String,
+}
+
+/// Rename contact request
+#[derive(Debug, Deserialize, utoipa::ToSchema)]
+pub struct UpdateContactRequest {
+    pub name: String,
+}
+
+/// List contacts with their face counts
+/// GET /api/face/contacts
+#[utoipa::path(
+    get,
+    path = "/api/face/contacts",
+    tag = "face",
+    responses(
+        (status = 200, description = "All contacts", body = Vec<ContactResponse>),
+    ),
+    security(("bearer" = []))
+)]
+pub(super) async fn list_contacts_handler(
+    auth: Auth,
+    State(state): State<Arc<AppState>>,
+) -> Result<Json<Vec<ContactResponse>>, ApiError> {
+    let contacts = contact::Entity::find()
+        .order_by_asc(contact::Column::Name)
+        .all(&state.db)
+        .await?;
+    // (confirmed, total) labeled faces per contact, counted in SQL over the
+    // faces the caller sees (by the SQL rule, like the face list's `total`).
+    let mut counts = face_reference::Entity::find()
+        .select_only()
+        .column(face_reference::Column::ContactId)
+        .column_as(
+            Expr::cust(r#"COUNT(*) FILTER (WHERE "face_reference"."confirmed")"#),
+            "confirmed",
+        )
+        .column_as(Expr::cust("COUNT(*)"), "total")
+        .filter(face_reference::Column::ContactId.is_not_null())
+        .group_by(face_reference::Column::ContactId);
+    let access = ContentAccess::load(&auth, &state.db).await?;
+    if let Some(f) = access.hash_filter(FACE_HASH, false) {
+        counts = counts.filter(f);
+    }
+    let counts: HashMap<i32, (i64, i64)> = counts
+        .into_tuple::<(i32, i64, i64)>()
+        .all(&state.db)
+        .await?
+        .into_iter()
+        .map(|(id, confirmed, total)| (id, (confirmed, total)))
+        .collect();
+
+    Ok(Json(
+        contacts
+            .into_iter()
+            .map(|c| {
+                let (confirmed_faces, total_faces) = counts.get(&c.id).copied().unwrap_or_default();
+                ContactResponse {
+                    id: c.id,
+                    name: c.name,
+                    confirmed_faces,
+                    total_faces,
+                }
+            })
+            .collect(),
+    ))
+}
+
+/// Create a contact (a named person)
+/// POST /api/face/contacts
+#[utoipa::path(
+    post,
+    path = "/api/face/contacts",
+    tag = "face",
+    request_body = CreateContactRequest,
+    responses(
+        (status = 200, description = "Contact created", body = ContactResponse),
+        (status = 403, description = "Admin access required", body = ErrorResponse),
+        (status = 409, description = "Contact name already exists", body = ErrorResponse),
+    ),
+    security(("bearer" = []))
+)]
+pub(super) async fn create_contact_handler(
+    auth: Auth,
+    State(state): State<Arc<AppState>>,
+    Json(payload): Json<CreateContactRequest>,
+) -> Result<Json<ContactResponse>, ApiError> {
+    require_admin(&auth)?;
+
+    let name = payload.name.trim().to_string();
+    if name.is_empty() {
+        return Err(bad_request("Contact name must not be empty"));
+    }
+    if contact_name_taken(&state.db, &name).await? {
+        return Err(conflict(format!(
+            "Contact with name '{name}' already exists"
+        )));
+    }
+
+    let created = contact::ActiveModel {
+        name: Set(name),
+        ..Default::default()
+    }
+    .insert(&state.db)
+    .await?;
+
+    Ok(Json(ContactResponse {
+        id: created.id,
+        name: created.name,
+        confirmed_faces: 0,
+        total_faces: 0,
+    }))
+}
+
+/// Rename a contact
+/// PUT /api/face/contacts/{id}
+#[utoipa::path(
+    put,
+    path = "/api/face/contacts/{id}",
+    tag = "face",
+    params(("id" = i32, Path, description = "Contact ID")),
+    request_body = UpdateContactRequest,
+    responses(
+        (status = 200, description = "Contact renamed", body = ContactResponse),
+        (status = 403, description = "Admin access required", body = ErrorResponse),
+        (status = 404, description = "Contact not found", body = ErrorResponse),
+        (status = 409, description = "Contact name already exists", body = ErrorResponse),
+    ),
+    security(("bearer" = []))
+)]
+pub(super) async fn update_contact_handler(
+    auth: Auth,
+    Path(contact_id): Path<i32>,
+    State(state): State<Arc<AppState>>,
+    Json(payload): Json<UpdateContactRequest>,
+) -> Result<Json<ContactResponse>, ApiError> {
+    require_admin(&auth)?;
+
+    let existing = contact::Entity::find_by_id(contact_id)
+        .one(&state.db)
+        .await?
+        .ok_or_else(|| not_found("Contact", contact_id))?;
+
+    let name = payload.name.trim().to_string();
+    if name.is_empty() {
+        return Err(bad_request("Contact name must not be empty"));
+    }
+    if name != existing.name && contact_name_taken(&state.db, &name).await? {
+        return Err(conflict(format!(
+            "Contact with name '{name}' already exists"
+        )));
+    }
+
+    let mut active: contact::ActiveModel = existing.into();
+    active.name = Set(name);
+    let updated = active.update(&state.db).await?;
+
+    Ok(Json(ContactResponse {
+        id: updated.id,
+        name: updated.name,
+        confirmed_faces: 0,
+        total_faces: 0,
+    }))
+}
+
+/// Delete a contact. Its face rows cascade away (FK), shrinking the exemplar
+/// pool, so a full re-match pass is queued afterwards — remaining suggestions
+/// that only matched this person get withdrawn.
+/// DELETE /api/face/contacts/{id}
+#[utoipa::path(
+    delete,
+    path = "/api/face/contacts/{id}",
+    tag = "face",
+    params(("id" = i32, Path, description = "Contact ID")),
+    responses(
+        (status = 200, description = "Contact deleted, re-match queued", body = MessageResponse),
+        (status = 403, description = "Admin access required", body = ErrorResponse),
+        (status = 404, description = "Contact not found", body = ErrorResponse),
+    ),
+    security(("bearer" = []))
+)]
+pub(super) async fn delete_contact_handler(
+    auth: Auth,
+    Path(contact_id): Path<i32>,
+    State(state): State<Arc<AppState>>,
+) -> Result<Json<MessageResponse>, ApiError> {
+    require_admin(&auth)?;
+
+    let existing = contact::Entity::find_by_id(contact_id)
+        .one(&state.db)
+        .await?
+        .ok_or_else(|| not_found("Contact", contact_id))?;
+
+    contact::Entity::delete_by_id(contact_id)
+        .exec(&state.db)
+        .await?;
+
+    // The exemplar pool changed (rows cascaded away) — re-decide suggestions.
+    queue_rematch(&state, None).await?;
+
+    Ok(message(format!(
+        "Contact '{}' deleted; face re-match queued",
+        existing.name
+    )))
+}
+
+/// Contact name uniqueness check (API-level; the table has no unique index).
+async fn contact_name_taken(
+    db: &sea_orm::DatabaseConnection,
+    name: &str,
+) -> Result<bool, ApiError> {
+    Ok(contact::Entity::find()
+        .filter(contact::Column::Name.eq(name))
+        .one(db)
+        .await?
+        .is_some())
+}

@@ -1,4 +1,4 @@
-//! Contacts and detected-faces management API (#26) + confirm step.
+//! Detected-faces API (#26) + confirm step; contacts live in [`contacts`].
 //!
 //! The recognition feature has three data pieces:
 //!
@@ -15,16 +15,18 @@
 //! reaches an entry with its hash — a whole storage, or under one of their
 //! unexpired shares (same rule as thumbnails/meta). Assigning, confirming and
 //! unconfirming a face needs write on such an entry (a writable share
-//! suffices). Contacts are global: creating, renaming and deleting them and
-//! the full re-match stay admin-only. Share tokens reach none of this.
+//! suffices); a face the caller does not see is 404, like a missing one.
+//! The full re-match is admin-only. Share tokens reach none of this.
+
+pub mod contacts;
 
 use crate::auth::Auth;
-use crate::entity::{contact, face_reference};
+use crate::entity::face_reference;
 use crate::job::{queue, sync_face_meta};
-use crate::web::access::{ContentAccess, require_hash_access};
+use crate::web::access::ContentAccess;
 use crate::web::{
-    ApiError, AppState, ErrorResponse, MessageResponse, Page, Pagination, bad_request, conflict,
-    internal, message, not_found, require_admin, require_contact_exists,
+    ApiError, AppState, ErrorResponse, MessageResponse, Page, Pagination, bad_request, internal,
+    message, not_found, require_admin, require_contact_exists,
 };
 use axum::{
     Json, Router,
@@ -37,20 +39,10 @@ use sea_orm::{
     ActiveModelTrait, ColumnTrait, EntityTrait, PaginatorTrait, QueryFilter, QueryOrder, Set,
 };
 use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
 use std::sync::Arc;
 
-/// A named person faces can be matched to.
-#[derive(Debug, Serialize, utoipa::ToSchema)]
-pub struct ContactResponse {
-    pub id: i32,
-    pub name: String,
-    /// Faces of this contact that are confirmed exemplars.
-    pub confirmed_faces: i64,
-    /// Faces carrying this contact as a (confirmed, pinned, or suggested)
-    /// label.
-    pub total_faces: i64,
-}
+/// The hash column a face's visibility hangs on ([`ContentAccess::hash_filter`]).
+const FACE_HASH: &str = r#""face_reference"."hash""#;
 
 /// A detected face. The embedding blob itself is never exposed — only its
 /// model identity and dimension, which is what callers need to reason about
@@ -96,18 +88,6 @@ impl From<face_reference::Model> for FaceRefResponse {
     }
 }
 
-/// Create contact request
-#[derive(Debug, Deserialize, utoipa::ToSchema)]
-pub struct CreateContactRequest {
-    pub name: String,
-}
-
-/// Rename contact request
-#[derive(Debug, Deserialize, utoipa::ToSchema)]
-pub struct UpdateContactRequest {
-    pub name: String,
-}
-
 /// Set/replace/clear a face's human label. `null` clears the assignment.
 #[derive(Debug, Deserialize, utoipa::ToSchema)]
 pub struct AssignFaceRequest {
@@ -151,11 +131,11 @@ pub fn router() -> Router<Arc<AppState>> {
     Router::new()
         .route(
             "/contacts",
-            get(list_contacts_handler).post(create_contact_handler),
+            get(contacts::list_contacts_handler).post(contacts::create_contact_handler),
         )
         .route(
             "/contacts/{id}",
-            put(update_contact_handler).delete(delete_contact_handler),
+            put(contacts::update_contact_handler).delete(contacts::delete_contact_handler),
         )
         .route("/refs", get(list_face_refs_handler))
         .route("/refs/{id}/assignment", put(assign_face_handler))
@@ -164,190 +144,6 @@ pub fn router() -> Router<Arc<AppState>> {
             post(confirm_face_handler).delete(unconfirm_face_handler),
         )
         .route("/rematch", post(rematch_handler))
-}
-
-/// List contacts with their face counts
-/// GET /api/face/contacts
-#[utoipa::path(
-    get,
-    path = "/api/face/contacts",
-    tag = "face",
-    responses(
-        (status = 200, description = "All contacts", body = Vec<ContactResponse>),
-    ),
-    security(("bearer" = []))
-)]
-async fn list_contacts_handler(
-    _auth: Auth,
-    State(state): State<Arc<AppState>>,
-) -> Result<Json<Vec<ContactResponse>>, ApiError> {
-    let contacts = contact::Entity::find()
-        .order_by_asc(contact::Column::Name)
-        .all(&state.db)
-        .await?;
-    let refs = face_reference::Entity::find().all(&state.db).await?;
-
-    // (confirmed, total) label counts per contact — one pass over the refs.
-    let mut confirmed: HashMap<i32, i64> = HashMap::new();
-    let mut total: HashMap<i32, i64> = HashMap::new();
-    for r in refs {
-        if let Some(cid) = r.contact_id {
-            *total.entry(cid).or_default() += 1;
-            if r.confirmed {
-                *confirmed.entry(cid).or_default() += 1;
-            }
-        }
-    }
-
-    Ok(Json(
-        contacts
-            .into_iter()
-            .map(|c| ContactResponse {
-                confirmed_faces: confirmed.get(&c.id).copied().unwrap_or(0),
-                total_faces: total.get(&c.id).copied().unwrap_or(0),
-                id: c.id,
-                name: c.name,
-            })
-            .collect(),
-    ))
-}
-
-/// Create a contact (a named person)
-/// POST /api/face/contacts
-#[utoipa::path(
-    post,
-    path = "/api/face/contacts",
-    tag = "face",
-    request_body = CreateContactRequest,
-    responses(
-        (status = 200, description = "Contact created", body = ContactResponse),
-        (status = 403, description = "Admin access required", body = ErrorResponse),
-        (status = 409, description = "Contact name already exists", body = ErrorResponse),
-    ),
-    security(("bearer" = []))
-)]
-async fn create_contact_handler(
-    auth: Auth,
-    State(state): State<Arc<AppState>>,
-    Json(payload): Json<CreateContactRequest>,
-) -> Result<Json<ContactResponse>, ApiError> {
-    require_admin(&auth)?;
-
-    let name = payload.name.trim().to_string();
-    if name.is_empty() {
-        return Err(bad_request("Contact name must not be empty"));
-    }
-    if contact_name_taken(&state.db, &name).await? {
-        return Err(conflict(format!(
-            "Contact with name '{name}' already exists"
-        )));
-    }
-
-    let created = contact::ActiveModel {
-        name: Set(name),
-        ..Default::default()
-    }
-    .insert(&state.db)
-    .await?;
-
-    Ok(Json(ContactResponse {
-        id: created.id,
-        name: created.name,
-        confirmed_faces: 0,
-        total_faces: 0,
-    }))
-}
-
-/// Rename a contact
-/// PUT /api/face/contacts/{id}
-#[utoipa::path(
-    put,
-    path = "/api/face/contacts/{id}",
-    tag = "face",
-    params(("id" = i32, Path, description = "Contact ID")),
-    request_body = UpdateContactRequest,
-    responses(
-        (status = 200, description = "Contact renamed", body = ContactResponse),
-        (status = 403, description = "Admin access required", body = ErrorResponse),
-        (status = 404, description = "Contact not found", body = ErrorResponse),
-        (status = 409, description = "Contact name already exists", body = ErrorResponse),
-    ),
-    security(("bearer" = []))
-)]
-async fn update_contact_handler(
-    auth: Auth,
-    Path(contact_id): Path<i32>,
-    State(state): State<Arc<AppState>>,
-    Json(payload): Json<UpdateContactRequest>,
-) -> Result<Json<ContactResponse>, ApiError> {
-    require_admin(&auth)?;
-
-    let existing = contact::Entity::find_by_id(contact_id)
-        .one(&state.db)
-        .await?
-        .ok_or_else(|| not_found("Contact", contact_id))?;
-
-    let name = payload.name.trim().to_string();
-    if name.is_empty() {
-        return Err(bad_request("Contact name must not be empty"));
-    }
-    if name != existing.name && contact_name_taken(&state.db, &name).await? {
-        return Err(conflict(format!(
-            "Contact with name '{name}' already exists"
-        )));
-    }
-
-    let mut active: contact::ActiveModel = existing.into();
-    active.name = Set(name);
-    let updated = active.update(&state.db).await?;
-
-    Ok(Json(ContactResponse {
-        id: updated.id,
-        name: updated.name,
-        confirmed_faces: 0,
-        total_faces: 0,
-    }))
-}
-
-/// Delete a contact. Its face rows cascade away (FK), shrinking the exemplar
-/// pool, so a full re-match pass is queued afterwards — remaining suggestions
-/// that only matched this person get withdrawn.
-/// DELETE /api/face/contacts/{id}
-#[utoipa::path(
-    delete,
-    path = "/api/face/contacts/{id}",
-    tag = "face",
-    params(("id" = i32, Path, description = "Contact ID")),
-    responses(
-        (status = 200, description = "Contact deleted, re-match queued", body = MessageResponse),
-        (status = 403, description = "Admin access required", body = ErrorResponse),
-        (status = 404, description = "Contact not found", body = ErrorResponse),
-    ),
-    security(("bearer" = []))
-)]
-async fn delete_contact_handler(
-    auth: Auth,
-    Path(contact_id): Path<i32>,
-    State(state): State<Arc<AppState>>,
-) -> Result<Json<MessageResponse>, ApiError> {
-    require_admin(&auth)?;
-
-    let existing = contact::Entity::find_by_id(contact_id)
-        .one(&state.db)
-        .await?
-        .ok_or_else(|| not_found("Contact", contact_id))?;
-
-    contact::Entity::delete_by_id(contact_id)
-        .exec(&state.db)
-        .await?;
-
-    // The exemplar pool changed (rows cascaded away) — re-decide suggestions.
-    queue_rematch(&state, None).await?;
-
-    Ok(message(format!(
-        "Contact '{}' deleted; face re-match queued",
-        existing.name
-    )))
 }
 
 /// List detected faces (the review queue)
@@ -380,9 +176,10 @@ async fn list_face_refs_handler(
         find = find.filter(face_reference::Column::ContactId.is_null());
     }
     // Only faces of files the caller reaches (#109): in SQL, so the list
-    // stays paginated; a share-only hit must also resolve inside its share.
-    let access = ContentAccess::load(&auth, &state.db).await?;
-    if let Some(f) = access.hash_filter(r#""face_reference"."hash""#, false) {
+    // stays paginated; a share-only hit must also resolve inside its share,
+    // so a page may come back short of `per_page` (`total` is by SQL).
+    let mut access = ContentAccess::load(&auth, &state.db).await?;
+    if let Some(f) = access.hash_filter(FACE_HASH, false) {
         find = find.filter(f);
     }
     let pagination = query.pagination();
@@ -569,10 +366,6 @@ async fn rematch_handler(
     Ok((StatusCode::ACCEPTED, message("Face re-match queued")))
 }
 
-// ---------------------------------------------------------------------------
-// Shared helpers
-// ---------------------------------------------------------------------------
-
 /// Queue a re-match task; `None` scope re-decides every suggestion.
 async fn queue_rematch(state: &AppState, scope: Option<(String, String)>) -> Result<(), ApiError> {
     queue::enqueue_face_rematch(&state.db, scope).await?;
@@ -580,30 +373,27 @@ async fn queue_rematch(state: &AppState, scope: Option<(String, String)>) -> Res
     Ok(())
 }
 
-/// Contact name uniqueness check (API-level; the table has no unique index).
-async fn contact_name_taken(
-    db: &sea_orm::DatabaseConnection,
-    name: &str,
-) -> Result<bool, ApiError> {
-    Ok(contact::Entity::find()
-        .filter(contact::Column::Name.eq(name))
-        .one(db)
-        .await?
-        .is_some())
-}
-
 /// The face `face_id`, if the caller may change faces of its file: an admin,
 /// whole-storage access, or a writable share whose subtree holds the file
-/// (#109). 404 for an unknown face, 403 otherwise.
+/// (#109). 404 for a face the caller does not see — missing or outside their
+/// reach alike, so ids cannot be probed; 403 for one they see read-only.
 async fn writable_face(
     auth: &Auth,
     face_id: i32,
     state: &AppState,
 ) -> Result<face_reference::Model, ApiError> {
-    let face = face_reference::Entity::find_by_id(face_id)
+    let mut access = ContentAccess::load(auth, &state.db).await?;
+    let mut find = face_reference::Entity::find_by_id(face_id);
+    if let Some(f) = access.hash_filter(FACE_HASH, false) {
+        find = find.filter(f);
+    }
+    let face = find
         .one(&state.db)
         .await?
         .ok_or_else(|| not_found("Face", face_id))?;
-    require_hash_access(auth, &face.hash, true, &state.db).await?;
+    if !access.reaches_hash(&face.hash, false, &state.db).await? {
+        return Err(not_found("Face", face_id));
+    }
+    access.require_hash(&face.hash, true, &state.db).await?;
     Ok(face)
 }
