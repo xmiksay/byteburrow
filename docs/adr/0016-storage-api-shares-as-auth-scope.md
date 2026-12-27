@@ -13,7 +13,7 @@ symlink out of the share: raw, index listing and links, PUT, DAV GET/PUT/listing
 the owner still can), `tests/share_confinement_integration.rs` (an expired
 share grants its recipient nothing over REST and DAV; PROPFIND Depth 1 and
 infinity and the JSON listing — recipient and token holder — stay inside the
-share; a `loop -> .` never hangs the owner's infinity walk; relative links,
+share — PROPFIND `Depth: infinity` is refused (403) for everyone; relative links,
 group shares, REST rename/create, DAV MOVE/COPY `Destination` and MKCOL
 through a link are confined; default-group members are not),
 `tests/share_link_owner_integration.rs` (an app password never reads a
@@ -33,10 +33,17 @@ JSON and raw routes; Range/ETag/If-Range/304/416; `?download=1`;
 GET-only, regular files only); `tests/share_file_integration.rs` (file
 shares: sub-paths 404 not 500, writable file share updated through
 `PUT /api/share/raw`, HTML/SVG/RSS/XSL served under `CSP: sandbox`);
-`tests/rate_limit_integration.rs` (only failed token lookups count, concurrent
-misses cannot overrun the limit); unit tests in `src/web/content.rs`,
+`tests/rate_limit_integration.rs` (only failed token lookups count; more
+valid-link requests in flight than the miss budget all pass, and the next one
+too; a request cancelled mid-lookup leaves no trace),
+`tests/listing_scope_integration.rs` (owners see ignored names in the JSON
+listing, PROPFIND and DAV GET, share-bounded callers in none of them nor the
+HTML index; listing through an in-share symlinked directory keeps the
+requested path; PROPFIND hrefs percent-encoded, one `creationdate` at Depth 0
+and 1, `Depth: infinity` → 403 `propfind-finite-depth`; an expired share
+shows its recipient neither the index nor the storage); unit tests in `src/web/content.rs`,
 `src/web/index.rs`, `src/web/scope.rs`,
-`src/web/safe_path.rs`, `src/storage/read.rs` and `frontend/src/utils/url.test.ts`
+`src/web/safe_path.rs`, `src/web/rate_limit.rs`, `src/storage/read_tests.rs` and `frontend/src/utils/url.test.ts`, `frontend/src/utils/shareExpiry.test.ts`
 Date: 2026-12-27
 
 Supersedes ADR 0004 decision 5. Amends ADR 0005 (surface 2: share-token access).
@@ -143,27 +150,43 @@ else: the browsable index (relative links, Kodi), raw file bytes (`<img>`,
   `src/storage/read.rs`) and one response builder (`src/web/content.rs`,
   `Cache-Control: private, no-cache`; `/s/` uses `no-cache`); none uses
   `ServeFile`. Not covered yet, so further obligations of the S3 backend
-  (#97): `read_file` (CalDAV/CardDAV REPORT), `stat_entry` (PROPFIND, the
-  JSON listing's directory check) and `list_directory_fs` (DAV REPORT and,
-  through `list_visible`, every listing).
+  (#97): `read_file` (CalDAV/CardDAV REPORT), `stat_entry` (PROPFIND),
+  `kind` (the JSON listing's kind-only directory check, no content
+  sniffing) and `list_directory_fs` (DAV REPORT and, through `list_visible`,
+  every listing).
 - Path authz (`storage_path_access`, `src/web/mod.rs`) returns
   `PathAccess::Share(root)` when a logged-in caller's access comes only from
   a share; the path must then resolve inside that root (like a token's
   `Scope::confine`). Every listing — the index, the JSON listing
   (`/api/storage/{id}/entries`, `/api/share/entries`), DAV collection GET and
   PROPFIND — lists within that bound (`Storage::list_visible`): no upload temp
-  files or ignored names, symlinks shown as their target and dropped when
-  broken or leaving the bound. A PROPFIND `Depth: infinity` walk never
-  descends into a symlink, so a `loop -> .` ends it, for owners too. Only an
-  unexpired share grants a recipient anything (`shared::Model::is_expired`).
+  files, symlinks shown as their target (kind, size, times) and dropped when
+  broken or leaving the bound, children under the requested path also
+  through a symlinked directory. Names matching the storage's ignore patterns
+  are hidden only from share-bounded callers (token holders, share-only
+  recipients — a non-empty bound); owners and storage-wide users see them, so
+  a DAV sync client keeps `.git` or `node_modules`. PROPFIND refuses `Depth:
+  infinity` for everyone with 403 and `<D:propfind-finite-depth/>` (RFC 4918
+  §9.1): the whole subtree would be buffered in memory, and with no subtree
+  walk a `loop -> .` cannot hang one; an absent `Depth` means 1. Hrefs are
+  percent-encoded. Only an unexpired share grants a recipient anything
+  (`shared::Model::is_expired`) — nor lists its storage
+  (`accessible_storage_ids`, one join per storage, no entry-id list).
 - Tags live on the per-hash `meta` row, global to every copy of the content:
   token scopes have no tags route (`/api/share/entries/tags` is 404/405); the
   tags handler's 403 for a token scope is defence in depth.
-- `PUT /api/shares/{id}` without `expires_in_days` keeps the share's expiry
-  (`0` clears it), so editing other fields never drops it.
-- The share-token rate limiter reserves an attempt before the token lookup
-  and gives it back unless the lookup missed (404/410 — a DB error is not a
-  miss), so concurrent misses cannot all pass before the first is counted.
+- `PUT /api/shares/{id}` without `expires_in_days` (or with `null`) keeps the
+  share's expiry (`0` clears it), so editing other fields never drops it;
+  more than 36500 days is a 400.
+- The share-token rate limiter wraps only the token lookup
+  (`rate_limit::share_token_lookup`, in `Scope` and `/s/`): an IP over its
+  budget of misses gets 429 before the lookup; a miss (404/410 — a DB error
+  is not one) is recorded synchronously before it is returned; a hit records
+  and holds nothing. So a valid link is never throttled, however many of its
+  requests are in flight, and a cancelled or panicking request leaves no
+  trace. Concurrent misses may all pass the budget check before the first is
+  recorded — accepted: a token has 122 random bits, so the limit bounds
+  database load from guessing, not the odds of a guess.
 
 Known limitations (accepted for now):
 
@@ -199,10 +222,11 @@ Known limitations (accepted for now):
 - A share token in a URL is in browser history, proxy and server logs; that
   is accepted — revoking the share (or turning its link off and on) is the
   remedy, not secrecy. Rotating `SECRET_KEY` no longer ends public links.
-- The share rate limit applies only to token access, not to logged-in
-  recipients, and counts only failed token lookups (unknown/expired), so
-  Kodi, `wget -r` or a seeking video player over a valid link is never
-  throttled.
+- The share rate limit applies only to token lookups, not to logged-in
+  recipients, and counts only failed ones (unknown/expired), so Kodi,
+  `wget -r` or a seeking video player over a valid link is never throttled.
+- DAV clients cannot PROPFIND a whole tree in one request (`Depth:
+  infinity` is 403); they walk it with Depth 1, as most already do.
 - User content is served from the app's origin: every read-API response
   except a passive allowlist (non-SVG images, audio, video, `text/plain`,
   PDF, `application/octet-stream`) carries `Content-Security-Policy: sandbox`
