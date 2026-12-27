@@ -5,6 +5,7 @@ use crate::storage::{
     determine_content_type, thumbnail, validate_storage_path, DirectoryEntry,
     Storage as StorageWrapper,
 };
+use crate::web::app_password::require_session;
 use crate::web::{
     bad_request, conflict, forbidden, internal, message, not_found, not_found_msg, require_admin,
     require_entry_owner, require_group_exists, require_storage_access, require_storage_path_access,
@@ -1677,6 +1678,7 @@ pub(crate) async fn list_shares_with_me_handler(
     responses(
         (status = 200, description = "Share created", body = ShareResponse),
         (status = 404, description = "Path not found", body = ErrorResponse),
+        (status = 403, description = "Not allowed with an app password", body = ErrorResponse),
     ),
     security(("bearer" = []))
 )]
@@ -1687,6 +1689,8 @@ pub(crate) async fn share_entry_handler(
     State(state): State<Arc<AppState>>,
     Json(payload): Json<ShareEntryRequest>,
 ) -> Result<Json<ShareResponse>, ApiError> {
+    // A share outlives the credential that made it, so no app password (ADR 0014).
+    require_session(&auth)?;
     let storage = StorageWrapper::find_by_id(&state.db, storage_id)
         .await
         .map_err(|e| storage_lookup_err(e, storage_id))?;
@@ -1765,6 +1769,7 @@ pub(crate) async fn share_entry_handler(
     params(("share_id" = i32, Path, description = "Share ID")),
     responses(
         (status = 200, description = "Share deleted"),
+        (status = 403, description = "Not allowed with an app password", body = ErrorResponse),
     ),
     security(("bearer" = []))
 )]
@@ -1774,6 +1779,8 @@ pub(crate) async fn delete_share_handler(
     AxumPath(share_id): AxumPath<i32>,
     State(state): State<Arc<AppState>>,
 ) -> Result<Json<MessageResponse>, ApiError> {
+    // A share outlives the credential that made it, so no app password (ADR 0014).
+    require_session(&auth)?;
     let share = shared::Entity::find_by_id(share_id)
         .one(&state.db)
         .await?
@@ -1804,6 +1811,7 @@ pub(crate) async fn delete_share_handler(
     responses(
         (status = 200, description = "Share updated", body = ShareResponse),
         (status = 404, description = "Share not found", body = ErrorResponse),
+        (status = 403, description = "Not allowed with an app password", body = ErrorResponse),
     ),
     security(("bearer" = []))
 )]
@@ -1814,6 +1822,8 @@ pub(crate) async fn update_share_handler(
     State(state): State<Arc<AppState>>,
     Json(payload): Json<ShareEntryRequest>,
 ) -> Result<Json<ShareResponse>, ApiError> {
+    // A share outlives the credential that made it, so no app password (ADR 0014).
+    require_session(&auth)?;
     let share = shared::Entity::find_by_id(share_id)
         .one(&state.db)
         .await?

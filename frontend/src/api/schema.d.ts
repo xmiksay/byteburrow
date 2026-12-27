@@ -1008,6 +1008,41 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/user/me/app-passwords": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List the caller's app passwords */
+        get: operations["list_handler"];
+        put?: never;
+        /** Create an app password for the caller */
+        post: operations["create_handler"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/user/me/app-passwords/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /** Revoke one of the caller's app passwords */
+        delete: operations["delete_handler"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/user/{id}": {
         parameters: {
             query?: never;
@@ -1077,6 +1112,16 @@ export interface paths {
 export type webhooks = Record<string, never>;
 export interface components {
     schemas: {
+        /** @description An app password as listed — never the token or its hash. */
+        AppPasswordResponse: {
+            /** Format: date-time */
+            created_at: string;
+            /** Format: int32 */
+            id: number;
+            /** Format: date-time */
+            last_used_at?: string | null;
+            name: string;
+        };
         /** @description Set/replace/clear a face's human label. `null` clears the assignment. */
         AssignFaceRequest: {
             /** Format: int32 */
@@ -1110,6 +1155,10 @@ export interface components {
              *     label.
              */
             total_faces: number;
+        };
+        /** @description Create request: a human label for the device ("Pixel 8 DAVx5"). */
+        CreateAppPasswordRequest: {
+            name: string;
         };
         /** @description Create contact request */
         CreateContactRequest: {
@@ -1167,6 +1216,16 @@ export interface components {
             name: string;
             password: string;
             username: string;
+        };
+        /** @description Create response: the only place the plaintext token is ever returned. */
+        CreatedAppPasswordResponse: {
+            /** Format: date-time */
+            created_at: string;
+            /** Format: int32 */
+            id: number;
+            name: string;
+            /** @description The app password. Shown once; store it in the client now. */
+            token: string;
         };
         DirectoryEntry: {
             /** Format: date-time */
@@ -1298,6 +1357,42 @@ export interface components {
             hash: string;
             keywords: string[];
             tags: number[];
+        };
+        /**
+         * @description A single page of results plus the metadata a client needs to walk the rest.
+         *     The uniform envelope returned by every paginated list endpoint.
+         */
+        Page_AppPasswordResponse: {
+            /** @description Items in this page. */
+            items: {
+                /** Format: date-time */
+                created_at: string;
+                /** Format: int32 */
+                id: number;
+                /** Format: date-time */
+                last_used_at?: string | null;
+                name: string;
+            }[];
+            /**
+             * Format: int64
+             * @description 1-based page number this response represents.
+             */
+            page: number;
+            /**
+             * Format: int64
+             * @description Page size used to build this response.
+             */
+            per_page: number;
+            /**
+             * Format: int64
+             * @description Total number of items across all pages.
+             */
+            total: number;
+            /**
+             * Format: int64
+             * @description Total number of pages at this `per_page` (at least 1).
+             */
+            total_pages: number;
         };
         /**
          * @description A single page of results plus the metadata a client needs to walk the rest.
@@ -2690,6 +2785,15 @@ export interface operations {
                     "application/json": components["schemas"]["ShareResponse"];
                 };
             };
+            /** @description Not allowed with an app password */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
             /** @description Share not found */
             404: {
                 headers: {
@@ -2719,6 +2823,15 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content?: never;
+            };
+            /** @description Not allowed with an app password */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
             };
         };
     };
@@ -3510,6 +3623,15 @@ export interface operations {
                     "application/json": components["schemas"]["ShareResponse"];
                 };
             };
+            /** @description Not allowed with an app password */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
             /** @description Path not found */
             404: {
                 headers: {
@@ -3991,6 +4113,150 @@ export interface operations {
             };
         };
     };
+    list_handler: {
+        parameters: {
+            query?: {
+                /** @description 1-based page number (default 1). */
+                page?: number;
+                /** @description Items per page (default 50, capped at 200). */
+                per_page?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Paginated app passwords (no tokens) */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Page_AppPasswordResponse"];
+                };
+            };
+            /** @description Not authenticated */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Authenticated with an app password */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
+    create_handler: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CreateAppPasswordRequest"];
+            };
+        };
+        responses: {
+            /** @description Created; the token is returned only here */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CreatedAppPasswordResponse"];
+                };
+            };
+            /** @description Invalid name */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Not authenticated */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Authenticated with an app password */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
+    delete_handler: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description App password ID */
+                id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Revoked */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MessageResponse"];
+                };
+            };
+            /** @description Not authenticated */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Authenticated with an app password */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description No such app password of the caller */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
     get_user_handler: {
         parameters: {
             query?: never;
@@ -4157,7 +4423,16 @@ export interface operations {
                 };
                 content?: never;
             };
-            /** @description Permission denied */
+            /** @description Password too short or app-password shaped */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Permission denied or app-password auth */
             403: {
                 headers: {
                     [name: string]: unknown;

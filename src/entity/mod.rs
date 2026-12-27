@@ -1,3 +1,4 @@
+pub mod app_password;
 pub mod contact;
 pub mod dav_lock;
 pub mod entry;

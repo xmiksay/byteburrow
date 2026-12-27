@@ -5,7 +5,9 @@ Deep reference for ByteBurrow's module layout, request flow, and key patterns. S
 ## Backend Structure
 
 - **`src/web/`**: Axum HTTP layer
-  - Route modules: `user.rs`, `group.rs`, `storage.rs`, `tag.rs`, `photo.rs`, `face.rs`
+  - `mod.rs` — `routes()` assembles every route (API under `/api`, DAV, Swagger, SPA fallback); `run()` adds the CSRF/CORS/security-header layers and serves it. Integration tests that need the real nesting use `routes()`
+  - Route modules: `user.rs`, `app_password.rs`, `group.rs`, `storage.rs`, `tag.rs`, `photo.rs`, `face.rs`
+  - `app_password.rs` — the caller's own app passwords (tag `user`, merged into the `/api/user` router): `GET`/`POST /api/user/me/app-passwords`, `DELETE /api/user/me/app-passwords/:id` (404 for another user's id, admins included; 403 when called with an app password, as are share create/update/delete). The plaintext token is only in the create response (ADR 0014). Its OpenAPI fragment (`AppPasswordApi`) is nested into `ApiDoc` under `/api/user/me`.
   - `face.rs` — the contacts/faces management API (tag `face`, mounted at `/api/face`): contact CRUD, paginated listing of detected faces (`GET /refs`, filtered by `contact_id`/`confirmed`/`unassigned`), the human assignment (`PUT /refs/:id/assignment`) and confirm step (`POST`/`DELETE /refs/:id/confirm`), and the synchronous backfill (`POST /rematch`). Reads follow the thumbnail/meta hash-access rule (a face is visible iff the caller can access a storage holding an entry with that hash); every mutation is admin-only, like tag management. See "Face recognition confirmation flow" below.
   - WebSocket support in `ws/`
   - **DAV gateway** (`dav/`): WebDAV (RFC 4918), CalDAV (RFC 4791), and
@@ -43,6 +45,7 @@ Deep reference for ByteBurrow's module layout, request flow, and key patterns. S
   - Token-based authentication with expiration and activity tracking
   - Password hashing using Argon2id with a per-user random salt (`Auth::hash_password` / `basic::verify_password`); only Argon2id PHC hashes verify (the legacy SHA-256 path was removed, ADR 0009). Session and share tokens are hashed at rest with `Auth::hash_token` — HMAC-SHA256 keyed by the token subkey derived from `BYTEBURROW__SECRET_KEY`.
   - User session management
+  - `src/auth/app_password.rs` — app passwords (ADR 0014): `bbapp_` + 32 random bytes base64url, stored as `Auth::hash_token`; accepted as the Basic password (owner's username required, checked before and instead of Argon2 for `bbapp_` values) and as a Bearer token; no cache, so revocation is immediate; failures feed `auth_failure_limiter`; `last_used_at` written at most once a minute
   - `src/auth/basic.rs` — password verification for Basic auth and `POST /api/user/login` (ADR 0013): Argon2 in `spawn_blocking`; a 5-min, 1024-entry cache of successful verifications keyed by the HMAC of `username\0password` (a hit is re-checked against the user's current password hash and `enabled`); a dummy Argon2 verification for unknown usernames; failed attempts rate-limited per client IP and per username (429 + `Retry-After`)
 
 - **`src/storage/`**: Core storage abstraction — local filesystem **and remote backends**
@@ -56,6 +59,7 @@ Deep reference for ByteBurrow's module layout, request flow, and key patterns. S
 
 - **`src/entity/`**: SeaORM database models
   - Core entities: `user`, `group`, `storage`, `entry`, `tag`, `token`, `photo`, `shared`, `meta`
+  - `app_password`: named per-device credentials (`user_id` FK cascade, unique `token_hash`, `last_used_at`); no `Serialize`, redacting `Debug` (ADR 0014)
   - `group_user`: many-to-many relationship between groups and users
   - `contact`, `face_reference`: support the face-recognition plugin pipeline (see Plugin System below). Each `face_reference` stores the embedding **plus its model identity** (`model_id`, `model_version`, `dim`); recognition refuses to compare embeddings across different model identities so a model swap can't silently corrupt matches (see `src/face_match.rs`).
 
@@ -132,7 +136,7 @@ All API endpoints are annotated with `#[utoipa::path(...)]` and grouped by tags.
 
 | Tag | Description | Module |
 |-----|-------------|--------|
-| `user` | User management (login, CRUD, password) | `src/web/user.rs` |
+| `user` | User management (login, CRUD, password, own app passwords) | `src/web/user.rs`, `src/web/app_password.rs` |
 | `group` | Group management (CRUD) | `src/web/group.rs` |
 | `tag` | Tag management (CRUD) | `src/web/tag.rs` |
 | `storage` | Storage CRUD (list, get, create, update, delete) | `src/web/storage.rs` |
@@ -188,7 +192,19 @@ proxy/server access logs, `Referer` headers, browser history, and bookmarks,
 so a query-borne session token leaks far beyond the request that carried it.
 Requests authenticating *only* via `?token=` are rejected with 401.
 
-Basic credentials (sent on every DAV request) are verified through
+**App passwords** (ADR 0014) are checked first: a Basic password or Bearer
+token starting with `bbapp_` is resolved by its HMAC in `app_password`
+(`auth::app_password`) — the owner must be enabled and, for Basic, carry the
+given username; it never falls back to the account password. Revocation is
+immediate (no cache). Only the `Authorization` header carries one (never the
+cookie). Users manage them under `/api/user/me/app-passwords` (frontend: *App
+Passwords* in the user menu). An app-password caller is marked
+`Auth::via_app_password` and gets 403 from `web::app_password::require_session`
+on credential management (app-password CRUD, password change), on share
+create/update/delete (a share outlives its creator's token) and, via
+`require_admin`, on every admin route — data access only.
+
+Other Basic credentials (sent on every DAV request) are verified through
 `auth::basic::authenticate` — see ADR 0013 for the verified-credential cache,
 the unknown-user dummy hash and the failed-attempt limits (10 failures / 60 s
 per client IP and per username → 429 with `Retry-After`; the login endpoint
@@ -215,7 +231,8 @@ these headers are trivially spoofable by any direct client.
 gate as `GET /api/storage/meta/:hash` (below), since thumbnails are otherwise
 content-addressable and guessable.
 
-Admin-only routes additionally call `require_admin(&auth)`.
+Admin-only routes additionally call `require_admin(&auth)` (which also
+rejects app-password callers, ADR 0014).
 
 Handlers that touch a specific storage or entry must additionally enforce
 ownership to avoid IDOR — the `Auth` extractor only proves *who* the caller

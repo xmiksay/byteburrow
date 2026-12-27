@@ -160,7 +160,7 @@ All endpoints are grouped by resource tags:
 
 | Tag | Description |
 |-----|-------------|
-| `user` | User management (login, CRUD, password change) |
+| `user` | User management (login, CRUD, password change, per-device app passwords) |
 | `group` | Group management (CRUD) |
 | `tag` | Tag management (CRUD) |
 | `storage` | Storage backend CRUD |

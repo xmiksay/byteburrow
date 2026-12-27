@@ -24,6 +24,8 @@ export type EntryType = Schemas['EntryType']
 export type Contact = Schemas['ContactResponse']
 export type FaceRef = Schemas['FaceRefResponse']
 export type RematchResult = Schemas['RematchResponse']
+export type AppPassword = Schemas['AppPasswordResponse']
+export type CreatedAppPassword = Schemas['CreatedAppPasswordResponse']
 
 // --- Request bodies ---
 export type CreateUserRequest = Schemas['CreateUserRequest']
@@ -43,6 +45,7 @@ export type CreateContactRequest = Schemas['CreateContactRequest']
 export type RenameContactRequest = Schemas['UpdateContactRequest']
 export type AssignFaceRequest = Schemas['AssignFaceRequest']
 export type ConfirmFaceRequest = Schemas['ConfirmFaceRequest']
+export type CreateAppPasswordRequest = Schemas['CreateAppPasswordRequest']
 
 // The API's `DirectoryEntry` DTO does not carry per-entry `tags` — they live in
 // the `meta` row keyed by the entry hash. The file browser still reads

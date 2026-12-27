@@ -37,3 +37,4 @@ ADRs are judged through one lens: **is it good design for the deployment target,
 | [0011](0011-content-identity-single-write-path.md) | Content identity by hash; single transactional write path | Proposed |
 | [0012](0012-postgresql-on-the-router.md) | PostgreSQL stays the only database, also on the router | Accepted |
 | [0013](0013-basic-auth-hardening.md) | Basic-auth hardening for DAV clients | Validated |
+| [0014](0014-app-passwords.md) | App passwords: named per-device credentials for DAV and API clients | Validated |

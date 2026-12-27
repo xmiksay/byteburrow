@@ -13,6 +13,7 @@ const ShareManagement = () => import('../components/ShareManagement.vue')
 const Monitoring = () => import('../components/Monitoring.vue')
 const PhotoLibrary = () => import('../components/PhotoLibrary.vue')
 const FaceManagement = () => import('../components/FaceManagement.vue')
+const AppPasswords = () => import('../components/AppPasswords.vue')
 
 const routes: RouteRecordRaw[] = [
     {
@@ -78,6 +79,12 @@ const routes: RouteRecordRaw[] = [
         name: 'shares',
         component: ShareManagement,
         meta: { title: 'Share Management' }
+    },
+    {
+        path: '/app-passwords',
+        name: 'app-passwords',
+        component: AppPasswords,
+        meta: { title: 'App Passwords' }
     },
     {
         path: '/monitoring',
