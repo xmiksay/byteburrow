@@ -44,7 +44,8 @@ ByteBurrow is **one core** (on the router) with three layers:
    the Nextcloud endpoint, FTP and worker content all serve local and S3
    storages the same way, with Range support. Backend-specific rules stay in
    the backend: the local one serves only regular files and refuses symlinks
-   that leave the storage root; `ServeFile` is its implementation detail, not
+   that leave the storage root unless the storage enables
+   `follow_external_symlinks` (admin-only, off by default, #103); `ServeFile` is its implementation detail, not
    something handlers call.
 
 3. **Processing** — an **external stateless worker** (ADR 0010) does
