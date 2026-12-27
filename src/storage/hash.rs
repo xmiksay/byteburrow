@@ -8,8 +8,7 @@ use crate::entity::entry;
 
 impl Storage {
     /// Calculate SHA256 hash for a file, skipping if DB record is up-to-date
-    /// with the storage backend (local FS mtime/size or remote WebDAV
-    /// PROPFIND mtime/size).
+    /// with the file's mtime/size on disk.
     ///
     /// Returns `(updated, hash, entry)` where `updated` indicates whether the hash
     /// was recalculated (i.e. the file changed since last check).
@@ -57,18 +56,11 @@ impl Storage {
         Ok((true, hash, updated_model))
     }
 
-    /// SHA256 over a file's bytes. Local storages stream from disk (constant
-    /// memory); remote storages GET the bytes (the remote backend buffers —
-    /// see ADR 0008).
+    /// SHA256 over a file's bytes, streamed from disk (constant memory).
     async fn hash_file(&self, normalized_path: &str) -> Result<Vec<u8>> {
         use tokio::io::AsyncReadExt;
 
-        if !self.is_local() {
-            let data = self.read_file(normalized_path).await?;
-            return Ok(Sha256::digest(&data).to_vec());
-        }
-
-        let full_path = self.get_full_path(normalized_path)?;
+        let full_path = self.get_full_path(normalized_path);
         let mut file = tokio::fs::File::open(&full_path).await?;
         let mut hasher = Sha256::new();
         let mut buf = vec![0u8; 64 * 1024];

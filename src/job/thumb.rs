@@ -4,14 +4,10 @@ use tracing::{info, warn};
 
 use crate::config::Config;
 use crate::storage::Storage;
-use crate::storage::thumbnail::{self, StorageSource};
+use crate::storage::thumbnail;
 
 /// Generate the mini/small/large thumbnail set for a file if missing.
 /// Called from `JobRunner::process_file` and `JobRunner::create_thumbnail`.
-///
-/// Backend-neutral since ADR 0008: local storages decode via
-/// `image::open(full_path)`; remote (nextcloud) storages GET the bytes and
-/// decode with `image::load_from_memory`.
 pub(super) async fn generate_thumbnails(
     storage: &Storage,
     path: &str,
@@ -29,22 +25,12 @@ pub(super) async fn generate_thumbnails(
 
         thumbnail::ensure_thumbnail_dir(&thumb_path).await?;
 
-        // Local: hand the decoder the on-disk path (streamed decode, no
-        // buffering). Remote: fetch the bytes once per missing size.
-        let source = if storage.is_local() {
-            let full_path = storage.get_full_path(path)?;
-            StorageSource::Path(full_path)
-        } else {
-            let bytes = storage.read_file(path).await?;
-            StorageSource::Bytes(bytes)
-        };
+        // Hand the decoder the on-disk path (streamed decode, no buffering).
+        let source = storage.get_full_path(path);
 
         let thumb_path_clone = thumb_path.clone();
         let result = tokio::task::spawn_blocking(move || -> anyhow::Result<()> {
-            let img = match &source {
-                StorageSource::Path(p) => image::open(p)?,
-                StorageSource::Bytes(b) => image::load_from_memory(b)?,
-            };
+            let img = image::open(&source)?;
             let (w, h) = img.dimensions();
             if w <= max_dim && h <= max_dim {
                 img.save(&thumb_path_clone)?;

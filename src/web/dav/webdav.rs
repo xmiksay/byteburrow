@@ -207,10 +207,9 @@ async fn head_handler(
     Ok(resp)
 }
 
-/// Stream a file's bytes (GET). Local storages keep `tower_http`'s
-/// `ServeFile` (range requests, streamed from disk); remote (nextcloud)
-/// storages GET the bytes over WebDAV and serve them buffered (ADR 0008).
-/// Both override Content-Type with our own detector and add ETag.
+/// Stream a file's bytes (GET) via `tower_http`'s `ServeFile` (range
+/// requests, streamed from disk), overriding Content-Type with our own
+/// detector and adding an ETag.
 async fn serve_file(
     storage: &Storage,
     path: &str,
@@ -219,20 +218,6 @@ async fn serve_file(
     use tower::Service;
 
     let etag = weak_etag(stat.size, stat.modified_at);
-
-    if !storage.is_local() {
-        let data = storage
-            .read_file(path)
-            .await
-            .map_err(|e| map_io_to_api(e, path))?;
-        let content_type = determine_content_type(std::path::Path::new(path), &data);
-        let mut resp = (StatusCode::OK, Body::from(data)).into_response();
-        let headers = resp.headers_mut();
-        headers.insert(header::CONTENT_TYPE, header_value(content_type)?);
-        headers.insert(header::ETAG, header_value(&etag)?);
-        headers.insert(header::CONTENT_LENGTH, HeaderValue::from(stat.size));
-        return Ok(resp);
-    }
 
     use tower_http::services::ServeFile;
 
@@ -346,7 +331,7 @@ async fn put_handler(
     // Keep the DB entry table in sync — DAV PUT is a real file create/overwrite.
     let _ = storage.ensure_entry(&state.db, path).await;
 
-    // ETag from post-write metadata (local `fs::metadata` / remote stat).
+    // ETag from post-write metadata.
     let etag = match storage.stat_entry(path).await {
         Ok(stat) => weak_etag(stat.size, stat.modified_at),
         // The write succeeded; a failing stat must not fail the response.
@@ -478,8 +463,7 @@ async fn copy_move_handler(
             .await
             .map_err(|e| internal(format!("MOVE failed: {e}")))?;
     } else {
-        // `copy_entry` recurses locally or issues one WebDAV COPY remotely
-        // (ADR 0008) — the old `copy_tree` walk is the local-branch impl.
+        // `copy_entry` copies a whole tree for collections.
         storage
             .copy_entry(src, dest_path)
             .await
@@ -624,8 +608,7 @@ fn build_response(
         props.push(DavProp::text("getcontentlength", stat.size.to_string()));
     }
     if pf.wants("getcontenttype") && !is_collection {
-        // Extension-based lookup; the file name is the final path segment on
-        // both backends, so the relative path carries the same extension.
+        // Extension-based lookup on the file name (final path segment).
         let ct = determine_content_type(std::path::Path::new(path), &[]);
         props.push(DavProp::text("getcontenttype", ct));
     }
@@ -637,8 +620,7 @@ fn build_response(
         props.push(DavProp::text("getlastmodified", s));
     }
     if pf.wants("creationdate") {
-        // Local `metadata.created()` when the platform has it; remote entries
-        // have no creation date in the properties we request (ADR 0008).
+        // `metadata.created()` when the platform has it.
         let s = stat
             .created_at
             .map(|dt| dt.format("%Y-%m-%dT%H:%M:%SZ").to_string())
@@ -696,8 +678,7 @@ fn build_response(
 }
 
 /// A weak validator ETag from size + mtime — cheap, no hash job needed on
-/// every PROPFIND. Format: `W/"<hex-size>-<secs>"`. Backend-neutral since
-/// ADR 0008 (mtime comes from `EntryStat`, not `fs::Metadata`).
+/// every PROPFIND. Format: `W/"<hex-size>-<secs>"` (mtime from `EntryStat`).
 fn weak_etag(size: u64, modified_at: DateTime<Utc>) -> String {
     let mtime = modified_at.timestamp().try_into().unwrap_or(0u64);
     format!("W/\"{size:x}-{mtime:x}\"")

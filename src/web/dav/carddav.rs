@@ -61,7 +61,6 @@ async fn addressbook_query(
 
     let mut responses = Vec::new();
     for rel in hrefs {
-        // Backend-neutral read (local fs / remote WebDAV GET — ADR 0008).
         let Ok(data) = storage.read_file(&rel).await else {
             continue;
         };
@@ -118,7 +117,6 @@ async fn addressbook_multiget(
             });
             continue;
         }
-        // Backend-neutral read (local fs / remote WebDAV GET — ADR 0008).
         match storage.read_file(rel).await {
             Ok(data) => {
                 let mut props = vec![DavProp::text("getcontenttype", "text/vcard")];
@@ -198,6 +196,5 @@ pub async fn is_addressbook_collection(storage: &Storage, path: &str) -> bool {
     } else {
         format!("{path}/{ADDRESSBOOK_MARKER}")
     };
-    // Backend-neutral existence probe (local fs / remote WebDAV PROPFIND).
     storage.entry_exists(&marker).await
 }

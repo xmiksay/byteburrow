@@ -21,7 +21,7 @@ A modern, high-performance personal cloud storage and file management system bui
 - **Robust Auth**: Secure authentication system using Bearer tokens and JWT-like functionality.
 - **Role-Based Access**: Granular permissions with separate logic for Admin and regular users.
 - **User & Group Management**: Comprehensive tools for managing users and organizational groups.
-- **Storage Administration**: Define and manage multiple storage backend locations with specific owner/group defaults.
+- **Storage Administration**: Define and manage multiple storage locations with specific owner/group defaults.
 
 ### 🧠 Automatic Photo Classification
 Uploaded photos are classified through a multi-pass plugin pipeline (dynamically loaded `.so` plugins, see `docs/architecture.md`):
@@ -110,7 +110,7 @@ BYTEBURROW__TRUST_FORWARDED_HEADERS=false
 |----------|----------|---------|-------------|
 | `BYTEBURROW__DATABASE_URL` | Yes | — | PostgreSQL connection string |
 | `BYTEBURROW__SERVER_ADDR` | No | `0.0.0.0:3000` | Address and port the server binds to |
-| `BYTEBURROW__SECRET_KEY` | Yes | — | Master key, 32 random bytes base64 (`openssl rand -base64 32`). Keys token hashing and at-rest encryption of Nextcloud app passwords (ADR 0009) |
+| `BYTEBURROW__SECRET_KEY` | Yes | — | Master key, 32 random bytes base64 (`openssl rand -base64 32`). Keys token hashing and at-rest secret encryption (ADR 0009) |
 | `BYTEBURROW__THUMBNAIL_STORAGE` | No | `/tmp/thumbnails` | Directory where generated image thumbnails are stored |
 | `BYTEBURROW__BASE_URL` | No | `http://localhost:3000` | Public base URL of the application |
 | `BYTEBURROW__TOKEN_EXPIRATION_DAYS` | No | `30` | How long auth tokens remain valid |
@@ -163,7 +163,7 @@ All endpoints are grouped by resource tags:
 | `user` | User management (login, CRUD, password change, per-device app passwords) |
 | `group` | Group management (CRUD) |
 | `tag` | Tag management (CRUD) |
-| `storage` | Storage backend CRUD |
+| `storage` | Storage CRUD |
 | `file` | File content operations (view, download, update) |
 | `entry` | Entry management (create, rename, remove, list directory) |
 | `share` | Sharing (create, list, update, delete, share-based file access) |

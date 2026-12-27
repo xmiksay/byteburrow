@@ -130,7 +130,6 @@ async fn calendar_multiget(
             });
             continue;
         }
-        // Backend-neutral read (local fs / remote WebDAV GET — ADR 0008).
         match storage.read_file(rel).await {
             Ok(data) => {
                 let mut props = vec![DavProp::text("getcontenttype", "text/calendar")];
@@ -210,6 +209,5 @@ pub async fn is_calendar_collection(storage: &Storage, path: &str) -> bool {
     } else {
         format!("{path}/{CALENDAR_MARKER}")
     };
-    // Backend-neutral existence probe (local fs / remote WebDAV PROPFIND).
     storage.entry_exists(&marker).await
 }

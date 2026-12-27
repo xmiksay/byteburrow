@@ -1,7 +1,7 @@
 # 0009. One master secret key: keyed token hashing and at-rest encryption
 
 Status: Validated
-Validated by: PR fix/secrets — `src/crypto.rs` unit tests (round trip, wrong key, tampering, redacted Debug), `src/config` Debug-redaction tests, `tests/storage_secret_at_rest_integration.rs`, `tests/nextcloud_integration.rs` (exact Basic credentials after decryption)
+Validated by: PR fix/secrets — `src/crypto.rs` unit tests (round trip, wrong key, tampering, plaintext rejection, pre-upgrade golden values, redacted Debug), `src/config` Debug-redaction tests (the storage-level at-rest tests were removed with the Nextcloud backend in #87)
 Date: 2026-12-27
 
 Supersedes the global-salt token hashing and the legacy SHA-256 password
@@ -53,12 +53,13 @@ backwards compatibility is required.
   a fresh random 96-bit nonce per value, stored as
   `v1:` + base64(nonce ‖ ciphertext). The column stays `Option<String>`;
   encryption/decryption happens at the storage boundary
-  (`storage::encrypt_remote_password`, `storage::Model::decrypt_remote_password`)
-  and the plaintext only exists as a `SecretString`.
+  (`storage::encrypt_remote_password`,
+  `storage::Model::decrypt_remote_password`) (removed in #87) and the
+  plaintext only exists as a `SecretString`.
 - **`secrecy::SecretString` everywhere a secret is read** — `Config`
   (`database_url`, `reverse_geocode_api_key`, every `plugin` value), request
   DTOs with passwords (`#[schema(value_type = String)]` keeps the OpenAPI
-  shape), the Nextcloud client's Basic-auth header, the geocoding request
+  shape), the Nextcloud client's Basic-auth header (removed in #87), the geocoding request
   URL. Exposed only at the point of use. `Config` and the `user`/`storage`
   entities have redacting `Debug` and no `Serialize`.
 - **CLI/bins**: `test-db` does not print the URL; `user add` reads the
@@ -94,3 +95,11 @@ ChaCha20-Poly1305 subkey and the `v1:` format stay: the S3 backend (ADR 0015)
 will store remote S3 credentials the same way. Until then the at-rest
 encryption has no caller, and its validation tests move to that backend. The
 token-HMAC subkey is unaffected.
+
+#87 removed the Nextcloud backend together with `storage.remote_password`,
+`tests/storage_secret_at_rest_integration.rs` and `tests/nextcloud_integration.rs`.
+The at-rest encryption is now covered only by the `src/crypto.rs` unit tests
+(`encrypt_roundtrips_with_fresh_nonce`,
+`decrypt_rejects_wrong_key_tampering_and_plaintext`,
+`pre_upgrade_token_hash_and_ciphertext_still_match`) until the S3 backend
+stores credentials again.
