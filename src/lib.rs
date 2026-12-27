@@ -18,6 +18,8 @@ pub mod web;
 pub mod xml;
 
 #[cfg(test)]
+mod test_db_guard;
+#[cfg(test)]
 pub mod test_support;
 
 pub async fn db_connect(config: &config::Config) -> Result<DatabaseConnection, sea_orm::DbErr> {

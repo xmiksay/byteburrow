@@ -6,6 +6,8 @@
 //! Shares the process-lifetime runtime/DB setup pattern with
 //! `auth_integration.rs` (see that file for why a single runtime is reused).
 
+mod common;
+
 use byteburrow::auth::Auth;
 use byteburrow::config::Config;
 use byteburrow::entity::{group, group_user, storage, user};
@@ -29,9 +31,7 @@ async fn test_db() -> &'static DatabaseConnection {
     DB.get_or_init(|| async {
         static CONFIG_INIT: Once = Once::new();
         CONFIG_INIT.call_once(|| {
-            let database_url = std::env::var("DATABASE_URL").expect(
-                "DATABASE_URL is not set — run via `make test-unit`/`make test-integration`, which export it from TEST_DATABASE_URL (.env)",
-            );
+            let database_url = common::test_database_url();
             let config = Config::from_vars([
                 ("BYTEBURROW__DATABASE_URL", database_url.as_str()),
                 (

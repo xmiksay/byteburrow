@@ -15,6 +15,8 @@
 //! Shares the process-lifetime runtime/DB setup pattern with
 //! `storage_access_integration.rs` / `security_hardening_integration.rs`.
 
+mod common;
+
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
 use byteburrow::auth::Auth;
@@ -46,9 +48,7 @@ async fn test_db() -> &'static DatabaseConnection {
     DB.get_or_init(|| async {
         static CONFIG_INIT: Once = Once::new();
         CONFIG_INIT.call_once(|| {
-            let database_url = std::env::var("DATABASE_URL").expect(
-                "DATABASE_URL is not set — run via `make test-unit`/`make test-integration`, which export it from TEST_DATABASE_URL (.env)",
-            );
+            let database_url = common::test_database_url();
             let config = Config::from_vars([
                 ("BYTEBURROW__DATABASE_URL", database_url.as_str()),
                 (

@@ -19,6 +19,30 @@ if [ -z "$url" ]; then
 	exit 1
 fi
 
+# sqlx lets a `dbname=` query parameter override the path, and decodes
+# percent-encoded parameter names — refuse both rather than re-implement the
+# parser (the Rust test setup re-checks the name with sqlx itself).
+case "$url" in
+	*\?*) query=${url#*\?} ;;
+	*) query= ;;
+esac
+query=${query%%#*}
+set -f
+for pair in $(printf '%s' "$query" | tr '&' ' '); do
+	key=${pair%%=*}
+	case "$key" in
+		*%* | *+*)
+			echo "ERROR: refusing encoded query parameter name '$key' in the test database URL." >&2
+			exit 1
+			;;
+		[Dd][Bb][Nn][Aa][Mm][Ee])
+			echo "ERROR: refusing a 'dbname=' query parameter — put the database name in the URL path." >&2
+			exit 1
+			;;
+	esac
+done
+set +f
+
 # Database name = last path segment, without the query string.
 name=${url%%\?*}
 name=${name##*/}

@@ -34,7 +34,7 @@ Frontend uses **nvm** — `make frontend-*` targets handle `nvm use` automatical
 ### Testing
 
 - Tests run against the machine's **local Postgres** — never start Docker/Postgres containers for them. Set `TEST_DATABASE_URL` in `.env` (e.g. `postgres:///byteburrow_test?host=/run/postgresql`); `make test-unit` / `make test-integration` export it as `DATABASE_URL` via `scripts/test-db.sh` (CI sets `DATABASE_URL` directly).
-- **`*_test` guard**: the script refuses to run unless the database name ends in `_test`, so the dev database is never touched. Tests have no fallback URL — a missing `DATABASE_URL` panics with a pointer to `TEST_DATABASE_URL`.
+- **`*_test` guard**, enforced twice: the script refuses to run unless the database name ends in `_test` (and refuses `dbname=` / percent-encoded query keys; self-checked by `make test-guard`), and the test setup itself (`src/test_db_guard.rs`, shared by `test_support` and `tests/common`) panics unless the database sqlx actually resolves from `DATABASE_URL` ends in `_test` — so even a bare `cargo test` never touches the dev database. Tests have no fallback URL — a missing `DATABASE_URL` panics with a pointer to `TEST_DATABASE_URL`.
 - Every work cycle ends with cleanup: `cargo clean`, `rm -rf frontend/dist`, and no leftover logs or scratch files.
 
 ### Required Environment Variables

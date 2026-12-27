@@ -4,6 +4,10 @@
 //! user/group/storage fixtures and request helpers.
 #![allow(dead_code)]
 
+#[path = "../../src/test_db_guard.rs"]
+mod test_db_guard;
+pub use test_db_guard::test_database_url;
+
 use axum::Router;
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
@@ -34,9 +38,7 @@ pub async fn test_db() -> &'static DatabaseConnection {
     DB.get_or_init(|| async {
         static CONFIG_INIT: Once = Once::new();
         CONFIG_INIT.call_once(|| {
-            let database_url = std::env::var("DATABASE_URL").expect(
-                "DATABASE_URL is not set — run via `make test-unit`/`make test-integration`, which export it from TEST_DATABASE_URL (.env)",
-            );
+            let database_url = test_database_url();
             let config = Config::from_vars([
                 ("BYTEBURROW__DATABASE_URL", database_url.as_str()),
                 (

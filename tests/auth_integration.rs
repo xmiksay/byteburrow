@@ -1,12 +1,15 @@
 //! Integration tests for `byteburrow::auth` against a real Postgres database.
 //!
-//! Requires `DATABASE_URL` to point at a scratch database (migrations run
-//! automatically on first use). Defaults to the local docker-compose DB.
+//! Requires `DATABASE_URL` to point at a `*_test` database (migrations run
+//! automatically on first use). `make test-*` exports it from
+//! `TEST_DATABASE_URL` (local Postgres); there is no default.
 //!
 //! All tests share one process-lifetime Tokio runtime (`runtime()`) rather
 //! than `#[tokio::test]`'s per-test runtime: the DB connection pool spawns
 //! background tasks on the runtime that created it, so reusing the pool
 //! from a different (and by-then-dropped) per-test runtime hangs.
+
+mod common;
 
 use axum::Router;
 use axum::body::{Body, to_bytes};
@@ -49,9 +52,7 @@ async fn test_db() -> &'static DatabaseConnection {
     DB.get_or_init(|| async {
         static CONFIG_INIT: Once = Once::new();
         CONFIG_INIT.call_once(|| {
-            let database_url = std::env::var("DATABASE_URL").expect(
-                "DATABASE_URL is not set — run via `make test-unit`/`make test-integration`, which export it from TEST_DATABASE_URL (.env)",
-            );
+            let database_url = common::test_database_url();
             let config = Config::from_vars([
                 ("BYTEBURROW__DATABASE_URL", database_url.as_str()),
                 (

@@ -6,8 +6,11 @@
 //! MOVE, LOCK/UNLOCK. CalDAV/CardDAV REPORT coverage is included as a smoke
 //! test.
 //!
-//! Requires `DATABASE_URL` to point at a scratch database (migrations run
-//! automatically on first use). Defaults to the local docker-compose DB.
+//! Requires `DATABASE_URL` to point at a `*_test` database (migrations run
+//! automatically on first use). `make test-*` exports it from
+//! `TEST_DATABASE_URL` (local Postgres); there is no default.
+
+mod common;
 
 use std::sync::{Arc, Once, OnceLock};
 use std::time::SystemTime;
@@ -38,9 +41,7 @@ fn runtime() -> &'static tokio::runtime::Runtime {
 async fn test_db() -> &'static DatabaseConnection {
     DB.get_or_init(|| async {
         CONFIG_INIT.call_once(|| {
-            let database_url = std::env::var("DATABASE_URL").expect(
-                "DATABASE_URL is not set — run via `make test-unit`/`make test-integration`, which export it from TEST_DATABASE_URL (.env)",
-            );
+            let database_url = common::test_database_url();
             let config = Config::from_vars([
                 ("BYTEBURROW__DATABASE_URL", database_url.as_str()),
                 (

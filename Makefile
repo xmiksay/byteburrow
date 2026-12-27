@@ -4,7 +4,7 @@ export BYTEBURROW__PLUGIN_DIR ?= target/plugins
 .DEFAULT_GOAL := help
 .PHONY: help build run dev build-plugins frontend-install frontend-dev frontend-build frontend-dist-stub \
         check fmt fmt-check clippy lint frontend-typecheck frontend-lint \
-        test test-unit test-integration frontend-test verify coverage install-hooks \
+        test test-guard test-unit test-integration frontend-test verify coverage install-hooks \
         openapi-spec openapi-generate openapi-check \
         migrate-up migrate-down clean
 
@@ -99,6 +99,9 @@ lint: fmt-check clippy openapi-check frontend-typecheck frontend-lint ## fmt-che
 # Both test targets run against the *test* database: scripts/test-db.sh exports
 # DATABASE_URL from TEST_DATABASE_URL (env or .env; CI's DATABASE_URL otherwise)
 # and refuses any database whose name does not end in `_test`.
+test-guard: ## Self-check the *_test database guard (scripts/test-db.sh)
+	scripts/test-db-guard-check.sh
+
 test-unit: frontend-dist-stub ## Unit tests (in-module #[cfg(test)]; DB-backed ones use TEST_DATABASE_URL)
 	scripts/test-db.sh cargo test --workspace --lib --bins
 
@@ -112,7 +115,7 @@ test-integration: frontend-dist-stub ## Integration tests (tests/*.rs — local 
 frontend-test: frontend-install ## Frontend unit tests (Vitest)
 	cd frontend && . "$$NVM_DIR/nvm.sh" && nvm use && npm run test
 
-test: test-unit test-integration frontend-test ## All tests
+test: test-guard test-unit test-integration frontend-test ## All tests
 
 verify: lint test ## Pre-"done" gate: lint + all tests
 
