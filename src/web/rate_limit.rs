@@ -4,8 +4,8 @@
 //!
 //! - **Login** (`POST /api/user/login`): credential stuffing. Default 10
 //!   attempts / 60 s / IP.
-//! - **Share lookup** (`/api/storage/share/{id-or-token}/…`): public share
-//!   tokens are unauthenticated, so they are guessable in principle. Default
+//! - **Share-token access** (`/api/share/…` with `X-Share-Token`, public
+//!   links `/s/{token}/…`; ADR 0016): public share tokens are unauthenticated, so they are guessable in principle. Default
 //!   60 requests / 60 s / IP — generous enough for legitimate browsing of a
 //!   shared album, tight enough to kill token enumeration.
 //!

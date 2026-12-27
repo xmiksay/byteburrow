@@ -1,7 +1,23 @@
 # 0016. Storage API with the path as a query; shares as an auth scope
 
-Status: Proposed
-Validated by: —
+Status: Validated
+Validated by: #90 (branch 90-storage-api-share-scope) — one handler per
+operation behind `Scope` (`src/web/scope.rs`, `entries.rs`; no `share_*`
+handler remains): `tests/share_token_integration.rs` (token holder sees
+share-relative paths only, never the share's storage path; cannot leave the
+share or remove its root; read-only vs writable tokens; recipients use the
+storage routes from `with-me`), `tests/path_safety_integration.rs` (ADR 0005
+traversal in the URL path, `?path=` and bodies of the storage routes, on
+`/api/share/…` and `/s/…`, every DAV verb), `tests/storage_share_scope_integration.rs`,
+`tests/share_traversal_integration.rs`, `tests/share_expiry_integration.rs`;
+`tests/public_link_integration.rs` (`/s/` directory index + file bytes, no
+share token in trace logs from the path or the `X-Share-Token` header);
+`tests/storage_api_integration.rs` (`#`, `?`, `%`, spaces round-trip through
+JSON and raw routes; Range/ETag/If-Range/304/416; `?download=1`);
+`tests/storage_index_integration.rs` (app password or cookie, cookie index
+GET-only, regular files only); unit tests in `src/web/content.rs`,
+`src/web/index.rs`, `src/web/scope.rs`, `src/web/request_id.rs`,
+`src/web/safe_path.rs`, `src/storage/read.rs` and `frontend/src/utils/url.test.ts`
 Date: 2026-12-27
 
 Supersedes ADR 0004 decision 5. Amends ADR 0005 (surface 2: share-token access).
@@ -70,6 +86,11 @@ else: the browsable index (relative links, Kodi), raw file bytes (`<img>`,
 5. **Path-in-URL remains** for: the index GET `/api/storage/{id}/index[/{*path}]`,
    public links GET `/s/{token}/[{*path}]` (HTML index or file bytes,
    rate-limited, token redacted in logs) and `/dav/…` (RFC 4918).
+   *Amended (#90):* for now `/s/{token}/` is the **plain server-rendered
+   HTML index** — the same renderer as the storage index, relative links,
+   no JavaScript (Kodi, wget) — and it links the base stylesheet the SPA
+   shares (`/base.css`). A SPA view of public shares follows on its own URL
+   (#107), built on the `/api/share/…` JSON API.
 6. **Index auth**: Basic with an app password **or** the web session cookie
    (ADR 0015); a cookie-authenticated index is GET-only.
 7. Every path — query, wildcard or body — passes `safe_path` (ADR 0005)
@@ -88,6 +109,20 @@ else: the browsable index (relative links, Kodi), raw file bytes (`<img>`,
 - The generated TS client builds every JSON URL (no hand-built URLs in
   components); file names with `#`, `?`, `%`, spaces round-trip.
 - Download and public-link bugs fixed with tests.
+
+## Implementation notes (#90)
+
+- Every content read goes through the backend-independent read API
+  (`Storage::stat` + `Storage::read_range`, `src/storage/read.rs`) and one
+  response builder (`src/web/content.rs`) — raw, index, `/s/` and DAV GET;
+  no handler uses `ServeFile` or a local path, so the S3 backend (#97) plugs
+  in below the handlers.
+- `GET /api/share` returns only the shared entry's name, type, write flag
+  and expiry. `/api/share/raw` (no path) is the shared file itself. The
+  `/api/share/…` operations are documented in the OpenAPI spec, derived from
+  the storage routes they share handlers with.
+- `GET /api/shares/{id}` is share management (the entry's owner), not a
+  recipient view; `with-me` omits expired shares and carries `entry_type`.
 
 ## Consequences
 

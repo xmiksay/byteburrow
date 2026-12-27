@@ -39,7 +39,7 @@ ADRs are judged through one lens: **is it good design for the deployment target,
 | [0013](0013-basic-auth-hardening.md) | Basic-auth hardening for DAV clients | Validated |
 | [0014](0014-app-passwords.md) | App passwords: named per-device credentials for DAV and API clients | Validated |
 | [0015](0015-target-architecture.md) | Target architecture: access methods, storage backends, external worker | Proposed |
-| [0016](0016-storage-api-shares-as-auth-scope.md) | Storage API with the path as a query; shares as an auth scope | Proposed |
+| [0016](0016-storage-api-shares-as-auth-scope.md) | Storage API with the path as a query; shares as an auth scope | Validated |
 | [0017](0017-nextcloud-photo-sync-endpoint.md) | Nextcloud-compatible endpoint for mobile photo sync | Proposed |
 | [0018](0018-ftp-for-scanners.md) | FTP access for scan-to-FTP devices | Proposed |
 | [0019](0019-postgresql-with-pgvector.md) | PostgreSQL with pgvector, reachable over the network | Proposed |

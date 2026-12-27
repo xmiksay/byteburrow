@@ -111,3 +111,12 @@ layer on the storage and DAV routers, before `Auth` or any handler; the path
 authz helpers re-validate their input. WebDAV MOVE requires write on source
 and destination, cross-storage COPY/MOVE is rejected, and `Destination` is
 percent-decoded (`src/web/dav/destination.rs`). Status moved to Validated.
+
+**Amended by ADR 0016 (#90):** surface 2 is no longer a route family. The
+share-by-id routes are gone — recipients reach their subtree through the
+storage routes and surface 1 (`require_storage_path_access`) — and a public
+token is an auth scope (`src/web/scope.rs`): `/api/share/…` with the
+`X-Share-Token` header and `/s/{token}/…`, joined under the share root after
+`safe_path` validation, so subtree scoping still holds by construction. The
+regression tests above were retargeted to the new routes (`?path=` queries,
+bodies, `/api/share/…`, `/s/…`).

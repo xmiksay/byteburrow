@@ -16,6 +16,7 @@ implements it lands with the tests it names.
 - Phase 2 step 1 (#87): Nextcloud storage backend removed.
 - Phase 2 step 2 (#88): FFI plugins, ML and thumbnail generation removed from core.
 - Phase 2 step 3 (#89): single transactional write path + durable task queue (ADR 0011 Validated).
+- Phase 2 step 4 (#90): storage API with the path as a query, shares as an auth scope, backend-independent read API (ADR 0016 Validated).
 
 ## Phase 1 — design (docs only)
 
@@ -43,11 +44,20 @@ implements it lands with the tests it names.
    writing; the in-memory job channel is replaced by the `task` table with
    leases, backoff and per-`(hash, kind, params key)` completion; inotify
    pairs renames; GC of unreferenced content. ADR 0011 is Validated.
-4. #90 **Storage API + shares as an auth scope** (ADR 0016), including the
-   download-button, unencoded-URL, public-link and token-in-logs bugs.
+4. ~~#90 **Storage API + shares as an auth scope** (ADR 0016), including the
+   download-button, unencoded-URL, public-link and token-in-logs bugs.~~ Done —
+   JSON routes take `?path=`, raw bytes keep the path (`?download=1`), share-by-id
+   routes are gone, one `Scope` extractor serves owners, recipients and token
+   holders (`/api/share/…`, `X-Share-Token`); every read goes through the
+   backend-independent read API (`Storage::stat` + `read_range`) and one response
+   builder; public links `/s/{token}/` are the plain HTML index sharing
+   `/base.css` with the SPA; the frontend uses `openapi-fetch` and one URL
+   helper. ADR 0016 is Validated.
 5. #91 **Module split**: files over 400 lines (`web/storage.rs`, `web/mod.rs`, …).
 6. #92 **Omnia slimming**: one Tokio runtime, small DB pool (ADR 0012), release
    profile, static musl build checked in CI.
+   #105 **Release binaries on tag**: static x86_64 musl + armv7 musleabihf via
+   `cross`, tarballs + SHA-256.
 7. #93 **Squash migrations** into one baseline (fresh deployment).
 
 ## Phase 3 — extend
@@ -66,6 +76,7 @@ implements it lands with the tests it names.
 ## Backlog (unscheduled)
 
 - #103 Storage option `follow_external_symlinks` (off by default; read and write through symlinks that leave the storage root).
+- #107 SPA view of public shares on its own URL, on the `/api/share/…` JSON API (`/s/{token}/` stays the plain HTML index).
 
 ## Minor follow-ups (any time) — #100
 

@@ -1,7 +1,7 @@
 //! Regression test for issue #42: shares created with `expires_in_days` must
 //! actually stop working once `shared.expires_at` is in the past.
 //!
-//! The expiry check lives in `get_share_context` (`src/web/storage.rs`): a
+//! The expiry check lives in `Scope::for_token` (`src/web/scope.rs`): a
 //! share whose `expires_at` is strictly before `now` fails every share-access
 //! route with `ApiError::Gone` → HTTP 410 and body
 //! `{"error": "Share has expired"}`. These tests create a share through the
