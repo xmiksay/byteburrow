@@ -23,7 +23,6 @@ export type ShareInfoResponse = Schemas['ShareInfoResponse']
 export type EntryType = Schemas['EntryType']
 export type Contact = Schemas['ContactResponse']
 export type FaceRef = Schemas['FaceRefResponse']
-export type RematchResult = Schemas['RematchResponse']
 export type AppPassword = Schemas['AppPasswordResponse']
 export type CreatedAppPassword = Schemas['CreatedAppPasswordResponse']
 

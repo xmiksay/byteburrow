@@ -1,15 +1,17 @@
-//! The job runner still extracts EXIF metadata after the plugin pipeline left
-//! core (#88): a `ProcessFile` job for an image with GPS + capture date lands
-//! in the `photo` and `meta` rows, with no plugins and no thumbnails involved.
+//! Core still extracts EXIF metadata after the plugin pipeline left core
+//! (#88): writing an image with GPS + capture date through the write path
+//! queues a `metadata` task for its hash, which lands in the `photo` and
+//! `meta` rows (ADR 0011 — hashed while writing, processed once per hash).
 
 mod common;
 
 use std::io::Cursor;
 
-use byteburrow::entity::{meta, photo};
-use byteburrow::job::{Job, JobRunner, ProcessMode};
+use byteburrow::entity::{meta, photo, task};
+use byteburrow::job::queue;
+use byteburrow::storage::Storage;
 use common::{make_storage, make_user, runtime, test_db};
-use sea_orm::EntityTrait;
+use sea_orm::{ColumnTrait, EntityTrait, QueryFilter};
 use sha2::{Digest, Sha256};
 
 fn rational(num: u32) -> exif::Rational {
@@ -70,33 +72,30 @@ fn jpeg_with_exif() -> Vec<u8> {
 }
 
 #[test]
-fn process_file_job_extracts_exif_into_photo_and_meta() {
+fn written_image_gets_metadata_task_that_extracts_exif() {
     runtime().block_on(async {
         let db = test_db().await.clone();
         let owner = make_user(&db, "exif", "pw").await;
         let (stor, root) = make_storage(&db, &owner).await;
 
-        let bytes = jpeg_with_exif();
-        std::fs::write(root.join("photo.jpg"), &bytes).expect("write fixture");
+        // Unique trailing bytes after EOI: a fresh hash per run, so the
+        // task really runs (a done task of known content is never redone).
+        let mut bytes = jpeg_with_exif();
+        bytes.extend_from_slice(common::uniq().as_bytes());
         let hash = Sha256::digest(&bytes).to_vec();
 
-        let (runner, sender) = JobRunner::new(db.clone());
-        let runner_thread = std::thread::spawn(move || runner.run());
-        sender
-            .send(Job::ProcessFile {
-                storage_id: stor.id,
-                path: "photo.jpg".into(),
-                mode: ProcessMode::Auto,
-            })
+        let row = Storage::new(stor.clone())
+            .put_bytes(&db, "photo.jpg", &bytes)
             .await
-            .expect("enqueue job");
-        // Closing the channel makes `run` drain the in-flight job and return.
-        drop(sender);
-        tokio::task::spawn_blocking(move || runner_thread.join().expect("runner thread"))
-            .await
-            .expect("join runner");
+            .expect("put photo");
+        assert_eq!(
+            row.hash.as_deref(),
+            Some(hash.as_slice()),
+            "hashed while writing"
+        );
+        let task = common::run_task(&db, &hash, "metadata", "").await;
+        assert_eq!(task.status, "done", "metadata task: {task:?}");
 
-        // The runner thread is joined, so the job has fully finished.
         let row = photo::Entity::find_by_id(hash.clone())
             .one(&db)
             .await
@@ -121,6 +120,76 @@ fn process_file_job_extracts_exif_into_photo_and_meta() {
         assert_eq!(meta_row.custom["exif"]["make"], serde_json::json!("Nikon"));
         assert!(meta_row.keywords.is_empty(), "no keyword producer in core");
 
+        std::fs::remove_dir_all(root).ok();
+    });
+}
+
+/// EXIF is read only through an entry whose file still matches its row: a
+/// copy rewritten outside ByteBurrow (old hash until its re-hash runs) is
+/// skipped for another one, and with none left the task fails transiently.
+#[test]
+fn metadata_skips_files_changed_outside_byteburrow() {
+    runtime().block_on(async {
+        let db = test_db().await.clone();
+        let owner = make_user(&db, "stale", "pw").await;
+        let (stor, root) = make_storage(&db, &owner).await;
+        let storage = Storage::new(stor.clone());
+        let mut bytes = jpeg_with_exif();
+        bytes.extend_from_slice(common::uniq().as_bytes());
+        let hash = Sha256::digest(&bytes).to_vec();
+
+        storage.put_bytes(&db, "a.jpg", &bytes).await.unwrap();
+        storage.put_bytes(&db, "b.jpg", &bytes).await.unwrap();
+        // The first entry's file is no longer this content (nor an image).
+        std::fs::write(root.join("a.jpg"), b"rewritten outside").unwrap();
+
+        let task = common::run_task(&db, &hash, "metadata", "").await;
+        assert_eq!(task.status, "done", "{task:?}");
+        assert!(
+            photo::Entity::find_by_id(hash.clone())
+                .one(&db)
+                .await
+                .unwrap()
+                .is_some(),
+            "EXIF read through the unchanged b.jpg"
+        );
+
+        std::fs::write(root.join("b.jpg"), b"rewritten too").unwrap();
+        queue::enqueue(
+            &db,
+            &hash,
+            queue::KIND_METADATA,
+            serde_json::json!({}),
+            "",
+            queue::OnExisting::Rearm,
+        )
+        .await
+        .unwrap();
+        let mut retried = None;
+        for _ in 0..200 {
+            byteburrow::job::run_until_idle(&db).await.unwrap();
+            let t = task::Entity::find()
+                .filter(task::Column::Hash.eq(hash.clone()))
+                .filter(task::Column::Kind.eq(queue::KIND_METADATA))
+                .one(&db)
+                .await
+                .unwrap()
+                .expect("task");
+            assert_ne!(t.status, "done", "extracted from a changed file: {t:?}");
+            if t.attempts >= 1 && t.status == "pending" {
+                retried = Some(t);
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+        let retried = retried.expect("the metadata task never failed");
+        assert!(
+            retried
+                .last_error
+                .as_deref()
+                .is_some_and(|e| e.contains("re-hash pending")),
+            "transient failure: {retried:?}"
+        );
         std::fs::remove_dir_all(root).ok();
     });
 }

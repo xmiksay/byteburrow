@@ -17,7 +17,6 @@ use byteburrow::auth::Auth;
 use byteburrow::config::Config;
 use byteburrow::entity::entry::EntryType;
 use byteburrow::entity::{entry, group, shared, storage, user};
-use byteburrow::job::JobRunner;
 use byteburrow::migration::Migrator;
 use byteburrow::web::{AppState, storage as storage_web};
 use chrono::Utc;
@@ -100,14 +99,10 @@ async fn make_group(db: &DatabaseConnection) -> group::Model {
 /// a multi-thread runtime from async code), so it's leaked rather than
 /// dropped — acceptable for a short-lived test process.
 fn make_app_state(db: DatabaseConnection) -> Arc<AppState> {
-    let (job_runner, job_sender) = JobRunner::new(db.clone());
-    std::mem::forget(job_runner);
-
     Arc::new(AppState {
         db,
         config: (*Config::get()).clone(),
         jinja: Environment::new(),
-        job_sender,
         notify_reload: std::sync::Arc::new(tokio::sync::Notify::new()),
     })
 }
@@ -161,7 +156,6 @@ async fn setup_storage_with_scoped_share(
         path: Set("shared".to_string()),
         entry_type: Set(EntryType::Directory),
         notify: Set(false),
-        skip_plugins: Set(false),
         size: Set(0),
         modified_at: Set(now),
         created_at: Set(now),

@@ -16,7 +16,7 @@ use std::time::SystemTime;
 
 use crate::auth::Auth;
 use crate::entity::entry::EntryType;
-use crate::storage::{Storage, determine_content_type};
+use crate::storage::{Storage, WriteError, determine_content_type};
 use crate::web::{
     ApiError, AppState, bad_request, conflict, internal, not_found_msg,
     require_storage_path_access, require_storage_path_write_access,
@@ -27,9 +27,9 @@ use super::util::{
     if_header_tokens, multistatus, parse_timeout, persist_lock,
 };
 
-/// Maximum WebDAV request body we'll buffer in memory (e.g. a PUT). Larger
-/// uploads should use chunked streaming, which a future iteration would add.
-const MAX_DAV_BODY: usize = 256 * 1024 * 1024;
+/// Largest request body buffered in memory — the XML of PROPFIND, REPORT,
+/// LOCK and PROPPATCH. A PUT body is never buffered: it streams to disk.
+const MAX_DAV_XML_BODY: usize = 4 * 1024 * 1024;
 
 // Non-standard header names used by WebDAV (RFC 4918 §10).
 const H_DAV: HeaderName = HeaderName::from_static("dav");
@@ -71,10 +71,7 @@ pub async fn dispatch_root(
     request: Request,
 ) -> Result<Response, ApiError> {
     let (parts, body) = request.into_parts();
-    let body = axum::body::to_bytes(body, MAX_DAV_BODY)
-        .await
-        .map_err(|e| internal(e.to_string()))?;
-    dispatch_inner(auth, &state, id, "", parts.method, parts.headers, &body).await
+    dispatch_inner(auth, &state, id, "", parts.method, parts.headers, body).await
 }
 
 /// `ANY /dav/storage/{id}/{*path}` — the main WebDAV entry point.
@@ -85,10 +82,7 @@ pub async fn dispatch(
     request: Request,
 ) -> Result<Response, ApiError> {
     let (parts, body) = request.into_parts();
-    let body = axum::body::to_bytes(body, MAX_DAV_BODY)
-        .await
-        .map_err(|e| internal(e.to_string()))?;
-    dispatch_inner(auth, &state, id, &path, parts.method, parts.headers, &body).await
+    dispatch_inner(auth, &state, id, &path, parts.method, parts.headers, body).await
 }
 
 async fn dispatch_inner(
@@ -98,7 +92,7 @@ async fn dispatch_inner(
     path: &str,
     method: Method,
     headers: HeaderMap,
-    body: &Bytes,
+    body: Body,
 ) -> Result<Response, ApiError> {
     let storage = Storage::find_by_id(&state.db, storage_id)
         .await
@@ -113,6 +107,13 @@ async fn dispatch_inner(
     let trailing_slash = path.ends_with('/');
     let path = path.trim_end_matches('/');
 
+    if method == Method::PUT {
+        return put_handler(&auth, state, &storage, path, &headers, body).await;
+    }
+    let body = &axum::body::to_bytes(body, MAX_DAV_XML_BODY)
+        .await
+        .map_err(|e| bad_request(format!("Request body unreadable or too large: {e}")))?;
+
     // WebDAV/CalDAV/CardDAV use extension methods (PROPFIND, MKCALENDAR,
     // REPORT, …) that aren't in the HTTP standard set, so we dispatch on the
     // string form rather than `Method` variants.
@@ -120,7 +121,6 @@ async fn dispatch_inner(
         "OPTIONS" => Ok(options_response()),
         "GET" => get_handler(&auth, state, &storage, path, trailing_slash).await,
         "HEAD" => head_handler(&auth, state, &storage, path, trailing_slash).await,
-        "PUT" => put_handler(&auth, state, &storage, path, &headers, body).await,
         "DELETE" => delete_handler(&auth, state, &storage, path, &headers).await,
         "MKCOL" => mkcol_handler(&auth, state, &storage, path, &headers).await,
         "MKCALENDAR" => super::caldav::mkcalendar(&auth, state, &storage, path).await,
@@ -309,7 +309,7 @@ async fn put_handler(
     storage: &Storage,
     path: &str,
     headers: &HeaderMap,
-    body: &Bytes,
+    body: Body,
 ) -> Result<Response, ApiError> {
     if path.is_empty() {
         return Err(bad_request("Cannot PUT to storage root"));
@@ -324,22 +324,18 @@ async fn put_handler(
         &if_header_tokens(headers.get(&H_IF)),
     )?;
 
-    storage
-        .save_file(path, body)
+    // Streamed to disk and hashed on the way; the row is written in the
+    // same transaction (ADR 0011).
+    let row = storage
+        .put(
+            &state.db,
+            path,
+            body.into_data_stream(),
+            state.config.max_upload_bytes,
+        )
         .await
-        .map_err(|e| internal(format!("Failed to write file: {e}")))?;
-    // Keep the DB entry table in sync — DAV PUT is a real file create/overwrite.
-    let _ = storage.ensure_entry(&state.db, path).await;
-
-    // ETag from post-write metadata.
-    let etag = match storage.stat_entry(path).await {
-        Ok(stat) => weak_etag(stat.size, stat.modified_at),
-        // The write succeeded; a failing stat must not fail the response.
-        Err(e) => {
-            tracing::warn!(path, error = %e, "DAV PUT: stat after write failed");
-            weak_etag(body.len() as u64, Utc::now())
-        }
-    };
+        .map_err(|e| map_write_err(e, path))?;
+    let etag = weak_etag(row.size as u64, row.modified_at.and_utc());
 
     let mut headers = HeaderMap::new();
     headers.insert(header::ETAG, header_value(&etag)?);
@@ -370,9 +366,9 @@ async fn delete_handler(
     )?;
 
     storage
-        .remove_entry(path)
+        .remove(&state.db, path)
         .await
-        .map_err(|e| map_io_to_api(e, path))?;
+        .map_err(|e| map_write_err(e, path))?;
     Ok(StatusCode::NO_CONTENT.into_response())
 }
 
@@ -404,10 +400,9 @@ async fn mkcol_handler(
     }
 
     storage
-        .create_directory(path)
+        .mkdir(&state.db, path)
         .await
-        .map_err(|e| internal(format!("MKCOL failed: {e}")))?;
-    let _ = storage.ensure_entry(&state.db, path).await;
+        .map_err(|e| map_write_err(e, path))?;
     Ok(StatusCode::CREATED.into_response())
 }
 
@@ -457,19 +452,14 @@ async fn copy_move_handler(
         return Err(conflict("Destination exists and Overwrite: F"));
     }
 
+    // One transaction each: rows move with their ids (shares survive) or
+    // copies carry the source's hash.
     if is_move {
-        storage
-            .rename_entry(src, dest_path)
-            .await
-            .map_err(|e| internal(format!("MOVE failed: {e}")))?;
+        storage.rename(&state.db, src, dest_path, overwrite).await
     } else {
-        // `copy_entry` copies a whole tree for collections.
-        storage
-            .copy_entry(src, dest_path)
-            .await
-            .map_err(|e| internal(format!("COPY failed: {e}")))?;
+        storage.copy(&state.db, src, dest_path, overwrite).await
     }
-    let _ = storage.ensure_entry(&state.db, dest_path).await;
+    .map_err(|e| map_write_err(e, src))?;
 
     let status = if dest_exists {
         StatusCode::NO_CONTENT
@@ -728,17 +718,11 @@ async fn lock_handler(
     // "create" a resource per RFC 4918 §8.10.4).
     if !storage.entry_exists(path).await {
         if trailing_slash {
-            storage
-                .create_directory(path)
-                .await
-                .map_err(|e| internal(e.to_string()))?;
+            storage.mkdir(&state.db, path).await.map(|_| ())
         } else {
-            storage
-                .save_file(path, b"")
-                .await
-                .map_err(|e| internal(e.to_string()))?;
+            storage.put_bytes(&state.db, path, b"").await.map(|_| ())
         }
-        let _ = storage.ensure_entry(&state.db, path).await;
+        .map_err(|e| map_write_err(e, path))?;
     }
 
     let depth = parse_depth(headers);
@@ -874,7 +858,20 @@ fn map_io_to_api(e: std::io::Error, path: &str) -> ApiError {
     match e.kind() {
         std::io::ErrorKind::NotFound => not_found_msg(format!("Resource not found: {path}")),
         std::io::ErrorKind::PermissionDenied => internal(format!("Permission denied: {path}")),
+        std::io::ErrorKind::InvalidInput => bad_request(format!("Invalid path: {path}")),
+        std::io::ErrorKind::AlreadyExists => conflict(format!("Already exists: {path}")),
         _ => internal(e.to_string()),
+    }
+}
+
+/// Map a failed write-path call (`Storage::put`/`mkdir`/`rename`/…).
+pub(super) fn map_write_err(e: WriteError, path: &str) -> ApiError {
+    match e {
+        WriteError::Io(e) if e.kind() == std::io::ErrorKind::FileTooLarge => {
+            ApiError::TooLarge { msg: e.to_string() }
+        }
+        WriteError::Io(e) => map_io_to_api(e, path),
+        WriteError::Db(e) => ApiError::Db(e),
     }
 }
 

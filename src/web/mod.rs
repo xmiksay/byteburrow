@@ -13,7 +13,6 @@ pub mod ws;
 
 use crate::auth::Auth;
 use crate::config::Config;
-use crate::job::JobSender;
 use crate::storage::format_size;
 use axum::{
     Json, Router,
@@ -193,6 +192,8 @@ pub enum ApiError {
     /// (429 Too Many Requests). Carries the window length so the response can
     /// advise the client how long to wait via `Retry-After`. (M1 + H16.)
     RateLimited { retry_after_secs: u64 },
+    /// The request body exceeds the configured limit (413 Content Too Large).
+    TooLarge { msg: String },
     /// Any other internal failure (500 Internal Server Error).
     Internal { msg: String },
 }
@@ -223,6 +224,7 @@ impl IntoResponse for ApiError {
             ),
             ApiError::UnauthorizedMsg { msg } => (StatusCode::UNAUTHORIZED, msg.clone()),
             ApiError::Gone { msg } => (StatusCode::GONE, msg.clone()),
+            ApiError::TooLarge { msg } => (StatusCode::PAYLOAD_TOO_LARGE, msg.clone()),
             ApiError::Locked { lock_token } => {
                 // RFC 4918 §10.6: a 423 response carries an XML error body
                 // naming the lock that blocked the request.
@@ -790,7 +792,6 @@ pub struct AppState {
     pub db: DatabaseConnection,
     pub config: Config,
     pub jinja: Environment<'static>,
-    pub job_sender: JobSender,
     /// Signal to the inotify handler that watched entries changed and should
     /// be reloaded immediately (H12 — avoids up to a 60s delay before a newly
     /// watched directory is actually watched).
@@ -929,7 +930,6 @@ pub struct AppState {
             face::UpdateContactRequest,
             face::AssignFaceRequest,
             face::ConfirmFaceRequest,
-            face::RematchResponse,
             Page<face::FaceRefResponse>,
         )
     ),
@@ -1251,7 +1251,6 @@ pub fn build_jinja() -> anyhow::Result<Environment<'static>> {
 pub async fn run(
     config: Config,
     db: DatabaseConnection,
-    job_sender: JobSender,
     notify_reload: Arc<tokio::sync::Notify>,
 ) -> anyhow::Result<()> {
     use anyhow::Context;
@@ -1261,7 +1260,6 @@ pub async fn run(
         db,
         config: config.clone(),
         jinja,
-        job_sender,
         notify_reload: notify_reload.clone(),
     });
 

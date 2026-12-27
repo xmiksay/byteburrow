@@ -8,7 +8,7 @@ Deep reference for ByteBurrow's module layout, request flow, and key patterns. S
   - `mod.rs` — `routes()` assembles every route (API under `/api`, DAV, Swagger, SPA fallback); `run()` adds the CSRF/CORS/security-header layers and serves it. Integration tests that need the real nesting use `routes()`
   - Route modules: `user.rs`, `app_password.rs`, `group.rs`, `storage.rs`, `tag.rs`, `photo.rs`, `face.rs`
   - `app_password.rs` — the caller's own app passwords (tag `user`, merged into the `/api/user` router): `GET`/`POST /api/user/me/app-passwords`, `DELETE /api/user/me/app-passwords/{id}` (404 for another user's id, admins included; 403 when called with an app password, as are share create/update/delete). The plaintext token is only in the create response (ADR 0014). Its OpenAPI fragment (`AppPasswordApi`) is nested into `ApiDoc` under `/api/user/me`.
-  - `face.rs` — the contacts/faces management API (tag `face`, mounted at `/api/face`): contact CRUD, paginated listing of detected faces (`GET /refs`, filtered by `contact_id`/`confirmed`/`unassigned`), the human assignment (`PUT /refs/{id}/assignment`) and confirm step (`POST`/`DELETE /refs/{id}/confirm`), and the synchronous backfill (`POST /rematch`). Reads follow the thumbnail/meta hash-access rule (a face is visible iff the caller can access a storage holding an entry with that hash); every mutation is admin-only, like tag management. See "Face recognition confirmation flow" below.
+  - `face.rs` — the contacts/faces management API (tag `face`, mounted at `/api/face`): contact CRUD, paginated listing of detected faces (`GET /refs`, filtered by `contact_id`/`confirmed`/`unassigned`), the human assignment (`PUT /refs/{id}/assignment`) and confirm step (`POST`/`DELETE /refs/{id}/confirm`), and the queued backfill (`POST /rematch` → 202, a `face_rematch` task). Reads follow the thumbnail/meta hash-access rule (a face is visible iff the caller can access a storage holding an entry with that hash); every mutation is admin-only, like tag management. See "Face recognition confirmation flow" below.
   - WebSocket support in `ws/`
   - **DAV gateway** (`dav/`): WebDAV (RFC 4918), CalDAV (RFC 4791), and
     CardDAV (RFC 6352) served under `/dav/storage/<storage_id>/<path>`. All
@@ -50,28 +50,36 @@ Deep reference for ByteBurrow's module layout, request flow, and key patterns. S
   - `src/auth/basic.rs` — password verification for Basic auth and `POST /api/user/login` (ADR 0013): Argon2 in `spawn_blocking`; a 5-min, 1024-entry cache of successful verifications keyed by the HMAC of `username\0password` (a hit is re-checked against the user's current password hash and `enabled`); a dummy Argon2 verification for unknown usernames; failed attempts rate-limited per client IP and per username (429 + `Retry-After`)
 
 - **`src/storage/`**: Core storage abstraction — local filesystem only (the Nextcloud backend of ADR 0008 was removed in #87; ADR 0015)
-  - `Storage` wrapper: `list_directory_fs`, `save_file`, `create_directory`, `rename_entry`, `remove_entry`, `copy_entry`, hashing, `stat_entry -> EntryStat`, `entry_exists`, `read_file`, `read_file_prefix`; every user-driven path goes through `resolve_safe_path*` (canonicalized, traversal rejected)
-  - `DirectoryEntry` type for representing files/folders
-  - Helper modules: `content_type.rs`, `hash.rs`, `thumbnail.rs`
-  - Handles synchronization between the filesystem and database state (inotify, plus the explicit scan endpoint)
+  - `Storage` wrapper (`mod.rs`): reads — `list_directory_fs`, `list_directory`, `stat_entry -> EntryStat`, `entry_exists`, `read_file`, `read_file_prefix`; every user-driven path goes through `resolve_safe_path*` (canonicalized, traversal rejected)
+  - **Single write path** (ADR 0011, #89) — `write.rs` (`put` streaming upload, `put_bytes`, `mkdir`, `rename`, `remove`) and `copy.rs` (`copy`): each changes the filesystem **and** the `entry` rows in one DB transaction (every DB statement first, the FS operation last, right before commit — a failing statement leaves the disk untouched, a failing FS operation rolls the rows back; the transactional part runs on a spawned task, so a client disconnect cannot cancel it between the FS operation and the commit), garbage-collects content no entry references any more and enqueues processing. `put` streams the body to a `.byteburrow-upload-*` temp file in the target directory while hashing (SHA-256), up to `BYTEBURROW__MAX_UPLOAD_BYTES` (413 beyond), fsyncs, renames it into place and stores the hash in the same transaction — no body is buffered. `rename.rs` (`rename`, locking source and destination in path order and deleting any stale rows at the destination) keeps row ids (shares, owners, notify flags survive) and rewrites a subtree in one `UPDATE … path = new || substr(path, …)` (an untracked source is indexed at the destination, a directory by a scan after commit, and stale rows under it are dropped); `remove` removes a dangling symlink itself and forgets the rows of a path already gone from disk; `copy` copies the tree (symlinks and special files skipped, never followed) to a temp sibling *before* the transaction and only swaps it into place inside it, carrying the source hash when the source row is current and the file unchanged since copying. `rename`/`copy` re-check the destination under its path lock and replace an existing one (the link itself counts, even a dangling symlink) only with `overwrite` (WebDAV `Overwrite: T`; REST and share renames get 409) and refuse a destination inside the source or containing it (it would delete the source). Every door uses them: REST (incl. share-scoped), WebDAV/CalDAV/CardDAV, inotify and scan; handlers never write `entry`
+  - `rows.rs` — row primitives used inside those transactions: `INSERT … ON CONFLICT (storage_id, path)` upserts, ancestors ensured top-down with `FOR KEY SHARE` before the target rows are locked, a subtree delete locking parent-first (`ORDER BY path FOR UPDATE`) — one consistent row lock order — subtree delete/move with an escaped `LIKE` (a delete also drops the deleted entries' `hash` tasks), an upsert with an unknown hash keeping the existing one while kind/size/mtime match, and `lock_path_row` (row lock, or an advisory path lock when the row does not exist yet, so racing creators see each other's replaced content)
+  - `gc.rs` — `gc_hashes` (ADR 0011 decision 6: `meta`, `photo`, `face_reference` and tasks of an unreferenced hash go in the same transaction, thumbnails after commit) and `purge_storage` (storage deletion with its rows, collecting their content)
+  - `temp.rs` — `.byteburrow-upload-*` temps: `is_temp_name` (any path component; reconcilers skip them), `TempGuard` (removes the temp on failure or when the request future is dropped), and the scan's sweep of temps older than a day (crash leftovers)
+  - `reconcile.rs` — reconciling changes made **outside** ByteBurrow (inotify, `POST /scan`): `reconcile_path` detects change by size + mtime (an unchanged path costs a `SELECT` and a `stat`, the file is never read) and queues a `hash` task for new/changed files; `reconcile_rename` moves rows of an external rename; `scan` walks a subtree and drops rows of vanished paths (`forget` re-checks the disk under the path's row lock, so a racing write keeps its row); `ensure_entry`, `set_notify`
+  - `hash.rs` — `rehash_entry`, the `hash` task: re-hash a file changed outside ByteBurrow (retried if it changes while being hashed; a no-op when the write path recorded newer content meanwhile), GC the old content, queue the new content's processing
+  - `DirectoryEntry` type for representing files/folders; helper modules `content_type.rs`, `thumbnail.rs`
 
 - **`src/entity/`**: SeaORM database models
   - Core entities: `user`, `group`, `storage`, `entry`, `tag`, `token`, `photo`, `shared`, `meta`
   - `app_password`: named per-device credentials (`user_id` FK cascade, unique `token_hash`, `last_used_at`); no `Serialize`, redacting `Debug` (ADR 0014)
   - `group_user`: many-to-many relationship between groups and users
-  - `contact`, `face_reference`: face-recognition data (see "Face recognition confirmation flow" below). Since #88 core has no producer of new faces — detection/embedding returns with the processing worker (ADR 0010, ADR 0020) — but existing rows, labeling and re-matching keep working. Each `face_reference` stores the embedding **plus its model identity** (`model_id`, `model_version`, `dim`); recognition refuses to compare embeddings across different model identities so a model swap can't silently corrupt matches (see `src/face_match.rs`).
+  - `entry`: one row per path, unique `(storage_id, path)`, indexed `parent_id` and `hash` (content identity, ADR 0011); written only by the `Storage` write path / reconcilers
+  - `task`: the durable processing queue (ADR 0010 decisions 2/9) — `(hash, kind, params, params_key, status, lease_until, attempts, next_attempt_at, last_error)`, unique `(hash, kind, params_key)`; written only through `job::queue`
+  - `contact`, `face_reference` (unique `(hash, face_index)`): face-recognition data (see "Face recognition confirmation flow" below). Since #88 core has no producer of new faces — detection/embedding returns with the processing worker (ADR 0010, ADR 0020) — but existing rows, labeling and re-matching keep working. Each `face_reference` stores the embedding **plus its model identity** (`model_id`, `model_version`, `dim`); recognition refuses to compare embeddings across different model identities so a model swap can't silently corrupt matches (see `src/face_match.rs`).
 
 - **`src/face_match.rs`**: The single host-side "is this a known person?" routine. The re-match pass (`src/job/face.rs`, also behind `POST /api/face/rematch`) and the CLI `face-match` tool route through `match_embedding`, so the threshold and ambiguity rules live in one place instead of two disconnected matchers with disagreeing hardcoded thresholds. It scores each contact by its nearest confirmed exemplar and applies two configurable guards: a **similarity threshold** (`BYTEBURROW__FACE_MATCH_THRESHOLD`, default 0.8) and a **margin** (`BYTEBURROW__FACE_MATCH_MARGIN`, default 0.05) rejecting matches where a different contact is almost equally close. Cross-model exemplars are refused (not scored 0); cosine similarity returns `None` on a dimension mismatch rather than a silent 0.
 
-- **`src/geo.rs`**: The photo-location provider seam (#2). After the job runner persists a photo's EXIF coordinates, `resolve_photo_place` reverse-geocodes them into a human-readable place stored on `photo.place` (surfaced as `PhotoResponse.place`). The provider is a **URL template** (`BYTEBURROW__REVERSE_GEOCODE_URL`) with `{lat}`/`{lng}`/`{key}` substitution — the default is the Google Maps Geocoding API format (needs `BYTEBURROW__REVERSE_GEOCODE_API_KEY`); a self-hosted Nominatim template works unchanged because both response shapes are parsed. Results are cached per coordinate (rounded to ~11 m), failures are memoized and never fail the job, and empty URL disables the feature. Existing libraries backfill via `byteburrow_cli photo-geocode [--limit N]`.
+- **`src/geo.rs`**: The photo-location provider seam (#2). After the `metadata` task persists a photo's EXIF coordinates, `resolve_photo_place` reverse-geocodes them into a human-readable place stored on `photo.place` (surfaced as `PhotoResponse.place`). The provider is a **URL template** (`BYTEBURROW__REVERSE_GEOCODE_URL`) with `{lat}`/`{lng}`/`{key}` substitution — the default is the Google Maps Geocoding API format (needs `BYTEBURROW__REVERSE_GEOCODE_API_KEY`); a self-hosted Nominatim template works unchanged because both response shapes are parsed. Results are cached per coordinate (rounded to ~11 m), failures are memoized and never fail the task, and empty URL disables the feature. Existing libraries backfill via `byteburrow_cli photo-geocode [--limit N]`.
 
-- **`src/job/`**: Background job runner
-  - Asynchronous job processing with configurable concurrency (based on CPU cores), running on a dedicated low-priority Tokio runtime
-  - Job types: `Job::ProcessFile { storage_id, path, mode }` (`ProcessMode`: `Auto` — rehash, and extract metadata if the file changed, respecting `skip_plugins`; `Force` — re-extract metadata regardless of change; `HashOnly` — recalculate hash only) and `Job::RematchFaces { scope }` (backfill face re-match, scoped to one embedding model or all)
-  - `ProcessFile` = hashing + host-native metadata only: `metadata.rs` sniffs the MIME type from a bounded header read and, for images, runs EXIF extraction (`exif.rs`: GPS, capture date, camera info into `photo` and `meta.custom["exif"]`) and reverse geocoding (`src/geo.rs`). The `skip_plugins` entry flag now gates this extraction; the column is cleaned up with the queue redesign (#89/#93)
+- **`src/job/`**: Durable task queue + core's task runner (ADR 0010 decisions 2, 6, 9; ADR 0011 decision 5)
+  - `queue.rs` — the `task` table API: `enqueue` (`OnExisting::RearmFailed` for per-content work via `enqueue_content` — a `done` task is the completion record, so processed content is never redone and an unchanged re-scan is free, while a `failed` one is re-armed by the next new reference to the content; `OnExisting::Keep` leaves any existing task as is; `OnExisting::Rearm` for work that must run again — a running (`leased`) task stays leased but is marked for a re-run (attempts reset to 0), which `complete` turns back into `pending`; `OnExisting::RearmIfChanged` for `hash` tasks, whose params carry the file's size + mtime — a re-scan of the same unhashed file keeps a pending/leased/failed task, so the attempts cap holds), `lock_hashes` (a transaction's content-hash advisory locks, sorted, taken at once), `claim` (`FOR UPDATE SKIP LOCKED` + a lease; an expired lease returns the task to the queue, and one that used up `MAX_ATTEMPTS` is failed), `renew` (the runner extends a running task's lease every `LEASE_SECS / 3`, so a long task is not reclaimed), `complete` / `fail` (both no-ops once the lease was lost; a retryable failure is rescheduled with exponential backoff 30 s → 1 h, otherwise or at the attempts cap the task stays `failed`), `wake`. The future worker (#94) claims the same way
+  - Task kinds core executes: `hash` (`params.entry_id` + the file's size/mtime, empty hash — re-hash a file changed outside ByteBurrow, `Storage::rehash_entry`), `metadata` (per content hash — `metadata.rs` sniffs the MIME type from a bounded header read of an entry holding the hash whose file still matches its row's size/mtime (a file changed outside ByteBurrow keeps its old hash until its re-hash; with no matching entry the task fails transiently and retries) and, for images, runs EXIF extraction (`exif.rs`: GPS, capture date, camera info into `photo` and `meta.custom["exif"]`, upserted `ON CONFLICT` under the hash lock and only while an entry still references the hash, so a concurrent GC leaves nothing behind) and reverse geocoding (`src/geo.rs`)), `face_rematch` (params: optional embedding-model scope, `face.rs`)
+  - `TaskRunner` claims due tasks (`BYTEBURROW__TASK_CONCURRENCY`, default 1, at a time), runs them and records the outcome; it waits on `queue::wake()` or polls every 5 s. Errors are classified by `is_transient` (DB errors and I/O errors other than not-found are retryable). `run_batch` / `run_until_idle` drive the same loop in tests
   - No ML classification and no thumbnail generation in core (removed in #88 together with the FFI plugin system, ADR 0006/0007): they return with the stateless processing worker (ADR 0010, phase 3)
   - Runs on a **dedicated OS thread** that owns its own multi-threaded Tokio runtime, with every worker thread set to `nice 10` so the OS scheduler always prefers the web server (main runtime) over background work
-  - Only the inotify watcher and the web server are the two arms of the main runtime's `tokio::select!`; the job runner is **not** an arm of that select — it blocks on its own thread, draining jobs from the channel on its low-priority runtime until the sender side is dropped
+  - Only the inotify watcher and the web server are the two arms of the main runtime's `tokio::select!`; the task runner is **not** an arm of that select — it loops on its own thread and low-priority runtime. Nothing is lost on restart: an interrupted task's lease expires and it is claimed again
+
+- **`src/inotify/`**: reconciler for changes made outside ByteBurrow on `notify = true` directories. `events.rs` (pure, unit-tested) pairs rename halves by tracker (inotify cookie) into one rename, falls back to remove / change after a 500 ms pair window, debounces write bursts (create, modify, close-write) into one change after 1.5 s of quiet, and delays the tracker-less `MOVE_SELF` of a watched subdirectory so the paired rename moves the rows first. `mod.rs` maps actions to `Storage::reconcile_rename` (rows keep ids — shares and flags survive, directory subtrees included), `reconcile_remove` and `scan`; ignored names and in-flight uploads are skipped. Echoes of ByteBurrow's own writes find the rows up to date
 
 - **`src/migration/`**: Database schema migrations
   - SeaORM migration system
@@ -106,10 +114,10 @@ Deep reference for ByteBurrow's module layout, request flow, and key patterns. S
 ## Application Flow
 
 1. **Startup**: `src/bin/byteburrow.rs` initializes tracing, loads config, connects to database, runs pending migrations
-2. **Concurrent execution**: the job runner is spawned on its own OS thread with a dedicated low-priority (`nice 10`) multi-threaded Tokio runtime (`src/job/mod.rs`); the main Tokio runtime then runs the inotify watcher and web server concurrently via `tokio::select!`
+2. **Concurrent execution**: the task runner is spawned on its own OS thread with a dedicated low-priority (`nice 10`) multi-threaded Tokio runtime (`src/job/mod.rs`); the main Tokio runtime then runs the inotify watcher and web server concurrently via `tokio::select!`
 3. **Request handling**: Axum router → Auth extractor → Handler → Database/Filesystem → Response
-4. **State management**: `AppState` contains DB connection, config, Jinja templates, and job sender
-5. **Background jobs**: handlers can enqueue jobs via `JobSender` for async processing
+4. **State management**: `AppState` contains DB connection, config, Jinja templates and the inotify reload signal
+5. **Background work**: the write path and a few handlers enqueue durable tasks (`job::queue`); the task runner executes them
 
 ## OpenAPI / Swagger
 
@@ -324,26 +332,29 @@ by walking pages through `api.getAll()`.
 > deferred to the H1 generated-client cutover. See ADR 0004.
 
 ### File Operations
-Use the `Storage` wrapper instead of direct filesystem access to maintain database consistency:
+Use the `Storage` wrapper instead of direct filesystem access; **every mutation goes through its write methods** so the filesystem, the `entry` rows and the task queue stay consistent (ADR 0011):
 ```rust
 let storage = Storage::find_by_id(&db, storage_id).await?;
 let entries = storage.list_directory_fs(sub_path).await?;
 let bytes = storage.read_file(sub_path).await?;
+storage.put(&db, path, body.into_data_stream()).await?; // streamed, hashed while writing
+storage.mkdir(&db, path).await?;
+storage.rename(&db, from, to).await?;                     // rows keep ids → shares survive
+storage.copy(&db, from, to).await?;
+storage.remove(&db, path).await?;                         // GC of unreferenced content
 ```
 `get_full_path` only joins lexically — use `resolve_safe_path*` for anything driven by request input.
 
-### Background Jobs
-Enqueue jobs via the job sender available in AppState:
+### Background Tasks
+Work is enqueued into the durable `task` table (inside the caller's transaction where there is one), then the runner is woken after commit:
 ```rust
-// Auto: rehash; if changed, extract EXIF/geocode (respects skip_plugins flag)
-state.job_sender.send(Job::ProcessFile { storage_id, path, mode: ProcessMode::Auto }).ok();
-// Force: re-extract metadata regardless of change, ignores skip_plugins
-state.job_sender.send(Job::ProcessFile { storage_id, path, mode: ProcessMode::Force }).ok();
-// HashOnly: only recalculate hash, never extract metadata
-state.job_sender.send(Job::ProcessFile { storage_id, path, mode: ProcessMode::HashOnly }).ok();
-// Backfill face re-match, scoped to one embedding model (None = all)
-state.job_sender.send(Job::RematchFaces { scope: Some((model_id, model_version)) }).ok();
+queue::enqueue_content(&txn, &hash).await?;        // per-content processing, once per hash
+queue::enqueue_rehash(&txn, entry_id, stat.size, stat.modified_at,
+                      OnExisting::RearmIfChanged).await?; // re-hash after an external change
+queue::enqueue_face_rematch(&db, Some((model_id, model_version))).await?; // None = all
+queue::wake();
 ```
+`POST /api/storage/{id}/hash/{path}?mode=` is the admin trigger: `auto` reconciles by size + mtime, `hash_only` re-hashes, `force` re-hashes and re-arms metadata extraction.
 
 ### Face recognition confirmation flow
 
@@ -363,12 +374,12 @@ Recognition is a three-state loop over `face_reference` rows, closed by the
    exemplar status but keeps the pinned label.
 3. **Backfill re-match** (`rematch_unconfirmed_faces`, issue #27): because
    the pool changed, suggestions are re-decided — but only the ones the change
-   can affect: the confirm/unassign endpoints queue `Job::RematchFaces`
+   can affect: the confirm/unassign endpoints queue a `face_rematch` task
    scoped to the embedding model of the touched row (cross-model comparisons
    are refused anyway), and every pass skips `pinned` rows and faces whose
    model has no exemplars. Affected files' meta arrays are rewritten only when
-   something actually changed. A full synchronous backfill is also available:
-   `POST /api/face/rematch` and `byteburrow_cli face-rematch`.
+   something actually changed. A full backfill is also available: queued by
+   `POST /api/face/rematch` (202), synchronous in `byteburrow_cli face-rematch`.
 
 Naming a person therefore retroactively tags their existing photos without
 reclassifying anything — stored embeddings are re-scored, not re-extracted.

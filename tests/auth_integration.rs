@@ -287,12 +287,10 @@ fn auth_router(state: Arc<AppState>) -> Router {
 /// Build a minimal `AppState` with a no-op job sender (the protected handler
 /// never enqueues jobs).
 fn make_state(db: DatabaseConnection) -> Arc<AppState> {
-    let (job_sender, _rx) = tokio::sync::mpsc::channel(16);
     Arc::new(AppState {
         db,
         config: Config::get().as_ref().clone(),
         jinja: minijinja::Environment::new(),
-        job_sender,
         notify_reload: Arc::new(tokio::sync::Notify::new()),
     })
 }

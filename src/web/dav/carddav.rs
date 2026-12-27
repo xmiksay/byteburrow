@@ -173,14 +173,13 @@ pub async fn mk_addressbook(
     use crate::web::require_storage_path_write_access;
     require_storage_path_write_access(auth, &storage.model, path, &state.db).await?;
     storage
-        .create_directory(path)
+        .mkdir(&state.db, path)
         .await
-        .map_err(|e| internal(e.to_string()))?;
+        .map_err(|e| super::webdav::map_write_err(e, path))?;
     storage
-        .save_file(&format!("{path}/{ADDRESSBOOK_MARKER}"), b"")
+        .put_bytes(&state.db, &format!("{path}/{ADDRESSBOOK_MARKER}"), b"")
         .await
-        .map_err(|e| internal(e.to_string()))?;
-    let _ = storage.ensure_entry(&state.db, path).await;
+        .map_err(|e| super::webdav::map_write_err(e, path))?;
     let mut hdrs = axum::http::HeaderMap::new();
     hdrs.insert(
         header::CONTENT_TYPE,

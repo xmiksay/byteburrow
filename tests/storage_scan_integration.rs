@@ -8,9 +8,10 @@
 //!   enqueues nothing when every file is already hashed.
 //! - `POST /:id/scan` requires auth and denies non-owners.
 //!
-//! The job channel is never drained in these tests (`JobRunner::run` is not
-//! started), so the handler's `queued` count is deterministic; side effects on
-//! the DB are asserted directly via `entry` rows.
+//! Queued work lands in the durable `task` table and is not executed here
+//! (nothing calls `run_batch`/`run_until_idle`), so the handler's `queued`
+//! count is deterministic; side effects on the DB are asserted directly via
+//! `entry` rows.
 //!
 //! Shares the process-lifetime runtime/DB setup pattern with
 //! `storage_access_integration.rs` / `security_hardening_integration.rs`.
@@ -22,7 +23,6 @@ use axum::http::{Request, StatusCode};
 use byteburrow::auth::Auth;
 use byteburrow::config::Config;
 use byteburrow::entity::{entry, group, storage, user};
-use byteburrow::job::JobRunner;
 use byteburrow::migration::Migrator;
 use byteburrow::web::{AppState, storage as storage_web};
 use sea_orm::{
@@ -148,16 +148,10 @@ async fn make_storage_with_tree(
 }
 
 fn make_app_state(db: DatabaseConnection) -> Arc<AppState> {
-    let (job_runner, job_sender) = JobRunner::new(db.clone());
-    // Never started → nothing drains the job channel, so `queued` counts in
-    // scan responses are deterministic.
-    std::mem::forget(job_runner);
-
     Arc::new(AppState {
         db,
         config: (*Config::get()).clone(),
         jinja: minijinja::Environment::new(),
-        job_sender,
         notify_reload: std::sync::Arc::new(tokio::sync::Notify::new()),
     })
 }

@@ -1,9 +1,10 @@
 use crate::auth::Auth;
 use crate::entity::entry::EntryType;
 use crate::entity::{entry, meta, shared, storage};
+use crate::job::queue;
 use crate::storage::{
-    DirectoryEntry, EntryStat, Storage as StorageWrapper, determine_content_type, thumbnail,
-    validate_storage_path,
+    DirectoryEntry, EntryStat, Storage as StorageWrapper, WriteError, determine_content_type,
+    thumbnail, validate_storage_path,
 };
 use crate::web::app_password::require_session;
 use crate::web::{
@@ -214,8 +215,22 @@ async fn detect_content_type(full_path: &std::path::Path) -> &'static str {
 fn map_path_err(e: std::io::Error, path: &str) -> ApiError {
     match e.kind() {
         std::io::ErrorKind::NotFound => not_found_msg(format!("File not found: {path}")),
-        std::io::ErrorKind::PermissionDenied => bad_request(format!("Invalid path: {path}")),
+        std::io::ErrorKind::PermissionDenied | std::io::ErrorKind::InvalidInput => {
+            bad_request(format!("Invalid path: {path}"))
+        }
+        std::io::ErrorKind::AlreadyExists => conflict(format!("Already exists: {path}")),
         _ => internal(format!("Error accessing path '{path}': {e}")),
+    }
+}
+
+/// Map a failed write-path call (`Storage::put`/`mkdir`/`rename`/`remove`).
+fn write_err(e: WriteError, path: &str) -> ApiError {
+    match e {
+        WriteError::Io(e) if e.kind() == std::io::ErrorKind::FileTooLarge => {
+            ApiError::TooLarge { msg: e.to_string() }
+        }
+        WriteError::Io(e) => map_path_err(e, path),
+        WriteError::Db(e) => ApiError::Db(e),
     }
 }
 
@@ -304,10 +319,10 @@ fn require_within_share(base_path: &str, full_path: &str) -> Result<(), ApiError
     }
 }
 
-/// Upsert the `tags` column of the `meta` row keyed by `entry.hash`,
-/// preserving any existing `keywords`/`custom` data.
-/// Fails with 409 if the entry hasn't been hashed yet (tags are
-/// content-addressed, same as the rest of `meta`).
+/// Upsert the `tags` of the `meta` row keyed by `entry.hash` (keywords and
+/// custom data kept); 409 if the entry is not hashed yet. Written under the
+/// hash lock while an entry still references the content (ADR 0011
+/// decision 6), else a concurrent GC could leave the row orphaned.
 async fn set_entry_tags(
     db: &sea_orm::DatabaseConnection,
     entry_model: &entry::Model,
@@ -317,30 +332,24 @@ async fn set_entry_tags(
         .hash
         .clone()
         .ok_or_else(|| conflict("Entry has not been hashed yet; tags are unavailable"))?;
-
-    let existing = meta::Entity::find_by_id(hash.clone()).one(db).await?;
-
-    match existing {
-        Some(m) => {
-            let active = meta::ActiveModel {
-                hash: Set(hash),
-                tags: Set(tags),
-                keywords: Set(m.keywords),
-                custom: Set(m.custom),
-            };
-            active.update(db).await?;
-        }
-        None => {
-            let active = meta::ActiveModel {
-                hash: Set(hash),
-                tags: Set(tags),
-                keywords: Set(vec![]),
-                custom: Set(serde_json::Value::Object(serde_json::Map::new())),
-            };
-            active.insert(db).await?;
-        }
+    let txn = sea_orm::TransactionTrait::begin(db).await?;
+    if !crate::storage::lock_referenced(&txn, &hash).await? {
+        return Err(not_found_msg("Entry no longer exists"));
     }
-
+    meta::Entity::insert(meta::ActiveModel {
+        hash: Set(hash),
+        tags: Set(tags),
+        keywords: Set(vec![]),
+        custom: Set(serde_json::Value::Object(serde_json::Map::new())),
+    })
+    .on_conflict(
+        sea_orm::sea_query::OnConflict::column(meta::Column::Hash)
+            .update_column(meta::Column::Tags)
+            .to_owned(),
+    )
+    .exec(&txn)
+    .await?;
+    txn.commit().await?;
     Ok(())
 }
 
@@ -500,7 +509,7 @@ pub(crate) async fn thumbnail_handler(
     }
 
     // Validate size
-    if !["small", "large", "mini"].contains(&size.as_str()) {
+    if !thumbnail::SIZES.contains(&size.as_str()) {
         return Err(bad_request("Invalid size"));
     }
 
@@ -766,9 +775,9 @@ async fn delete_storage_handler(
         )));
     }
 
-    storage::Entity::delete_by_id(storage_id)
-        .exec(&state.db)
-        .await?;
+    // Rows created since the count (inotify, scan) go with their per-hash
+    // data instead of being dropped by the cascade alone.
+    crate::storage::purge_storage(&state.db, storage_id).await?;
 
     Ok(message(format!(
         "Storage '{}' deleted successfully",
@@ -995,7 +1004,7 @@ pub(crate) async fn update_file_content_handler(
     auth: Auth,
     AxumPath((storage_id, path)): AxumPath<(i32, String)>,
     State(state): State<Arc<AppState>>,
-    body: axum::body::Bytes,
+    body: Body,
 ) -> Result<impl IntoResponse, ApiError> {
     let storage = StorageWrapper::find_by_id(&state.db, storage_id)
         .await
@@ -1003,11 +1012,16 @@ pub(crate) async fn update_file_content_handler(
 
     require_storage_path_write_access(&auth, &storage.model, &path, &state.db).await?;
 
-    // `save_file` resolves the path lexically and rejects `..` traversal escapes.
+    // Streamed to disk and hashed on the way (ADR 0011); `..` is rejected.
     storage
-        .save_file(&path, &body)
+        .put(
+            &state.db,
+            &path,
+            body.into_data_stream(),
+            state.config.max_upload_bytes,
+        )
         .await
-        .map_err(|e| map_path_err(e, &path))?;
+        .map_err(|e| write_err(e, &path))?;
 
     Ok(message("File updated successfully"))
 }
@@ -1045,14 +1059,14 @@ pub(crate) async fn create_entry_handler(
     match payload.entry_type {
         EntryType::Directory => {
             storage
-                .create_directory(&path)
+                .mkdir(&state.db, &path)
                 .await
-                .map_err(|e| internal(format!("Error creating directory: {e}")))?;
+                .map_err(|e| write_err(e, &path))?;
             if payload.notify {
                 storage
                     .set_notify(&state.db, &path, true)
                     .await
-                    .map_err(|e| internal(format!("Error setting notify: {e}")))?;
+                    .map_err(|e| write_err(e, &path))?;
                 // H12: trigger an immediate inotify reload so the new watch
                 // dir is picked up without waiting for the 15s timer.
                 state.notify_reload.notify_one();
@@ -1060,9 +1074,9 @@ pub(crate) async fn create_entry_handler(
         }
         EntryType::File => {
             storage
-                .create_file(&path)
+                .put_bytes(&state.db, &path, &[])
                 .await
-                .map_err(|e| internal(format!("Error creating file: {e}")))?;
+                .map_err(|e| write_err(e, &path))?;
         }
         _ => return Err(bad_request("Unsupported entry type")),
     }
@@ -1102,9 +1116,9 @@ pub(crate) async fn rename_entry_handler(
     require_storage_path_write_access(&auth, &storage.model, &payload.new_path, &state.db).await?;
 
     storage
-        .rename_entry(&old_path, &payload.new_path)
+        .rename(&state.db, &old_path, &payload.new_path, false)
         .await
-        .map_err(|e| internal(format!("Error renaming entry: {e}")))?;
+        .map_err(|e| write_err(e, &old_path))?;
 
     Ok(message("Entry renamed successfully"))
 }
@@ -1183,9 +1197,9 @@ pub(crate) async fn remove_entry_handler(
     require_storage_path_write_access(&auth, &storage.model, &path, &state.db).await?;
 
     storage
-        .remove_entry(&path)
+        .remove(&state.db, &path)
         .await
-        .map_err(|e| internal(format!("Error removing entry: {e}")))?;
+        .map_err(|e| write_err(e, &path))?;
 
     Ok(message("Entry removed successfully"))
 }
@@ -1546,16 +1560,15 @@ pub(crate) async fn share_entry_handler(
     {
         Some(m) => m,
         None => {
-            // Create entry if it exists on disk
+            // Track the entry if it exists on disk.
             storage
                 .ensure_entry(&state.db, sub_path)
                 .await
-                .map_err(|e| {
-                    if e.to_string().contains("not found on disk") {
+                .map_err(|e| match e {
+                    WriteError::Io(e) if e.kind() == std::io::ErrorKind::NotFound => {
                         not_found_msg("Path not found")
-                    } else {
-                        internal(e.to_string())
                     }
+                    other => write_err(other, sub_path),
                 })?
         }
     };
@@ -2075,7 +2088,7 @@ pub(crate) async fn share_update_handler(
     auth: Option<Auth>,
     AxumPath((share_id, path)): AxumPath<(String, String)>,
     State(state): State<Arc<AppState>>,
-    body: axum::body::Bytes,
+    body: Body,
 ) -> Result<impl IntoResponse, ApiError> {
     let (share, entry_model, storage) = get_share_context(&share_id, auth.as_ref(), &state).await?;
 
@@ -2087,9 +2100,14 @@ pub(crate) async fn share_update_handler(
     require_within_share(&entry_model.path, &full_path)?;
 
     storage
-        .save_file(&full_path, &body)
+        .put(
+            &state.db,
+            &full_path,
+            body.into_data_stream(),
+            state.config.max_upload_bytes,
+        )
         .await
-        .map_err(|e| internal(format!("Error saving file: {e}")))?;
+        .map_err(|e| write_err(e, &path))?;
 
     Ok(message("File updated successfully"))
 }
@@ -2129,15 +2147,15 @@ pub(crate) async fn share_create_handler(
     match payload.entry_type {
         EntryType::Directory => {
             storage
-                .create_directory(&full_path)
+                .mkdir(&state.db, &full_path)
                 .await
-                .map_err(|e| internal(format!("Error creating directory: {e}")))?;
+                .map_err(|e| write_err(e, &path))?;
         }
         EntryType::File => {
             storage
-                .create_file(&full_path)
+                .put_bytes(&state.db, &full_path, &[])
                 .await
-                .map_err(|e| internal(format!("Error creating file: {e}")))?;
+                .map_err(|e| write_err(e, &path))?;
         }
         _ => return Err(bad_request("Unsupported entry type")),
     }
@@ -2180,9 +2198,9 @@ pub(crate) async fn share_rename_handler(
     require_within_share(&entry_model.path, &new_full_path)?;
 
     storage
-        .rename_entry(&old_full_path, &new_full_path)
+        .rename(&state.db, &old_full_path, &new_full_path, false)
         .await
-        .map_err(|e| internal(format!("Error renaming entry: {e}")))?;
+        .map_err(|e| write_err(e, &path))?;
 
     Ok(message("Entry renamed successfully"))
 }
@@ -2224,9 +2242,9 @@ pub(crate) async fn share_remove_handler(
     require_within_share(&entry_model.path, &full_path)?;
 
     storage
-        .remove_entry(&full_path)
+        .remove(&state.db, &full_path)
         .await
-        .map_err(|e| internal(format!("Error removing entry: {e}")))?;
+        .map_err(|e| write_err(e, &path))?;
 
     Ok(message("Entry removed successfully"))
 }
@@ -2306,21 +2324,43 @@ pub(crate) async fn trigger_hash_handler(
     State(state): State<Arc<AppState>>,
 ) -> Result<impl IntoResponse, ApiError> {
     require_admin(&auth)?;
+    let storage = StorageWrapper::find_by_id(&state.db, storage_id)
+        .await
+        .map_err(|e| storage_lookup_err(e, storage_id))?;
+    let rel = path.trim_matches('/');
 
-    let mode = match query.mode.as_deref() {
-        Some("force") => crate::job::ProcessMode::Force,
-        Some("hash_only") => crate::job::ProcessMode::HashOnly,
-        _ => crate::job::ProcessMode::Auto,
-    };
-
-    state
-        .job_sender
-        .try_send(crate::job::Job::ProcessFile {
-            storage_id,
-            path: path.trim_matches('/').to_string(),
-            mode,
-        })
-        .map_err(|_| internal("Job queue is full or closed"))?;
+    match query.mode.as_deref() {
+        // Re-hash unconditionally; `force` also re-runs metadata extraction.
+        Some(mode @ ("force" | "hash_only")) => {
+            let row = storage
+                .ensure_entry(&state.db, rel)
+                .await
+                .map_err(|e| write_err(e, rel))?;
+            let stat = storage
+                .stat_entry(rel)
+                .await
+                .map_err(|e| write_err(e.into(), rel))?;
+            queue::enqueue_rehash(
+                &state.db,
+                row.id,
+                stat.size,
+                stat.modified_at,
+                queue::OnExisting::Rearm,
+            )
+            .await?;
+            if let (true, Some(hash)) = (mode == "force", &row.hash) {
+                crate::storage::requeue_metadata(&state.db, hash).await?;
+            }
+            queue::wake();
+        }
+        // Re-hash only when size/mtime say the file changed.
+        _ => {
+            storage
+                .reconcile_path(&state.db, rel)
+                .await
+                .map_err(|e| write_err(e, rel))?;
+        }
+    }
 
     Ok(message("Hash calculation queued"))
 }
@@ -2330,13 +2370,14 @@ pub(crate) async fn trigger_hash_handler(
 pub struct ScanResponse {
     /// Number of `entry` rows the scan created.
     pub created: usize,
-    /// Number of unhashed files for which a `ProcessFile` job was queued.
+    /// Number of new or changed files whose hashing was queued.
     pub queued: usize,
 }
 
-/// Scan a storage tree: ensure every non-ignored path has an `entry` row and
-/// queue background processing (`ProcessFile { mode: Auto }`) for unhashed
-/// files.
+/// Scan a storage tree (`Storage::scan`, the reconciler for changes made
+/// outside ByteBurrow): every non-ignored path gets an `entry` row, files
+/// that are new or changed by size + mtime get a queued `hash` task, rows of
+/// vanished paths are dropped. Unchanged files are not read.
 ///
 /// This is the explicit replacement for the GET-triggered hashing that used
 /// to live in the directory-listing handlers (issue #37): listing endpoints
@@ -2377,13 +2418,10 @@ pub(crate) async fn scan_storage_handler(
     // `require_storage_access`, which a read-only share also satisfies.
     require_storage_path_write_access(&auth, &storage.model, "", &state.db).await?;
 
-    let ignore_patterns = crate::ignore::parse_patterns(&storage.model.ignore_patterns);
-
-    let mut summary = ScanResponse {
-        created: 0,
-        queued: 0,
-    };
-    scan_tree(&storage, &state, &ignore_patterns, "", &mut summary).await?;
+    let summary = storage
+        .scan(&state.db, "")
+        .await
+        .map_err(|e| write_err(e, ""))?;
 
     tracing::info!(
         storage_id,
@@ -2392,94 +2430,10 @@ pub(crate) async fn scan_storage_handler(
         "Storage scan complete"
     );
 
-    Ok(Json(summary))
-}
-
-/// Depth-first walk of one directory, recursing into real subdirectories.
-/// Enumeration reuses [`StorageWrapper::list_directory_fs`] and row creation
-/// reuses [`StorageWrapper::ensure_entry`] (the same lazy-ensure helper the
-/// share-creation handler uses), with ignore handling matching the inotify
-/// watcher's (`crate::ignore`).
-async fn scan_tree(
-    storage: &StorageWrapper,
-    state: &AppState,
-    ignore_patterns: &[String],
-    sub_path: &str,
-    summary: &mut ScanResponse,
-) -> Result<(), ApiError> {
-    // A subdirectory that vanishes mid-scan only drops that subtree; the
-    // storage root itself going missing (or any other I/O failure) fails the
-    // scan.
-    let entries = match storage.list_directory_fs(sub_path).await {
-        Ok(v) => v,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound && !sub_path.is_empty() => {
-            tracing::warn!(dir = %sub_path, "Scan: directory vanished during scan");
-            Vec::new()
-        }
-        Err(e) => {
-            return Err(internal(format!(
-                "Error scanning directory '{sub_path}': {e}"
-            )));
-        }
-    };
-
-    for e in entries {
-        let rel = e.path.trim_matches('/').to_string();
-        if crate::ignore::is_ignored(&rel, ignore_patterns) {
-            continue;
-        }
-
-        // Find first (rather than blind ensure) so creations can be counted;
-        // `ensure_entry` is find-or-create but does not report which happened.
-        let model = match entry::Entity::find()
-            .filter(entry::Column::StorageId.eq(storage.model.id))
-            .filter(entry::Column::Path.eq(&rel))
-            .one(&state.db)
-            .await?
-        {
-            Some(m) => m,
-            None => match storage.ensure_entry(&state.db, &rel).await {
-                Ok(m) => {
-                    summary.created += 1;
-                    m
-                }
-                Err(e) => match e.downcast::<sea_orm::DbErr>() {
-                    // Database failures abort the scan; filesystem races
-                    // (entry removed between readdir and ensure) just skip it.
-                    Ok(db_err) => return Err(ApiError::Db(db_err)),
-                    Err(e) => {
-                        tracing::warn!(path = %rel, error = %e, "Scan: skipping unreadable entry");
-                        continue;
-                    }
-                },
-            },
-        };
-
-        match e.entry_type {
-            EntryType::Directory => {
-                Box::pin(scan_tree(storage, state, ignore_patterns, &rel, summary)).await?;
-            }
-            EntryType::File if model.hash.is_none() => {
-                match state.job_sender.try_send(crate::job::Job::ProcessFile {
-                    storage_id: storage.model.id,
-                    path: rel.clone(),
-                    mode: crate::job::ProcessMode::Auto,
-                }) {
-                    Ok(()) => summary.queued += 1,
-                    // Same backpressure contract as the inotify watcher and
-                    // the old `dispatch_hash_jobs`: log and drop (M8).
-                    Err(err) => tracing::warn!(
-                        path = %rel,
-                        error = %err,
-                        "Scan: job queue full or closed; dropping job"
-                    ),
-                }
-            }
-            _ => {}
-        }
-    }
-
-    Ok(())
+    Ok(Json(ScanResponse {
+        created: summary.created,
+        queued: summary.queued,
+    }))
 }
 
 #[cfg(test)]

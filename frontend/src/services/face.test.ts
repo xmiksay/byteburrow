@@ -9,6 +9,21 @@ describe('faceService', () => {
     vi.restoreAllMocks()
   })
 
+  it('queues a re-match and returns the 202 message', async () => {
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValue(jsonResponse({ message: 'Face re-match queued' }, true, 202))
+    vi.stubGlobal('fetch', fetchMock)
+
+    const result = await faceService.rematch()
+
+    expect(result.message).toBe('Face re-match queued')
+    expect(fetchMock).toHaveBeenCalledWith(
+      '/api/face/rematch',
+      expect.objectContaining({ method: 'POST' }),
+    )
+  })
+
   it('builds the refs query from the filters', async () => {
     const fetchMock = vi.fn().mockResolvedValue(
       jsonResponse({ items: [], page: 1, per_page: 50, total: 0, total_pages: 1 }),

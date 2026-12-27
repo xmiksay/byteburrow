@@ -54,20 +54,22 @@ Config is read from the environment (a `.env` file in the project root is loaded
 - `BYTEBURROW__REVERSE_GEOCODE_URL` (optional): URL template for resolving photo locations from EXIF coordinates (`src/geo.rs`). `{lat}`, `{lng}`, `{key}` are substituted. Defaults to the Google Maps Geocoding API format; a self-hosted Nominatim (`.../reverse?lat={lat}&lon={lng}&format=json`) works too since both response shapes are parsed. Empty disables the feature
 - `BYTEBURROW__REVERSE_GEOCODE_API_KEY` (optional): Key substituted into `{key}`. Google requires one; keyless templates ignore it. When the template contains `{key}` and this is empty, lookups are skipped
 - `BYTEBURROW__REVERSE_GEOCODE_TIMEOUT` (optional): Defaults to `10` seconds per reverse-geocode request
+- `BYTEBURROW__TASK_CONCURRENCY` (optional): Defaults to `1`. How many queued tasks (re-hashing, metadata extraction, face re-match) core runs at once
+- `BYTEBURROW__MAX_UPLOAD_BYTES` (optional): Defaults to `4294967296` (4 GiB). Largest file body an upload (REST update, share update, WebDAV PUT) may stream; a larger one is refused with 413 and its temp file removed
 
 The frontend is **not** served from a runtime path: its build output (`frontend/dist`) is embedded into the server binary at compile time via `rust_embed`, so there is no `FRONTEND_DIST` variable — rebuild the binary to pick up frontend changes.
 
 ## Architecture
 
-Axum HTTP layer (`src/web/`) → `Auth` extractor → handlers → `Storage` wrapper / SeaORM entities. A background job runner (`src/job/`) runs on its own OS thread with a dedicated low-priority (`nice 10`) multi-threaded Tokio runtime; it hashes files and extracts EXIF + reverse-geocoded place for images, and runs the face re-match backfill. The FFI plugin system was removed in #88; `services/face-embed/` is a standalone (workspace-excluded) face-embedding service the future worker calls. On the main runtime, only the inotify watcher and the web server are arms of the `tokio::select!`.
+Axum HTTP layer (`src/web/`) → `Auth` extractor → handlers → `Storage` wrapper / SeaORM entities. Every storage mutation — REST (incl. share-scoped), WebDAV/CalDAV/CardDAV, inotify, scan — goes through the `Storage` write methods (`src/storage/write.rs`, `copy.rs`: `put`, `mkdir`, `rename`, `copy`, `remove`), which change the filesystem **and** the `entry` rows in one DB transaction (unique `(storage_id, path)`, `INSERT … ON CONFLICT`), garbage-collect unreferenced content and enqueue work; uploads stream to a temp file and are hashed while writing; handlers never write `entry` (ADR 0011). Work goes to the durable `task` queue (`src/job/queue.rs`: leases, `SKIP LOCKED`, backoff, attempts cap, completion per `(hash, kind, params key)` — ADR 0010). The task runner (`src/job/`) runs on its own OS thread with a dedicated low-priority (`nice 10`) Tokio runtime; it re-hashes files changed outside ByteBurrow, extracts EXIF + reverse-geocoded place for images, and runs the face re-match backfill. The FFI plugin system was removed in #88; `services/face-embed/` is a standalone (workspace-excluded) face-embedding service the future worker calls. On the main runtime, only the inotify watcher and the web server are arms of the `tokio::select!`.
 
-Storages are **local filesystem directories** (the Nextcloud backend of ADR 0008 was rejected and removed in #87; an S3 backend may follow — ADR 0015). All content access goes through the `Storage` wrapper; besides inotify, the scan endpoint (`POST /api/storage/{id}/scan`) refreshes a storage's entries.
+Storages are **local filesystem directories** (the Nextcloud backend of ADR 0008 was rejected and removed in #87; an S3 backend may follow — ADR 0015). All content access goes through the `Storage` wrapper. Changes made outside ByteBurrow are reconciled (`src/storage/reconcile.rs`) by inotify on `notify` directories — paired rename events move rows with their ids so shares survive — and by the scan endpoint (`POST /api/storage/{id}/scan`), which skips unchanged files by size + mtime.
 
 Full module map, request flow, OpenAPI tag grouping, and key patterns (auth, DB access, error responses, background jobs): **[docs/architecture.md](docs/architecture.md)**.
 
 ## Binary Targets
 
-- **`byteburrow`**: Main application server (runs both web server and job runner)
+- **`byteburrow`**: Main application server (runs the web server, the inotify reconciler and the task runner)
 - **`byteburrow_migration`**: Database migration CLI tool (`up [--num N]` (default), `down [--num N]`, `status`, `fresh`, `refresh`, `reset`); connects with `BYTEBURROW__DATABASE_URL` directly
 - **`byteburrow_cli`**: Administrative CLI (underscore, per the binary target in `src/bin/`). Subcommands:
   - `test-db` — check the database connection (never prints the URL)
