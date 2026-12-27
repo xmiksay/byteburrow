@@ -79,3 +79,10 @@ Internal-error bodies are not yet covered by the convention: `ApiError::Internal
 returns raw DB/I/O error text to clients (`src/web/mod.rs`); the fix (generic
 message + `x-request-id`, details only in logs) extends this ADR's single
 error shape.
+
+## Review (2026-12-27)
+
+Decision 5 (RPC verb-segment paths with the full path after the verb) is
+superseded by ADR 0016: the JSON API takes the path as a query parameter and
+shares become an auth scope; path-in-URL stays only for the browsable index,
+raw file bytes, public share links and DAV. Decisions 1–4 stand.
