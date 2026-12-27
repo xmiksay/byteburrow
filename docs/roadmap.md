@@ -17,38 +17,38 @@ implements it lands with the tests it names.
 ## Phase 1 — design (docs only)
 
 - ADR 0008 rejected; ADRs 0015–0018 proposed; 0010/0011 aligned with 0015.
-- This roadmap; GitHub issues for phase 2 and 3 items.
+- This roadmap; GitHub issues #87–#100 for phase 2 and 3 items.
 
 ## Phase 2 — simplify (no new features)
 
-1. **Remove the Nextcloud storage backend** and the per-backend dispatch;
+1. #87 **Remove the Nextcloud storage backend** and the per-backend dispatch;
    `Storage` is local-only (`storage.backend`/`remote_*` columns, `ureq`,
    `src/storage/nextcloud.rs`, its tests). ADR 0008.
-2. **Remove FFI plugins and ML from core**: `src/plugin`, `plugins/*`,
+2. #88 **Remove FFI plugins and ML from core**: `src/plugin`, `plugins/*`,
    `byteburrow-plugin-api`, `libloading`, `BYTEBURROW__PLUGIN__*`, in-core
    classification. EXIF and geocoding stay. Thumbnails/classification return
    with the worker (phase 3). ADR 0010 decision 5.
-3. **Single transactional write path + durable task queue** (ADR 0011,
+3. #89 **Single transactional write path + durable task queue** (ADR 0011,
    ADR 0010 decisions 1–2): unique `(storage_id, path)`, `Storage` write
    methods own `entry` rows, hash while writing, `task(hash, kind)`.
-4. **Storage API + shares as an auth scope** (ADR 0016), including the
+4. #90 **Storage API + shares as an auth scope** (ADR 0016), including the
    download-button, unencoded-URL, public-link and token-in-logs bugs.
-5. **Module split**: files over 400 lines (`web/storage.rs`, `web/mod.rs`, …).
-6. **Omnia slimming**: one Tokio runtime, small DB pool (ADR 0012), release
+5. #91 **Module split**: files over 400 lines (`web/storage.rs`, `web/mod.rs`, …).
+6. #92 **Omnia slimming**: one Tokio runtime, small DB pool (ADR 0012), release
    profile, static musl build checked in CI.
-7. **Squash migrations** into one baseline (fresh deployment).
+7. #93 **Squash migrations** into one baseline (fresh deployment).
 
 ## Phase 3 — extend
 
-1. **Worker** `byteburrow-worker` (ADR 0010): thumbnails, faces, colours,
+1. #94 **Worker** `byteburrow-worker` (ADR 0010): thumbnails, faces, colours,
    keywords via llama.cpp; core job loop calls it.
-2. **Nextcloud-compatible photo-sync endpoint** (ADR 0017).
-3. **FTP for scanners** (ADR 0018).
-4. **S3 storage backend** (new ADR; credentials encrypted per ADR 0009).
-5. **S3 API export** of a storage (new ADR).
-6. **UPnP/DLNA** media access (new ADR).
+2. #95 **Nextcloud-compatible photo-sync endpoint** (ADR 0017).
+3. #96 **FTP for scanners** (ADR 0018).
+4. #97 **S3 storage backend** (new ADR; credentials encrypted per ADR 0009).
+5. #98 **S3 API export** of a storage (new ADR).
+6. #99 **UPnP/DLNA** media access (new ADR).
 
-## Minor follow-ups (any time)
+## Minor follow-ups (any time) — #100
 
 - Validate a client-supplied `x-request-id` (length/charset).
 - `Auth::hash_password` in `web/user.rs` runs Argon2 on async threads — move to `spawn_blocking`.
