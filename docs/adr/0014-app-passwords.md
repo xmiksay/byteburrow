@@ -69,6 +69,9 @@ the one you lost") — no scopes, no expiry policies, no admin console.
    token could mint a fresh app password, reset the account password or
    create a new admin or a public link, and revoking the stolen token would no longer cut the
    thief off. Managing credentials needs a login session (account password).
+   Nor does an app password read a public-link token: the share reads
+   (`GET /api/shares`, `/api/shares/{id}`, `/api/storage/{id}/shares`)
+   return `token: null` to it (ADR 0016) — the session-only UI gets the link.
    Account passwords starting with `bbapp_` are rejected (400) on create,
    update and change: Basic auth would route them to the app-password lookup.
 

@@ -10,7 +10,15 @@ read-only vs writable tokens; no tag changes; recipients use the storage routes 
 `with-me` and cannot remove or move the share root),
 `tests/share_recipient_symlink_integration.rs` (a recipient cannot follow a
 symlink out of the share: raw, index listing and links, PUT, DAV GET/PUT/listing;
-the owner still can), `tests/security_hardening_integration.rs` (token stored
+the owner still can), `tests/share_confinement_integration.rs` (an expired
+share grants its recipient nothing over REST and DAV; PROPFIND Depth 1 and
+infinity and the JSON listing — recipient and token holder — stay inside the
+share; a `loop -> .` never hangs the owner's infinity walk; relative links,
+group shares, REST rename/create, DAV MOVE/COPY `Destination` and MKCOL
+through a link are confined; default-group members are not),
+`tests/share_link_owner_integration.rs` (an app password never reads a
+token; editing a share keeps its expiry; `/s/` `no-cache` on the index and a
+304), `tests/security_hardening_integration.rs` (token stored
 plain; owners read the link back from every share read, `with-me` omits it), `tests/path_safety_integration.rs` (ADR 0005
 traversal in the URL path, `?path=` and bodies of the storage routes, on
 `/api/share/…` and `/s/…`, every DAV verb), `tests/storage_share_scope_integration.rs`,
@@ -25,7 +33,8 @@ JSON and raw routes; Range/ETag/If-Range/304/416; `?download=1`;
 GET-only, regular files only); `tests/share_file_integration.rs` (file
 shares: sub-paths 404 not 500, writable file share updated through
 `PUT /api/share/raw`, HTML/SVG/RSS/XSL served under `CSP: sandbox`);
-`tests/rate_limit_integration.rs` (only failed token lookups count); unit tests in `src/web/content.rs`,
+`tests/rate_limit_integration.rs` (only failed token lookups count, concurrent
+misses cannot overrun the limit); unit tests in `src/web/content.rs`,
 `src/web/index.rs`, `src/web/scope.rs`,
 `src/web/safe_path.rs`, `src/storage/read.rs` and `frontend/src/utils/url.test.ts`
 Date: 2026-12-27
@@ -108,8 +117,8 @@ else: the browsable index (relative links, Kodi), raw file bytes (`<img>`,
    stored plain (`shared.token`, unique, plain equality lookup — the keyed
    hash of ADR 0009 stays for session tokens and app passwords), returned to
    the entry's owner on every share read so the link can be copied at any
-   time (recipients see only `has_public_link`), and it may appear in request
-   logs. Its 122 random bits keep it unguessable; token access stays
+   time (recipients see only `has_public_link`; an app password gets
+   `token: null` — ADR 0014 decision 6), and it may appear in request logs. Its 122 random bits keep it unguessable; token access stays
    rate-limited against guessing and router load.
 9. Entry ids (`/api/entries/{id}`) are **not** introduced now; they may follow
    for entry-keyed metadata (tags, hash) once ADR 0011 makes entry rows
@@ -134,14 +143,41 @@ else: the browsable index (relative links, Kodi), raw file bytes (`<img>`,
   `src/storage/read.rs`) and one response builder (`src/web/content.rs`,
   `Cache-Control: private, no-cache`; `/s/` uses `no-cache`); none uses
   `ServeFile`. Not covered yet, so further obligations of the S3 backend
-  (#97): `read_file` (CalDAV/CardDAV REPORT), `stat_entry` (PROPFIND) and
-  `list_directory_fs` (PROPFIND, DAV REPORT and the index listing).
+  (#97): `read_file` (CalDAV/CardDAV REPORT), `stat_entry` (PROPFIND, the
+  JSON listing's directory check) and `list_directory_fs` (DAV REPORT and,
+  through `list_visible`, every listing).
 - Path authz (`storage_path_access`, `src/web/mod.rs`) returns
   `PathAccess::Share(root)` when a logged-in caller's access comes only from
   a share; the path must then resolve inside that root (like a token's
-  `Scope::confine`), and the index / DAV listing hides symlinks leaving it.
+  `Scope::confine`). Every listing — the index, the JSON listing
+  (`/api/storage/{id}/entries`, `/api/share/entries`), DAV collection GET and
+  PROPFIND — lists within that bound (`Storage::list_visible`): no upload temp
+  files or ignored names, symlinks shown as their target and dropped when
+  broken or leaving the bound. A PROPFIND `Depth: infinity` walk never
+  descends into a symlink, so a `loop -> .` ends it, for owners too. Only an
+  unexpired share grants a recipient anything (`shared::Model::is_expired`).
 - Tags live on the per-hash `meta` row, global to every copy of the content:
-  token scopes cannot set them (403; no `/api/share/entries/tags` route).
+  token scopes have no tags route (`/api/share/entries/tags` is 404/405); the
+  tags handler's 403 for a token scope is defence in depth.
+- `PUT /api/shares/{id}` without `expires_in_days` keeps the share's expiry
+  (`0` clears it), so editing other fields never drops it.
+- The share-token rate limiter reserves an attempt before the token lookup
+  and gives it back unless the lookup missed (404/410 — a DB error is not a
+  miss), so concurrent misses cannot all pass before the first is counted.
+
+Known limitations (accepted for now):
+
+- **TOCTOU between the containment check and the filesystem operation.**
+  `resolves_within` canonicalizes, then the storage operation reopens the
+  path; a concurrent MOVE of a directory holding a relative symlink can make
+  the checked path resolve elsewhere by the time it is used. The fix is to
+  pass the bound into the storage operation and resolve beneath it
+  (`openat2` with `RESOLVE_BENEATH`).
+- **Per-request authz cost for recipients.** A caller whose access comes only
+  from a share costs three queries (groups, entries on the path, shares) and
+  a canonicalize per authorized path, repeated per `href` in a CalDAV/CardDAV
+  multiget. Caching the caller's groups and share roots per request is a
+  later optimisation.
 - `GET /api/share` returns only the shared entry's name, type, write flag
   and expiry. `/api/share/raw` (no path) is the shared file itself. The
   `/api/share/…` operations are documented in the OpenAPI spec, derived from
@@ -156,6 +192,10 @@ else: the browsable index (relative links, Kodi), raw file bytes (`<img>`,
 - Breaking change for the frontend and any script — acceptable, nothing is
   deployed.
 - Public links change shape (`/s/{token}/`); old links do not exist yet.
+- The plain-token migration (`m20220101_000028_share_token_plain`) clears
+  every stored token, which **ends every existing public link** (the shares
+  themselves stay; the owner turns the link off and on for a new one). Its
+  `down` clears the plain tokens again.
 - A share token in a URL is in browser history, proxy and server logs; that
   is accepted — revoking the share (or turning its link off and on) is the
   remedy, not secrecy. Rotating `SECRET_KEY` no longer ends public links.
