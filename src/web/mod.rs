@@ -3,6 +3,7 @@ pub mod face;
 pub mod group;
 pub mod photo;
 pub mod rate_limit;
+pub mod safe_path;
 pub mod storage;
 pub mod tag;
 pub mod user;
@@ -582,12 +583,6 @@ fn is_owner(storage: &crate::entity::storage::Model, user_id: i32) -> bool {
     storage.default_user == user_id
 }
 
-/// The user belongs to at least one of the storage's groups.
-#[allow(dead_code)]
-fn is_group_member(groups: &[i32], group_id: i32) -> bool {
-    groups.contains(&group_id)
-}
-
 /// There is a share in this storage whose `user_ids` contains the user or
 /// whose `group_ids` intersects `groups`.
 async fn has_share_for_storage(
@@ -664,6 +659,9 @@ async fn require_storage_path_access_impl(
     require_write: bool,
     db: &DatabaseConnection,
 ) -> Result<(), ApiError> {
+    // Defense in depth: the routers already reject these at the boundary
+    // (`safe_path::reject_unsafe_paths`); body-borne paths land here too.
+    safe_path::validate(path)?;
     // Admins can access everything.
     if auth.user.admin {
         return Ok(());

@@ -52,6 +52,11 @@ pub fn router() -> Router<Arc<AppState>> {
         // `/dav/storage/:id/*path`, so we need an explicit route for it —
         // otherwise a directory listing of the storage root 404s.
         .route("/dav/storage/:id/", any(webdav::dispatch_root))
+        // Reject dot segments / control characters in the path and the
+        // `Destination` header before auth or any handler runs (ADR 0005).
+        .layer(axum::middleware::from_fn(
+            crate::web::safe_path::reject_unsafe_paths,
+        ))
 }
 
 #[cfg(test)]
