@@ -12,7 +12,7 @@
 //! change because both response shapes are parsed.
 //!
 //! Failure policy: a lookup error is logged and `place` stays `NULL` — photo
-//! location must never fail classification. Results are cached per
+//! location must never fail metadata extraction. Results are cached per
 //! coordinate so burst imports from one spot (a holiday album) cost one call.
 
 use std::collections::HashMap;
@@ -144,8 +144,8 @@ async fn lookup_place(config: &Config, lat: f64, lon: f64) -> Option<String> {
 }
 
 /// Resolve and persist `photo.place` for one photo if it has coordinates and
-/// no place yet. Sole classification-side caller: `job::classify` after
-/// `persist_photo`. Takes the config explicitly so callers (and tests) can
+/// no place yet. Sole job-side caller: `job::metadata::extract_metadata`
+/// after `persist_photo`. Takes the config explicitly so callers (and tests) can
 /// inject their own provider settings.
 pub(crate) async fn resolve_photo_place(
     db: &DatabaseConnection,
@@ -176,7 +176,7 @@ pub(crate) async fn resolve_photo_place(
 
 /// Backfill `photo.place` for up to `limit` photos that have coordinates but
 /// no place yet. Returns how many were filled. Used by the CLI
-/// `photo-geocode` command (the classification path resolves new photos
+/// `photo-geocode` command (metadata extraction resolves new photos
 /// inline).
 pub async fn backfill_photo_places(
     db: &DatabaseConnection,
@@ -407,7 +407,7 @@ mod tests {
                 );
                 assert_eq!(place_of(db, &hash_nogps).await, None);
 
-                // Inline resolution path (classification): same result.
+                // Inline resolution path (metadata extraction): same result.
                 let hash_inline = format!("geo-inline-{n}").into_bytes();
                 make_photo(db, &hash_inline, Some(lat), Some(lon), None).await;
                 resolve_photo_place(db, &hash_inline, &config)

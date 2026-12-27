@@ -445,7 +445,7 @@ mod tests {
         ));
     }
 
-    // ===== issue #19: retry classification, backoff schedule, retry loop =====
+    // ===== issue #19: job retry, backoff schedule, retry loop =====
 
     fn io_err(kind: std::io::ErrorKind) -> anyhow::Error {
         std::io::Error::from(kind).into()

@@ -136,7 +136,7 @@ export interface paths {
          * Run a full backfill re-match synchronously and report what changed
          *     (issue #27). Re-decides every machine-suggested face against the current
          *     exemplar pool and syncs the affected files' meta. Embeddings are already
-         *     stored, so this is vector math + writes, not reclassification.
+         *     stored, so this is vector math + writes, not re-extraction.
          *     POST /api/face/rematch
          */
         post: operations["rematch_handler"];

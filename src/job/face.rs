@@ -104,7 +104,7 @@ pub type RematchScope = Option<(String, String)>;
 ///
 /// This is the backfill half of the confirmation flow (#26/#27): without it,
 /// naming a person only affects files processed *after* the confirmation.
-/// It deliberately does **not** re-run classification — the embeddings are
+/// It deliberately does **not** re-extract faces — the embeddings are
 /// already stored in `face_reference`; re-matching is pure vector math plus
 /// two writes per changed face.
 ///

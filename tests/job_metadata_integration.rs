@@ -5,7 +5,6 @@
 mod common;
 
 use std::io::Cursor;
-use std::time::{Duration, Instant};
 
 use byteburrow::entity::{meta, photo};
 use byteburrow::job::{Job, JobRunner, ProcessMode};
@@ -97,18 +96,12 @@ fn process_file_job_extracts_exif_into_photo_and_meta() {
             .await
             .expect("join runner");
 
-        let deadline = Instant::now() + Duration::from_secs(5);
-        let row = loop {
-            if let Some(row) = photo::Entity::find_by_id(hash.clone())
-                .one(&db)
-                .await
-                .expect("query photo")
-            {
-                break row;
-            }
-            assert!(Instant::now() < deadline, "photo row never appeared");
-            tokio::time::sleep(Duration::from_millis(100)).await;
-        };
+        // The runner thread is joined, so the job has fully finished.
+        let row = photo::Entity::find_by_id(hash.clone())
+            .one(&db)
+            .await
+            .expect("query photo")
+            .expect("photo row written by the metadata job");
 
         let lat = row.latitude.expect("latitude extracted");
         let lon = row.longitude.expect("longitude extracted");

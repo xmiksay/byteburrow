@@ -97,7 +97,7 @@ async fn make_group(db: &DatabaseConnection) -> group::Model {
 
 /// Build an `AppState` sufficient to exercise the share router. The job
 /// runner is constructed but never started; the traversal request under test
-/// never reaches the hashing/classification path. Its inner runtime can't be
+/// never reaches the hashing/metadata-extraction path. Its inner runtime can't be
 /// dropped from within the test's own async context (tokio forbids dropping
 /// a multi-thread runtime from async code), so it's leaked rather than
 /// dropped — acceptable for a short-lived test process.

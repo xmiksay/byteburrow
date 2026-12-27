@@ -108,7 +108,7 @@ async fn make_storage(db: &DatabaseConnection, owner: i32, default_group: i32) -
 
 /// Build an `AppState` sufficient to exercise the storage router. The job
 /// runner is constructed but never started; these requests never reach the
-/// hashing/classification path. Its inner runtime can't be dropped from
+/// hashing/metadata-extraction path. Its inner runtime can't be dropped from
 /// within the test's own async context (tokio forbids dropping a multi-thread
 /// runtime from async code), so it's leaked rather than dropped — acceptable
 /// for a short-lived test process.

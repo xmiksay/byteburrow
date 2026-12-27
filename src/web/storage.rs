@@ -305,7 +305,7 @@ fn require_within_share(base_path: &str, full_path: &str) -> Result<(), ApiError
 }
 
 /// Upsert the `tags` column of the `meta` row keyed by `entry.hash`,
-/// preserving any existing `keywords`/`custom` classification data.
+/// preserving any existing `keywords`/`custom` data.
 /// Fails with 409 if the entry hasn't been hashed yet (tags are
 /// content-addressed, same as the rest of `meta`).
 async fn set_entry_tags(
@@ -2372,7 +2372,7 @@ pub(crate) async fn scan_storage_handler(
         .map_err(|e| storage_lookup_err(e, storage_id))?;
 
     // A scan mutates `entry` rows across the whole storage and enqueues
-    // classification work, so it is gated like the other write endpoints
+    // hashing/metadata-extraction work, so it is gated like the other write endpoints
     // (owner / default-group member / admin) — not with the listing-purpose
     // `require_storage_access`, which a read-only share also satisfies.
     require_storage_path_write_access(&auth, &storage.model, "", &state.db).await?;

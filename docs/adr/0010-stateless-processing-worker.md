@@ -111,8 +111,13 @@ A PC on the LAN already runs the face-embedding service and will run llama.cpp
    missing → 404. The file is streamed with the right content type and
    `Cache-Control: public, max-age=31536000, immutable` (content-addressed, so
    it never changes). The SHA-256 content hash is the capability: unguessable
-   without the file; the accepted consequence is that anyone who already has
-   a file can check whether this server holds a thumbnail of it.
+   without the file. Accepted consequences: anyone who already has a file can
+   check whether this server holds a thumbnail of it; and because the content
+   hash appears in every listing (including share listings), anyone who has
+   seen a listing — including the recipient of a share that is later revoked
+   or expires — keeps access to that file's thumbnails without login. This is
+   accepted because, while they had access, they could already have
+   downloaded the file itself.
    Every entry shows either its thumbnail or an icon by data type: listings
    expose the content type and whether a thumbnail exists, and the SPA and
    the HTML/Kodi index render the thumbnail when present, otherwise a bundled

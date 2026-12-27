@@ -50,7 +50,7 @@ enum Commands {
     },
     /// Backfill re-match (#27): re-decide every machine-suggested face against
     /// the current confirmed exemplar pool and sync the affected files' meta.
-    /// Does not re-run classification — stored embeddings are re-matched.
+    /// Does not re-extract faces — stored embeddings are re-matched.
     FaceRematch {
         /// Similarity threshold. Defaults to the configured
         /// `face_match_threshold`.
@@ -566,7 +566,7 @@ async fn face_rematch(
 
 /// Backfill photo locations (#2): resolve `photo.place` via the configured
 /// reverse-geocoding provider for photos that have EXIF coordinates but no
-/// place yet. New photos are resolved inline during classification; this
+/// place yet. New photos are resolved inline during metadata extraction; this
 /// exists for existing libraries and provider re-configurations.
 async fn photo_geocode(config: &Config, limit: u64) -> Result<(), Box<dyn std::error::Error>> {
     if config.reverse_geocode_url.is_empty() {

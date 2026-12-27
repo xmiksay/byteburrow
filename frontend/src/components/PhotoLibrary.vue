@@ -5,6 +5,7 @@ import { Camera, ChevronLeft, ChevronRight, Calendar, MapPin, X, Image as ImageI
 import { photoService } from '../services/photo'
 import type { Photo } from '../types'
 import { getBasename } from '../utils/file'
+import Thumb from './Thumb.vue'
 
 
 const route = useRoute()
@@ -383,14 +384,14 @@ onUnmounted(() => {
             class="photo-card"
             @click="openLightbox(photo)"
           >
-            <!-- Shown when the thumbnail 404s (no thumbnail generated yet) -->
-            <ImageIcon :size="32" class="photo-placeholder" />
-            <img
+            <!-- The placeholder shows when the thumbnail 404s (no thumbnail generated yet) -->
+            <Thumb
               :src="thumbnailUrl(photo)"
               :alt="photo.path ? getBasename(photo.path) : photo.hash"
               loading="lazy"
-              @error="(e) => (e.target as HTMLImageElement).style.display = 'none'"
-            />
+            >
+              <template #fallback><ImageIcon :size="32" class="photo-placeholder" /></template>
+            </Thumb>
             <div v-if="photo.latitude && photo.longitude" class="photo-location">
               <MapPin :size="10" />
             </div>
@@ -419,12 +420,13 @@ onUnmounted(() => {
           :alt="lightboxPhoto.path ? getBasename(lightboxPhoto.path) : lightboxPhoto.hash"
         />
         <div v-else class="lightbox-thumb">
-          <ImageIcon :size="96" class="photo-placeholder" />
-          <img
+          <Thumb
+            :key="lightboxPhoto.hash"
             :src="thumbnailUrl(lightboxPhoto, 'large')"
             :alt="lightboxPhoto.hash"
-            @error="(e) => (e.target as HTMLImageElement).style.display = 'none'"
-          />
+          >
+            <template #fallback><ImageIcon :size="96" class="photo-placeholder" /></template>
+          </Thumb>
         </div>
       </div>
       <div class="lightbox-info glass-panel">
@@ -645,8 +647,6 @@ onUnmounted(() => {
 }
 
 .photo-card img {
-  position: relative;
-  z-index: 1;
   width: 100%;
   height: 100%;
   object-fit: cover;
@@ -667,13 +667,9 @@ onUnmounted(() => {
   min-height: 200px;
 }
 
-.lightbox-thumb img {
-  position: relative;
-  z-index: 1;
-}
-
 .photo-location {
   position: absolute;
+  z-index: 2;
   bottom: 4px;
   right: 4px;
   padding: 2px 4px;

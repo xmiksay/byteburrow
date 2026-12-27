@@ -524,7 +524,7 @@
         "tags": [
           "face"
         ],
-        "summary": "Run a full backfill re-match synchronously and report what changed\n(issue #27). Re-decides every machine-suggested face against the current\nexemplar pool and syncs the affected files' meta. Embeddings are already\nstored, so this is vector math + writes, not reclassification.\nPOST /api/face/rematch",
+        "summary": "Run a full backfill re-match synchronously and report what changed\n(issue #27). Re-decides every machine-suggested face against the current\nexemplar pool and syncs the affected files' meta. Embeddings are already\nstored, so this is vector math + writes, not re-extraction.\nPOST /api/face/rematch",
         "operationId": "rematch_handler",
         "responses": {
           "200": {

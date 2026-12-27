@@ -21,7 +21,7 @@ pub(super) struct ExifMetadata {
 }
 
 /// Host-native EXIF extraction (issue #20). Sole caller:
-/// `classify::run_classification`. Unreadable files and images without
+/// `metadata::extract_metadata`. Unreadable files and images without
 /// (parseable) EXIF yield an empty result rather than an error.
 pub(super) fn extract_exif(full_path: &Path) -> ExifMetadata {
     let file = match std::fs::File::open(full_path) {
@@ -184,7 +184,7 @@ fn dms_to_decimal(dms: &[exif::Rational], reference: &str) -> Option<f64> {
 /// Sole caller: `dms_to_decimal`.
 ///
 /// Returns `None` when the denominator is zero instead of panicking on the
-/// division — a malformed EXIF tag must not abort classification.
+/// division — a malformed EXIF tag must not abort metadata extraction.
 fn rational_to_f64(r: &exif::Rational) -> Option<f64> {
     if r.denom == 0 {
         None
@@ -314,7 +314,7 @@ mod tests {
     #[test]
     fn rational_to_f64_zero_denom_is_none_not_panic() {
         // Regression: dividing by a zero EXIF denominator used to panic and
-        // abort the whole classification job.
+        // abort the whole metadata-extraction job.
         let r = rat(48, 0);
         assert_eq!(rational_to_f64(&r), None);
     }

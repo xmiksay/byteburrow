@@ -28,6 +28,7 @@ import type { Storage, DirectoryEntry, Tag } from '../types'
 import { formatSize, formatDate, getBasename, isViewableAsText, isImage, isMediaFile, getThumbnailUrl, sortEntries } from '../utils/file'
 import FileViewer from './FileViewer.vue'
 import MediaViewer from './MediaViewer.vue'
+import Thumb from './Thumb.vue'
 import ShareDialog from './ShareDialog.vue'
 
 const { user } = useAuth()
@@ -408,8 +409,9 @@ const deleteEntry = async (entry: DirectoryEntry) => {
             <Folder v-if="entry.entry_type === 'Directory'" :size="18" class="entry-icon folder" />
             <Link v-else-if="entry.entry_type === 'Symlink'" :size="18" class="entry-icon symlink" />
             <div v-else-if="isImage(entry.path) && entry.hash" class="entry-thumbnail-container">
-              <img :src="getThumbnailUrl(entry, 'mini')!" :alt="getBasename(entry.path)" class="entry-thumbnail" @error="(e) => (e.target as HTMLImageElement).style.display = 'none'" />
-              <File :size="18" class="entry-icon file fallback-icon" />
+              <Thumb :src="getThumbnailUrl(entry, 'mini')" :alt="getBasename(entry.path)" class="entry-thumbnail">
+                <template #fallback><File :size="18" class="entry-icon file" /></template>
+              </Thumb>
             </div>
             <File v-else :size="18" class="entry-icon file" />
             <span class="entry-name">{{ getBasename(entry.path) }}</span>
@@ -878,12 +880,6 @@ const deleteEntry = async (entry: DirectoryEntry) => {
   height: 100%;
   object-fit: cover;
   border-radius: 2px;
-  z-index: 2;
-}
-
-.fallback-icon {
-  position: absolute;
-  z-index: 1;
 }
 
 .col-size, .col-time {
