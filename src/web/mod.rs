@@ -3,6 +3,7 @@ pub mod face;
 pub mod group;
 pub mod photo;
 pub mod rate_limit;
+pub mod request_id;
 pub mod safe_path;
 pub mod storage;
 pub mod tag;
@@ -26,7 +27,6 @@ use rust_embed::Embed;
 use sea_orm::{ConnectionTrait, DatabaseConnection, Statement};
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
-use tower_http::trace::TraceLayer;
 use utoipa::{
     openapi::security::{HttpAuthScheme, HttpBuilder, SecurityScheme},
     Modify, OpenApi,
@@ -196,15 +196,18 @@ pub enum ApiError {
     Internal { msg: String },
 }
 
+/// The only body a 500 response ever carries.
+pub const INTERNAL_BODY: &str = "Internal server error";
+
 impl IntoResponse for ApiError {
     fn into_response(self) -> axum::response::Response {
         let (status, message) = match &self {
+            // 5xx bodies are generic: the detail (DB/IO error text, paths)
+            // goes only to the log, inside the request's span so it carries
+            // the `x-request-id` the client got back.
             ApiError::Db(e) => {
                 tracing::error!("Database error: {e}");
-                (
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    "Database error".to_string(),
-                )
+                (StatusCode::INTERNAL_SERVER_ERROR, INTERNAL_BODY.to_string())
             }
             ApiError::NotFound { entity, id } => {
                 (StatusCode::NOT_FOUND, format!("{entity} {id} not found"))
@@ -251,17 +254,14 @@ impl IntoResponse for ApiError {
                 });
                 return (
                     StatusCode::TOO_MANY_REQUESTS,
-                    [(
-                        header::RETRY_AFTER,
-                        HeaderValue::from_str(&retry_after_secs.to_string()).unwrap(),
-                    )],
+                    [(header::RETRY_AFTER, HeaderValue::from(*retry_after_secs))],
                     body,
                 )
                     .into_response();
             }
             ApiError::Internal { msg } => {
                 tracing::error!("Internal error: {msg}");
-                (StatusCode::INTERNAL_SERVER_ERROR, msg.clone())
+                (StatusCode::INTERNAL_SERVER_ERROR, INTERNAL_BODY.to_string())
             }
         };
 
@@ -1228,14 +1228,16 @@ pub async fn run(
     db: DatabaseConnection,
     job_sender: JobSender,
     notify_reload: Arc<tokio::sync::Notify>,
-) {
+) -> anyhow::Result<()> {
+    use anyhow::Context;
+
     let mut jinja = Environment::new();
     jinja
         .add_template(
             "directory_index.html",
             include_str!("../../templates/directory_index.html"),
         )
-        .unwrap();
+        .context("compile directory_index template")?;
 
     // Add filters
     jinja.add_filter("format_size", |bytes: i64| format_size(bytes));
@@ -1279,26 +1281,26 @@ pub async fn run(
         .merge(SwaggerUi::new("/api/docs/").url("/api/docs/openapi.json", ApiDoc::openapi()))
         .fallback(get(frontend_handler));
 
-    let app = app
-        .layer(from_fn(csrf_guard))
-        .layer(build_cors_layer(&config))
-        .layer(TraceLayer::new_for_http())
-        // Outermost layer (last `.layer()`): decorates every response,
-        // including errors short-circuited by CSRF/CORS, with the security
-        // baseline (M2) — nosniff / frame-deny / no-referrer / CSP / HSTS.
-        .layer(from_fn(security_headers))
-        .with_state(state);
+    let app = request_id::apply(
+        app.layer(from_fn(csrf_guard))
+            .layer(build_cors_layer(&config)),
+    )
+    // Outermost layer (last `.layer()`): decorates every response,
+    // including errors short-circuited by CSRF/CORS, with the security
+    // baseline (M2) — nosniff / frame-deny / no-referrer / CSP / HSTS.
+    .layer(from_fn(security_headers))
+    .with_state(state);
 
     let listener = tokio::net::TcpListener::bind(&config.server_addr)
         .await
-        .unwrap();
-    tracing::info!("Server listening on {}", listener.local_addr().unwrap());
+        .with_context(|| format!("bind {}", config.server_addr))?;
+    tracing::info!("Server listening on {}", config.server_addr);
     axum::serve(
         listener,
         app.into_make_service_with_connect_info::<std::net::SocketAddr>(),
     )
     .await
-    .unwrap();
+    .context("serve HTTP")
 }
 
 /// Build the CORS layer from `cors_allowed_origins`. Same-origin requests are

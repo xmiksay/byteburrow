@@ -183,11 +183,11 @@ impl Storage {
                 .to_string_lossy()
                 .into_owned();
 
+            // No mtime on this platform/fs: epoch, not a failed listing.
             let modified_at = metadata
                 .modified()
-                .ok()
                 .map(chrono::DateTime::<chrono::Utc>::from)
-                .unwrap();
+                .unwrap_or_default();
 
             let entry_type = if metadata.is_dir() {
                 EntryType::Directory
@@ -207,7 +207,7 @@ impl Storage {
                 hash: None, // Will be calculated if needed
                 entry_type,
                 notify: false,
-                size: metadata.len().try_into().unwrap(),
+                size: i64::try_from(metadata.len()).unwrap_or(i64::MAX),
                 created_at: modified_at,
                 modified_at,
             });

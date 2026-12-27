@@ -185,10 +185,7 @@ pub async fn share_rate_limit(
         let retry_after = share_limiter().window().as_secs();
         (
             StatusCode::TOO_MANY_REQUESTS,
-            [(
-                header::RETRY_AFTER,
-                header::HeaderValue::from_str(&retry_after.to_string()).unwrap(),
-            )],
+            [(header::RETRY_AFTER, header::HeaderValue::from(retry_after))],
             axum::Json(crate::web::ErrorResponse {
                 error: "Too many requests".to_string(),
             }),
