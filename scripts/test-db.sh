@@ -43,6 +43,15 @@ for pair in $(printf '%s' "$query" | tr '&' ' '); do
 done
 set +f
 
+# A fragment is dropped by sqlx's URL parser, so it could hide the real name
+# (`.../byteburrow#_test` connects to `byteburrow`) — refuse it outright.
+case "$url" in
+	*\#*)
+		echo "ERROR: refusing a '#' fragment in the test database URL." >&2
+		exit 1
+		;;
+esac
+
 # Database name = last path segment, without the query string.
 name=${url%%\?*}
 name=${name##*/}

@@ -475,8 +475,10 @@ mod tests {
     #[test]
     fn config_env_fallback() {
         // Unique key names so parallel tests can't interfere.
-        // SAFETY: no other test in this crate reads or writes the environment
-        // concurrently, so there is no racing getenv/setenv.
+        // SAFETY: not actually guaranteed — the parse_* tests run in parallel
+        // and read the environment through `setting()`, so this setenv can
+        // race their getenv. Accepted as test-only debt: this crate is
+        // removed together with the FFI plugins (ADR 0010, phase 2).
         unsafe {
             std::env::set_var("BYTEBURROW_FACE_TEST_UNIQ_A", "7.5");
             std::env::set_var("BYTEBURROW__FACE_TEST_UNIQ_B", "990");
