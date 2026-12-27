@@ -1,7 +1,7 @@
 # 0005. Share access scope: entry-subtree, not storage-level
 
 Status: Validated
-Validated by: branch fix/security-critical — `tests/path_safety_integration.rs` (share recipient on the generic REST routes `show`/`raw`/`list`/`index`/`update`/`remove`/`rename` with raw `..`, `%2e%2e`/`%2E%2E` and `%2F`-encoded traversal, NUL/control characters; share-by-id routes; WebDAV GET/PUT/DELETE/PROPFIND; COPY/MOVE with `..` in `Destination`; MOVE needs write on source and destination; cross-storage COPY/MOVE rejected), `tests/storage_share_scope_integration.rs` (subtree scope, read-only shares), `tests/share_traversal_integration.rs` (share-token routes), `src/web/safe_path.rs` and `src/web/dav/destination.rs` unit tests
+Validated by: branch fix/security-critical — `tests/path_safety_integration.rs` (share recipient on the generic REST routes `show`/`raw`/`list`/`index`/`update`/`remove`/`rename` with raw `..`, `%2e%2e`/`%2E%2E` and `%2F`-encoded traversal, NUL/control characters; share-by-id routes; WebDAV GET/PUT/DELETE/PROPFIND; COPY/MOVE with `..` in `Destination`; MOVE needs write on source and destination; cross-storage COPY/MOVE rejected), `tests/storage_share_scope_integration.rs` (subtree scope, read-only shares), `tests/share_traversal_integration.rs` (share-token routes), `src/web/safe_path.rs` and `src/web/dav/destination.rs` unit tests; #109 (content by hash) — `tests/share_content_scope_integration.rs` (photos, faces, contact counts, meta, thumbnails per share subtree; symlinks leaving a share; `%`/`_` in roots; expired and vanished roots), `tests/share_content_write_integration.rs` (face and tag changes need a writable share; unseen faces 404; tokens reach no photo/face/contact/meta), `src/web/access/tests.rs` and `src/storage/read_tests.rs` unit tests
 Date: 2026-07-23
 
 ## Context
@@ -146,7 +146,12 @@ target's content: as for paths (`Storage::resolves_within`), an entry reached
 only through a share must also resolve inside the share root, so a symlink
 leaving the share does not make its target's photo or faces visible. The
 face list counts its `total` by the SQL rule and drops such an item from its
-page — a page may then be one short.
+page: a page may be short (even empty), and `total` may include faces
+reachable only through a symlink leaving the share. That check needs the
+filesystem, so it cannot move into SQL. Contact face counts are computed in
+SQL by the same rule; the contact list itself stays global. A non-admin gets
+404 for a face they do not see, the same as for a missing id. Each share root
+is resolved once per request; a root gone from disk reaches nothing.
 
 Two kinds of sharing, deliberately different:
 
@@ -162,6 +167,3 @@ Two kinds of sharing, deliberately different:
   full re-match are admin-only); confirming a face adds it to the global
   exemplar pool, so a writable recipient's confirmation influences matching
   everywhere — accepted, like tags on the per-hash `meta` row.
-
-Regression coverage: `tests/share_content_scope_integration.rs`,
-`tests/share_content_write_integration.rs`.
