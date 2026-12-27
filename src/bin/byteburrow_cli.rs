@@ -9,6 +9,7 @@ use byteburrow::{
 use clap::{Args, Parser, Subcommand};
 use sea_orm::{ActiveModelTrait, ColumnTrait, EntityTrait, NotSet, QueryFilter, Set};
 use sea_orm_migration::prelude::*;
+use secrecy::ExposeSecret;
 
 #[derive(Parser)]
 #[command(name = "byteburrow-cli")]
@@ -71,7 +72,7 @@ enum Commands {
 
 #[derive(Subcommand)]
 enum UserCommands {
-    /// Add a new user
+    /// Add a new user (password via hidden prompt on a TTY, else one stdin line)
     Add(AddUserArgs),
     /// List all users
     List,
@@ -97,10 +98,6 @@ struct AddUserArgs {
     #[arg(short, long)]
     name: String,
 
-    /// Password for the user
-    #[arg(short, long)]
-    password: String,
-
     /// User description (optional)
     #[arg(short, long)]
     description: Option<String>,
@@ -125,15 +122,19 @@ async fn main() {
         return;
     }
 
-    let config = Config::from_env();
+    let config = match Config::from_env() {
+        Ok(config) => config,
+        Err(e) => {
+            eprintln!("Configuration error: {e:#}");
+            std::process::exit(1);
+        }
+    };
     Config::set(std::sync::Arc::new(config.clone()));
 
     match &cli.command {
         Commands::TestDb => match db_connect(&config).await {
-            Ok(_) => println!(
-                "Successfully connected to database at {}",
-                config.database_url
-            ),
+            // The URL carries credentials — never print it.
+            Ok(_) => println!("Successfully connected to the database"),
             Err(e) => eprintln!("Failed to connect to database: {}", e),
         },
         Commands::User { command } => {
@@ -256,8 +257,10 @@ async fn handle_user_command(
                 return Err(format!("User '{}' already exists", args.username).into());
             }
 
-            // Hash the password
-            let hashed_password = Auth::hash_password(&args.password)
+            // Never a CLI argument (shell history, `ps`): hidden TTY prompt,
+            // or one line on stdin for scripts.
+            let password = byteburrow::password_input::read_new_password()?;
+            let hashed_password = Auth::hash_password(password.expose_secret())
                 .map_err(|_| "Failed to hash password".to_string())?;
 
             // Create new user
@@ -570,7 +573,9 @@ async fn photo_geocode(config: &Config, limit: u64) -> Result<(), Box<dyn std::e
         eprintln!("Reverse geocoding is disabled (BYTEBURROW__REVERSE_GEOCODE_URL is empty).");
         std::process::exit(1);
     }
-    if config.reverse_geocode_url.contains("{key}") && config.reverse_geocode_api_key.is_empty() {
+    if config.reverse_geocode_url.contains("{key}")
+        && config.reverse_geocode_api_key.expose_secret().is_empty()
+    {
         eprintln!(
             "The configured URL template needs {{key}} but BYTEBURROW__REVERSE_GEOCODE_API_KEY is empty."
         );

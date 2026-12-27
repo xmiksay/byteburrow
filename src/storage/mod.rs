@@ -113,7 +113,7 @@ impl Storage {
                 "storage backend is local; no remote client",
             ));
         }
-        NextcloudClient::from_model(&self.model)
+        NextcloudClient::from_model(&self.model, &crate::config::Config::get().secret_key)
     }
 
     /// Run one blocking remote WebDAV call on the blocking pool — the
@@ -848,17 +848,21 @@ pub async fn validate_storage_path(path: &str) -> Result<()> {
 pub async fn validate_remote_storage(
     remote_url: &str,
     remote_username: &str,
-    remote_password: &str,
+    remote_password: &secrecy::SecretString,
 ) -> Result<()> {
+    use secrecy::ExposeSecret;
+
     let url = remote_url.trim().to_string();
     let user = remote_username.trim().to_string();
-    let pass = remote_password.to_string();
 
     anyhow::ensure!(!url.is_empty(), "remote_url must not be empty");
     anyhow::ensure!(!user.is_empty(), "remote_username must not be empty");
-    anyhow::ensure!(!pass.trim().is_empty(), "remote_password must not be empty");
+    anyhow::ensure!(
+        !remote_password.expose_secret().trim().is_empty(),
+        "remote_password must not be empty"
+    );
 
-    let client = NextcloudClient::new(&url, &user, &pass)
+    let client = NextcloudClient::new(&url, &user, remote_password)
         .map_err(|e| anyhow::Error::new(e).context("Invalid Nextcloud configuration"))?;
 
     tokio::task::spawn_blocking(move || client.ping())

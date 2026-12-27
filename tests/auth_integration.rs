@@ -30,7 +30,7 @@ static DB: OnceCell<DatabaseConnection> = OnceCell::const_new();
 /// Unique suffix so repeated runs against a shared scratch database don't
 /// collide: `Auth::from_user_password` looks users up by (non-unique)
 /// username, so a leftover row from an earlier run would shadow the fresh
-/// fixture and flip the id/rehash assertions. Time-based (not a plain
+/// fixture and flip the id assertions. Time-based (not a plain
 /// counter) so separate processes/runs can't repeat a name.
 fn uniq() -> u32 {
     static COUNTER: AtomicU32 = AtomicU32::new(0);
@@ -52,25 +52,15 @@ async fn test_db() -> &'static DatabaseConnection {
             let database_url = std::env::var("DATABASE_URL").unwrap_or_else(|_| {
                 "postgres://user:password@localhost:15432/byteburrow_test".to_string()
             });
-            Config::set(Arc::new(Config {
-                database_url,
-                salt: "integration-test-salt".to_string(),
-                server_addr: "0.0.0.0:3000".to_string(),
-                thumbnail_storage: "/tmp/thumbnails".to_string(),
-                base_url: "http://localhost:3000".to_string(),
-                token_expiration_days: 30,
-                token_length: 32,
-                plugin_dir: "/tmp".to_string(),
-                ignore_patterns: vec![],
-                cors_allowed_origins: String::new(),
-                trust_forwarded_headers: false,
-                face_match_threshold: 0.8,
-                face_match_margin: 0.05,
-                plugin: std::collections::HashMap::new(),
-                reverse_geocode_url: String::new(),
-                reverse_geocode_api_key: String::new(),
-                reverse_geocode_timeout: 10,
-            }));
+            let config = Config::from_vars([
+                ("BYTEBURROW__DATABASE_URL", database_url.as_str()),
+                (
+                    "BYTEBURROW__SECRET_KEY",
+                    byteburrow::config::TEST_SECRET_KEY,
+                ),
+            ])
+            .expect("test config");
+            Config::set(Arc::new(config));
         });
 
         let db = byteburrow::db_connect(&Config::get())
@@ -92,7 +82,7 @@ async fn create_test_user(
         name: Set(username.to_string()),
         description: Set(None),
         username: Set(username.to_string()),
-        password: Set(Auth::hash_string(password)),
+        password: Set(Auth::hash_password(password).expect("hash password")),
         enabled: Set(enabled),
         admin: Set(false),
         ..Default::default()
@@ -149,34 +139,31 @@ fn login_with_unknown_username_fails() {
 }
 
 #[test]
-fn login_with_legacy_sha256_hash_rehashes_to_argon2id() {
+fn login_with_legacy_sha256_hash_is_rejected() {
+    // ADR 0009 dropped the legacy SHA-256 path: a non-PHC hash never
+    // authenticates and is not rewritten.
+    use sha2::{Digest, Sha256};
     runtime().block_on(async {
         let db = test_db().await;
-        let username = format!("it_login_legacy_rehash_{}", uniq());
+        let username = format!("it_login_legacy_{}", uniq());
         let user = create_test_user(db, &username, "correct-password", true).await;
-        assert!(
-            !user.password.starts_with("$argon2"),
-            "test fixture should seed a legacy SHA-256 hash"
-        );
+        let legacy = format!("{:x}", Sha256::digest(b"correct-password"));
+        let mut active: user::ActiveModel = user.clone().into();
+        active.password = Set(legacy.clone());
+        active.update(db).await.expect("seed legacy hash");
 
-        Auth::from_user_password(&username, "correct-password", db)
+        let err = Auth::from_user_password(&username, "correct-password", db)
             .await
-            .expect("login should succeed against legacy hash");
+            .err()
+            .expect("legacy hash must not authenticate");
+        assert!(matches!(err, AuthError::InvalidCredentials));
 
         let reloaded = user::Entity::find_by_id(user.id)
             .one(db)
             .await
             .expect("query should succeed")
             .expect("user should still exist");
-        assert!(
-            reloaded.password.starts_with("$argon2id$"),
-            "password should have been rehashed to Argon2id after login"
-        );
-
-        // The rehashed password must still authenticate.
-        Auth::from_user_password(&username, "correct-password", db)
-            .await
-            .expect("login should succeed against rehashed password");
+        assert_eq!(reloaded.password, legacy, "no rehash on a failed login");
     });
 }
 

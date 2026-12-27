@@ -12,6 +12,7 @@ use axum::{
     Json, Router,
 };
 use sea_orm::{ActiveModelTrait, ColumnTrait, EntityTrait, PaginatorTrait, QueryFilter, Set};
+use secrecy::{ExposeSecret, SecretString};
 use serde::{Deserialize, Serialize};
 use std::net::SocketAddr;
 use std::sync::Arc;
@@ -21,7 +22,8 @@ use utoipa::ToSchema;
 #[derive(Debug, Deserialize, ToSchema)]
 pub struct LoginRequest {
     pub username: String,
-    pub password: String,
+    #[schema(value_type = String)]
+    pub password: SecretString,
 }
 
 /// Login response
@@ -64,7 +66,8 @@ pub struct CreateUserRequest {
     pub name: String,
     pub description: Option<String>,
     pub username: String,
-    pub password: String,
+    #[schema(value_type = String)]
+    pub password: SecretString,
     pub enabled: Option<bool>,
     pub admin: Option<bool>,
 }
@@ -75,7 +78,8 @@ pub struct UpdateUserRequest {
     pub name: Option<String>,
     pub description: Option<String>,
     pub username: Option<String>,
-    pub password: Option<String>,
+    #[schema(value_type = Option<String>)]
+    pub password: Option<SecretString>,
     pub enabled: Option<bool>,
     pub admin: Option<bool>,
 }
@@ -99,7 +103,8 @@ pub fn router() -> Router<Arc<AppState>> {
 /// Change password request
 #[derive(Debug, Deserialize, ToSchema)]
 pub struct ChangePasswordRequest {
-    pub password: String,
+    #[schema(value_type = String)]
+    pub password: SecretString,
 }
 
 /// Change password handler
@@ -129,7 +134,7 @@ async fn change_password_handler(
     }
 
     // M17: enforce a minimum password length.
-    if payload.password.len() < 8 {
+    if payload.password.expose_secret().len() < 8 {
         return Err(AuthOrApiError::Api(bad_request(
             "Password must be at least 8 characters",
         )));
@@ -143,7 +148,7 @@ async fn change_password_handler(
 
     // Update password
     let mut active_user: user::ActiveModel = user.into();
-    active_user.password = Set(Auth::hash_password(&payload.password)
+    active_user.password = Set(Auth::hash_password(payload.password.expose_secret())
         .map_err(|_| AuthOrApiError::Api(internal("Failed to hash password")))?);
     active_user.update(&state.db).await?;
 
@@ -197,9 +202,13 @@ async fn login_handler(
     }
 
     // Authenticate user
-    let auth = Auth::from_user_password(&payload.username, &payload.password, &state.db)
-        .await
-        .map_err(AuthOrApiError::Auth)?;
+    let auth = Auth::from_user_password(
+        &payload.username,
+        payload.password.expose_secret(),
+        &state.db,
+    )
+    .await
+    .map_err(AuthOrApiError::Auth)?;
 
     // Create token with user agent and IP address
     let config = crate::config::Config::get();
@@ -376,13 +385,13 @@ async fn create_user_handler(
     }
 
     // M17: enforce a minimum password length on create.
-    if payload.password.len() < 8 {
+    if payload.password.expose_secret().len() < 8 {
         return Err(bad_request("Password must be at least 8 characters"));
     }
 
     // Hash password
-    let password_hash =
-        Auth::hash_password(&payload.password).map_err(|_| internal("Failed to hash password"))?;
+    let password_hash = Auth::hash_password(payload.password.expose_secret())
+        .map_err(|_| internal("Failed to hash password"))?;
 
     let new_user = user::ActiveModel {
         name: Set(payload.name),
@@ -439,7 +448,7 @@ async fn update_user_handler(
 
     // M17: enforce a minimum password length on update.
     if let Some(ref password) = payload.password {
-        if password.len() < 8 {
+        if password.expose_secret().len() < 8 {
             return Err(bad_request("Password must be at least 8 characters"));
         }
     }
@@ -474,8 +483,8 @@ async fn update_user_handler(
         active_user.username = Set(username);
     }
     if let Some(password) = payload.password {
-        active_user.password =
-            Set(Auth::hash_password(&password).map_err(|_| internal("Failed to hash password"))?);
+        active_user.password = Set(Auth::hash_password(password.expose_secret())
+            .map_err(|_| internal("Failed to hash password"))?);
     }
     if let Some(enabled) = payload.enabled {
         active_user.enabled = Set(enabled);

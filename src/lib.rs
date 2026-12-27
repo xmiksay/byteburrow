@@ -1,4 +1,5 @@
 use sea_orm::{Database, DatabaseConnection};
+use secrecy::ExposeSecret;
 
 pub mod auth;
 pub mod config;
@@ -19,5 +20,5 @@ pub mod web;
 pub mod test_support;
 
 pub async fn db_connect(config: &config::Config) -> Result<DatabaseConnection, sea_orm::DbErr> {
-    Database::connect(&config.database_url).await
+    Database::connect(config.database_url.expose_secret()).await
 }

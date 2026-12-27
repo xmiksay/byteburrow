@@ -20,6 +20,7 @@ use std::sync::{Mutex, OnceLock};
 use std::time::Duration;
 
 use sea_orm::{ActiveModelTrait, ColumnTrait, DatabaseConnection, EntityTrait, QueryFilter, Set};
+use secrecy::{ExposeSecret, SecretString};
 use tracing::{info, warn};
 
 use crate::config::Config;
@@ -50,19 +51,27 @@ fn place_cache() -> &'static Mutex<PlaceCache> {
 /// Build the request URL from the configured template. Returns `None` when
 /// geocoding is disabled: empty template, or a `{key}` placeholder with no
 /// configured key (Google's API rejects keyless requests).
-pub fn build_url(template: &str, api_key: &str, lat: f64, lon: f64) -> Option<String> {
+///
+/// The result embeds the API key, so it is a `SecretString` too.
+pub fn build_url(
+    template: &str,
+    api_key: &SecretString,
+    lat: f64,
+    lon: f64,
+) -> Option<SecretString> {
+    let api_key = api_key.expose_secret();
     if template.is_empty() {
         return None;
     }
     if template.contains("{key}") && api_key.is_empty() {
         return None;
     }
-    Some(
+    Some(SecretString::from(
         template
             .replace("{lat}", &format!("{lat}"))
             .replace("{lng}", &format!("{lon}"))
             .replace("{key}", api_key),
-    )
+    ))
 }
 
 /// Extract the place name from a provider response. Understands both shapes:
@@ -117,7 +126,7 @@ async fn lookup_place(config: &Config, lat: f64, lon: f64) -> Option<String> {
                 .timeout_global(Some(timeout))
                 .build(),
         );
-        let response = agent.get(&url).call().ok()?;
+        let response = agent.get(url.expose_secret()).call().ok()?;
         let body: serde_json::Value = response.into_body().read_json().ok()?;
         parse_place(&body)
     })
@@ -244,19 +253,22 @@ mod tests {
     fn build_url_substitutes_placeholders() {
         let url = build_url(
             "https://maps.example/geocode?latlng={lat},{lng}&key={key}",
-            "K1",
+            &SecretString::from("K1"),
             46.2,
             6.15,
         )
         .unwrap();
-        assert_eq!(url, "https://maps.example/geocode?latlng=46.2,6.15&key=K1");
+        assert_eq!(
+            url.expose_secret(),
+            "https://maps.example/geocode?latlng=46.2,6.15&key=K1"
+        );
     }
 
     #[test]
     fn build_url_allows_keyless_templates_for_self_hosted_providers() {
         let url = build_url(
             "https://nominatim.local/reverse?lat={lat}&lon={lng}&format=json",
-            "",
+            &SecretString::default(),
             1.0,
             2.0,
         );
@@ -266,9 +278,9 @@ mod tests {
     #[test]
     fn build_url_disabled_cases() {
         // Empty template: the whole feature is off.
-        assert!(build_url("", "K", 1.0, 2.0).is_none());
+        assert!(build_url("", &SecretString::from("K"), 1.0, 2.0).is_none());
         // Keyed template without a key: Google would reject it anyway.
-        assert!(build_url("https://x/?key={key}", "", 1.0, 2.0).is_none());
+        assert!(build_url("https://x/?key={key}", &SecretString::default(), 1.0, 2.0).is_none());
     }
 
     #[test]
@@ -294,25 +306,14 @@ mod tests {
         }
 
         fn mock_config(base: String) -> Config {
-            Config {
-                database_url: String::new(),
-                salt: String::new(),
-                server_addr: String::new(),
-                thumbnail_storage: String::new(),
-                base_url: String::new(),
-                token_expiration_days: 30,
-                token_length: 32,
-                plugin_dir: String::new(),
-                ignore_patterns: vec![],
-                cors_allowed_origins: String::new(),
-                trust_forwarded_headers: false,
-                face_match_threshold: 0.8,
-                face_match_margin: 0.05,
-                plugin: HashMap::new(),
-                reverse_geocode_url: base,
-                reverse_geocode_api_key: String::new(),
-                reverse_geocode_timeout: 5,
-            }
+            let mut config = Config::from_vars([
+                ("BYTEBURROW__DATABASE_URL", "postgres://unused"),
+                ("BYTEBURROW__SECRET_KEY", crate::config::TEST_SECRET_KEY),
+                ("BYTEBURROW__REVERSE_GEOCODE_TIMEOUT", "5"),
+            ])
+            .expect("test config");
+            config.reverse_geocode_url = base;
+            config
         }
 
         async fn make_photo(

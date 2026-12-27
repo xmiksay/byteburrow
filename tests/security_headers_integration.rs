@@ -34,25 +34,15 @@ static CONFIG_INIT: Once = Once::new();
 /// touch the global at all.
 fn ensure_config() {
     CONFIG_INIT.call_once(|| {
-        Config::set(Arc::new(Config {
-            database_url: String::new(),
-            salt: "security-headers-test".to_string(),
-            server_addr: "0.0.0.0:3000".to_string(),
-            thumbnail_storage: "/tmp/thumbnails".to_string(),
-            base_url: "http://localhost:3000".to_string(),
-            token_expiration_days: 30,
-            token_length: 32,
-            plugin_dir: "/tmp".to_string(),
-            ignore_patterns: vec![],
-            cors_allowed_origins: String::new(),
-            trust_forwarded_headers: false,
-            face_match_threshold: 0.8,
-            face_match_margin: 0.05,
-            plugin: std::collections::HashMap::new(),
-            reverse_geocode_url: String::new(),
-            reverse_geocode_api_key: String::new(),
-            reverse_geocode_timeout: 10,
-        }));
+        let config = Config::from_vars([
+            ("BYTEBURROW__DATABASE_URL", "postgres://unused"),
+            (
+                "BYTEBURROW__SECRET_KEY",
+                byteburrow::config::TEST_SECRET_KEY,
+            ),
+        ])
+        .expect("test config");
+        Config::set(Arc::new(config));
     });
 }
 

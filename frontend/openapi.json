@@ -3779,7 +3779,7 @@
               "string",
               "null"
             ],
-            "description": "Nextcloud **app password**. Required when `backend == \"nextcloud\"`,\nwrite-only (never returned)."
+            "description": "Nextcloud **app password**. Required when `backend == \"nextcloud\"`,\nwrite-only (never returned), encrypted at rest."
           },
           "remote_url": {
             "type": [

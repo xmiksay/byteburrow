@@ -18,7 +18,9 @@ use axum::http::{header, Request, StatusCode, Uri};
 use axum::response::{IntoResponse, Response};
 use axum::routing::any;
 use axum::Router;
+use base64::Engine as _;
 use sea_orm::{DatabaseConnection, Set};
+use secrecy::SecretString;
 use tokio::sync::OnceCell;
 
 use byteburrow::auth::Auth;
@@ -46,25 +48,15 @@ async fn test_db() -> &'static DatabaseConnection {
             let database_url = std::env::var("DATABASE_URL").unwrap_or_else(|_| {
                 "postgres://user:password@localhost:15432/byteburrow_test".to_string()
             });
-            Config::set(Arc::new(Config {
-                database_url,
-                salt: "integration-test-salt".to_string(),
-                server_addr: "0.0.0.0:3000".to_string(),
-                thumbnail_storage: "/tmp/thumbnails".to_string(),
-                base_url: "http://localhost:3000".to_string(),
-                token_expiration_days: 30,
-                token_length: 32,
-                plugin_dir: "/tmp".to_string(),
-                ignore_patterns: vec![],
-                cors_allowed_origins: String::new(),
-                trust_forwarded_headers: false,
-                face_match_threshold: 0.8,
-                face_match_margin: 0.05,
-                plugin: std::collections::HashMap::new(),
-                reverse_geocode_url: String::new(),
-                reverse_geocode_api_key: String::new(),
-                reverse_geocode_timeout: 10,
-            }));
+            let config = Config::from_vars([
+                ("BYTEBURROW__DATABASE_URL", database_url.as_str()),
+                (
+                    "BYTEBURROW__SECRET_KEY",
+                    byteburrow::config::TEST_SECRET_KEY,
+                ),
+            ])
+            .expect("test config");
+            Config::set(Arc::new(config));
         });
 
         let db = byteburrow::db_connect(&Config::get())
@@ -127,12 +119,16 @@ impl MockDav {
             .unwrap()
             .push((method.to_string(), rel.clone()));
 
-        // Basic auth must be present (the client always sends it).
+        // Basic auth must carry the exact app password — proves the stored
+        // (encrypted) password was decrypted at the storage boundary.
+        let expected = format!(
+            "Basic {}",
+            base64::engine::general_purpose::STANDARD.encode("owner:app-password")
+        );
         let authed = headers
             .get(header::AUTHORIZATION)
             .and_then(|v| v.to_str().ok())
-            .map(|v| v.starts_with("Basic "))
-            .unwrap_or(false);
+            .is_some_and(|v| v == expected);
         if !authed {
             return StatusCode::UNAUTHORIZED.into_response();
         }
@@ -302,7 +298,7 @@ async fn make_owner(db: &DatabaseConnection, tag: &str) -> (user::Model, group::
         name: Set(format!("nc_{tag}_{n}")),
         description: Set(None),
         username: Set(format!("nc_{tag}_{n}")),
-        password: Set(Auth::hash_string("pw")),
+        password: Set(Auth::hash_password("pw").expect("hash password")),
         enabled: Set(true),
         admin: Set(false),
         ..Default::default()
@@ -340,7 +336,13 @@ async fn make_remote_storage(
         backend: Set(BACKEND_NEXTCLOUD.to_string()),
         remote_url: Set(Some(base_url.to_string())),
         remote_username: Set(Some("owner".to_string())),
-        remote_password: Set(Some("app-password".to_string())),
+        remote_password: Set(Some(
+            storage::encrypt_remote_password(
+                &Config::get().secret_key,
+                &SecretString::from("app-password"),
+            )
+            .expect("encrypt app password"),
+        )),
         ..Default::default()
     }
     .insert(db)
@@ -545,18 +547,25 @@ fn nextcloud_validation_probes_the_dav_base() {
         let tree: Tree = Arc::new(Mutex::new(HashMap::new()));
         let (base_url, _dav) = spawn_mock_dav(tree.clone()).await;
 
-        byteburrow::storage::validate_remote_storage(&base_url, "owner", "app-password")
+        let password = SecretString::from("app-password");
+        byteburrow::storage::validate_remote_storage(&base_url, "owner", &password)
             .await
             .expect("live server validates");
 
-        // A port nothing listens on.
-        let err = byteburrow::storage::validate_remote_storage(
-            "http://127.0.0.1:9",
+        // Wrong credentials are rejected by the server.
+        byteburrow::storage::validate_remote_storage(
+            &base_url,
             "owner",
-            "app-password",
+            &SecretString::from("wrong"),
         )
         .await
-        .expect_err("dead server must fail");
+        .expect_err("wrong app password must fail");
+
+        // A port nothing listens on.
+        let err =
+            byteburrow::storage::validate_remote_storage("http://127.0.0.1:9", "owner", &password)
+                .await
+                .expect_err("dead server must fail");
         assert!(err.to_string().contains("Cannot reach Nextcloud"));
     });
 }
