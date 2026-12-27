@@ -76,6 +76,7 @@ pub(crate) async fn get_share_handler(
     request_body = ShareEntryRequest,
     responses(
         (status = 200, description = "Share updated", body = ShareResponse),
+        (status = 400, description = "expires_in_days over 36500", body = ErrorResponse),
         (status = 403, description = "Not the entry's owner, or an app password", body = ErrorResponse),
         (status = 404, description = "Share not found", body = ErrorResponse),
     ),
@@ -104,7 +105,7 @@ pub(crate) async fn update_share_handler(
     // Absent/null keeps the current expiry, so editing other fields of a
     // share never silently drops its expiry; `0` clears it.
     if let Some(days) = payload.expires_in_days {
-        active.expires_at = Set(resolve_share_expiry(Some(days)));
+        active.expires_at = Set(resolve_share_expiry(Some(days))?);
     }
     let updated = save_or_err(active, &state.db).await?;
     Ok(Json(ShareResponse::from_model(updated, row)))

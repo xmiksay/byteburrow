@@ -13,7 +13,7 @@ use crate::web::app_password::require_session;
 use crate::web::entries::{PathQuery, write_err};
 use crate::web::share_by_id;
 use crate::web::{
-    ApiError, AppState, ErrorResponse, not_found_msg, require_entry_owner,
+    ApiError, AppState, ErrorResponse, bad_request, not_found_msg, require_entry_owner,
     require_storage_path_access, safe_path, user_group_ids,
 };
 use axum::{
@@ -51,7 +51,7 @@ pub struct ShareEntryRequest {
     /// Days until the share expires, counted from now: a positive value sets
     /// `expires_at = now + days`, `0` means never (issue #9 / B8). `null` or
     /// absent means never on create and *keeps the current expiry* on update.
-    #[schema(minimum = 0)]
+    #[schema(minimum = 0, maximum = 36500)]
     pub expires_in_days: Option<u64>,
     pub public_link: bool,
     pub user_ids: Vec<i32>,
@@ -114,12 +114,24 @@ impl ShareResponse {
     }
 }
 
+/// The longest expiry a share may get: 100 years.
+pub(crate) const MAX_EXPIRES_IN_DAYS: u64 = 36_500;
+
 /// Resolve a share's absolute expiry from `expires_in_days` (shared by create
-/// and update so their semantics cannot drift, issue #9 / B8).
-pub(crate) fn resolve_share_expiry(expires_in_days: Option<u64>) -> Option<chrono::NaiveDateTime> {
-    expires_in_days
-        .filter(|&days| days > 0)
-        .map(|days| chrono::Utc::now().naive_utc() + chrono::Duration::days(days as i64))
+/// and update so their semantics cannot drift, issue #9 / B8). More than
+/// [`MAX_EXPIRES_IN_DAYS`] is a 400, never an overflow panic.
+pub(crate) fn resolve_share_expiry(
+    expires_in_days: Option<u64>,
+) -> Result<Option<chrono::NaiveDateTime>, ApiError> {
+    match expires_in_days {
+        None | Some(0) => Ok(None),
+        Some(days) if days > MAX_EXPIRES_IN_DAYS => Err(bad_request(format!(
+            "expires_in_days must be at most {MAX_EXPIRES_IN_DAYS}"
+        ))),
+        Some(days) => Ok(Some(
+            chrono::Utc::now().naive_utc() + chrono::Duration::days(days.cast_signed()),
+        )),
+    }
 }
 
 /// A fresh public-link token (UUIDv4, 122 random bits — unguessable, so a
@@ -188,6 +200,7 @@ pub(crate) async fn list_entry_shares_handler(
     request_body = ShareEntryRequest,
     responses(
         (status = 200, description = "Share created", body = ShareResponse),
+        (status = 400, description = "expires_in_days over 36500", body = ErrorResponse),
         (status = 403, description = "Not the entry's owner, or an app password", body = ErrorResponse),
         (status = 404, description = "Path not found", body = ErrorResponse),
     ),
@@ -204,6 +217,7 @@ pub(crate) async fn create_share_handler(
     // A share outlives the credential that made it, so no app password (ADR 0014).
     require_session(&auth)?;
     safe_path::validate(&q.path)?;
+    let expires_at = resolve_share_expiry(payload.expires_in_days)?;
     let path = q.path.trim_matches('/');
     let storage = Storage::find_by_id(&state.db, id).await?;
     // Authorize before the lookup and `ensure_entry`, which inserts a row:
@@ -232,7 +246,7 @@ pub(crate) async fn create_share_handler(
         can_write: Set(payload.can_write),
         user_ids: Set(payload.user_ids),
         group_ids: Set(payload.group_ids),
-        expires_at: Set(resolve_share_expiry(payload.expires_in_days)),
+        expires_at: Set(expires_at),
         created_at: Set(chrono::Utc::now().naive_utc()),
         ..Default::default()
     }
@@ -313,7 +327,9 @@ mod tests {
     #[test]
     fn positive_days_sets_future_expiry() {
         let before = chrono::Utc::now().naive_utc();
-        let expiry = resolve_share_expiry(Some(7)).expect("positive days must yield an expiry");
+        let expiry = resolve_share_expiry(Some(7))
+            .expect("in range")
+            .expect("positive days must yield an expiry");
         let expected = before + chrono::Duration::days(7);
         assert!((expiry - expected).num_seconds().abs() <= 1);
         assert!(expiry > before);
@@ -321,7 +337,14 @@ mod tests {
 
     #[test]
     fn zero_or_absent_days_never_expire() {
-        assert_eq!(resolve_share_expiry(Some(0)), None);
-        assert_eq!(resolve_share_expiry(None), None);
+        assert_eq!(resolve_share_expiry(Some(0)).expect("ok"), None);
+        assert_eq!(resolve_share_expiry(None).expect("ok"), None);
+    }
+
+    #[test]
+    fn huge_days_are_refused_not_a_panic() {
+        assert!(resolve_share_expiry(Some(super::MAX_EXPIRES_IN_DAYS)).is_ok());
+        assert!(resolve_share_expiry(Some(super::MAX_EXPIRES_IN_DAYS + 1)).is_err());
+        assert!(resolve_share_expiry(Some(u64::MAX)).is_err());
     }
 }

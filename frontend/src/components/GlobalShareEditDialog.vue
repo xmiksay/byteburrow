@@ -9,7 +9,7 @@ import {
 } from '@lucide/vue'
 import { storageService } from '../services/storage'
 import type { Shared } from '../types'
-import { expiresInDaysPayload } from '../utils/shareExpiry'
+import { currentExpiry, expiresInDaysPayload, isInvalidExpiry } from '../utils/shareExpiry'
 import UserSelect from './UserSelect.vue'
 import GroupSelect from './GroupSelect.vue'
 
@@ -26,6 +26,7 @@ const expiresInDays = ref<number | string | null>(null)
 const selectedUserIds = ref<number[]>([...(props.share.user_ids || [])])
 const selectedGroupIds = ref<number[]>([...(props.share.group_ids || [])])
 const isPublicLink = ref(props.share.has_public_link)
+const expiry = currentExpiry(props.share.expires_at)
 
 const handleUpdate = async () => {
   try {
@@ -39,6 +40,8 @@ const handleUpdate = async () => {
     }
 
     await storageService.updateShare(props.share.id, payload)
+    // Applied: a second save must not extend the expiry again.
+    expiresInDays.value = null
     emit('updated')
     emit('close')
   } catch (err: any) {
@@ -104,6 +107,12 @@ const handleUpdate = async () => {
             <div class="setting-info">
               <label>Expiration (days)</label>
               <span>Empty keeps the current expiry; 0 for never</span>
+              <span :class="{ 'expiry-expired': expiry.expired }">
+                Current: {{ expiry.text }}{{ expiry.expired ? ' (expired)' : '' }}
+              </span>
+              <span v-if="isInvalidExpiry(expiresInDays)" class="expiry-expired">
+                Enter 0 or a positive number of days (at most 36500)
+              </span>
             </div>
             <input 
               type="number" 
@@ -117,7 +126,7 @@ const handleUpdate = async () => {
           <button 
             class="btn-primary share-btn" 
             @click="handleUpdate" 
-            :disabled="submitting || (!isPublicLink && selectedUserIds.length === 0 && selectedGroupIds.length === 0)"
+            :disabled="submitting || isInvalidExpiry(expiresInDays) || (!isPublicLink && selectedUserIds.length === 0 && selectedGroupIds.length === 0)"
           >
             <Share2 :size="18" />
             <span>{{ submitting ? 'Updating...' : 'Update share' }}</span>
@@ -129,6 +138,8 @@ const handleUpdate = async () => {
 </template>
 
 <style scoped>
+.expiry-expired { color: var(--danger-color) !important; }
+
 .modal-overlay {
   position: fixed;
   inset: 0;

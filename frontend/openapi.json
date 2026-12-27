@@ -1817,6 +1817,16 @@
               }
             }
           },
+          "400": {
+            "description": "expires_in_days over 36500",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
           "403": {
             "description": "Not the entry's owner, or an app password",
             "content": {
@@ -3069,6 +3079,16 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ShareResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "expires_in_days over 36500",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
                 }
               }
             }
@@ -5280,6 +5300,7 @@
             ],
             "format": "int64",
             "description": "Days until the share expires, counted from now: a positive value sets\n`expires_at = now + days`, `0` means never (issue #9 / B8). `null` or\nabsent means never on create and *keeps the current expiry* on update.",
+            "maximum": 36500,
             "minimum": 0
           },
           "group_ids": {

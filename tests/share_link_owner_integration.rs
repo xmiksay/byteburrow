@@ -105,6 +105,21 @@ fn editing_a_share_keeps_its_expiry_unless_changed() {
         assert_eq!(json(&body)["expires_at"], expires, "{body}");
         assert_eq!(json(&body)["can_write"], true);
 
+        // An explicit `null` keeps it too.
+        let (s, _, body) = call(&db, Method::PUT, &uri, &h, share(r#","expires_in_days":null"#)).await;
+        assert_eq!(s, StatusCode::OK, "{body}");
+        assert_eq!(json(&body)["expires_at"], expires, "{body}");
+
+        // Past the 100-year cap: 400, not an overflow panic; nothing changes.
+        for days in ["36501", &u64::MAX.to_string()] {
+            let extra = format!(r#","expires_in_days":{days}"#);
+            let (s, _, body) = call(&db, Method::PUT, &uri, &h, share(&extra)).await;
+            assert_eq!(s, StatusCode::BAD_REQUEST, "{days}: {body}");
+            let create = format!("/api/storage/{}/shares?path=dir", stor.id);
+            let (s, _, body) = call(&db, Method::POST, &create, &h, share(&extra)).await;
+            assert_eq!(s, StatusCode::BAD_REQUEST, "{days}: {body}");
+        }
+
         let (_, _, body) = call(&db, Method::PUT, &uri, &h, share(r#","expires_in_days":0"#)).await;
         assert!(json(&body)["expires_at"].is_null(), "{body}");
     });
