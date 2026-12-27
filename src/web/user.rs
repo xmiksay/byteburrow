@@ -1,5 +1,6 @@
 use crate::auth::{Auth, AuthError};
 use crate::entity::user;
+use crate::web::app_password::{require_session, validate_account_password};
 use crate::web::{
     bad_request, conflict, forbidden, internal, message, not_found, require_admin, save_or_err,
     user_name_taken, ApiError, AppState, ErrorResponse, MessageResponse, Page, Pagination,
@@ -117,7 +118,8 @@ pub struct ChangePasswordRequest {
     request_body = ChangePasswordRequest,
     responses(
         (status = 200, description = "Password changed successfully"),
-        (status = 403, description = "Permission denied", body = ErrorResponse),
+        (status = 400, description = "Password too short or app-password shaped", body = ErrorResponse),
+        (status = 403, description = "Permission denied or app-password auth", body = ErrorResponse),
         (status = 404, description = "User not found", body = ErrorResponse),
     ),
     security(("bearer" = []))
@@ -128,17 +130,13 @@ async fn change_password_handler(
     State(state): State<Arc<AppState>>,
     Json(payload): Json<ChangePasswordRequest>,
 ) -> Result<impl IntoResponse, AuthOrApiError> {
-    // Check permission: user can change own password, admin can change any.
+    // Check permission: user can change own password, admin can change any
+    // — but never from an app password (ADR 0014).
+    require_session(&auth)?;
     if auth.user.id != id && !auth.user.admin {
         return Err(AuthOrApiError::Api(forbidden("Permission denied")));
     }
-
-    // M17: enforce a minimum password length.
-    if payload.password.expose_secret().len() < 8 {
-        return Err(AuthOrApiError::Api(bad_request(
-            "Password must be at least 8 characters",
-        )));
-    }
+    validate_account_password(&payload.password)?;
 
     // Find user
     let user = user::Entity::find_by_id(id)
@@ -388,10 +386,7 @@ async fn create_user_handler(
         )));
     }
 
-    // M17: enforce a minimum password length on create.
-    if payload.password.expose_secret().len() < 8 {
-        return Err(bad_request("Password must be at least 8 characters"));
-    }
+    validate_account_password(&payload.password)?;
 
     // Hash password
     let password_hash = Auth::hash_password(payload.password.expose_secret())
@@ -450,11 +445,8 @@ async fn update_user_handler(
         }
     }
 
-    // M17: enforce a minimum password length on update.
     if let Some(ref password) = payload.password {
-        if password.expose_secret().len() < 8 {
-            return Err(bad_request("Password must be at least 8 characters"));
-        }
+        validate_account_password(password)?;
     }
 
     // M18: prevent an admin from demoting or disabling themselves if they

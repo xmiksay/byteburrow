@@ -6,10 +6,18 @@
 //! 0009) is stored. Being high-entropy, it is verified by one indexed lookup —
 //! no Argon2, no cache — so a revocation takes effect on the next request.
 //!
-//! Accepted as the Basic-auth password (with the owner's username) and as a
-//! Bearer token. Failures count toward the same per-IP / per-username buckets
-//! as account-password failures (ADR 0013).
+//! Accepted only in the `Authorization` header: as the Basic-auth password
+//! (with the owner's username) or as a Bearer token — never from the session
+//! cookie. Failures count toward the same per-IP / per-username buckets as
+//! account-password failures (ADR 0013). The resulting [`Auth`] is marked
+//! `via_app_password`, which keeps it out of credential and admin management
+//! (`web::app_password::require_session`).
 
+use axum::http::request::Parts;
+use axum::RequestPartsExt;
+use axum_extra::headers::authorization::{Basic, Bearer};
+use axum_extra::headers::Authorization;
+use axum_extra::TypedHeader;
 use chrono::{DateTime, Duration, Utc};
 use sea_orm::sea_query::Expr;
 use sea_orm::{
@@ -71,47 +79,56 @@ pub(crate) fn needs_touch(last_used: Option<DateTime<Utc>>, now: DateTime<Utc>) 
     last_used.is_none_or(|t| now - t >= Duration::seconds(TOUCH_INTERVAL_SECS))
 }
 
-/// Basic auth: an app password is checked first (cheap HMAC lookup); only a
-/// password *without* the prefix falls back to the account password (Argon2,
-/// [`basic::authenticate`]).
-pub async fn authenticate_basic<C: ConnectionTrait>(
+/// Authenticate the credentials in the `Authorization` header that need the
+/// DB: Basic (app password or account password) and a Bearer app password.
+/// `Ok(None)` when neither is present — the caller then looks for a session
+/// token (Bearer or cookie).
+pub async fn authenticate_header<C: ConnectionTrait>(
+    parts: &mut Parts,
     db: &C,
-    username: &str,
-    password: &str,
     client_ip: Option<&str>,
-) -> Result<user::Model, AuthError> {
-    if !is_app_password(password) {
-        return basic::authenticate(db, username, password, client_ip).await;
+) -> Result<Option<Auth>, AuthError> {
+    if let Ok(TypedHeader(Authorization(basic))) =
+        parts.extract::<TypedHeader<Authorization<Basic>>>().await
+    {
+        let (username, password) = (basic.username(), basic.password());
+        if !is_app_password(password) {
+            // Only a password *without* the prefix pays for Argon2.
+            let user = basic::authenticate(db, username, password, client_ip).await?;
+            return Ok(Some(Auth::new(user)));
+        }
+        let limiter = auth_failure_limiter();
+        let user = authenticate_with(db, limiter, Some(username), password, client_ip).await?;
+        return Ok(Some(via_app_password(user)));
     }
-    authenticate_with(
-        db,
-        auth_failure_limiter(),
-        Some(username),
-        password,
-        client_ip,
-    )
-    .await
+    if let Ok(TypedHeader(Authorization(bearer))) =
+        parts.extract::<TypedHeader<Authorization<Bearer>>>().await
+    {
+        if is_app_password(bearer.token()) {
+            let limiter = auth_failure_limiter();
+            let user = authenticate_with(db, limiter, None, bearer.token(), client_ip).await?;
+            return Ok(Some(via_app_password(user)));
+        }
+    }
+    Ok(None)
 }
 
-/// Bearer: `Ok(None)` when `token` is not an app password (the caller then
-/// treats it as a session token).
-pub async fn authenticate_bearer<C: ConnectionTrait>(
-    db: &C,
-    token: &str,
-    client_ip: Option<&str>,
-) -> Result<Option<user::Model>, AuthError> {
-    if !is_app_password(token) {
-        return Ok(None);
+fn via_app_password(user: user::Model) -> Auth {
+    Auth {
+        user,
+        via_app_password: true,
     }
-    authenticate_with(db, auth_failure_limiter(), None, token, client_ip)
-        .await
-        .map(Some)
 }
 
 /// Resolve `token` to its enabled owner; with `username` (Basic auth) the
 /// owner must also carry that username. Every rejection is 401 — a disabled
 /// owner included, so a DAV client re-prompts instead of retrying — and is
 /// recorded in the failure buckets; a full bucket turns it into 429.
+///
+/// The bucket is not consulted *before* the lookup: a device holding a valid
+/// token must keep working while someone else fills the bucket, so the limit
+/// only turns a failure's 401 into 429. Each attempt still costs one indexed
+/// select — cheap, and guessing a 256-bit token is not a practical threat.
 pub(crate) async fn authenticate_with<C: ConnectionTrait>(
     db: &C,
     limiter: &RateLimiter,

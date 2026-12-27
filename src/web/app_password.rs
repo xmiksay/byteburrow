@@ -1,12 +1,18 @@
 //! `/api/user/me/app-passwords` — the caller manages their own named
 //! per-device app passwords (ADR 0014). There is no admin view of other
 //! users' app passwords: another user's id is a plain 404.
+//!
+//! Credential management needs a login session: a caller authenticated with
+//! an app password gets 403 here, on the account-password change and on every
+//! admin endpoint ([`require_session`]). Otherwise a stolen device token could
+//! mint a fresh app password or reset the account password, and revoking the
+//! stolen token would no longer cut the thief off.
 
 use crate::auth::{app_password as core, Auth};
 use crate::entity::app_password;
 use crate::web::{
-    bad_request, internal, message, not_found, ApiError, AppState, ErrorResponse, MessageResponse,
-    Page, Pagination,
+    bad_request, forbidden, internal, message, not_found, ApiError, AppState, ErrorResponse,
+    MessageResponse, Page, Pagination,
 };
 use axum::{
     extract::{Path, Query, State},
@@ -85,6 +91,38 @@ fn expose<S: Serializer>(secret: &SecretString, s: S) -> Result<S::Ok, S::Error>
     s.serialize_str(secret.expose_secret())
 }
 
+/// Minimum account-password length (M17).
+const ACCOUNT_PASSWORD_MIN_LEN: usize = 8;
+
+/// Reject a caller authenticated with an app password (403).
+pub fn require_session(auth: &Auth) -> Result<(), ApiError> {
+    if auth.via_app_password {
+        return Err(forbidden(
+            "Not allowed with an app password; sign in with the account password",
+        ));
+    }
+    Ok(())
+}
+
+/// Validate a new account password: at least 8 bytes (M17), and not shaped
+/// like an app password — Basic auth would route it to the app-password
+/// lookup, so it would never reach Argon2 and DAV access would silently fail.
+pub fn validate_account_password(password: &SecretString) -> Result<(), ApiError> {
+    let password = password.expose_secret();
+    if password.len() < ACCOUNT_PASSWORD_MIN_LEN {
+        return Err(bad_request(format!(
+            "Password must be at least {ACCOUNT_PASSWORD_MIN_LEN} characters"
+        )));
+    }
+    if core::is_app_password(password) {
+        return Err(bad_request(format!(
+            "Password must not start with \"{}\"",
+            core::PREFIX
+        )));
+    }
+    Ok(())
+}
+
 /// Trim and bound a device name.
 pub(crate) fn validate_name(raw: &str) -> Result<String, ApiError> {
     let name = raw.trim();
@@ -108,6 +146,7 @@ pub(crate) fn validate_name(raw: &str) -> Result<String, ApiError> {
     responses(
         (status = 200, description = "Paginated app passwords (no tokens)", body = Page<AppPasswordResponse>),
         (status = 401, description = "Not authenticated", body = ErrorResponse),
+        (status = 403, description = "Authenticated with an app password", body = ErrorResponse),
     ),
     security(("bearer" = []))
 )]
@@ -116,6 +155,7 @@ async fn list_handler(
     Query(pagination): Query<Pagination>,
     State(state): State<Arc<AppState>>,
 ) -> Result<Json<Page<AppPasswordResponse>>, ApiError> {
+    require_session(&auth)?;
     let paginator = app_password::Entity::find()
         .filter(app_password::Column::UserId.eq(auth.user.id))
         .order_by_asc(app_password::Column::Id)
@@ -136,6 +176,7 @@ async fn list_handler(
         (status = 200, description = "Created; the token is returned only here", body = CreatedAppPasswordResponse),
         (status = 400, description = "Invalid name", body = ErrorResponse),
         (status = 401, description = "Not authenticated", body = ErrorResponse),
+        (status = 403, description = "Authenticated with an app password", body = ErrorResponse),
     ),
     security(("bearer" = []))
 )]
@@ -144,6 +185,7 @@ async fn create_handler(
     State(state): State<Arc<AppState>>,
     Json(payload): Json<CreateAppPasswordRequest>,
 ) -> Result<Json<CreatedAppPasswordResponse>, ApiError> {
+    require_session(&auth)?;
     let name = validate_name(&payload.name)?;
     let (row, token) = core::create(&state.db, auth.user.id, name)
         .await
@@ -168,6 +210,7 @@ async fn create_handler(
     responses(
         (status = 200, description = "Revoked", body = MessageResponse),
         (status = 401, description = "Not authenticated", body = ErrorResponse),
+        (status = 403, description = "Authenticated with an app password", body = ErrorResponse),
         (status = 404, description = "No such app password of the caller", body = ErrorResponse),
     ),
     security(("bearer" = []))
@@ -177,6 +220,7 @@ async fn delete_handler(
     Path(id): Path<i32>,
     State(state): State<Arc<AppState>>,
 ) -> Result<Json<MessageResponse>, ApiError> {
+    require_session(&auth)?;
     let res = app_password::Entity::delete_many()
         .filter(app_password::Column::Id.eq(id))
         .filter(app_password::Column::UserId.eq(auth.user.id))
@@ -202,6 +246,31 @@ mod tests {
         assert!(validate_name("   ").is_err());
         assert!(validate_name(&"x".repeat(NAME_MAX_CHARS + 1)).is_err());
         assert!(validate_name(&"ž".repeat(NAME_MAX_CHARS)).is_ok());
+    }
+
+    #[test]
+    fn account_password_must_be_long_enough_and_not_app_password_shaped() {
+        let pw = |s: &str| SecretString::from(s.to_string());
+        assert!(validate_account_password(&pw("short")).is_err());
+        assert!(validate_account_password(&pw("bbapp_long-enough")).is_err());
+        assert!(validate_account_password(&pw("long-enough")).is_ok());
+    }
+
+    #[test]
+    fn session_is_required_unless_app_password() {
+        let user = crate::entity::user::Model {
+            id: 1,
+            name: "n".into(),
+            description: None,
+            username: "u".into(),
+            password: String::new(),
+            enabled: true,
+            admin: true,
+        };
+        let mut auth = Auth::new(user);
+        assert!(require_session(&auth).is_ok());
+        auth.via_app_password = true;
+        assert!(require_session(&auth).is_err());
     }
 
     #[test]

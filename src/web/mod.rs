@@ -430,12 +430,14 @@ pub fn apply_optional<T>(field: &mut T, value: Option<T>) {
     }
 }
 
-/// Helper function to check if user is admin
+/// Admin only, and never through an app password (ADR 0014): an admin
+/// endpoint could otherwise persist a stolen device token's access.
 pub fn require_admin(auth: &Auth) -> Result<(), ApiError> {
-    if !auth.user.admin {
-        return Err(forbidden("Admin access required"));
-    }
-    Ok(())
+    app_password::require_session(auth)?;
+    auth.user
+        .admin
+        .then_some(())
+        .ok_or_else(|| forbidden("Admin access required"))
 }
 
 /// Helper function to verify a user exists by ID
@@ -1260,31 +1262,9 @@ pub async fn run(
         notify_reload: notify_reload.clone(),
     });
 
-    // Give the inotify handler a way to trigger an immediate reload. We
-    // already hold one; the web layer signals via `state.notify_reload`.
-
-    // API router - all API routes under /api
-    let api_router = Router::new()
-        .route("/health", get(health_handler))
-        .route("/version", get(version_handler))
-        .route("/ws", get(ws::ws_handler))
-        .nest("/user", user::router().merge(app_password::router()))
-        .nest("/group", group::router())
-        .nest("/storage", storage::router())
-        .nest("/tag", tag::router())
-        .nest("/photo", photo::router())
-        .nest("/face", face::router());
-
-    let app = Router::new()
-        .nest("/api", api_router)
-        // DAV gateway mounts at /dav (not under /api) — WebDAV/CalDAV/CardDAV
-        // clients expect a clean path root.
-        .merge(dav::router())
-        .merge(SwaggerUi::new("/api/docs/").url("/api/docs/openapi.json", ApiDoc::openapi()))
-        .fallback(get(frontend_handler));
-
     let app = request_id::apply(
-        app.layer(from_fn(csrf_guard))
+        routes()
+            .layer(from_fn(csrf_guard))
             .layer(build_cors_layer(&config)),
     )
     // Outermost layer (last `.layer()`): decorates every response,
@@ -1303,6 +1283,29 @@ pub async fn run(
     )
     .await
     .context("serve HTTP")
+}
+
+/// Every route of the server (API under `/api`, DAV, Swagger, SPA fallback),
+/// before the CSRF / CORS / security-header layers that [`run`] adds.
+pub fn routes() -> Router<Arc<AppState>> {
+    let api_router = Router::new()
+        .route("/health", get(health_handler))
+        .route("/version", get(version_handler))
+        .route("/ws", get(ws::ws_handler))
+        .nest("/user", user::router().merge(app_password::router()))
+        .nest("/group", group::router())
+        .nest("/storage", storage::router())
+        .nest("/tag", tag::router())
+        .nest("/photo", photo::router())
+        .nest("/face", face::router());
+
+    Router::new()
+        .nest("/api", api_router)
+        // DAV gateway mounts at /dav (not under /api) — WebDAV/CalDAV/CardDAV
+        // clients expect a clean path root.
+        .merge(dav::router())
+        .merge(SwaggerUi::new("/api/docs/").url("/api/docs/openapi.json", ApiDoc::openapi()))
+        .fallback(get(frontend_handler))
 }
 
 /// Build the CORS layer from `cors_allowed_origins`. Same-origin requests are

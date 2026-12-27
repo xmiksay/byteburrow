@@ -10,7 +10,7 @@ use axum::{
     RequestPartsExt,
 };
 use axum_extra::{
-    headers::{authorization::Basic, authorization::Bearer, Authorization},
+    headers::{authorization::Bearer, Authorization},
     TypedHeader,
 };
 use chrono::{Duration, Utc};
@@ -124,30 +124,16 @@ impl FromRequestParts<Arc<AppState>> for Auth {
         let trust_forwarded_headers = crate::config::Config::get().trust_forwarded_headers;
         let ip_address = resolve_ip_address(&parts.headers, peer, trust_forwarded_headers);
 
-        // KISS-7: Basic auth needs the DB (verifies a password), so check it
-        // first as a special case. Bearer / query-param / cookie are unified
-        // into [`extract_token`].
-        if let Ok(TypedHeader(Authorization(basic))) =
-            parts.extract::<TypedHeader<Authorization<Basic>>>().await
+        // Credentials in the Authorization header that need the DB first:
+        // Basic (app password or account password) and a Bearer app password.
+        if let Some(auth) =
+            app_password::authenticate_header(parts, &state.db, ip_address.as_deref()).await?
         {
-            let user = app_password::authenticate_basic(
-                &state.db,
-                basic.username(),
-                basic.password(),
-                ip_address.as_deref(),
-            )
-            .await?;
-            return Ok(Auth::new(user));
+            return Ok(auth);
         }
-
         let token = extract_token(parts)
             .await
             .ok_or(AuthError::MissingCredentials)?;
-        if let Some(user) =
-            app_password::authenticate_bearer(&state.db, &token, ip_address.as_deref()).await?
-        {
-            return Ok(Auth::new(user));
-        }
         Self::from_token(&token, &state.db, user_agent, ip_address).await
     }
 }
@@ -159,8 +145,8 @@ impl FromRequestParts<Arc<AppState>> for Auth {
 ///   1. `Authorization: Bearer <token>` header
 ///   2. `session_token=<...>` cookie
 ///
-/// (Basic auth is handled separately in [`Auth::from_request_parts`] because it
-/// requires database access to verify the password.)
+/// (Authorization-header credentials that need the DB — Basic, or a Bearer
+/// app password — are resolved first by [`app_password::authenticate_header`].)
 ///
 /// `?token=` query parameters are deliberately *not* accepted: URLs are logged
 /// by proxies/servers and leak into `Referer` headers, browser history, and
@@ -222,6 +208,9 @@ pub(crate) fn resolve_ip_address(
 
 pub struct Auth {
     pub user: user::Model,
+    /// Authenticated with an app password (ADR 0014): data access only, no
+    /// credential or admin management — see `app_password::require_session`.
+    pub via_app_password: bool,
 }
 
 impl Auth {
@@ -249,7 +238,10 @@ impl Auth {
 
     /// Create Auth from a user model
     pub fn new(user: user::Model) -> Self {
-        Self { user }
+        Self {
+            user,
+            via_app_password: false,
+        }
     }
 
     // ------------------------------------------------------------------------
