@@ -4,7 +4,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## Project Overview
 
-ByteBurrow is a modern personal cloud storage and file management system built with Rust (backend) and Vue 3 (frontend). It provides file management, user/group administration, WebDAV/CalDAV/CardDAV gateways onto its storages, and a file classification pipeline (host-native EXIF extraction in `src/job/exif.rs`, plus face detection/recognition, keyword extraction, and color classification plugins).
+ByteBurrow is a modern personal cloud storage and file management system built with Rust (backend) and Vue 3 (frontend). It provides file management, user/group administration, WebDAV/CalDAV/CardDAV gateways onto its storages (authenticated with the account password or a named per-device app password — ADR 0014), and a file classification pipeline (host-native EXIF extraction in `src/job/exif.rs`, plus face detection/recognition, keyword extraction, and color classification plugins).
 
 ## Development Commands
 
