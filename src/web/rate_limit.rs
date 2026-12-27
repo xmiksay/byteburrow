@@ -142,7 +142,7 @@ fn prune(map: &mut HashMap<String, WindowState>, now: Instant, window: Duration)
 
 /// 10 login attempts per 60 s per IP.
 const LOGIN_MAX: u32 = 10;
-/// 60 share lookups per 60 s per IP.
+/// 60 failed share-token lookups per 60 s per IP.
 const SHARE_MAX: u32 = 60;
 const WINDOW: Duration = Duration::from_secs(60);
 
@@ -165,7 +165,7 @@ pub fn auth_failure_limiter() -> &'static RateLimiter {
     AUTH_FAILURE.get_or_init(|| RateLimiter::new(AUTH_FAILURE_MAX, WINDOW))
 }
 
-/// The share-lookup (token-enumeration) limiter.
+/// The share-token enumeration limiter; only failed lookups count.
 pub fn share_limiter() -> &'static RateLimiter {
     SHARE.get_or_init(|| RateLimiter::new(SHARE_MAX, WINDOW))
 }
@@ -188,10 +188,17 @@ fn client_ip(
         .unwrap_or_else(|| "unknown".to_string())
 }
 
-/// `from_fn` middleware: throttle `/share/` lookups per client IP to blunt
-/// share-token enumeration (H16). Applied only to the share-access route group,
-/// so authenticated share-management routes (`/share`, `/share/with-me`,
-/// `/{id}/share/…`) and all other storage routes are unaffected.
+/// Response extension set when a request's share token did not resolve
+/// (unknown or expired): the only requests [`share_rate_limit`] counts.
+#[derive(Debug, Clone, Copy)]
+pub struct ShareTokenMiss;
+
+/// `from_fn` middleware on the share-token routes (`/s/{token}/…`,
+/// `/api/share/…`): throttle token enumeration per client IP (H16). Only
+/// failed token lookups ([`ShareTokenMiss`]) count, like the auth-failure
+/// limiter (ADR 0013), so Kodi, `wget -r` or a video player seeking with
+/// Range requests over a valid link are never throttled; once an IP is over
+/// the limit, every token request from it gets 429 until the window ends.
 pub async fn share_rate_limit(
     request: axum::extract::Request,
     next: axum::middleware::Next,
@@ -205,19 +212,22 @@ pub async fn share_rate_limit(
         .map(|ci| ci.0);
     let ip = client_ip(request.headers(), connect_info);
 
-    if share_limiter().check(&ip) {
-        next.run(request).await
-    } else {
+    if share_limiter().is_limited(&ip) {
         let retry_after = share_limiter().window().as_secs();
-        (
+        return (
             StatusCode::TOO_MANY_REQUESTS,
             [(header::RETRY_AFTER, header::HeaderValue::from(retry_after))],
             axum::Json(crate::web::ErrorResponse {
                 error: "Too many requests".to_string(),
             }),
         )
-            .into_response()
+            .into_response();
     }
+    let response = next.run(request).await;
+    if response.extensions().get::<ShareTokenMiss>().is_some() {
+        share_limiter().check(&ip);
+    }
+    response
 }
 
 #[cfg(test)]

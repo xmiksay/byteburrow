@@ -68,7 +68,9 @@ pub struct UpdateEntryTagsRequest {
 /// Directory listing response: the entries under a path.
 #[derive(Debug, serde::Serialize, utoipa::ToSchema)]
 pub struct DirectoryListingResponse {
-    pub storage_id: i32,
+    /// The storage; `null` for a share-token holder, who never learns it
+    /// (nor the entries' ids or owners).
+    pub storage_id: Option<i32>,
     /// Normalized (slash-trimmed) directory path, in the caller's view.
     pub path: String,
     pub entries: Vec<DirectoryEntry>,
@@ -116,13 +118,10 @@ pub(crate) async fn list_entries_handler(
         .await
         .map_err(|e| internal(format!("Error listing directory: {e}")))?
         .into_iter()
-        .map(|mut e| {
-            e.path = scope.client_path(&e.path);
-            e
-        })
+        .map(|e| scope.client_entry(e))
         .collect();
     Ok(Json(DirectoryListingResponse {
-        storage_id: scope.storage.model.id,
+        storage_id: scope.storage_id(),
         path: scope.client_path(&path),
         entries,
     }))

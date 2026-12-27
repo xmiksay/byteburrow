@@ -379,7 +379,11 @@ export interface paths {
          *     GET /api/storage/{id}/raw/{*path} (or /api/share/raw[/{*path}])
          */
         get: operations["share_root_get_raw_handler"];
-        put?: never;
+        /**
+         * Upload file bytes (streamed, hashed while writing)
+         *     PUT /api/storage/{id}/raw/{*path} (or /api/share/raw/{*path})
+         */
+        put: operations["share_root_put_raw_handler"];
         post?: never;
         delete?: never;
         options?: never;
@@ -1070,7 +1074,7 @@ export interface components {
             created_at: string;
             entry_type: components["schemas"]["EntryType"];
             /** Format: int32 */
-            group_id: number;
+            group_id?: number | null;
             hash?: number[] | null;
             /** Format: int32 */
             id?: number | null;
@@ -1082,18 +1086,26 @@ export interface components {
             path: string;
             /** Format: int64 */
             size: number;
+            /**
+             * Format: int32
+             * @description `None` (with `user_id`, `group_id`, `id`, `parent_id`) only in a
+             *     share-token holder's view, which must not reveal them.
+             */
+            storage_id?: number | null;
             /** Format: int32 */
-            storage_id: number;
-            /** Format: int32 */
-            user_id: number;
+            user_id?: number | null;
         };
         /** @description Directory listing response: the entries under a path. */
         DirectoryListingResponse: {
             entries: components["schemas"]["DirectoryEntry"][];
             /** @description Normalized (slash-trimmed) directory path, in the caller's view. */
             path: string;
-            /** Format: int32 */
-            storage_id: number;
+            /**
+             * Format: int32
+             * @description The storage; `null` for a share-token holder, who never learns it
+             *     (nor the entries' ids or owners).
+             */
+            storage_id?: number | null;
         };
         /**
          * @description Entry type enum - File, Directory, or Symlink
@@ -2674,6 +2686,51 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content?: never;
+            };
+        };
+    };
+    share_root_put_raw_handler: {
+        parameters: {
+            query?: never;
+            header: {
+                /** @description Public share token */
+                "X-Share-Token": string;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/octet-stream": number[];
+            };
+        };
+        responses: {
+            /** @description File written */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MessageResponse"];
+                };
+            };
+            /** @description Write access denied */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Body too large */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
             };
         };
     };

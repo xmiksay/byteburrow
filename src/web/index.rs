@@ -190,9 +190,9 @@ mod tests {
     fn entry(path: &str, dir: bool) -> DirectoryEntry {
         DirectoryEntry {
             id: None,
-            storage_id: 1,
-            user_id: 1,
-            group_id: 1,
+            storage_id: Some(1),
+            user_id: Some(1),
+            group_id: Some(1),
             parent_id: None,
             path: path.to_string(),
             hash: None,

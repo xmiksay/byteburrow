@@ -1,6 +1,12 @@
 /* SPA layout and components; colours and typography come from /base.css
    (public/base.css), shared with the server-rendered index pages. */
 
+:root {
+  /* SPA-only effects; the shared tokens live in base.css. */
+  --glass-blur: blur(12px);
+  --glass-shadow: 0 8px 32px 0 rgba(0, 0, 0, 0.8);
+}
+
 * {
   margin: 0;
   padding: 0;

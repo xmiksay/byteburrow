@@ -54,9 +54,11 @@ impl EntryStat {
 #[derive(Debug, Serialize, Deserialize, Clone, utoipa::ToSchema)]
 pub struct DirectoryEntry {
     pub id: Option<i32>,
-    pub storage_id: i32,
-    pub user_id: i32,
-    pub group_id: i32,
+    /// `None` (with `user_id`, `group_id`, `id`, `parent_id`) only in a
+    /// share-token holder's view, which must not reveal them.
+    pub storage_id: Option<i32>,
+    pub user_id: Option<i32>,
+    pub group_id: Option<i32>,
     pub parent_id: Option<i32>,
     pub path: String,
     pub hash: Option<Vec<u8>>,
@@ -71,9 +73,9 @@ impl From<entry::Model> for DirectoryEntry {
     fn from(model: entry::Model) -> Self {
         Self {
             id: Some(model.id),
-            storage_id: model.storage_id,
-            user_id: model.user_id,
-            group_id: model.group_id,
+            storage_id: Some(model.storage_id),
+            user_id: Some(model.user_id),
+            group_id: Some(model.group_id),
             parent_id: model.parent_id,
             path: model.path,
             hash: model.hash,
@@ -146,9 +148,9 @@ impl Storage {
 
             entries.push(DirectoryEntry {
                 id: None,
-                storage_id: self.model.id,
-                user_id: self.model.default_user,
-                group_id: self.model.default_group,
+                storage_id: Some(self.model.id),
+                user_id: Some(self.model.default_user),
+                group_id: Some(self.model.default_group),
                 parent_id: None, // Will be resolved during discovery/sync
                 path: relative_path,
                 hash: None, // Will be calculated if needed

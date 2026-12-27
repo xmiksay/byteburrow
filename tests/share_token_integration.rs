@@ -77,6 +77,11 @@ fn token_holder_sees_share_relative_paths_only() {
         let listing: serde_json::Value = serde_json::from_str(&sub).expect("json");
         assert_eq!(listing["path"], "sub");
         assert_eq!(listing["entries"][0]["path"], "sub/a.txt");
+        // No storage, entry, parent or owner ids reach a token holder.
+        assert!(listing["storage_id"].is_null(), "{sub}");
+        for field in ["id", "storage_id", "parent_id", "user_id", "group_id"] {
+            assert!(listing["entries"][0][field].is_null(), "{field}: {sub}");
+        }
 
         for body in [&root, &sub] {
             assert!(
@@ -230,8 +235,11 @@ fn recipients_use_storage_routes_from_with_me() {
         assert_eq!(mine["path"], "shared");
         assert_eq!(mine["entry_type"], "Directory");
 
-        let (s, _) = get(format!("/api/storage/{}/entries?path=shared", stor.id)).await;
+        let (s, body) = get(format!("/api/storage/{}/entries?path=shared", stor.id)).await;
         assert_eq!(s, StatusCode::OK);
+        let listing: serde_json::Value = serde_json::from_str(&body).expect("json");
+        assert_eq!(listing["storage_id"], stor.id);
+        assert_eq!(listing["entries"][0]["storage_id"], stor.id);
         let (s, body) = get(format!("/api/storage/{}/raw/shared/f.txt", stor.id)).await;
         assert_eq!((s, body.as_str()), (StatusCode::OK, "hi"));
         // The share-by-id routes are gone; the share id is management only.
@@ -241,5 +249,77 @@ fn recipients_use_storage_routes_from_with_me() {
             StatusCode::FORBIDDEN,
             "recipients do not manage the share"
         );
+    });
+}
+
+#[test]
+fn recipients_cannot_remove_or_move_the_share_root() {
+    runtime().block_on(async {
+        let db = test_db().await.clone();
+        let owner = make_user(&db, "sr_owner", "pw").await;
+        let recipient = make_user(&db, "sr_recip", "pw").await;
+        let (stor, root) = make_storage(&db, &owner).await;
+        std::fs::create_dir_all(root.join("shared")).expect("mkdir");
+        std::fs::write(root.join("shared/f.txt"), "hi").expect("write");
+        std::fs::write(root.join("shared/g.txt"), "hi").expect("write");
+        share_dir(&db, &stor, "shared", &recipient, true).await;
+        let auth = bearer(&db, &recipient).await;
+        let call = |method: Method, uri: String, body: Option<serde_json::Value>| {
+            let auth = auth.clone();
+            let db = db.clone();
+            async move {
+                let mut req = Request::builder()
+                    .method(method)
+                    .uri(uri)
+                    .header(header::AUTHORIZATION, auth);
+                let body = match body {
+                    Some(json) => {
+                        req = req.header(header::CONTENT_TYPE, "application/json");
+                        Body::from(json.to_string())
+                    }
+                    None => Body::empty(),
+                };
+                send(full_app(&db), req.body(body).expect("req")).await.0
+            }
+        };
+        let entries = format!("/api/storage/{}/entries", stor.id);
+
+        let s = call(Method::DELETE, format!("{entries}?path=shared"), None).await;
+        assert_eq!(s, StatusCode::BAD_REQUEST, "share root removed");
+        let moved = serde_json::json!({"path": "shared/inner"});
+        let s = call(Method::PATCH, format!("{entries}?path=shared"), Some(moved)).await;
+        assert_eq!(s, StatusCode::BAD_REQUEST, "share root moved");
+        let onto = serde_json::json!({"path": "shared"});
+        let s = call(
+            Method::PATCH,
+            format!("{entries}?path=shared/f.txt"),
+            Some(onto),
+        )
+        .await;
+        assert_eq!(s, StatusCode::BAD_REQUEST, "moved onto the share root");
+        assert!(root.join("shared/f.txt").is_file());
+
+        // Inside the share the recipient may still move and remove.
+        let rename = serde_json::json!({"path": "shared/h.txt"});
+        let s = call(
+            Method::PATCH,
+            format!("{entries}?path=shared/f.txt"),
+            Some(rename),
+        )
+        .await;
+        assert_eq!(s, StatusCode::OK);
+        let s = call(Method::DELETE, format!("{entries}?path=shared/g.txt"), None).await;
+        assert_eq!(s, StatusCode::OK);
+        assert!(root.join("shared/h.txt").is_file());
+        assert!(!root.join("shared/g.txt").exists());
+
+        // The owner is not restricted by the share.
+        let owner_auth = bearer(&db, &owner).await;
+        let req = Request::delete(format!("{entries}?path=shared"))
+            .header(header::AUTHORIZATION, owner_auth)
+            .body(Body::empty())
+            .expect("req");
+        assert_eq!(send(full_app(&db), req).await.0, StatusCode::OK);
+        assert!(!root.join("shared").exists());
     });
 }

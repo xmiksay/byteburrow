@@ -59,6 +59,8 @@ const entryToDelete = ref<DirectoryEntry | null>(null)
 const deleting = ref(false)
 
 const canWrite = computed(() => selectedShare.value?.can_write ?? false)
+// A shared file has no directory to list or create entries in.
+const isFileShare = computed(() => selectedShare.value?.entry_type === 'File')
 
 // Create a mock storage object for FileViewer
 const mockStorage = computed<Storage>(() => ({
@@ -131,6 +133,10 @@ const fetchEntries = async () => {
   try {
     loading.value = true
     error.value = null
+    if (isFileShare.value) {
+      entries.value = [await sharedFileEntry(selectedShare.value)]
+      return
+    }
     const response = await storageService.listDirectory(
       selectedShare.value.storage_id,
       storagePath(currentPath.value),
@@ -140,6 +146,23 @@ const fetchEntries = async () => {
     error.value = 'Failed to load directory: ' + err.message
   } finally {
     loading.value = false
+  }
+}
+
+// The shared file as the only entry; size and mtime come from a HEAD of its
+// raw bytes (the recipient may not list the directory holding it).
+const sharedFileEntry = async (share: Shared): Promise<DirectoryEntry> => {
+  const res = await fetch(rawUrl(share.storage_id, share.path), { method: 'HEAD' })
+  if (!res.ok) throw new Error(`HTTP ${res.status}`)
+  const lastModified = res.headers.get('Last-Modified')
+  const modified_at = (lastModified ? new Date(lastModified) : new Date()).toISOString()
+  return {
+    path: share.path,
+    entry_type: 'File',
+    size: Number(res.headers.get('Content-Length') ?? 0),
+    modified_at,
+    created_at: modified_at,
+    notify: false,
   }
 }
 
@@ -381,7 +404,7 @@ onMounted(() => {
       </div>
 
       <!-- Write actions -->
-      <div v-if="canWrite" class="write-actions">
+      <div v-if="canWrite && !isFileShare" class="write-actions">
         <button class="btn-icon glass-panel" @click="openCreateModal('Directory')" title="New Folder">
           <FolderPlus :size="18" />
         </button>
@@ -499,7 +522,7 @@ onMounted(() => {
                   <Download :size="16" />
                 </a>
               </template>
-              <template v-if="canWrite">
+              <template v-if="canWrite && !isFileShare">
                 <button class="btn-icon-sm" @click.stop="startRename(entry)" title="Rename">
                   <Pen :size="16" />
                 </button>

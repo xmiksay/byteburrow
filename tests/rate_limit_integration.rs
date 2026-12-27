@@ -1,14 +1,15 @@
 //! Integration tests for the H16 share-lookup rate limiter middleware.
 //!
-//! Mounts the real `share_rate_limit` middleware over a trivial handler and
+//! Mounts the real `share_rate_limit` middleware over trivial handlers and
 //! drives it with `oneshot` requests, proving the middleware:
-//!  - lets under-limit traffic through to the handler (200),
-//!  - starts returning 429 once the per-IP budget is exhausted,
+//!  - counts only failed token lookups (responses marked `ShareTokenMiss`),
+//!    so heavy traffic over a valid link is never throttled,
+//!  - starts returning 429 once the per-IP budget of misses is exhausted,
 //!  - stamps a `Retry-After` header on the 429, and
 //!  - keys independently by client IP.
 //!
-//! No database is required: the limiter runs before the handler, so a handler
-//! that always succeeds is enough to observe the throttle decision. Because the
+//! No database is required: `/hit` stands for a resolved token, `/miss` for an
+//! unknown one. Because the
 //! limiter is a process-global `OnceLock`, these tests use a throwaway `ip` per
 //! run to avoid cross-test interference with whatever quota state earlier tests
 //! in the binary may have left behind.
@@ -17,9 +18,10 @@ use axum::Router;
 use axum::body::Body;
 use axum::http::{Request, StatusCode, header};
 use axum::middleware::from_fn;
+use axum::response::IntoResponse;
 use axum::routing::get;
 use byteburrow::config::Config;
-use byteburrow::web::rate_limit::share_rate_limit;
+use byteburrow::web::rate_limit::{ShareTokenMiss, share_rate_limit};
 use std::sync::{Arc, Once};
 use tower::ServiceExt;
 
@@ -43,60 +45,78 @@ fn ensure_config() {
     });
 }
 
-/// A router that mounts only the share rate-limit middleware over a handler
-/// that always succeeds. Exercises the real `from_fn` wiring end-to-end
-/// without a database or real share handlers.
+/// The share rate-limit middleware over a handler that resolved its token
+/// (`/hit`) and one that did not (`/miss`, marked like `scope::token_miss`).
 fn test_router() -> Router {
     Router::new()
-        .route("/share/{id}", get(|| async { "ok" }))
+        .route("/hit", get(|| async { "ok" }))
+        .route(
+            "/miss",
+            get(|| async {
+                let mut res = StatusCode::NOT_FOUND.into_response();
+                res.extensions_mut().insert(ShareTokenMiss);
+                res
+            }),
+        )
         .layer(from_fn(share_rate_limit))
 }
 
-/// Build a request whose `ConnectInfo` extension carries the given client IP,
-/// matching how `axum::serve(... into_make_service_with_connect_info)` injects
-/// it in production. The middleware resolves the IP from this extension (since
-/// `trust_forwarded_headers` is false in the stub config).
-fn request_from(ip: &str) -> Request<Body> {
+/// A request to `uri` whose `ConnectInfo` extension carries the given client
+/// IP, matching how `axum::serve(... into_make_service_with_connect_info)`
+/// injects it in production (`trust_forwarded_headers` is false here).
+fn request_from(ip: &str, uri: &str) -> Request<Body> {
     let addr: std::net::SocketAddr = format!("{ip}:0").parse().unwrap();
     Request::builder()
-        .uri("/share/abc")
+        .uri(uri)
         .extension(axum::extract::ConnectInfo(addr))
         .body(Body::empty())
         .unwrap()
 }
 
 #[tokio::test]
-async fn under_limit_traffic_reaches_handler() {
+async fn resolved_tokens_are_never_throttled() {
     ensure_config();
     let app = test_router();
-    // The first request for a fresh IP must reach the handler (200).
-    let resp = app.clone().oneshot(request_from("10.0.0.1")).await.unwrap();
-    assert_eq!(resp.status(), StatusCode::OK);
+    // Far over the budget: a video player seeking, `wget -r` over a folder.
+    for _ in 0..200 {
+        let resp = app
+            .clone()
+            .oneshot(request_from("10.0.0.1", "/hit"))
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
+    }
 }
 
 #[tokio::test]
-async fn over_limit_returns_429_with_retry_after() {
+async fn over_limit_misses_return_429_with_retry_after() {
     ensure_config();
     let app = test_router();
 
-    // Fire many requests from one IP. The first SHARE_MAX (60) succeed; every
-    // subsequent one must be throttled with 429 + Retry-After.
+    // The first SHARE_MAX (60) misses pass through; then every request from
+    // that IP — even one for a valid token — is throttled with 429.
     for _ in 0..60 {
-        let resp = app.clone().oneshot(request_from("10.0.0.2")).await.unwrap();
-        assert_eq!(
-            resp.status(),
-            StatusCode::OK,
-            "under-limit request should pass"
-        );
+        let resp = app
+            .clone()
+            .oneshot(request_from("10.0.0.2", "/miss"))
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::NOT_FOUND, "under the limit");
     }
-    let blocked = app.oneshot(request_from("10.0.0.2")).await.unwrap();
-    assert_eq!(blocked.status(), StatusCode::TOO_MANY_REQUESTS);
-    let retry_after = blocked
-        .headers()
-        .get(header::RETRY_AFTER)
-        .expect("429 must carry a Retry-After header");
-    // The configured window is 60 s, so Retry-After advertises 60.
-    assert_eq!(retry_after.to_str().unwrap(), "60");
+    for uri in ["/miss", "/hit"] {
+        let blocked = app
+            .clone()
+            .oneshot(request_from("10.0.0.2", uri))
+            .await
+            .unwrap();
+        assert_eq!(blocked.status(), StatusCode::TOO_MANY_REQUESTS, "{uri}");
+        let retry_after = blocked
+            .headers()
+            .get(header::RETRY_AFTER)
+            .expect("429 must carry a Retry-After header");
+        // The configured window is 60 s, so Retry-After advertises 60.
+        assert_eq!(retry_after.to_str().unwrap(), "60");
+    }
 }
 
 #[tokio::test]
@@ -104,15 +124,21 @@ async fn limits_are_keyed_per_ip() {
     ensure_config();
     let app = test_router();
 
-    // Exhaust the budget for one IP.
     for _ in 0..60 {
-        let _ = app.clone().oneshot(request_from("10.0.0.3")).await.unwrap();
+        let _ = app
+            .clone()
+            .oneshot(request_from("10.0.0.3", "/miss"))
+            .await
+            .unwrap();
     }
-    // That IP is now throttled.
-    let blocked = app.clone().oneshot(request_from("10.0.0.3")).await.unwrap();
+    let blocked = app
+        .clone()
+        .oneshot(request_from("10.0.0.3", "/hit"))
+        .await
+        .unwrap();
     assert_eq!(blocked.status(), StatusCode::TOO_MANY_REQUESTS);
 
-    // A *different* IP still has its own, untouched budget → reaches the handler.
-    let other = app.oneshot(request_from("10.0.0.4")).await.unwrap();
+    // A *different* IP still has its own, untouched budget.
+    let other = app.oneshot(request_from("10.0.0.4", "/hit")).await.unwrap();
     assert_eq!(other.status(), StatusCode::OK);
 }

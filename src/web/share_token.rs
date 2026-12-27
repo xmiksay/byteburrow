@@ -31,7 +31,10 @@ pub fn router() -> Router<Arc<AppState>> {
         )
         .route("/entries/tags", put(entries::update_entry_tags_handler))
         // `/raw` alone is the share root itself (a shared file).
-        .route("/raw", get(entries::get_raw_handler))
+        .route(
+            "/raw",
+            get(entries::get_raw_handler).put(entries::put_raw_handler),
+        )
         .route(
             "/raw/{*path}",
             get(entries::get_raw_handler).put(entries::put_raw_handler),
@@ -110,9 +113,6 @@ impl utoipa::Modify for ShareTokenPaths {
             let Some(mut item) = openapi.paths.paths.get(from).cloned() else {
                 continue;
             };
-            if to == "/api/share/raw" {
-                item.put = None;
-            }
             let ops = [
                 &mut item.get,
                 &mut item.put,

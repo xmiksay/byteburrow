@@ -1541,6 +1541,71 @@
             "description": "Range not satisfiable"
           }
         }
+      },
+      "put": {
+        "tags": [
+          "share"
+        ],
+        "summary": "Upload file bytes (streamed, hashed while writing)\nPUT /api/storage/{id}/raw/{*path} (or /api/share/raw/{*path})",
+        "operationId": "share_root_put_raw_handler",
+        "parameters": [
+          {
+            "name": "X-Share-Token",
+            "in": "header",
+            "description": "Public share token",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/octet-stream": {
+              "schema": {
+                "type": "array",
+                "items": {
+                  "type": "integer",
+                  "format": "int32",
+                  "minimum": 0
+                }
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "File written",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MessageResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Write access denied",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "Body too large",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        }
       }
     },
     "/api/share/raw/{path}": {
@@ -4372,9 +4437,6 @@
       "DirectoryEntry": {
         "type": "object",
         "required": [
-          "storage_id",
-          "user_id",
-          "group_id",
           "path",
           "entry_type",
           "notify",
@@ -4391,7 +4453,10 @@
             "$ref": "#/components/schemas/EntryType"
           },
           "group_id": {
-            "type": "integer",
+            "type": [
+              "integer",
+              "null"
+            ],
             "format": "int32"
           },
           "hash": {
@@ -4434,11 +4499,18 @@
             "format": "int64"
           },
           "storage_id": {
-            "type": "integer",
-            "format": "int32"
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "description": "`None` (with `user_id`, `group_id`, `id`, `parent_id`) only in a\nshare-token holder's view, which must not reveal them."
           },
           "user_id": {
-            "type": "integer",
+            "type": [
+              "integer",
+              "null"
+            ],
             "format": "int32"
           }
         }
@@ -4447,7 +4519,6 @@
         "type": "object",
         "description": "Directory listing response: the entries under a path.",
         "required": [
-          "storage_id",
           "path",
           "entries"
         ],
@@ -4463,8 +4534,12 @@
             "description": "Normalized (slash-trimmed) directory path, in the caller's view."
           },
           "storage_id": {
-            "type": "integer",
-            "format": "int32"
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "description": "The storage; `null` for a share-token holder, who never learns it\n(nor the entries' ids or owners)."
           }
         }
       },

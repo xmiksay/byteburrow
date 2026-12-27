@@ -17,16 +17,17 @@ use axum::{
 };
 use percent_encoding::{AsciiSet, NON_ALPHANUMERIC, utf8_percent_encode};
 
-/// Map a read-side [`std::io::Error`] to an `ApiError`: missing → 404,
-/// escape / invalid path → 400. The path is not echoed (it may be a storage
+/// Map a read-side [`std::io::Error`] to an `ApiError`: missing (also a path
+/// *under* a regular file) → 404, escape / invalid path → 400, a directory
+/// where a file is expected → 409. The path is not echoed (it may be a storage
 /// path a share-token holder must not learn).
 pub fn read_err(e: std::io::Error) -> ApiError {
+    use std::io::ErrorKind;
     match e.kind() {
-        std::io::ErrorKind::NotFound => not_found_msg("File not found"),
-        std::io::ErrorKind::PermissionDenied | std::io::ErrorKind::InvalidInput => {
-            bad_request("Invalid path")
-        }
-        std::io::ErrorKind::AlreadyExists => conflict("Already exists"),
+        ErrorKind::NotFound | ErrorKind::NotADirectory => not_found_msg("File not found"),
+        ErrorKind::PermissionDenied | ErrorKind::InvalidInput => bad_request("Invalid path"),
+        ErrorKind::AlreadyExists => conflict("Already exists"),
+        ErrorKind::IsADirectory => conflict("Is a directory"),
         _ => internal(format!("read failed: {e}")),
     }
 }
@@ -71,6 +72,15 @@ pub async fn stat_response(
 
     let name = path.rsplit('/').next().unwrap_or(path);
     out.insert(header::CONTENT_TYPE, value(stat.content_type)?);
+    if is_active_content(stat.content_type) {
+        // User content shares the app's origin (and its session cookie):
+        // a document type that can run script renders in an opaque-origin
+        // sandbox, never as the app.
+        out.insert(
+            header::CONTENT_SECURITY_POLICY,
+            HeaderValue::from_static("sandbox"),
+        );
+    }
     out.insert(
         header::CONTENT_DISPOSITION,
         value(&content_disposition(name, download))?,
@@ -100,6 +110,14 @@ pub async fn stat_response(
         Body::from_stream(storage.read_range(path, range).await.map_err(read_err)?)
     };
     Ok((status, out, body).into_response())
+}
+
+/// Content types a browser renders as a document that may run script.
+fn is_active_content(content_type: &str) -> bool {
+    matches!(
+        content_type,
+        "text/html" | "application/xhtml+xml" | "image/svg+xml" | "text/xml" | "application/xml"
+    )
 }
 
 fn value(s: &str) -> Result<HeaderValue, ApiError> {
@@ -277,6 +295,29 @@ mod tests {
         assert!(if_none_match(&h, "\"a\""));
         h.insert(header::IF_NONE_MATCH, HeaderValue::from_static("\"b\""));
         assert!(!if_none_match(&h, "\"a\""));
+    }
+
+    #[test]
+    fn active_content_types_are_sandboxed() {
+        for t in ["text/html", "image/svg+xml", "application/xhtml+xml"] {
+            assert!(is_active_content(t), "{t}");
+        }
+        for t in ["text/plain", "image/png", "application/pdf", "video/mp4"] {
+            assert!(!is_active_content(t), "{t}");
+        }
+    }
+
+    #[test]
+    fn not_a_directory_is_404_and_is_a_directory_is_409() {
+        use std::io::{Error, ErrorKind};
+        assert!(matches!(
+            read_err(Error::from(ErrorKind::NotADirectory)),
+            ApiError::NotFoundMsg { .. }
+        ));
+        assert!(matches!(
+            read_err(Error::from(ErrorKind::IsADirectory)),
+            ApiError::Conflict { .. }
+        ));
     }
 
     #[test]

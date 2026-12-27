@@ -28,7 +28,7 @@ pub struct ObjectStat {
     pub kind: EntryType,
     pub size: u64,
     pub modified_at: DateTime<Utc>,
-    /// Strong validator derived from size + mtime ([`etag`]).
+    /// Strong validator derived from size + mtime in µs ([`etag`]).
     pub etag: String,
     /// Detected MIME type (by extension, else magic bytes); empty for
     /// anything but a regular file.
@@ -45,11 +45,13 @@ impl ObjectStat {
     }
 }
 
-/// Entity tag of a file version: size + mtime (seconds), quoted. The DB row's
-/// mtime has the same precision, so a DAV PUT can report the tag a later GET
-/// returns.
+/// Entity tag of a file version: size + mtime in microseconds, quoted. Strong
+/// (it backs `If-Range`), so whole seconds would be too coarse: a same-size
+/// rewrite within one second would keep the tag. Microseconds is the DB
+/// row's mtime precision (both truncate), so a DAV PUT can report the tag a
+/// later GET returns.
 pub fn etag(size: u64, modified_at: DateTime<Utc>) -> String {
-    let mtime = u64::try_from(modified_at.timestamp()).unwrap_or(0);
+    let mtime = u64::try_from(modified_at.timestamp_micros()).unwrap_or(0);
     format!("\"{size:x}-{mtime:x}\"")
 }
 
@@ -137,9 +139,15 @@ mod tests {
     }
 
     #[test]
-    fn etag_is_quoted_size_and_mtime() {
-        let t = DateTime::from_timestamp(0x10, 0).expect("ts");
-        assert_eq!(etag(255, t), "\"ff-10\"");
+    fn etag_is_quoted_size_and_mtime_micros() {
+        let t = DateTime::from_timestamp(1, 65_000).expect("ts");
+        assert_eq!(etag(255, t), "\"ff-f4281\"");
+        // Sub-second rewrites change the tag; nanoseconds below a microsecond
+        // do not (the DB keeps microseconds).
+        let later = DateTime::from_timestamp(1, 66_000).expect("ts");
+        assert_ne!(etag(255, t), etag(255, later));
+        let same = DateTime::from_timestamp(1, 65_999).expect("ts");
+        assert_eq!(etag(255, t), etag(255, same));
     }
 
     #[tokio::test]

@@ -1204,9 +1204,15 @@ fn apply_security_headers(
         header::CONTENT_SECURITY_POLICY,
         header::STRICT_TRANSPORT_SECURITY,
     ] {
-        if let Some(value) = security_header_value(&name, base_url) {
-            // `insert` overwrites any prior value so we always own the
-            // security posture, even if an inner handler set one.
+        let Some(value) = security_header_value(&name, base_url) else {
+            continue;
+        };
+        // `insert` overwrites any prior value so we always own the security
+        // posture. A CSP is appended instead: every policy is enforced, so an
+        // inner one (the read API's `sandbox`) can only tighten the baseline.
+        if name == header::CONTENT_SECURITY_POLICY {
+            headers.append(name, HeaderValue::from_static(value));
+        } else {
             headers.insert(name, HeaderValue::from_static(value));
         }
     }
@@ -1698,17 +1704,25 @@ mod tests {
     #[test]
     fn apply_security_headers_overwrites_inner_values() {
         // A handler may have set its own (weaker) value; the middleware owns
-        // the posture and must overwrite rather than append.
+        // the posture and must overwrite rather than append (except CSP).
         let mut resp = (StatusCode::OK, "ok").into_response();
         resp.headers_mut().insert(
             header::X_CONTENT_TYPE_OPTIONS,
             HeaderValue::from_static("weak"),
+        );
+        resp.headers_mut().insert(
+            header::CONTENT_SECURITY_POLICY,
+            HeaderValue::from_static("sandbox"),
         );
         let resp = apply_security_headers(resp, "http://localhost:3000");
         assert_eq!(
             resp.headers().get(header::X_CONTENT_TYPE_OPTIONS).unwrap(),
             "nosniff"
         );
+        // An inner CSP is kept: the baseline is appended, both enforced.
+        let csp = resp.headers().get_all(header::CONTENT_SECURITY_POLICY);
+        assert_eq!(csp.iter().count(), 2);
+        assert_eq!(csp.iter().next().unwrap(), "sandbox");
         // HSTS absent under http, present under https.
         assert!(
             resp.headers()

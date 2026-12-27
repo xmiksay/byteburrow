@@ -5,8 +5,9 @@ Validated by: #90 (branch 90-storage-api-share-scope) — one handler per
 operation behind `Scope` (`src/web/scope.rs`, `entries.rs`; no `share_*`
 handler remains): `tests/share_token_integration.rs` (token holder sees
 share-relative paths only, never the share's storage path; cannot leave the
-share or remove its root; read-only vs writable tokens; recipients use the
-storage routes from `with-me`), `tests/path_safety_integration.rs` (ADR 0005
+share or remove its root; listings carry no storage/entry/owner ids;
+read-only vs writable tokens; recipients use the storage routes from
+`with-me` and cannot remove or move the share root), `tests/path_safety_integration.rs` (ADR 0005
 traversal in the URL path, `?path=` and bodies of the storage routes, on
 `/api/share/…` and `/s/…`, every DAV verb), `tests/storage_share_scope_integration.rs`,
 `tests/share_traversal_integration.rs`, `tests/share_expiry_integration.rs`;
@@ -15,7 +16,10 @@ share token in trace logs from the path or the `X-Share-Token` header);
 `tests/storage_api_integration.rs` (`#`, `?`, `%`, spaces round-trip through
 JSON and raw routes; Range/ETag/If-Range/304/416; `?download=1`);
 `tests/storage_index_integration.rs` (app password or cookie, cookie index
-GET-only, regular files only); unit tests in `src/web/content.rs`,
+GET-only, regular files only); `tests/share_file_integration.rs` (file
+shares: sub-paths 404 not 500, writable file share updated through
+`PUT /api/share/raw`, HTML/SVG served under `CSP: sandbox`);
+`tests/rate_limit_integration.rs` (only failed token lookups count); unit tests in `src/web/content.rs`,
 `src/web/index.rs`, `src/web/scope.rs`, `src/web/request_id.rs`,
 `src/web/safe_path.rs`, `src/storage/read.rs` and `frontend/src/utils/url.test.ts`
 Date: 2026-12-27
@@ -132,4 +136,9 @@ else: the browsable index (relative links, Kodi), raw file bytes (`<img>`,
   deployed.
 - Public links change shape (`/s/{token}/`); old links do not exist yet.
 - The share rate limit applies only to token access, not to logged-in
-  recipients.
+  recipients, and counts only failed token lookups (unknown/expired), so
+  Kodi, `wget -r` or a seeking video player over a valid link is never
+  throttled.
+- User content is served from the app's origin: HTML/SVG/XML responses of
+  the read API carry `Content-Security-Policy: sandbox` so they never run as
+  the app. A separate user-content origin may follow.

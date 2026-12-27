@@ -13,7 +13,8 @@
 use crate::auth::Auth;
 use crate::entity::entry::{self, EntryType};
 use crate::entity::shared;
-use crate::storage::Storage;
+use crate::storage::{DirectoryEntry, Storage};
+use crate::web::rate_limit::ShareTokenMiss;
 use crate::web::{
     ApiError, AppState, bad_request, forbidden, not_found_msg, require_storage_path_access,
     require_storage_path_write_access, safe_path, unauthorized_msg,
@@ -27,6 +28,10 @@ use std::sync::Arc;
 /// Header carrying a public share token on `/api/share/…` (never a cookie, so
 /// there is no CSRF surface; never logged).
 pub const SHARE_TOKEN_HEADER: &str = "x-share-token";
+
+fn share_root_err() -> ApiError {
+    bad_request("Cannot modify the share root")
+}
 
 /// Who is asking, and over which part of which storage.
 pub struct Scope {
@@ -181,17 +186,53 @@ impl Scope {
         Ok(path)
     }
 
-    /// [`Self::write`] for removing or moving an entry: a token holder may
-    /// not remove or move the share root itself (that would end the share).
+    /// [`Self::write`] for removing or moving an entry (or moving onto it):
+    /// nobody whose access comes only from a share may remove or move that
+    /// share's root (it would end the share). For a token holder that is the
+    /// empty client path; a logged-in caller must also be able to write the
+    /// parent directory, which a recipient cannot when the path is the root
+    /// of the share granting access.
     pub async fn write_entry(
         &self,
         client: &str,
         db: &DatabaseConnection,
     ) -> Result<String, ApiError> {
         if matches!(self.kind, Kind::Token { .. }) && client.trim_matches('/').is_empty() {
-            return Err(bad_request("Cannot modify the share root"));
+            return Err(share_root_err());
         }
-        self.write(client, db).await
+        let path = self.write(client, db).await?;
+        if let Kind::User(auth) = &self.kind
+            && !path.is_empty()
+        {
+            let parent = path.rsplit_once('/').map_or("", |(parent, _)| parent);
+            match require_storage_path_write_access(auth, &self.storage.model, parent, db).await {
+                Ok(()) => {}
+                Err(ApiError::Forbidden { .. }) => return Err(share_root_err()),
+                Err(e) => return Err(e),
+            }
+        }
+        Ok(path)
+    }
+
+    /// Strip what a token holder must not learn from a listed entry: ids of
+    /// the storage, the entry and its parent (the share root's id for
+    /// top-level entries) and the owner's user and group. Paths are mapped
+    /// share-relative for every scope.
+    pub fn client_entry(&self, mut e: DirectoryEntry) -> DirectoryEntry {
+        e.path = self.client_path(&e.path);
+        if matches!(self.kind, Kind::Token { .. }) {
+            e.id = None;
+            e.storage_id = None;
+            e.user_id = None;
+            e.group_id = None;
+            e.parent_id = None;
+        }
+        e
+    }
+
+    /// The storage id, for a logged-in caller only.
+    pub fn storage_id(&self) -> Option<i32> {
+        self.auth().map(|_| self.storage.model.id)
     }
 }
 
@@ -243,10 +284,16 @@ impl FromRequestParts<Arc<AppState>> for Scope {
             .get(SHARE_TOKEN_HEADER)
             .and_then(|v| v.to_str().ok())
             .ok_or_else(|| unauthorized_msg("X-Share-Token header required").into_response())?;
-        Self::for_token(token, &state.db)
-            .await
-            .map_err(IntoResponse::into_response)
+        Self::for_token(token, &state.db).await.map_err(token_miss)
     }
+}
+
+/// The response for a token that did not resolve, marked so the share rate
+/// limiter counts it (only misses count — `rate_limit::share_rate_limit`).
+pub fn token_miss(e: ApiError) -> Response {
+    let mut response = e.into_response();
+    response.extensions_mut().insert(ShareTokenMiss);
+    response
 }
 
 #[cfg(test)]
