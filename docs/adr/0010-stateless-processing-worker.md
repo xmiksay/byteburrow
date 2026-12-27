@@ -27,26 +27,41 @@ A PC on the LAN already runs the face-embedding service and will run llama.cpp
    per-content work is keyed by hash, so a copy or move never reaches the worker.
 2. **Durable queue in core**: table `task(id, hash, kind, status, attempts,
    next_attempt_at, last_error, created_at)`, unique `(hash, kind)`. Enqueued
-   after hashing when the hash has no result of that kind yet. A core job loop
-   (concurrency 1 on the Omnia) picks due tasks, calls the worker, stores the
-   result, or schedules a retry with exponential backoff. Survives restarts;
-   nothing is dropped.
-3. **`byteburrow-worker` is stateless and context-free** — a pure request →
-   response service. No DB, no queue, no hashes, no paths, no knowledge of
-   users or storages, no config from core (its own env only: embed-service URL,
-   llama.cpp URL, model settings). Core pushes; the worker only answers:
-   - `POST /thumbnails` — body: image bytes (streamed) → the thumbnail sizes
-     (WebP), decoded once, sized large → small.
-   - `POST /analyze?ops=faces,colors,keywords` — body: image bytes → JSON
-     `{faces: [{bbox, embedding, model_id, model_version, dim}], colors,
-     keywords}`. Internally it decodes once, detects faces, crops, calls the
-     existing face-embed HTTP service, downscales for llama.cpp
-     (`/v1/chat/completions`, OpenAI-compatible) — orchestration of its own
-     sub-services is allowed, state is not.
-   - `GET /health` — capabilities + model identities.
-   Optional shared bearer token (core → worker) for LAN hardening.
-4. **Worker offline → wait.** Core does no image work; tasks stay queued with
-   backoff, the frontend shows a placeholder until the thumbnail exists.
+   after hashing when the hash has no result of that kind yet. Workers **claim**
+   due tasks with a lease (`status = leased`, `lease_until`, claimed with
+   `FOR UPDATE SKIP LOCKED`); an expired lease returns the task to the queue,
+   a reported failure schedules a retry with exponential backoff. Survives
+   restarts; nothing is dropped.
+3. **`byteburrow-worker` is stateless and context-free, and it connects to
+   core (pull)** — core never calls the worker, so a worker can run anywhere
+   that reaches core (same host, the desktop/home server, behind NAT), and
+   several workers can share one queue. The worker has no DB, no persistent
+   state, no paths, no knowledge of users or storages; its config is its own
+   env (core URL + worker token, embed-service URL, llama.cpp URL, model
+   settings). It never touches a storage directly: content comes from core
+   by task id. Core's worker API (`/api/worker/…`, see 7):
+   - `POST /api/worker/claim` `{kinds, ops, max}` → leased tasks
+     `[{task_id, kind, ops, content_type, size}]`; long-poll (waits up to
+     ~30 s when the queue is empty, so an idle worker costs the router
+     almost nothing).
+   - `GET /api/worker/tasks/{task_id}/content` → the file bytes, streamed
+     (Range supported). The task id is opaque — no hash or path leaves core.
+   - `POST /api/worker/tasks/{task_id}/result` — per kind:
+     `thumbnails` → the sizes (WebP, multipart, large → small);
+     `analyze` → JSON `{faces: [{bbox, embedding, model_id, model_version,
+     dim}], colors, keywords}`. Core validates it and stores it in typed
+     tables (ADR 0020), then completes the task.
+   - `POST /api/worker/tasks/{task_id}/fail` `{error, retryable}`;
+     `POST /api/worker/tasks/{task_id}/heartbeat` extends the lease for a
+     slow task (e.g. a long llama.cpp call).
+   Inside, the worker decodes once, detects faces, crops, calls the face-embed
+   HTTP service and llama.cpp (`/v1/chat/completions`, OpenAI-compatible) —
+   orchestration of its own sub-services is allowed, state is not. The
+   worker also exposes `GET /health` locally (capabilities + model identities)
+   for monitoring; core does not depend on it.
+4. **Worker offline → wait.** Core does no image work; tasks stay queued until
+   a worker claims them, the frontend shows a placeholder until the thumbnail
+   exists.
 5. **Plugins live inside the worker, statically compiled — no `dlopen`.**
    The plugin model is kept as designed: the `ClassifierPlugin` trait,
    multi-pass pipeline with dependencies (detect → embed), result merging and
@@ -63,12 +78,12 @@ A PC on the LAN already runs the face-embedding service and will run llama.cpp
      worker implementing the same stateless contract.
    Removed from core: `src/plugin`, `libloading`, `plugin_dir`,
    `make build-plugins`, `BYTEBURROW__PLUGIN__*`, the `image` crate. Core
-   config gains `WORKER_URL` (+ optional token, a `SecretString`).
+   needs no worker config (workers connect to it).
    **Worker layout is flat and minimal** — one crate, no plugin-api crate,
    no registry/loader layer, no per-plugin crates:
    ```
    worker/src/
-     main.rs       env config, axum routes (/thumbnails, /analyze, /health)
+     main.rs       env config, claim loop (core client), /health
      pipeline.rs   Plugin trait, decode once, run enabled plugins in order
      thumbs.rs     thumbnail sizes
      faces.rs      detect + crop + embed-service client
@@ -80,14 +95,23 @@ A PC on the LAN already runs the face-embedding service and will run llama.cpp
    it until a second user appears.
 6. `POST /api/face/rematch` becomes a queued core job instead of running inside
    the request.
+7. **Worker credentials**: a worker token is a separate credential kind
+   (stored as a keyed hash like app passwords, ADR 0009/0014), created and
+   revoked by an admin, valid **only** for `/api/worker/…` and only for the
+   tasks it holds a lease on. Content requests count as data access of the
+   task's storage owner for logging, but a worker token can reach no other
+   API, path or file.
 
 Supersedes ADR 0006 (plugin model kept, FFI loading dropped) and ADR 0007 (once Accepted).
 
 ## To validate in the prototype before accepting
 
 - Streaming a large original from core to the worker keeps Omnia memory
-  flat (local storage in phase 2; an S3-backed object later, ADR 0015).
-- One `/analyze` round-trip per image is fast enough; timeouts for llama.cpp
+  flat (local storage in phase 2; an S3-backed object later, ADR 0015 — then
+  `content` may redirect to a presigned URL).
+- Long-poll claims from an idle worker keep the router's CPU and DB load
+  negligible; an expired lease is re-claimed exactly once.
+- One analyze task per image is fast enough; timeouts for llama.cpp
   sized so a slow keyword call doesn't block faces (split ops if not).
 - Pipeline passes the decoded image between plugins without copies; peak
   worker memory per image ≈ one decode.
@@ -98,8 +122,11 @@ Supersedes ADR 0006 (plugin model kept, FFI loading dropped) and ADR 0007 (once 
 
 - The Omnia build drops `image`, `libloading`, the plugin API and every ML
   dependency; peak memory is bounded by streaming I/O, not image size.
-- The worker is trivially replaceable/scalable and testable in isolation; core
-  has no new inbound internal API to secure.
+- The worker is trivially replaceable/scalable and testable in isolation
+  (against a fake core). Several workers can share the queue; core never
+  needs to know where they run.
+- Core gains an inbound worker API to secure (decision 7); in exchange the
+  worker needs no listening port reachable from core.
 - Retries, backoff and ordering live in core (simple, single loop).
 - Processing is eventually consistent; a powered-off PC means no new
   thumbnails or classification until it returns.

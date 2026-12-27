@@ -40,9 +40,15 @@ ByteBurrow is **one core** (on the router) with three layers:
    only code that touches backend content and `entry` rows.
 
 3. **Processing** — an **external stateless worker** (ADR 0010) does
-   expensive work (thumbnails, faces, colours, keywords). It may run on the
-   same machine or on another host; core owns hashing, the tree, dedup and the
-   durable queue.
+   expensive work (thumbnails, faces, colours, keywords). It **connects to
+   core** and pulls tasks, so it may run on the same machine or on another
+   host; core owns hashing, the tree, dedup, the durable queue and every
+   decision that needs context (e.g. which person a face is, ADR 0020).
+
+**Hosts**: the core runs on the router (Turris Omnia) with the disks;
+PostgreSQL with `pgvector` (ADR 0019), the worker, the embedding service and
+llama.cpp run on the always-on home server (today the desktop). Everything
+on one home server is equally supported.
 
 Delivery order (`docs/roadmap.md`): **phase 1** design (this set of ADRs),
 **phase 2** simplify the current code to this shape (no new features),

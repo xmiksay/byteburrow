@@ -16,7 +16,7 @@ implements it lands with the tests it names.
 
 ## Phase 1 — design (docs only)
 
-- ADR 0008 rejected; ADRs 0015–0018 proposed; 0010/0011 aligned with 0015.
+- ADR 0008 rejected; ADRs 0015–0020 proposed; 0010 switched to a pull-based worker; 0011 aligned with 0015; 0012 location superseded by 0019.
 - This roadmap; GitHub issues #87–#100 for phase 2 and 3 items.
 
 ## Phase 2 — simplify (no new features)
@@ -40,8 +40,12 @@ implements it lands with the tests it names.
 
 ## Phase 3 — extend
 
-1. #94 **Worker** `byteburrow-worker` (ADR 0010): thumbnails, faces, colours,
-   keywords via llama.cpp; core job loop calls it.
+1. #94 **Worker** `byteburrow-worker` (ADR 0010): pulls tasks from core's
+   `/api/worker/…` API with a worker token; thumbnails, faces, colours,
+   keywords via llama.cpp.
+   **Face recognition on pgvector** (ADR 0019/0020): DB on the home server
+   with `pgvector`, `halfvec` embeddings, SQL kNN matching, rematch and
+   unknown-face clustering; CI/test Postgres with `pgvector`.
 2. #95 **Nextcloud-compatible photo-sync endpoint** (ADR 0017).
 3. #96 **FTP for scanners** (ADR 0018).
 4. #97 **S3 storage backend** (new ADR; credentials encrypted per ADR 0009).

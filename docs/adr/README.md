@@ -33,12 +33,14 @@ ADRs are judged through one lens: **is it good design for the deployment target,
 | [0007](0007-external-ml-provider-seam.md) | External ML provider seam: per-plugin enum, not a host trait | Deprecated (pending 0010) |
 | [0008](0008-nextcloud-connector.md) | Nextcloud connector: full remote storage backend over WebDAV | Rejected — misread of issue #1, see 0017 |
 | [0009](0009-secret-key-and-at-rest-encryption.md) | One master secret key: keyed token hashing and at-rest encryption | Validated |
-| [0010](0010-stateless-processing-worker.md) | Stateless processing worker with static plugins; core owns hashing, tree and queue | Proposed |
+| [0010](0010-stateless-processing-worker.md) | Stateless processing worker (pulls tasks from core) with static plugins; core owns hashing, tree and queue | Proposed |
 | [0011](0011-content-identity-single-write-path.md) | Content identity by hash; single transactional write path | Proposed |
-| [0012](0012-postgresql-on-the-router.md) | PostgreSQL stays the only database, also on the router | Accepted |
+| [0012](0012-postgresql-on-the-router.md) | PostgreSQL stays the only database, also on the router | Accepted — DB location superseded by 0019 |
 | [0013](0013-basic-auth-hardening.md) | Basic-auth hardening for DAV clients | Validated |
 | [0014](0014-app-passwords.md) | App passwords: named per-device credentials for DAV and API clients | Validated |
 | [0015](0015-target-architecture.md) | Target architecture: access methods, storage backends, external worker | Proposed |
 | [0016](0016-storage-api-shares-as-auth-scope.md) | Storage API with the path as a query; shares as an auth scope | Proposed |
 | [0017](0017-nextcloud-photo-sync-endpoint.md) | Nextcloud-compatible endpoint for mobile photo sync | Proposed |
 | [0018](0018-ftp-for-scanners.md) | FTP access for scan-to-FTP devices | Proposed |
+| [0019](0019-postgresql-with-pgvector-on-the-home-server.md) | PostgreSQL with pgvector on the always-on home server | Proposed |
+| [0020](0020-face-recognition-cycle.md) | Face recognition cycle: worker extracts, core decides, pgvector searches | Proposed |

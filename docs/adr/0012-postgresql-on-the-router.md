@@ -27,3 +27,9 @@ profile (`shared_buffers`, `work_mem`, `max_connections`).
   (streaming I/O, no image work — ADR 0010/0011) has to leave room for it.
 - Revisit only with measurements from the router showing Postgres as the
   limiting factor.
+
+## Review (2026-12-27)
+
+Superseded in part by ADR 0019: the database moves to the always-on home
+server and requires `pgvector` (face search, ADR 0020). "PostgreSQL only" and
+the small pool stand.
