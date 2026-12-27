@@ -2,7 +2,7 @@ use crate::auth::Auth;
 use crate::entity::entry::EntryType;
 use crate::entity::{entry, meta, shared, storage};
 use crate::storage::{
-    DirectoryEntry, Storage as StorageWrapper, determine_content_type, thumbnail,
+    DirectoryEntry, EntryStat, Storage as StorageWrapper, determine_content_type, thumbnail,
     validate_storage_path,
 };
 use crate::web::app_password::require_session;
@@ -164,22 +164,31 @@ async fn serve_storage_file(
     forced_content_type: Option<&'static str>,
     req: Request<Body>,
 ) -> Result<axum::response::Response, ApiError> {
-    let stat = storage
-        .stat_entry(path)
+    // Canonicalizing resolution rejects `..`/symlink escapes from the root.
+    let (full_path, stat) = storage
+        .resolve_entry(path)
         .await
         .map_err(|e| map_path_err(e, path))?;
-
     if stat.is_dir() {
         return Err(bad_request(format!(
             "Requested path is a directory: {path}"
         )));
     }
+    serve_resolved_file(full_path, stat, forced_content_type, req).await
+}
 
-    // Canonicalizing resolution rejects `..` traversal escaping the root.
-    let full_path = storage
-        .resolve_safe_path(path)
-        .await
-        .map_err(|e| map_path_err(e, path))?;
+/// Serve an already resolved non-directory entry. Only regular files are
+/// served; a FIFO, socket or device node is 404 (opening one could block or
+/// read a device).
+async fn serve_resolved_file(
+    full_path: std::path::PathBuf,
+    stat: EntryStat,
+    forced_content_type: Option<&'static str>,
+    req: Request<Body>,
+) -> Result<axum::response::Response, ApiError> {
+    if stat.entry_type != EntryType::File {
+        return Err(not_found_msg("File not found"));
+    }
     let content_type = match forced_content_type {
         Some(ct) => ct,
         None => detect_content_type(&full_path).await,
@@ -861,13 +870,12 @@ async fn directory_index_impl(
     // Authorization: must have access to this path within the storage.
     require_storage_path_access(auth, &storage.model, normalized_path, &state.db).await?;
 
-    // If it's a file, serve it directly with content-type.
-    if let Ok(stat) = storage.stat_entry(normalized_path).await
-        && !stat.is_dir()
-    {
-        return Ok(serve_storage_file(&storage, normalized_path, None, req)
-            .await?
-            .into_response());
+    let (full_path, stat) = storage
+        .resolve_entry(normalized_path)
+        .await
+        .map_err(|e| map_path_err(e, normalized_path))?;
+    if !stat.is_dir() {
+        return serve_resolved_file(full_path, stat, None, req).await;
     }
 
     // It's a directory - list entries and return HTML
@@ -1958,13 +1966,12 @@ async fn share_index_impl(
         return Err(bad_request("Invalid path: traversal detected"));
     }
 
-    // If it's a file, serve it directly.
-    if let Ok(stat) = storage.stat_entry(&full_path).await
-        && !stat.is_dir()
-    {
-        return Ok(serve_storage_file(&storage, &full_path, None, req)
-            .await?
-            .into_response());
+    let (resolved, stat) = storage
+        .resolve_entry(&full_path)
+        .await
+        .map_err(|e| map_path_err(e, &full_path))?;
+    if !stat.is_dir() {
+        return serve_resolved_file(resolved, stat, None, req).await;
     }
 
     // Directory listing → HTML
@@ -2040,17 +2047,11 @@ pub(crate) async fn share_show_handler(
         return Err(bad_request("Invalid path: traversal detected"));
     }
 
-    // 404 unless it's an existing file.
-    let is_file = match storage.stat_entry(&relative_path).await {
-        Ok(stat) => !stat.is_dir(),
-        Err(_) => false,
-    };
-    if !is_file {
-        return Err(not_found_msg("File not found"));
+    // 404 unless it's an existing regular file.
+    match storage.resolve_entry(&relative_path).await {
+        Ok((full_path, stat)) => serve_resolved_file(full_path, stat, None, req).await,
+        Err(_) => Err(not_found_msg("File not found")),
     }
-
-    let res = serve_storage_file(&storage, &relative_path, None, req).await?;
-    Ok(res)
 }
 
 /// Update file content via share

@@ -33,8 +33,9 @@ pub(super) async fn run_classification(
     info!(path = &entry.path, mime = mime_type, "Classifying file");
 
     // Honor `ClassifierPlugin::needs_file_data()`: only load the whole file
-    // when a plugin that will run actually needs the bytes. Plugins that do their own path-based I/O never touch this buffer,
-    // so reading it would be wasted I/O — significant for large media.
+    // when a plugin that will run actually needs the bytes. Plugins that do
+    // their own path-based I/O never touch this buffer, so reading it would
+    // be wasted I/O — significant for large media.
     let data = if plugins.needs_file_data(mime_type) {
         storage
             .read_file(&entry.path)

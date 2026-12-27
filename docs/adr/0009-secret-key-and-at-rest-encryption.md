@@ -53,12 +53,13 @@ backwards compatibility is required.
   a fresh random 96-bit nonce per value, stored as
   `v1:` + base64(nonce ‖ ciphertext). The column stays `Option<String>`;
   encryption/decryption happens at the storage boundary
-  (`storage::encrypt_remote_password`, `storage::Model::decrypt_remote_password`)
-  and the plaintext only exists as a `SecretString`.
+  (`storage::encrypt_remote_password`,
+  `storage::Model::decrypt_remote_password`) (removed in #87) and the
+  plaintext only exists as a `SecretString`.
 - **`secrecy::SecretString` everywhere a secret is read** — `Config`
   (`database_url`, `reverse_geocode_api_key`, every `plugin` value), request
   DTOs with passwords (`#[schema(value_type = String)]` keeps the OpenAPI
-  shape), the Nextcloud client's Basic-auth header, the geocoding request
+  shape), the Nextcloud client's Basic-auth header (removed in #87), the geocoding request
   URL. Exposed only at the point of use. `Config` and the `user`/`storage`
   entities have redacting `Debug` and no `Serialize`.
 - **CLI/bins**: `test-db` does not print the URL; `user add` reads the

@@ -255,9 +255,16 @@ impl Storage {
     /// `NotFound` means the path does not exist.
     #[instrument]
     pub async fn stat_entry(&self, sub_path: &str) -> io::Result<EntryStat> {
+        Ok(self.resolve_entry(sub_path).await?.1)
+    }
+
+    /// [`Self::resolve_safe_path`] plus [`Self::stat_entry`] in one pass, for
+    /// callers that need both the canonical path and the entry kind.
+    #[instrument]
+    pub async fn resolve_entry(&self, sub_path: &str) -> io::Result<(PathBuf, EntryStat)> {
         let full_path = self.resolve_safe_path(sub_path).await?;
         let metadata = tokio::fs::metadata(&full_path).await?;
-        Ok(EntryStat {
+        let stat = EntryStat {
             entry_type: if metadata.is_dir() {
                 EntryType::Directory
             } else if metadata.is_file() {
@@ -275,7 +282,8 @@ impl Storage {
                 .created()
                 .ok()
                 .map(chrono::DateTime::<chrono::Utc>::from),
-        })
+        };
+        Ok((full_path, stat))
     }
 
     /// Existence probe; an unresolvable path counts as absent.
@@ -722,6 +730,16 @@ mod tests {
         let storage = temp_storage().await;
         let resolved = storage.resolve_safe_path("inside.txt").await.unwrap();
         assert!(resolved.ends_with("inside.txt"));
+    }
+
+    #[tokio::test]
+    async fn resolve_entry_returns_canonical_path_and_kind() {
+        let storage = temp_storage().await;
+        let (path, stat) = storage.resolve_entry("inside.txt").await.unwrap();
+        assert_eq!(path, storage.resolve_safe_path("inside.txt").await.unwrap());
+        assert_eq!((stat.entry_type, stat.size), (EntryType::File, 6));
+        let (_, root) = storage.resolve_entry("").await.unwrap();
+        assert!(root.is_dir());
     }
 
     #[tokio::test]

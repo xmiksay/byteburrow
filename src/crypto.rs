@@ -5,8 +5,9 @@
 //! subkeys — one keys the HMAC that hashes session/share tokens at rest, the
 //! other the ChaCha20-Poly1305 cipher that encrypts secrets stored in the DB.
 //! No column uses the cipher since the Nextcloud backend was removed (#87);
-//! it stays for the planned S3 backend's credentials (ADR 0009). Distinct info labels keep the subkeys
-//! independent, so neither use can leak material useful to the other.
+//! it stays for the planned S3 backend's credentials (ADR 0009). Distinct
+//! info labels keep the subkeys independent, so neither use can leak
+//! material useful to the other.
 
 use anyhow::{Context, Result, anyhow, bail};
 use base64::Engine;

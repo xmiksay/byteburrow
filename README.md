@@ -21,7 +21,7 @@ A modern, high-performance personal cloud storage and file management system bui
 - **Robust Auth**: Secure authentication system using Bearer tokens and JWT-like functionality.
 - **Role-Based Access**: Granular permissions with separate logic for Admin and regular users.
 - **User & Group Management**: Comprehensive tools for managing users and organizational groups.
-- **Storage Administration**: Define and manage multiple storage backend locations with specific owner/group defaults.
+- **Storage Administration**: Define and manage multiple storage locations with specific owner/group defaults.
 
 ### 🧠 Automatic Photo Classification
 Uploaded photos are classified through a multi-pass plugin pipeline (dynamically loaded `.so` plugins, see `docs/architecture.md`):
@@ -163,7 +163,7 @@ All endpoints are grouped by resource tags:
 | `user` | User management (login, CRUD, password change, per-device app passwords) |
 | `group` | Group management (CRUD) |
 | `tag` | Tag management (CRUD) |
-| `storage` | Storage backend CRUD |
+| `storage` | Storage CRUD |
 | `file` | File content operations (view, download, update) |
 | `entry` | Entry management (create, rename, remove, list directory) |
 | `share` | Sharing (create, list, update, delete, share-based file access) |

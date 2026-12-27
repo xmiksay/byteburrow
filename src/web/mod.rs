@@ -1227,12 +1227,8 @@ pub async fn security_headers(
     apply_security_headers(response, &base_url)
 }
 
-pub async fn run(
-    config: Config,
-    db: DatabaseConnection,
-    job_sender: JobSender,
-    notify_reload: Arc<tokio::sync::Notify>,
-) -> anyhow::Result<()> {
+/// The HTML template environment (`directory_index.html` + its filters).
+pub fn build_jinja() -> anyhow::Result<Environment<'static>> {
     use anyhow::Context;
 
     let mut jinja = Environment::new();
@@ -1242,10 +1238,7 @@ pub async fn run(
             include_str!("../../templates/directory_index.html"),
         )
         .context("compile directory_index template")?;
-
-    // Add filters
     jinja.add_filter("format_size", |bytes: i64| format_size(bytes));
-
     jinja.add_filter("basename", |path: String| {
         path.trim_end_matches('/')
             .split('/')
@@ -1253,7 +1246,18 @@ pub async fn run(
             .unwrap_or(&path)
             .to_string()
     });
+    Ok(jinja)
+}
 
+pub async fn run(
+    config: Config,
+    db: DatabaseConnection,
+    job_sender: JobSender,
+    notify_reload: Arc<tokio::sync::Notify>,
+) -> anyhow::Result<()> {
+    use anyhow::Context;
+
+    let jinja = build_jinja()?;
     let state = Arc::new(AppState {
         db,
         config: config.clone(),
