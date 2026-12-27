@@ -117,6 +117,9 @@ share-by-id routes are gone — recipients reach their subtree through the
 storage routes and surface 1 (`require_storage_path_access`) — and a public
 token is an auth scope (`src/web/scope.rs`): `/api/share/…` with the
 `X-Share-Token` header and `/s/{token}/…`, joined under the share root after
-`safe_path` validation, so subtree scoping still holds by construction. The
+`safe_path` validation, and the joined path must also *resolve* (following
+symlinks) inside the canonical share root (`Storage::resolves_within`), so a
+symlink inside the share pointing elsewhere in the storage does not widen
+it. The
 regression tests above were retargeted to the new routes (`?path=` queries,
 bodies, `/api/share/…`, `/s/…`).

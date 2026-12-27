@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { encodePath, rawUrl, indexUrl, publicShareUrl } from './url'
+import { encodePath, rawUrl, publicShareUrl } from './url'
 
 describe('url helpers', () => {
   it('encodes every segment and keeps the separators', () => {
@@ -24,11 +24,6 @@ describe('url helpers', () => {
     expect(rawUrl(3, 'docs/report 1.pdf', { download: true })).toBe(
       '/api/storage/3/raw/docs/report%201.pdf?download=1',
     )
-  })
-
-  it('builds index URLs with a trailing slash', () => {
-    expect(indexUrl(2)).toBe('/api/storage/2/index/')
-    expect(indexUrl(2, 'a b/c')).toBe('/api/storage/2/index/a%20b/c/')
   })
 
   it('points the public link at /s/{token}/, not the JSON API', () => {

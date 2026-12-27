@@ -8,7 +8,7 @@
 //! the storage root (a symlink leaving it is refused), and only regular files
 //! are streamed — a FIFO, socket or device node is `NotFound`, never opened.
 
-use super::{Storage, determine_content_type};
+use super::{DirectoryEntry, Storage, determine_content_type, is_temp_name};
 use crate::entity::entry::EntryType;
 use bytes::Bytes;
 use chrono::{DateTime, Utc};
@@ -83,8 +83,10 @@ impl Storage {
         })
     }
 
-    /// Stream `range` (byte offsets, end exclusive, clamped to the file) of
-    /// the regular file at `path`.
+    /// Stream `range` (byte offsets, end exclusive) of the regular file at
+    /// `path`. `UnexpectedEof` when the file as opened is shorter than
+    /// `range.end` (it shrank since the caller's `stat`), so a response
+    /// planned from that stat is never cut short mid-body.
     pub async fn read_range(&self, path: &str, range: Range<u64>) -> io::Result<ByteStream> {
         let full_path = self.resolve_safe_path(path).await?;
         // Checked before opening: opening a FIFO blocks until a writer comes.
@@ -95,6 +97,12 @@ impl Storage {
             ));
         }
         let mut file = tokio::fs::File::open(&full_path).await?;
+        if file.metadata().await?.len() < range.end {
+            return Err(io::Error::new(
+                io::ErrorKind::UnexpectedEof,
+                "file changed since stat",
+            ));
+        }
         file.seek(io::SeekFrom::Start(range.start)).await?;
         let len = range.end.saturating_sub(range.start);
         // 64 KiB chunks: the default 4 KiB means many small reads and frames
@@ -103,6 +111,61 @@ impl Storage {
             file.take(len),
             64 * 1024,
         )))
+    }
+
+    /// The listing a reader is shown: [`Self::list_directory_fs`] without
+    /// in-progress upload temp files and names matching the storage's ignore
+    /// patterns (the DB-backed JSON listing never has them either), with each
+    /// symlink reported as its target's kind and size — and dropped when it
+    /// is broken or resolves outside `within` (a storage path: the storage
+    /// root, or a share's root).
+    pub async fn list_visible(&self, path: &str, within: &str) -> io::Result<Vec<DirectoryEntry>> {
+        let patterns = crate::ignore::parse_patterns(&self.model.ignore_patterns);
+        let bound = self.resolve_safe_path(within).await?;
+        let mut visible = Vec::new();
+        for mut e in self.list_directory_fs(path).await? {
+            let name = e.path.rsplit('/').next().unwrap_or_default();
+            if is_temp_name(name) || crate::ignore::is_ignored(name, &patterns) {
+                continue;
+            }
+            if e.entry_type == EntryType::Symlink {
+                let Ok((full, target)) = self.resolve_entry(&e.path).await else {
+                    continue;
+                };
+                if !full.starts_with(&bound) || target.entry_type == EntryType::Symlink {
+                    continue;
+                }
+                e.entry_type = target.entry_type;
+                e.size = i64::try_from(target.size).unwrap_or(i64::MAX);
+            }
+            visible.push(e);
+        }
+        Ok(visible)
+    }
+
+    /// Whether storage path `path` resolves, following symlinks, inside
+    /// storage path `root`. A path not created yet is judged by its deepest
+    /// existing ancestor. Confines a share token to its subtree even when a
+    /// symlink inside the share points elsewhere in the storage.
+    pub async fn resolves_within(&self, root: &str, path: &str) -> io::Result<bool> {
+        let bound = self.resolve_safe_path(root).await?;
+        let mut probe = path.trim_matches('/');
+        loop {
+            match self.resolve_safe_path(probe).await {
+                Ok(full) => return Ok(full.starts_with(&bound)),
+                Err(e) if e.kind() == io::ErrorKind::PermissionDenied => return Ok(false),
+                Err(e)
+                    if !probe.is_empty()
+                        && matches!(
+                            e.kind(),
+                            io::ErrorKind::NotFound | io::ErrorKind::NotADirectory
+                        ) =>
+                {
+                    probe = probe.rsplit_once('/').map_or("", |(parent, _)| parent);
+                }
+                Err(e) => return Err(e),
+            }
+        }
     }
 }
 
@@ -182,11 +245,9 @@ mod tests {
             collect(s.read_range("a.txt", 6..9).await.expect("read")).await,
             b"wor"
         );
-        // A range past the end is clamped by EOF.
-        assert_eq!(
-            collect(s.read_range("a.txt", 6..100).await.expect("read")).await,
-            b"world"
-        );
+        // A range past the end means the file shrank since its stat.
+        let e = s.read_range("a.txt", 6..100).await.err().expect("shrunk");
+        assert_eq!(e.kind(), io::ErrorKind::UnexpectedEof);
         std::fs::remove_dir_all(&root).ok();
     }
 
@@ -221,5 +282,78 @@ mod tests {
         assert_eq!(e.kind(), io::ErrorKind::NotFound);
         std::fs::remove_dir_all(&root).ok();
         std::fs::remove_file(&outside).ok();
+    }
+
+    #[tokio::test]
+    async fn listing_hides_temp_and_ignored_names_and_resolves_symlinks() {
+        let root = scratch("visible");
+        std::fs::create_dir_all(root.join("share/.git")).expect("mkdir");
+        std::fs::create_dir_all(root.join("other")).expect("mkdir");
+        std::fs::write(root.join("share/a.txt"), "a").expect("write");
+        std::fs::write(root.join("share/.byteburrow-upload-x"), "t").expect("write");
+        std::fs::write(root.join("other/secret.txt"), "secret").expect("write");
+        std::os::unix::fs::symlink(root.join("share/a.txt"), root.join("share/inside"))
+            .expect("symlink");
+        std::os::unix::fs::symlink(root.join("other"), root.join("share/out")).expect("symlink");
+        std::os::unix::fs::symlink(root.join("gone"), root.join("share/broken")).expect("symlink");
+        let mut s = local(&root);
+        s.model.ignore_patterns = ".git".into();
+
+        let names = |v: Vec<DirectoryEntry>| {
+            let mut n: Vec<(String, EntryType)> =
+                v.into_iter().map(|e| (e.path, e.entry_type)).collect();
+            n.sort_by(|a, b| a.0.cmp(&b.0));
+            n
+        };
+        let in_share = names(s.list_visible("share", "share").await.expect("list"));
+        assert_eq!(
+            in_share,
+            [
+                ("share/a.txt".to_string(), EntryType::File),
+                ("share/inside".to_string(), EntryType::File),
+            ]
+        );
+        // Bounded by the storage root, the symlink to `other` is a directory.
+        let in_storage = names(s.list_visible("share", "").await.expect("list"));
+        assert!(in_storage.contains(&("share/out".to_string(), EntryType::Directory)));
+        std::fs::remove_dir_all(&root).ok();
+    }
+
+    #[tokio::test]
+    async fn resolves_within_follows_symlinks_and_missing_paths() {
+        let root = scratch("within");
+        std::fs::create_dir_all(root.join("share")).expect("mkdir");
+        std::fs::create_dir_all(root.join("other")).expect("mkdir");
+        std::fs::write(root.join("other/secret.txt"), "secret").expect("write");
+        std::os::unix::fs::symlink(root.join("other"), root.join("share/out")).expect("symlink");
+        let s = local(&root);
+
+        assert!(s.resolves_within("share", "share").await.expect("root"));
+        assert!(
+            s.resolves_within("share", "share/new/x.txt")
+                .await
+                .expect("new")
+        );
+        assert!(
+            !s.resolves_within("share", "share/out/secret.txt")
+                .await
+                .expect("out")
+        );
+        assert!(
+            !s.resolves_within("share", "share/out/new.txt")
+                .await
+                .expect("out new")
+        );
+        assert!(
+            s.resolves_within("", "share/out/secret.txt")
+                .await
+                .expect("storage")
+        );
+        let e = s
+            .resolves_within("gone", "gone/x")
+            .await
+            .expect_err("no root");
+        assert_eq!(e.kind(), io::ErrorKind::NotFound);
+        std::fs::remove_dir_all(&root).ok();
     }
 }

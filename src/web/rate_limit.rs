@@ -193,6 +193,14 @@ fn client_ip(
 #[derive(Debug, Clone, Copy)]
 pub struct ShareTokenMiss;
 
+/// The response for a token that did not resolve, marked so
+/// [`share_rate_limit`] counts it.
+pub fn token_miss(e: crate::web::ApiError) -> axum::response::Response {
+    let mut response = axum::response::IntoResponse::into_response(e);
+    response.extensions_mut().insert(ShareTokenMiss);
+    response
+}
+
 /// `from_fn` middleware on the share-token routes (`/s/{token}/…`,
 /// `/api/share/…`): throttle token enumeration per client IP (H16). Only
 /// failed token lookups ([`ShareTokenMiss`]) count, like the auth-failure

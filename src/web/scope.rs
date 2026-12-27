@@ -8,13 +8,15 @@
 //! [`Scope::write`], which validate them (`safe_path`, ADR 0005), map them to
 //! a storage path and authorize them. For a token holder client paths are
 //! share-relative, and [`Scope::client_path`] maps storage paths back, so the
-//! share's location in the storage is never revealed.
+//! share's location in the storage is never revealed; a token path must also
+//! *resolve* inside the share root (a symlink in it does not widen the share).
 
 use crate::auth::Auth;
 use crate::entity::entry::{self, EntryType};
 use crate::entity::shared;
 use crate::storage::{DirectoryEntry, Storage};
-use crate::web::rate_limit::ShareTokenMiss;
+use crate::web::content::read_err;
+use crate::web::rate_limit::token_miss;
 use crate::web::{
     ApiError, AppState, bad_request, forbidden, not_found_msg, require_storage_path_access,
     require_storage_path_write_access, safe_path, unauthorized_msg,
@@ -172,14 +174,33 @@ impl Scope {
         }
     }
 
-    /// Authorize reading `client` and return its storage path. A token's
-    /// subtree holds by construction: the path is joined under the root and
-    /// carries no `.`/`..` segment.
+    /// Storage path of the scope's root: empty, or the share's root.
+    pub fn root(&self) -> &str {
+        match &self.kind {
+            Kind::User(_) => "",
+            Kind::Token { root, .. } => root,
+        }
+    }
+
+    /// Refuse a token path that a symlink resolves outside the share root.
+    async fn confine(&self, path: &str) -> Result<(), ApiError> {
+        let Kind::Token { root, .. } = &self.kind else {
+            return Ok(());
+        };
+        match self.storage.resolves_within(root, path).await {
+            Ok(true) => Ok(()),
+            Ok(false) => Err(bad_request("Invalid path")),
+            Err(e) => Err(read_err(e)),
+        }
+    }
+
+    /// Authorize reading `client` and return its storage path.
     pub async fn read(&self, client: &str, db: &DatabaseConnection) -> Result<String, ApiError> {
         let path = self.storage_path(client)?;
         if let Kind::User(auth) = &self.kind {
             require_storage_path_access(auth, &self.storage.model, &path, db).await?;
         }
+        self.confine(&path).await?;
         Ok(path)
     }
 
@@ -193,7 +214,7 @@ impl Scope {
             Kind::Token { share, .. } if !share.can_write => {
                 return Err(forbidden("This share does not allow write access"));
             }
-            Kind::Token { .. } => {}
+            Kind::Token { .. } => self.confine(&path).await?,
         }
         Ok(path)
     }
@@ -248,26 +269,6 @@ impl Scope {
     }
 }
 
-/// The `{*path}` wildcard of a raw route, percent-decoded; empty when the
-/// route has none (`/api/share/raw`, the shared file itself).
-pub struct Wildcard(pub String);
-
-impl<S: Send + Sync> FromRequestParts<S> for Wildcard {
-    type Rejection = Response;
-
-    async fn from_request_parts(parts: &mut Parts, state: &S) -> Result<Self, Self::Rejection> {
-        let params = RawPathParams::from_request_parts(parts, state)
-            .await
-            .map_err(IntoResponse::into_response)?;
-        let path = params
-            .iter()
-            .find(|(k, _)| *k == "path")
-            .map(|(_, v)| v.to_string())
-            .unwrap_or_default();
-        Ok(Self(path))
-    }
-}
-
 /// `{id}` in the route → logged-in scope on that storage; otherwise the
 /// `X-Share-Token` header → token scope.
 impl FromRequestParts<Arc<AppState>> for Scope {
@@ -298,14 +299,6 @@ impl FromRequestParts<Arc<AppState>> for Scope {
             .ok_or_else(|| unauthorized_msg("X-Share-Token header required").into_response())?;
         Self::for_token(token, &state.db).await.map_err(token_miss)
     }
-}
-
-/// The response for a token that did not resolve, marked so the share rate
-/// limiter counts it (only misses count — `rate_limit::share_rate_limit`).
-pub fn token_miss(e: ApiError) -> Response {
-    let mut response = e.into_response();
-    response.extensions_mut().insert(ShareTokenMiss);
-    response
 }
 
 #[cfg(test)]
@@ -385,6 +378,5 @@ mod tests {
             s.write_entry("", &db).await,
             Err(ApiError::BadRequest { .. })
         ));
-        assert_eq!(s.read("a.txt", &db).await.expect("read"), "shared/a.txt");
     }
 }

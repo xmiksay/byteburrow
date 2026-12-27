@@ -19,7 +19,8 @@ use percent_encoding::{AsciiSet, NON_ALPHANUMERIC, utf8_percent_encode};
 
 /// Map a read-side [`std::io::Error`] to an `ApiError`: missing (also a path
 /// *under* a regular file) → 404, escape / invalid path → 400, a directory
-/// where a file is expected → 409. The path is not echoed (it may be a storage
+/// where a file is expected or a file that changed while being read → 409.
+/// The path is not echoed (it may be a storage
 /// path a share-token holder must not learn).
 pub fn read_err(e: std::io::Error) -> ApiError {
     use std::io::ErrorKind;
@@ -28,6 +29,7 @@ pub fn read_err(e: std::io::Error) -> ApiError {
         ErrorKind::PermissionDenied | ErrorKind::InvalidInput => bad_request("Invalid path"),
         ErrorKind::AlreadyExists => conflict("Already exists"),
         ErrorKind::IsADirectory => conflict("Is a directory"),
+        ErrorKind::UnexpectedEof => conflict("File changed while reading, retry"),
         _ => internal(format!("read failed: {e}")),
     }
 }
@@ -72,10 +74,11 @@ pub async fn stat_response(
 
     let name = path.rsplit('/').next().unwrap_or(path);
     out.insert(header::CONTENT_TYPE, value(stat.content_type)?);
-    if is_active_content(stat.content_type) {
+    if !is_passive_content(stat.content_type) {
         // User content shares the app's origin (and its session cookie):
-        // a document type that can run script renders in an opaque-origin
-        // sandbox, never as the app.
+        // anything a browser might render as a script-running document
+        // (HTML, SVG, any XML family type, XSLT, …) renders in an
+        // opaque-origin sandbox, never as the app.
         out.insert(
             header::CONTENT_SECURITY_POLICY,
             HeaderValue::from_static("sandbox"),
@@ -112,12 +115,26 @@ pub async fn stat_response(
     Ok((status, out, body).into_response())
 }
 
-/// Content types a browser renders as a document that may run script.
-fn is_active_content(content_type: &str) -> bool {
-    matches!(
-        content_type,
-        "text/html" | "application/xhtml+xml" | "image/svg+xml" | "text/xml" | "application/xml"
-    )
+/// Content types a browser never renders as a script-running document. An
+/// allowlist, so a type nobody thought of (`application/rss+xml`,
+/// `text/xsl`, …) is sandboxed by default. PDF stays out of the sandbox:
+/// browsers refuse to show a sandboxed PDF and its viewer runs no page script.
+fn is_passive_content(content_type: &str) -> bool {
+    let media = content_type
+        .split(';')
+        .next()
+        .unwrap_or_default()
+        .trim()
+        .to_ascii_lowercase();
+    let top = media.split('/').next().unwrap_or_default();
+    match top {
+        "image" => !media.contains("svg") && !media.ends_with("+xml"),
+        "audio" | "video" => true,
+        _ => matches!(
+            media.as_str(),
+            "text/plain" | "application/pdf" | "application/octet-stream"
+        ),
+    }
 }
 
 fn value(s: &str) -> Result<HeaderValue, ApiError> {
@@ -298,12 +315,33 @@ mod tests {
     }
 
     #[test]
-    fn active_content_types_are_sandboxed() {
-        for t in ["text/html", "image/svg+xml", "application/xhtml+xml"] {
-            assert!(is_active_content(t), "{t}");
+    fn only_passive_content_types_escape_the_sandbox() {
+        for t in [
+            "text/html",
+            "image/svg+xml",
+            "application/xhtml+xml",
+            "application/rss+xml",
+            "application/atom+xml",
+            "application/mathml+xml",
+            "text/xsl",
+            "application/xslt+xml",
+            "text/xml",
+            "application/json",
+            "",
+        ] {
+            assert!(!is_passive_content(t), "{t}");
         }
-        for t in ["text/plain", "image/png", "application/pdf", "video/mp4"] {
-            assert!(!is_active_content(t), "{t}");
+        for t in [
+            "text/plain",
+            "text/plain; charset=utf-8",
+            "image/png",
+            "IMAGE/JPEG",
+            "application/pdf",
+            "application/octet-stream",
+            "video/mp4",
+            "audio/mpeg",
+        ] {
+            assert!(is_passive_content(t), "{t}");
         }
     }
 

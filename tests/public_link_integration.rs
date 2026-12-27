@@ -1,6 +1,7 @@
 //! Public share links `GET /s/{token}/[{*path}]` (ADR 0016 decision 5): a
 //! directory is the plain server-rendered index linking the shared base
-//! stylesheet, a file its bytes; and a share token never reaches the trace
+//! stylesheet, a file its bytes; a symlink inside the share does not widen
+//! it; and a share token never reaches the trace
 //! logs — neither from the `/s/{token}` path nor from the `X-Share-Token`
 //! header.
 
@@ -8,8 +9,10 @@ mod common;
 
 use axum::body::Body;
 use axum::http::{Request, StatusCode, header};
+use byteburrow::entity::storage;
 use byteburrow::web::request_id;
 use common::*;
+use sea_orm::{ActiveModelTrait, Set};
 use std::io::Write;
 use std::sync::{Arc, Mutex};
 use tracing_subscriber::fmt::{MakeWriter, format::FmtSpan};
@@ -18,7 +21,16 @@ async fn fixture() -> (sea_orm::DatabaseConnection, String, std::path::PathBuf) 
     let db = test_db().await.clone();
     let owner = make_user(&db, "pub", "pw").await;
     let (stor, root) = make_storage(&db, &owner).await;
+    let mut am: storage::ActiveModel = stor.clone().into();
+    am.ignore_patterns = Set(".git".into());
+    let stor = am.update(&db).await.expect("ignore patterns");
     std::fs::create_dir_all(root.join("album/sub dir")).expect("mkdir");
+    std::fs::create_dir_all(root.join("album/.git")).expect("mkdir");
+    std::fs::write(root.join("album/.byteburrow-upload-x"), "partial").expect("write");
+    std::fs::write(root.join("secret.txt"), "secret").expect("write");
+    // An owner-made symlink in the share pointing elsewhere in the storage.
+    std::os::unix::fs::symlink(root.join("secret.txt"), root.join("album/leak.txt"))
+        .expect("symlink");
     std::fs::write(root.join("album/photo #1.jpg"), [0xFF, 0xD8, 0xFF, 0xE0]).expect("write");
     std::fs::write(root.join("album/notes.txt"), "hello").expect("write");
     let token = public_share(&db, &stor, "album", false).await;
@@ -58,6 +70,11 @@ fn directory_is_a_plain_html_index_with_relative_links() {
             "no parent link above the share root"
         );
         assert!(html.contains("<title>Index of album"), "{html}");
+        // Like the JSON listing: no upload temp files, no ignored names, no
+        // symlink leading out of the share.
+        for hidden in [".byteburrow-upload", ".git", "leak.txt"] {
+            assert!(!html.contains(hidden), "{hidden}: {html}");
+        }
 
         let (s, _, html) = get(&db, &format!("/s/{token}/sub%20dir/")).await;
         assert_eq!(s, StatusCode::OK);
@@ -92,6 +109,23 @@ fn file_is_served_as_bytes_and_unknown_tokens_are_404() {
         assert_eq!(h[header::CONTENT_TYPE], "text/plain; charset=utf-8");
         let (s, _, _) = get(&db, &format!("/s/{token}/missing.txt")).await;
         assert_eq!(s, StatusCode::NOT_FOUND);
+    });
+}
+
+#[test]
+fn a_symlink_in_the_share_does_not_widen_it() {
+    runtime().block_on(async {
+        let (db, token, _) = fixture().await;
+        let (s, _, body) = get(&db, &format!("/s/{token}/leak.txt")).await;
+        assert_eq!(s, StatusCode::BAD_REQUEST);
+        assert!(!body.contains("secret"), "{body}");
+        let req = Request::get("/api/share/raw/leak.txt")
+            .header("x-share-token", &token)
+            .body(Body::empty())
+            .expect("req");
+        let (s, _, body) = send(full_app(&db), req).await;
+        assert_eq!(s, StatusCode::BAD_REQUEST);
+        assert!(!body.contains("secret"), "{body}");
     });
 }
 

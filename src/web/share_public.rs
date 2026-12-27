@@ -9,7 +9,8 @@
 //! handler here records it.
 
 use crate::web::index::{browse, plain_error};
-use crate::web::scope::{Scope, token_miss};
+use crate::web::rate_limit::token_miss;
+use crate::web::scope::Scope;
 use crate::web::{AppState, rate_limit, safe_path};
 use axum::{
     Router,

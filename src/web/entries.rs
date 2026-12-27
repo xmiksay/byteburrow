@@ -8,7 +8,8 @@ use crate::entity::entry::{self, EntryType};
 use crate::entity::meta;
 use crate::storage::{DirectoryEntry, WriteError};
 use crate::web::content::{file_response, read_err};
-use crate::web::scope::{Scope, Wildcard};
+use crate::web::safe_path::Wildcard;
+use crate::web::scope::Scope;
 use crate::web::{
     ApiError, AppState, ErrorResponse, MessageResponse, bad_request, conflict, forbidden, internal,
     message, not_found_msg,

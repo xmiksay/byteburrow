@@ -13,7 +13,8 @@ use crate::auth::Auth;
 use crate::entity::entry::EntryType;
 use crate::storage::{DirectoryEntry, Storage, format_size};
 use crate::web::content::{read_err, stat_response};
-use crate::web::scope::{Scope, Wildcard};
+use crate::web::safe_path::Wildcard;
+use crate::web::scope::Scope;
 use crate::web::{ApiError, AppState, internal, not_found_msg};
 use axum::{
     extract::{OriginalUri, State},
@@ -123,7 +124,7 @@ pub async fn browse(
         EntryType::Directory => {
             let entries = scope
                 .storage
-                .list_directory_fs(&path)
+                .list_visible(&path, scope.root())
                 .await
                 .map_err(read_err)?;
             let client = scope.client_path(&path);
@@ -205,7 +206,7 @@ pub async fn dav_listing(
     storage: &Storage,
     path: &str,
 ) -> Result<Response, ApiError> {
-    let entries = storage.list_directory_fs(path).await.map_err(read_err)?;
+    let entries = storage.list_visible(path, "").await.map_err(read_err)?;
     let title = format!("Index of {}/{path}", storage.model.name);
     render_listing(&state.jinja, &title, !path.is_empty(), &entries)
 }

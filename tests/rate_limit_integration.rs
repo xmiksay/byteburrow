@@ -46,7 +46,7 @@ fn ensure_config() {
 }
 
 /// The share rate-limit middleware over a handler that resolved its token
-/// (`/hit`) and one that did not (`/miss`, marked like `scope::token_miss`).
+/// (`/hit`) and one that did not (`/miss`, marked like `rate_limit::token_miss`).
 fn test_router() -> Router {
     Router::new()
         .route("/hit", get(|| async { "ok" }))

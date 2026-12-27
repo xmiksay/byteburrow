@@ -1,7 +1,7 @@
 //! Shares whose root is a *file* (review of #90): a path under the shared
 //! file is a 404, never a 500 (ENOTDIR), on `/s/{token}/…` and on
 //! `/api/share/…`; a writable file share can be updated through
-//! `PUT /api/share/raw`; and active content (HTML, SVG) is served under a
+//! `PUT /api/share/raw`; and active content (HTML, SVG, any XML type) is served under a
 //! `Content-Security-Policy: sandbox` so it never runs as the app.
 
 mod common;
@@ -145,10 +145,12 @@ fn active_content_is_sandboxed() {
         std::fs::create_dir_all(root.join("pub")).expect("mkdir");
         std::fs::write(root.join("pub/evil.html"), "<script>x()</script>").expect("w");
         std::fs::write(root.join("pub/evil.svg"), "<svg/>").expect("w");
+        std::fs::write(root.join("pub/feed.rss"), "<rss/>").expect("w");
+        std::fs::write(root.join("pub/style.xsl"), "<xsl/>").expect("w");
         std::fs::write(root.join("pub/ok.txt"), "ok").expect("w");
         let token = public_share(&db, &stor, "pub", false).await;
 
-        for name in ["evil.html", "evil.svg"] {
+        for name in ["evil.html", "evil.svg", "feed.rss", "style.xsl"] {
             let (s, h, _) = call(&db, Method::GET, &format!("/s/{token}/{name}"), None, "").await;
             assert_eq!(s, StatusCode::OK, "{name}");
             assert_eq!(h[header::CONTENT_SECURITY_POLICY], "sandbox", "{name}");

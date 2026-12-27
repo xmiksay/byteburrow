@@ -82,6 +82,29 @@ pub fn destination_path(raw: &[u8]) -> Result<String, ApiError> {
     decode(uri.path())
 }
 
+/// The `{*path}` wildcard of a raw route, percent-decoded; empty when the
+/// route has none (`/api/share/raw`, the shared file itself).
+pub struct Wildcard(pub String);
+
+impl<S: Send + Sync> axum::extract::FromRequestParts<S> for Wildcard {
+    type Rejection = axum::response::Response;
+
+    async fn from_request_parts(
+        parts: &mut axum::http::request::Parts,
+        state: &S,
+    ) -> Result<Self, Self::Rejection> {
+        let params = axum::extract::RawPathParams::from_request_parts(parts, state)
+            .await
+            .map_err(IntoResponse::into_response)?;
+        let path = params
+            .iter()
+            .find(|(k, _)| *k == "path")
+            .map(|(_, v)| v.to_string())
+            .unwrap_or_default();
+        Ok(Self(path))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
