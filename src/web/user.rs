@@ -109,7 +109,7 @@ pub struct ChangePasswordRequest {
 }
 
 /// Change password handler
-/// POST /api/user/:id/password
+/// POST /api/user/{id}/password
 #[utoipa::path(
     post,
     path = "/api/user/{id}/password",
@@ -330,7 +330,7 @@ async fn list_users_handler(
 }
 
 /// Get user by ID
-/// GET /api/user/:id
+/// GET /api/user/{id}
 #[utoipa::path(
     get,
     path = "/api/user/{id}",
@@ -408,7 +408,7 @@ async fn create_user_handler(
 }
 
 /// Update user
-/// PUT /api/user/:id
+/// PUT /api/user/{id}
 #[utoipa::path(
     put,
     path = "/api/user/{id}",
@@ -496,7 +496,7 @@ async fn update_user_handler(
 }
 
 /// Delete user
-/// DELETE /api/user/:id
+/// DELETE /api/user/{id}
 #[utoipa::path(
     delete,
     path = "/api/user/{id}",

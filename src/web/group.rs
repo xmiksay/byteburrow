@@ -86,7 +86,7 @@ async fn list_groups_handler(
 }
 
 /// Get group by ID
-/// GET /api/group/:id
+/// GET /api/group/{id}
 #[utoipa::path(
     get,
     path = "/api/group/{id}",
@@ -154,7 +154,7 @@ async fn create_group_handler(
 }
 
 /// Update group
-/// PUT /api/group/:id
+/// PUT /api/group/{id}
 #[utoipa::path(
     put,
     path = "/api/group/{id}",
@@ -207,7 +207,7 @@ async fn update_group_handler(
 }
 
 /// Delete group
-/// DELETE /api/group/:id
+/// DELETE /api/group/{id}
 #[utoipa::path(
     delete,
     path = "/api/group/{id}",

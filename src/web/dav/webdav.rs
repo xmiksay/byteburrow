@@ -61,8 +61,8 @@ pub async fn root_handler() -> impl IntoResponse {
     )
 }
 
-/// `ANY /dav/storage/:id` (no trailing path) — treat the path as the storage
-/// root (`""`). Axum's `/*path` requires a non-empty segment, so we add an
+/// `ANY /dav/storage/{id}` (no trailing path) — treat the path as the storage
+/// root (`""`). Axum's `/{*path}` requires a non-empty segment, so we add an
 /// explicit root route.
 pub async fn dispatch_root(
     auth: Auth,
@@ -77,7 +77,7 @@ pub async fn dispatch_root(
     dispatch_inner(auth, &state, id, "", parts.method, parts.headers, &body).await
 }
 
-/// `ANY /dav/storage/:id/*path` — the main WebDAV entry point.
+/// `ANY /dav/storage/{id}/{*path}` — the main WebDAV entry point.
 pub async fn dispatch(
     auth: Auth,
     State(state): State<Arc<AppState>>,

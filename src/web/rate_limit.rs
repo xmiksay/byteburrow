@@ -191,7 +191,7 @@ fn client_ip(
 /// `from_fn` middleware: throttle `/share/` lookups per client IP to blunt
 /// share-token enumeration (H16). Applied only to the share-access route group,
 /// so authenticated share-management routes (`/share`, `/share/with-me`,
-/// `/:id/share/…`) and all other storage routes are unaffected.
+/// `/{id}/share/…`) and all other storage routes are unaffected.
 pub async fn share_rate_limit(
     request: axum::extract::Request,
     next: axum::middleware::Next,

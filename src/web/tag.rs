@@ -82,7 +82,7 @@ async fn list_tags_handler(
 }
 
 /// Get tag by ID (only if it belongs to the user)
-/// GET /api/tag/:id
+/// GET /api/tag/{id}
 #[utoipa::path(
     get,
     path = "/api/tag/{id}",
@@ -146,7 +146,7 @@ async fn create_tag_handler(
 }
 
 /// Update tag
-/// PUT /api/tag/:id
+/// PUT /api/tag/{id}
 #[utoipa::path(
     put,
     path = "/api/tag/{id}",
@@ -199,7 +199,7 @@ async fn update_tag_handler(
 }
 
 /// Delete tag
-/// DELETE /api/tag/:id
+/// DELETE /api/tag/{id}
 #[utoipa::path(
     delete,
     path = "/api/tag/{id}",

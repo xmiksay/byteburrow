@@ -266,7 +266,7 @@ async fn create_contact_handler(
 }
 
 /// Rename a contact
-/// PUT /api/face/contacts/:id
+/// PUT /api/face/contacts/{id}
 #[utoipa::path(
     put,
     path = "/api/face/contacts/{id}",
@@ -319,7 +319,7 @@ async fn update_contact_handler(
 /// Delete a contact. Its face rows cascade away (FK), shrinking the exemplar
 /// pool, so a full re-match pass is queued afterwards — remaining suggestions
 /// that only matched this person get withdrawn.
-/// DELETE /api/face/contacts/:id
+/// DELETE /api/face/contacts/{id}
 #[utoipa::path(
     delete,
     path = "/api/face/contacts/{id}",
@@ -417,7 +417,7 @@ async fn list_face_refs_handler(
 }
 
 /// Set, replace, or clear a face's human label
-/// PUT /api/face/refs/:id/assignment
+/// PUT /api/face/refs/{id}/assignment
 #[utoipa::path(
     put,
     path = "/api/face/refs/{id}/assignment",
@@ -478,7 +478,7 @@ async fn assign_face_handler(
 /// (issue #27): other faces of the same embedding model are re-decided
 /// against the now-larger pool, so naming a person retroactively tags their
 /// existing photos.
-/// POST /api/face/refs/:id/confirm
+/// POST /api/face/refs/{id}/confirm
 #[utoipa::path(
     post,
     path = "/api/face/refs/{id}/confirm",
@@ -538,7 +538,7 @@ async fn confirm_face_handler(
 /// Withdraw exemplar status. The human label is kept (as a pinned label), but
 /// the face stops contributing to the matching pool; a scoped re-match is
 /// queued since assignments may change.
-/// DELETE /api/face/refs/:id/confirm
+/// DELETE /api/face/refs/{id}/confirm
 #[utoipa::path(
     delete,
     path = "/api/face/refs/{id}/confirm",

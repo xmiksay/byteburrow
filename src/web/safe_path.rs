@@ -1,7 +1,7 @@
 //! Path validation at the request boundary (ADR 0005).
 //!
 //! Every storage-scoped request path — the generic REST routes
-//! (`/api/storage/:id/...`), the share-by-id and share-token routes, and the
+//! (`/api/storage/{id}/...`), the share-by-id and share-token routes, and the
 //! WebDAV/CalDAV/CardDAV gateway including its `Destination` header — is
 //! checked here, after percent-decoding, before any extractor or authorization
 //! helper runs. A path with a `.` or `..` segment, a NUL or any other control

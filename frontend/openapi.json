@@ -100,7 +100,7 @@
         "tags": [
           "face"
         ],
-        "summary": "Rename a contact\nPUT /api/face/contacts/:id",
+        "summary": "Rename a contact\nPUT /api/face/contacts/{id}",
         "operationId": "update_contact_handler",
         "parameters": [
           {
@@ -176,7 +176,7 @@
         "tags": [
           "face"
         ],
-        "summary": "Delete a contact. Its face rows cascade away (FK), shrinking the exemplar\npool, so a full re-match pass is queued afterwards — remaining suggestions\nthat only matched this person get withdrawn.\nDELETE /api/face/contacts/:id",
+        "summary": "Delete a contact. Its face rows cascade away (FK), shrinking the exemplar\npool, so a full re-match pass is queued afterwards — remaining suggestions\nthat only matched this person get withdrawn.\nDELETE /api/face/contacts/{id}",
         "operationId": "delete_contact_handler",
         "parameters": [
           {
@@ -312,7 +312,7 @@
         "tags": [
           "face"
         ],
-        "summary": "Set, replace, or clear a face's human label\nPUT /api/face/refs/:id/assignment",
+        "summary": "Set, replace, or clear a face's human label\nPUT /api/face/refs/{id}/assignment",
         "operationId": "assign_face_handler",
         "parameters": [
           {
@@ -390,7 +390,7 @@
         "tags": [
           "face"
         ],
-        "summary": "Confirm a face as an exemplar of a contact and queue a scoped re-match\n(issue #27): other faces of the same embedding model are re-decided\nagainst the now-larger pool, so naming a person retroactively tags their\nexisting photos.\nPOST /api/face/refs/:id/confirm",
+        "summary": "Confirm a face as an exemplar of a contact and queue a scoped re-match\n(issue #27): other faces of the same embedding model are re-decided\nagainst the now-larger pool, so naming a person retroactively tags their\nexisting photos.\nPOST /api/face/refs/{id}/confirm",
         "operationId": "confirm_face_handler",
         "parameters": [
           {
@@ -466,7 +466,7 @@
         "tags": [
           "face"
         ],
-        "summary": "Withdraw exemplar status. The human label is kept (as a pinned label), but\nthe face stops contributing to the matching pool; a scoped re-match is\nqueued since assignments may change.\nDELETE /api/face/refs/:id/confirm",
+        "summary": "Withdraw exemplar status. The human label is kept (as a pinned label), but\nthe face stops contributing to the matching pool; a scoped re-match is\nqueued since assignments may change.\nDELETE /api/face/refs/{id}/confirm",
         "operationId": "unconfirm_face_handler",
         "parameters": [
           {
@@ -674,7 +674,7 @@
         "tags": [
           "group"
         ],
-        "summary": "Get group by ID\nGET /api/group/:id",
+        "summary": "Get group by ID\nGET /api/group/{id}",
         "operationId": "get_group_handler",
         "parameters": [
           {
@@ -730,7 +730,7 @@
         "tags": [
           "group"
         ],
-        "summary": "Update group\nPUT /api/group/:id",
+        "summary": "Update group\nPUT /api/group/{id}",
         "operationId": "update_group_handler",
         "parameters": [
           {
@@ -806,7 +806,7 @@
         "tags": [
           "group"
         ],
-        "summary": "Delete group\nDELETE /api/group/:id",
+        "summary": "Delete group\nDELETE /api/group/{id}",
         "operationId": "delete_group_handler",
         "parameters": [
           {
@@ -917,7 +917,7 @@
         "tags": [
           "photo"
         ],
-        "summary": "List photos by year\nGET /api/photo/list/:year",
+        "summary": "List photos by year\nGET /api/photo/list/{year}",
         "operationId": "list_by_year",
         "parameters": [
           {
@@ -968,7 +968,7 @@
         "tags": [
           "photo"
         ],
-        "summary": "List photos by year and month\nGET /api/photo/list/:year/:month",
+        "summary": "List photos by year and month\nGET /api/photo/list/{year}/{month}",
         "operationId": "list_by_year_month",
         "parameters": [
           {
@@ -1030,7 +1030,7 @@
         "tags": [
           "photo"
         ],
-        "summary": "List photos by year, month, and day\nGET /api/photo/list/:year/:month/:day",
+        "summary": "List photos by year, month, and day\nGET /api/photo/list/{year}/{month}/{day}",
         "operationId": "list_by_year_month_day",
         "parameters": [
           {
@@ -1103,7 +1103,7 @@
         "tags": [
           "photo"
         ],
-        "summary": "Regenerate thumbnail for a photo\nPOST /api/photo/regenerate/:hash",
+        "summary": "Regenerate thumbnail for a photo\nPOST /api/photo/regenerate/{hash}",
         "operationId": "regenerate_thumbnail",
         "parameters": [
           {
@@ -1264,7 +1264,7 @@
         "tags": [
           "meta"
         ],
-        "summary": "Get meta information by hash\nGET /api/storage/meta/:hash",
+        "summary": "Get meta information by hash\nGET /api/storage/meta/{hash}",
         "operationId": "get_meta_handler",
         "parameters": [
           {
@@ -1379,7 +1379,7 @@
         "tags": [
           "share"
         ],
-        "summary": "Get share info\nGET /api/storage/share/:share_id",
+        "summary": "Get share info\nGET /api/storage/share/{share_id}",
         "operationId": "get_share_info_handler",
         "parameters": [
           {
@@ -1419,7 +1419,7 @@
         "tags": [
           "share"
         ],
-        "summary": "Update a share\nPUT /api/storage/share/:share_id",
+        "summary": "Update a share\nPUT /api/storage/share/{share_id}",
         "operationId": "update_share_handler",
         "parameters": [
           {
@@ -1485,7 +1485,7 @@
         "tags": [
           "share"
         ],
-        "summary": "Delete a share\nDELETE /api/storage/share/:share_id",
+        "summary": "Delete a share\nDELETE /api/storage/share/{share_id}",
         "operationId": "delete_share_handler",
         "parameters": [
           {
@@ -1526,7 +1526,7 @@
         "tags": [
           "share"
         ],
-        "summary": "Create file or folder via share\nPOST /api/storage/share/:share_id/create/*path",
+        "summary": "Create file or folder via share\nPOST /api/storage/share/{share_id}/create/{*path}",
         "operationId": "share_create_handler",
         "parameters": [
           {
@@ -1580,7 +1580,7 @@
         "tags": [
           "share"
         ],
-        "summary": "List share root directory\nGET /api/storage/share/:share_id/list",
+        "summary": "List share root directory\nGET /api/storage/share/{share_id}/list",
         "operationId": "share_list_root_handler",
         "parameters": [
           {
@@ -1615,7 +1615,7 @@
         "tags": [
           "share"
         ],
-        "summary": "List share subdirectory\nGET /api/storage/share/:share_id/list/*path",
+        "summary": "List share subdirectory\nGET /api/storage/share/{share_id}/list/{*path}",
         "operationId": "share_list_handler",
         "parameters": [
           {
@@ -1659,7 +1659,7 @@
         "tags": [
           "share"
         ],
-        "summary": "Delete file or folder via share\nDELETE /api/storage/share/:share_id/remove/*path",
+        "summary": "Delete file or folder via share\nDELETE /api/storage/share/{share_id}/remove/{*path}",
         "operationId": "share_remove_handler",
         "parameters": [
           {
@@ -1703,7 +1703,7 @@
         "tags": [
           "share"
         ],
-        "summary": "Rename file or folder via share\nPOST /api/storage/share/:share_id/rename/*path",
+        "summary": "Rename file or folder via share\nPOST /api/storage/share/{share_id}/rename/{*path}",
         "operationId": "share_rename_handler",
         "parameters": [
           {
@@ -1757,7 +1757,7 @@
         "tags": [
           "share"
         ],
-        "summary": "Get file content via share\nGET /api/storage/share/:share_id/show/*path",
+        "summary": "Get file content via share\nGET /api/storage/share/{share_id}/show/{*path}",
         "operationId": "share_show_handler",
         "parameters": [
           {
@@ -1801,7 +1801,7 @@
         "tags": [
           "share"
         ],
-        "summary": "Set the tags on a file or directory via share\nPUT /api/storage/share/:share_id/tags/*path",
+        "summary": "Set the tags on a file or directory via share\nPUT /api/storage/share/{share_id}/tags/{*path}",
         "operationId": "share_update_entry_tags_handler",
         "parameters": [
           {
@@ -1875,7 +1875,7 @@
         "tags": [
           "share"
         ],
-        "summary": "Update file content via share\nPUT /api/storage/share/:share_id/update/*path",
+        "summary": "Update file content via share\nPUT /api/storage/share/{share_id}/update/{*path}",
         "operationId": "share_update_handler",
         "parameters": [
           {
@@ -1934,7 +1934,7 @@
         "tags": [
           "thumbnail"
         ],
-        "summary": "Thumbnail endpoint - serves thumbnail by entry hash (requires access to a\nstorage entry with this content hash, same gate as `get_meta_handler`)\nGET /api/storage/thumbnail/:hash/:size",
+        "summary": "Thumbnail endpoint - serves thumbnail by entry hash (requires access to a\nstorage entry with this content hash, same gate as `get_meta_handler`)\nGET /api/storage/thumbnail/{hash}/{size}",
         "operationId": "thumbnail_handler",
         "parameters": [
           {
@@ -1992,7 +1992,7 @@
         "tags": [
           "storage"
         ],
-        "summary": "Get storage by ID\nGET /api/storage/:id",
+        "summary": "Get storage by ID\nGET /api/storage/{id}",
         "operationId": "get_storage_handler",
         "parameters": [
           {
@@ -2048,7 +2048,7 @@
         "tags": [
           "storage"
         ],
-        "summary": "Update storage\nPUT /api/storage/:id",
+        "summary": "Update storage\nPUT /api/storage/{id}",
         "operationId": "update_storage_handler",
         "parameters": [
           {
@@ -2134,7 +2134,7 @@
         "tags": [
           "storage"
         ],
-        "summary": "Delete storage\nDELETE /api/storage/:id",
+        "summary": "Delete storage\nDELETE /api/storage/{id}",
         "operationId": "delete_storage_handler",
         "parameters": [
           {
@@ -2195,7 +2195,7 @@
         "tags": [
           "entry"
         ],
-        "summary": "Create a new file or directory entry\nPOST /api/storage/:id/create/*path",
+        "summary": "Create a new file or directory entry\nPOST /api/storage/{id}/create/{*path}",
         "operationId": "create_entry_handler",
         "parameters": [
           {
@@ -2255,7 +2255,7 @@
         "tags": [
           "thumbnail"
         ],
-        "summary": "Trigger file processing job\nPOST /api/storage/:id/hash/*path?mode=auto|force|hash_only",
+        "summary": "Trigger file processing job\nPOST /api/storage/{id}/hash/{*path}?mode=auto|force|hash_only",
         "operationId": "trigger_hash_handler",
         "parameters": [
           {
@@ -2304,7 +2304,7 @@
         "tags": [
           "entry"
         ],
-        "summary": "List directory contents (JSON)\nGET /api/storage/:id/list/*path",
+        "summary": "List directory contents (JSON)\nGET /api/storage/{id}/list/{*path}",
         "operationId": "list_directory_handler",
         "parameters": [
           {
@@ -2361,7 +2361,7 @@
         "tags": [
           "file"
         ],
-        "summary": "Download file as octet-stream\nGET /api/storage/:id/raw/*path",
+        "summary": "Download file as octet-stream\nGET /api/storage/{id}/raw/{*path}",
         "operationId": "download_file_handler",
         "parameters": [
           {
@@ -2414,7 +2414,7 @@
         "tags": [
           "entry"
         ],
-        "summary": "Remove a file or directory\nDELETE /api/storage/:id/remove/*path",
+        "summary": "Remove a file or directory\nDELETE /api/storage/{id}/remove/{*path}",
         "operationId": "remove_entry_handler",
         "parameters": [
           {
@@ -2464,7 +2464,7 @@
         "tags": [
           "entry"
         ],
-        "summary": "Rename a file or directory\nPOST /api/storage/:id/rename/*path",
+        "summary": "Rename a file or directory\nPOST /api/storage/{id}/rename/{*path}",
         "operationId": "rename_entry_handler",
         "parameters": [
           {
@@ -2525,7 +2525,7 @@
           "storage"
         ],
         "summary": "Scan a storage tree: ensure every non-ignored path has an `entry` row and\nqueue background processing (`ProcessFile { mode: Auto }`) for unhashed\nfiles.",
-        "description": "This is the explicit replacement for the GET-triggered hashing that used\nto live in the directory-listing handlers (issue #37): listing endpoints\nare now side-effect free; only this POST (and the inotify watcher /\nper-file `POST /:id/hash/*path`) enqueues work.\n\nLike the inotify initial scan, the walk runs to completion within the\nrequest — bounded by the storage tree, with the storage's ignore patterns\napplied. Symlinked directories are classified as `EntryType::Symlink` and\ntherefore not recursed into, so the walk cannot cycle or escape the tree.\nPOST /api/storage/:id/scan",
+        "description": "This is the explicit replacement for the GET-triggered hashing that used\nto live in the directory-listing handlers (issue #37): listing endpoints\nare now side-effect free; only this POST (and the inotify watcher /\nper-file `POST /{id}/hash/{*path}`) enqueues work.\n\nLike the inotify initial scan, the walk runs to completion within the\nrequest — bounded by the storage tree, with the storage's ignore patterns\napplied. Symlinked directories are classified as `EntryType::Symlink` and\ntherefore not recursed into, so the walk cannot cycle or escape the tree.\nPOST /api/storage/{id}/scan",
         "operationId": "scan_storage_handler",
         "parameters": [
           {
@@ -2593,7 +2593,7 @@
         "tags": [
           "share"
         ],
-        "summary": "List shares for an entry\nGET /api/storage/:id/share/*path",
+        "summary": "List shares for an entry\nGET /api/storage/{id}/share/{*path}",
         "operationId": "list_shares_handler",
         "parameters": [
           {
@@ -2641,7 +2641,7 @@
         "tags": [
           "share"
         ],
-        "summary": "Create a share for an entry\nPOST /api/storage/:id/share/*path",
+        "summary": "Create a share for an entry\nPOST /api/storage/{id}/share/{*path}",
         "operationId": "share_entry_handler",
         "parameters": [
           {
@@ -2718,7 +2718,7 @@
         "tags": [
           "file"
         ],
-        "summary": "Get file content with detected content type\nGET /api/storage/:id/show/*path",
+        "summary": "Get file content with detected content type\nGET /api/storage/{id}/show/{*path}",
         "operationId": "get_file_content_handler",
         "parameters": [
           {
@@ -2768,7 +2768,7 @@
         "tags": [
           "entry"
         ],
-        "summary": "Set the tags on a file or directory\nPUT /api/storage/:id/tags/*path",
+        "summary": "Set the tags on a file or directory\nPUT /api/storage/{id}/tags/{*path}",
         "operationId": "update_entry_tags_handler",
         "parameters": [
           {
@@ -2838,7 +2838,7 @@
         "tags": [
           "file"
         ],
-        "summary": "Update file content\nPUT /api/storage/:id/update/*path",
+        "summary": "Update file content\nPUT /api/storage/{id}/update/{*path}",
         "operationId": "update_file_content_handler",
         "parameters": [
           {
@@ -3002,7 +3002,7 @@
         "tags": [
           "tag"
         ],
-        "summary": "Get tag by ID (only if it belongs to the user)\nGET /api/tag/:id",
+        "summary": "Get tag by ID (only if it belongs to the user)\nGET /api/tag/{id}",
         "operationId": "get_tag_handler",
         "parameters": [
           {
@@ -3043,7 +3043,7 @@
         "tags": [
           "tag"
         ],
-        "summary": "Update tag\nPUT /api/tag/:id",
+        "summary": "Update tag\nPUT /api/tag/{id}",
         "operationId": "update_tag_handler",
         "parameters": [
           {
@@ -3119,7 +3119,7 @@
         "tags": [
           "tag"
         ],
-        "summary": "Delete tag\nDELETE /api/tag/:id",
+        "summary": "Delete tag\nDELETE /api/tag/{id}",
         "operationId": "delete_tag_handler",
         "parameters": [
           {
@@ -3587,7 +3587,7 @@
         "tags": [
           "user"
         ],
-        "summary": "Get user by ID\nGET /api/user/:id",
+        "summary": "Get user by ID\nGET /api/user/{id}",
         "operationId": "get_user_handler",
         "parameters": [
           {
@@ -3643,7 +3643,7 @@
         "tags": [
           "user"
         ],
-        "summary": "Update user\nPUT /api/user/:id",
+        "summary": "Update user\nPUT /api/user/{id}",
         "operationId": "update_user_handler",
         "parameters": [
           {
@@ -3719,7 +3719,7 @@
         "tags": [
           "user"
         ],
-        "summary": "Delete user\nDELETE /api/user/:id",
+        "summary": "Delete user\nDELETE /api/user/{id}",
         "operationId": "delete_user_handler",
         "parameters": [
           {
@@ -3780,7 +3780,7 @@
         "tags": [
           "user"
         ],
-        "summary": "Change password handler\nPOST /api/user/:id/password",
+        "summary": "Change password handler\nPOST /api/user/{id}/password",
         "operationId": "change_password_handler",
         "parameters": [
           {
@@ -5109,7 +5109,7 @@
       },
       "ScanResponse": {
         "type": "object",
-        "description": "Scan summary returned by `POST /api/storage/:id/scan`.",
+        "description": "Scan summary returned by `POST /api/storage/{id}/scan`.",
         "required": [
           "created",
           "queued"

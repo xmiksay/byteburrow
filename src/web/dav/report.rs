@@ -49,7 +49,10 @@ pub fn extract_hrefs(body: &[u8]) -> Vec<String> {
             }
             Ok(Event::End(e)) if e.local_name().as_ref() == "href" => {
                 if let Some(href) = current.take() {
-                    out.push(href.trim().to_string());
+                    let href = href.trim();
+                    if !href.is_empty() {
+                        out.push(href.to_string());
+                    }
                 }
             }
             Ok(Event::Text(t)) => {
@@ -90,6 +93,8 @@ mod tests {
             <D:href> /dav/a.vcf </D:href>
             <D:href>/dav/b&amp;c d.vcf</D:href>
             <href>/dav/caf&#233;.vcf</href>
+            <D:href></D:href>
+            <D:href>   </D:href>
         </C:addressbook-multiget>"#;
         assert_eq!(
             extract_hrefs(body),

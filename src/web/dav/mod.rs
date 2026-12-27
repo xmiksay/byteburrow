@@ -44,14 +44,14 @@ pub fn router() -> Router<Arc<AppState>> {
         .route("/dav", any(webdav::root_handler))
         // Storage-scoped catch-all: any method on any sub-path.
         .route("/dav/storage/{id}/{*path}", any(webdav::dispatch))
-        // `/dav/storage/:id` with no trailing path → root of the storage.
-        // Axum's `/*path` requires a non-empty segment, hence the explicit
+        // `/dav/storage/{id}` with no trailing path → root of the storage.
+        // Axum's `/{*path}` requires a non-empty segment, hence the explicit
         // root route.
         .route("/dav/storage/{id}", any(webdav::dispatch_root))
-        // `/dav/storage/:id/` (trailing slash, empty catch-all) → also the
-        // storage root. In Axum 0.7 a trailing slash with an empty `/*path`
-        // segment matches NEITHER `/dav/storage/:id` NOR
-        // `/dav/storage/:id/*path`, so we need an explicit route for it —
+        // `/dav/storage/{id}/` (trailing slash, empty catch-all) → also the
+        // storage root. In Axum 0.8 (matchit 0.8) a trailing slash with an empty `/{*path}`
+        // segment matches NEITHER `/dav/storage/{id}` NOR
+        // `/dav/storage/{id}/{*path}`, so we need an explicit route for it —
         // otherwise a directory listing of the storage root 404s.
         .route("/dav/storage/{id}/", any(webdav::dispatch_root))
         // Reject dot segments / control characters in the path and the
@@ -71,10 +71,10 @@ mod tests {
 
     /// Routing regression for the storage-root directory listing.
     ///
-    /// In Axum 0.7 `/dav/storage/:id/*path` requires a non-empty trailing
+    /// In Axum 0.8 (matchit 0.8) `/dav/storage/{id}/{*path}` requires a non-empty trailing
     /// segment, so `/dav/storage/5/` (trailing slash, empty catch-all) matched
-    /// NEITHER that route NOR `/dav/storage/:id` and fell through to 404. We
-    /// therefore add an explicit `/dav/storage/:id/` route.
+    /// NEITHER that route NOR `/dav/storage/{id}` and fell through to 404. We
+    /// therefore add an explicit `/dav/storage/{id}/` route.
     ///
     /// This test exercises the route *shapes* with stub handlers (mirroring
     /// [`router`]) so it needs no DB, no auth, and no `Config` — it pins the
@@ -129,7 +129,7 @@ mod tests {
         });
     }
 
-    /// Negative control: without the `/dav/storage/:id/` route the trailing-
+    /// Negative control: without the `/dav/storage/{id}/` route the trailing-
     /// slash root URL 404s — this is the bug we fixed. Keeps the fix honest if
     /// someone later removes the route.
     #[test]

@@ -407,7 +407,7 @@ pub fn router() -> Router<Arc<AppState>> {
     // That makes the `{share_id}` segment a brute-force/enumeration target
     // (H16), so this group is wrapped in the per-IP share rate limiter.
     // Authenticated share-management routes (`/share`, `/share/with-me`,
-    // `/:id/share/…`) live outside it: they require a session. All routes
+    // `/{id}/share/…`) live outside it: they require a session. All routes
     // reject `.`/`..`/control-char paths up front (`safe_path`, ADR 0005).
     let share_access = Router::new()
         .route(
@@ -488,7 +488,7 @@ pub fn router() -> Router<Arc<AppState>> {
 // ---------------------------------------------------------------------------
 
 /// Get meta information by hash
-/// GET /api/storage/meta/:hash
+/// GET /api/storage/meta/{hash}
 #[utoipa::path(
     get,
     path = "/api/storage/meta/{hash}",
@@ -523,7 +523,7 @@ pub(crate) async fn get_meta_handler(
 
 /// Thumbnail endpoint - serves thumbnail by entry hash (requires access to a
 /// storage entry with this content hash, same gate as `get_meta_handler`)
-/// GET /api/storage/thumbnail/:hash/:size
+/// GET /api/storage/thumbnail/{hash}/{size}
 #[utoipa::path(
     get,
     path = "/api/storage/thumbnail/{hash}/{size}",
@@ -682,7 +682,7 @@ async fn create_storage_handler(
 }
 
 /// Get storage by ID
-/// GET /api/storage/:id
+/// GET /api/storage/{id}
 #[utoipa::path(
     get,
     path = "/api/storage/{id}",
@@ -712,7 +712,7 @@ async fn get_storage_handler(
 }
 
 /// Update storage
-/// PUT /api/storage/:id
+/// PUT /api/storage/{id}
 #[utoipa::path(
     put,
     path = "/api/storage/{id}",
@@ -888,7 +888,7 @@ async fn update_storage_handler(
 }
 
 /// Delete storage
-/// DELETE /api/storage/:id
+/// DELETE /api/storage/{id}
 #[utoipa::path(
     delete,
     path = "/api/storage/{id}",
@@ -1064,7 +1064,7 @@ async fn directory_index_impl(
 }
 
 /// Get file content with detected content type
-/// GET /api/storage/:id/show/*path
+/// GET /api/storage/{id}/show/{*path}
 #[utoipa::path(
     get,
     path = "/api/storage/{id}/show/{path}",
@@ -1090,7 +1090,7 @@ pub(crate) async fn get_file_content_handler(
 }
 
 /// Download file as octet-stream
-/// GET /api/storage/:id/raw/*path
+/// GET /api/storage/{id}/raw/{*path}
 #[utoipa::path(
     get,
     path = "/api/storage/{id}/raw/{path}",
@@ -1146,7 +1146,7 @@ async fn serve_file_with_content_type(
 }
 
 /// Update file content
-/// PUT /api/storage/:id/update/*path
+/// PUT /api/storage/{id}/update/{*path}
 #[utoipa::path(
     put,
     path = "/api/storage/{id}/update/{path}",
@@ -1185,7 +1185,7 @@ pub(crate) async fn update_file_content_handler(
 }
 
 /// Create a new file or directory entry
-/// POST /api/storage/:id/create/*path
+/// POST /api/storage/{id}/create/{*path}
 #[utoipa::path(
     post,
     path = "/api/storage/{id}/create/{path}",
@@ -1243,7 +1243,7 @@ pub(crate) async fn create_entry_handler(
 }
 
 /// Rename a file or directory
-/// POST /api/storage/:id/rename/*path
+/// POST /api/storage/{id}/rename/{*path}
 #[utoipa::path(
     post,
     path = "/api/storage/{id}/rename/{path}",
@@ -1282,7 +1282,7 @@ pub(crate) async fn rename_entry_handler(
 }
 
 /// Set the tags on a file or directory
-/// PUT /api/storage/:id/tags/*path
+/// PUT /api/storage/{id}/tags/{*path}
 #[utoipa::path(
     put,
     path = "/api/storage/{id}/tags/{path}",
@@ -1327,7 +1327,7 @@ pub(crate) async fn update_entry_tags_handler(
 }
 
 /// Remove a file or directory
-/// DELETE /api/storage/:id/remove/*path
+/// DELETE /api/storage/{id}/remove/{*path}
 #[utoipa::path(
     delete,
     path = "/api/storage/{id}/remove/{path}",
@@ -1372,7 +1372,7 @@ pub struct DirectoryListingResponse {
 }
 
 /// List directory contents (JSON)
-/// GET /api/storage/:id/list/*path
+/// GET /api/storage/{id}/list/{*path}
 #[utoipa::path(
     get,
     path = "/api/storage/{id}/list/{path}",
@@ -1548,7 +1548,7 @@ impl ShareResponse {
 }
 
 /// List shares for an entry
-/// GET /api/storage/:id/share/*path
+/// GET /api/storage/{id}/share/{*path}
 #[utoipa::path(
     get,
     path = "/api/storage/{id}/share/{path}",
@@ -1675,7 +1675,7 @@ pub(crate) async fn list_shares_with_me_handler(
 }
 
 /// Create a share for an entry
-/// POST /api/storage/:id/share/*path
+/// POST /api/storage/{id}/share/{*path}
 #[utoipa::path(
     post,
     path = "/api/storage/{id}/share/{path}",
@@ -1771,7 +1771,7 @@ pub(crate) async fn share_entry_handler(
 }
 
 /// Delete a share
-/// DELETE /api/storage/share/:share_id
+/// DELETE /api/storage/share/{share_id}
 #[utoipa::path(
     delete,
     path = "/api/storage/share/{share_id}",
@@ -1811,7 +1811,7 @@ pub(crate) async fn delete_share_handler(
 }
 
 /// Update a share
-/// PUT /api/storage/share/:share_id
+/// PUT /api/storage/share/{share_id}
 #[utoipa::path(
     put,
     path = "/api/storage/share/{share_id}",
@@ -1979,7 +1979,7 @@ pub struct ShareInfoResponse {
 }
 
 /// Get share info
-/// GET /api/storage/share/:share_id
+/// GET /api/storage/share/{share_id}
 #[utoipa::path(
     get,
     path = "/api/storage/share/{share_id}",
@@ -2017,7 +2017,7 @@ pub(crate) async fn get_share_info_handler(
 }
 
 /// List share root directory
-/// GET /api/storage/share/:share_id/list
+/// GET /api/storage/share/{share_id}/list
 #[utoipa::path(
     get,
     path = "/api/storage/share/{share_id}/list",
@@ -2038,7 +2038,7 @@ pub(crate) async fn share_list_root_handler(
 }
 
 /// List share subdirectory
-/// GET /api/storage/share/:share_id/list/*path
+/// GET /api/storage/share/{share_id}/list/{*path}
 #[utoipa::path(
     get,
     path = "/api/storage/share/{share_id}/list/{path}",
@@ -2197,7 +2197,7 @@ fn make_entries_relative(entries: Vec<DirectoryEntry>, base_path: &str) -> Vec<D
 }
 
 /// Get file content via share
-/// GET /api/storage/share/:share_id/show/*path
+/// GET /api/storage/share/{share_id}/show/{*path}
 #[utoipa::path(
     get,
     path = "/api/storage/share/{share_id}/show/{path}",
@@ -2243,7 +2243,7 @@ pub(crate) async fn share_show_handler(
 }
 
 /// Update file content via share
-/// PUT /api/storage/share/:share_id/update/*path
+/// PUT /api/storage/share/{share_id}/update/{*path}
 #[utoipa::path(
     put,
     path = "/api/storage/share/{share_id}/update/{path}",
@@ -2283,7 +2283,7 @@ pub(crate) async fn share_update_handler(
 }
 
 /// Create file or folder via share
-/// POST /api/storage/share/:share_id/create/*path
+/// POST /api/storage/share/{share_id}/create/{*path}
 #[utoipa::path(
     post,
     path = "/api/storage/share/{share_id}/create/{path}",
@@ -2334,7 +2334,7 @@ pub(crate) async fn share_create_handler(
 }
 
 /// Rename file or folder via share
-/// POST /api/storage/share/:share_id/rename/*path
+/// POST /api/storage/share/{share_id}/rename/{*path}
 #[utoipa::path(
     post,
     path = "/api/storage/share/{share_id}/rename/{path}",
@@ -2376,7 +2376,7 @@ pub(crate) async fn share_rename_handler(
 }
 
 /// Delete file or folder via share
-/// DELETE /api/storage/share/:share_id/remove/*path
+/// DELETE /api/storage/share/{share_id}/remove/{*path}
 #[utoipa::path(
     delete,
     path = "/api/storage/share/{share_id}/remove/{path}",
@@ -2420,7 +2420,7 @@ pub(crate) async fn share_remove_handler(
 }
 
 /// Set the tags on a file or directory via share
-/// PUT /api/storage/share/:share_id/tags/*path
+/// PUT /api/storage/share/{share_id}/tags/{*path}
 #[utoipa::path(
     put,
     path = "/api/storage/share/{share_id}/tags/{path}",
@@ -2472,7 +2472,7 @@ pub(crate) struct ProcessQuery {
 }
 
 /// Trigger file processing job
-/// POST /api/storage/:id/hash/*path?mode=auto|force|hash_only
+/// POST /api/storage/{id}/hash/{*path}?mode=auto|force|hash_only
 #[utoipa::path(
     post,
     path = "/api/storage/{id}/hash/{path}",
@@ -2513,7 +2513,7 @@ pub(crate) async fn trigger_hash_handler(
     Ok(message("Hash calculation queued"))
 }
 
-/// Scan summary returned by `POST /api/storage/:id/scan`.
+/// Scan summary returned by `POST /api/storage/{id}/scan`.
 #[derive(Debug, serde::Serialize, utoipa::ToSchema)]
 pub struct ScanResponse {
     /// Number of `entry` rows the scan created.
@@ -2529,13 +2529,13 @@ pub struct ScanResponse {
 /// This is the explicit replacement for the GET-triggered hashing that used
 /// to live in the directory-listing handlers (issue #37): listing endpoints
 /// are now side-effect free; only this POST (and the inotify watcher /
-/// per-file `POST /:id/hash/*path`) enqueues work.
+/// per-file `POST /{id}/hash/{*path}`) enqueues work.
 ///
 /// Like the inotify initial scan, the walk runs to completion within the
 /// request — bounded by the storage tree, with the storage's ignore patterns
 /// applied. Symlinked directories are classified as `EntryType::Symlink` and
 /// therefore not recursed into, so the walk cannot cycle or escape the tree.
-/// POST /api/storage/:id/scan
+/// POST /api/storage/{id}/scan
 #[utoipa::path(
     post,
     path = "/api/storage/{id}/scan",
