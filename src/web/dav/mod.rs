@@ -24,6 +24,7 @@
 pub mod caldav;
 pub mod carddav;
 pub mod destination;
+pub mod propfind;
 pub mod report;
 pub mod util;
 pub mod webdav;

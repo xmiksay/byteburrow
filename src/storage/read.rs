@@ -3,8 +3,8 @@
 //! public share links and DAV GET — go through these two calls and never
 //! touch a local filesystem path. Not covered yet, and so further obligations
 //! of a non-local backend (S3, #97): `read_file` (CalDAV/CardDAV REPORT),
-//! `stat_entry` (PROPFIND) and `list_directory_fs` (PROPFIND, DAV REPORT and
-//! the index listing via [`Storage::list_visible`]).
+//! `stat_entry` (PROPFIND) and `list_directory_fs` (DAV REPORT, and every
+//! listing via [`Storage::list_visible`]).
 //!
 //! The local backend keeps its rules here: paths resolve canonically inside
 //! the storage root (a symlink leaving it is refused), and only regular files
@@ -117,11 +117,27 @@ impl Storage {
 
     /// The listing a reader is shown: [`Self::list_directory_fs`] without
     /// in-progress upload temp files and names matching the storage's ignore
-    /// patterns (the DB-backed JSON listing never has them either), with each
-    /// symlink reported as its target's kind and size — and dropped when it
-    /// is broken or resolves outside `within` (a storage path: the storage
-    /// root, or a share's root).
+    /// patterns (the DB rows never have them either), with each symlink
+    /// reported as its target's kind, size and mtime — and dropped when it is
+    /// broken or resolves outside `within` (a storage path: the storage root,
+    /// or a share's root).
     pub async fn list_visible(&self, path: &str, within: &str) -> io::Result<Vec<DirectoryEntry>> {
+        Ok(self
+            .list_visible_links(path, within)
+            .await?
+            .into_iter()
+            .map(|(e, _)| e)
+            .collect())
+    }
+
+    /// [`Self::list_visible`], each entry paired with whether it is a symlink
+    /// (reported as its target): a recursive walk must not descend into one —
+    /// `loop -> .` would never end.
+    pub async fn list_visible_links(
+        &self,
+        path: &str,
+        within: &str,
+    ) -> io::Result<Vec<(DirectoryEntry, bool)>> {
         let patterns = crate::ignore::parse_patterns(&self.model.ignore_patterns);
         let bound = self.resolve_safe_path(within).await?;
         let mut visible = Vec::new();
@@ -130,7 +146,8 @@ impl Storage {
             if is_temp_name(name) || crate::ignore::is_ignored(name, &patterns) {
                 continue;
             }
-            if e.entry_type == EntryType::Symlink {
+            let link = e.entry_type == EntryType::Symlink;
+            if link {
                 let Ok((full, target)) = self.resolve_entry(&e.path).await else {
                     continue;
                 };
@@ -139,8 +156,9 @@ impl Storage {
                 }
                 e.entry_type = target.entry_type;
                 e.size = i64::try_from(target.size).unwrap_or(i64::MAX);
+                e.modified_at = target.modified_at;
             }
-            visible.push(e);
+            visible.push((e, link));
         }
         Ok(visible)
     }
@@ -318,6 +336,23 @@ mod tests {
         // Bounded by the storage root, the symlink to `other` is a directory.
         let in_storage = names(s.list_visible("share", "").await.expect("list"));
         assert!(in_storage.contains(&("share/out".to_string(), EntryType::Directory)));
+        // Only the symlinks are flagged, so a walk never descends into one.
+        let mut links: Vec<(String, bool)> = s
+            .list_visible_links("share", "")
+            .await
+            .expect("list")
+            .into_iter()
+            .map(|(e, link)| (e.path, link))
+            .collect();
+        links.sort();
+        assert_eq!(
+            links,
+            [
+                ("share/a.txt".to_string(), false),
+                ("share/inside".to_string(), true),
+                ("share/out".to_string(), true),
+            ]
+        );
         std::fs::remove_dir_all(&root).ok();
     }
 

@@ -9,6 +9,7 @@ import {
 } from '@lucide/vue'
 import { storageService } from '../services/storage'
 import type { Shared } from '../types'
+import { expiresInDaysPayload } from '../utils/shareExpiry'
 import UserSelect from './UserSelect.vue'
 import GroupSelect from './GroupSelect.vue'
 
@@ -20,7 +21,8 @@ const emit = defineEmits(['close', 'updated'])
 
 const submitting = ref(false)
 const canWrite = ref(props.share.can_write)
-const expiresInDays = ref(0) // Default to no change in expiration or set 0
+// `null`: untouched, the share keeps its current expiry.
+const expiresInDays = ref<number | string | null>(null)
 const selectedUserIds = ref<number[]>([...(props.share.user_ids || [])])
 const selectedGroupIds = ref<number[]>([...(props.share.group_ids || [])])
 const isPublicLink = ref(props.share.has_public_link)
@@ -30,7 +32,7 @@ const handleUpdate = async () => {
     submitting.value = true
     const payload = {
       can_write: canWrite.value,
-      expires_in_days: expiresInDays.value > 0 ? expiresInDays.value : undefined,
+      expires_in_days: expiresInDaysPayload(expiresInDays.value),
       public_link: isPublicLink.value,
       user_ids: selectedUserIds.value,
       group_ids: selectedGroupIds.value
@@ -101,13 +103,14 @@ const handleUpdate = async () => {
           <div class="setting-row">
             <div class="setting-info">
               <label>Expiration (days)</label>
-              <span>Set 0 for never</span>
+              <span>Empty keeps the current expiry; 0 for never</span>
             </div>
             <input 
               type="number" 
               v-model="expiresInDays" 
               class="number-input" 
               min="0"
+              placeholder="keep"
             />
           </div>
 

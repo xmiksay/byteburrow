@@ -597,8 +597,8 @@ fn is_owner(storage: &crate::entity::storage::Model, user_id: i32) -> bool {
     storage.default_user == user_id
 }
 
-/// There is a share in this storage whose `user_ids` contains the user or
-/// whose `group_ids` intersects `groups`.
+/// There is an unexpired share in this storage whose `user_ids` contains the
+/// user or whose `group_ids` intersects `groups`.
 async fn has_share_for_storage(
     db: &DatabaseConnection,
     storage_id: i32,
@@ -629,7 +629,8 @@ async fn has_share_for_storage(
         .all(db)
         .await?;
 
-    for share in shares {
+    let now = chrono::Utc::now().naive_utc();
+    for share in shares.iter().filter(|s| !s.is_expired(now)) {
         if share.user_ids.contains(&user_id) {
             return Ok(true);
         }
@@ -750,9 +751,9 @@ fn path_prefixes(path: &str) -> Vec<String> {
     prefixes
 }
 
-/// Storage paths (outermost first) of the shares on `path` itself or an
-/// ancestor directory of `path` whose `user_ids` contains the user or whose
-/// `group_ids` intersects `groups`. When `require_write` is set, only
+/// Storage paths (outermost first) of the unexpired shares on `path` itself
+/// or an ancestor directory of `path` whose `user_ids` contains the user or
+/// whose `group_ids` intersects `groups`. When `require_write` is set, only
 /// shares with `can_write` count.
 async fn share_roots_for_path(
     db: &DatabaseConnection,
@@ -781,8 +782,10 @@ async fn share_roots_for_path(
         .all(db)
         .await?;
 
+    let now = chrono::Utc::now().naive_utc();
     let mut roots: Vec<String> = shares
         .iter()
+        .filter(|s| !s.is_expired(now))
         .filter(|s| !require_write || s.can_write)
         .filter(|s| s.user_ids.contains(&user_id) || s.group_ids.iter().any(|g| groups.contains(g)))
         .filter_map(|s| entries.iter().find(|e| e.id == s.path_id))

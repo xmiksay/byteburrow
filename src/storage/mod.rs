@@ -209,14 +209,16 @@ impl Storage {
         Ok(entries.into_iter().map(DirectoryEntry::from).collect())
     }
 
-    /// List directory contents by merging filesystem and database state
+    /// [`Self::list_visible`] (bounded by storage path `within`) merged with
+    /// the entries' DB rows (ids, hash, owner).
     pub async fn list_directory(
         &self,
         db: &sea_orm::DatabaseConnection,
         sub_path: &str,
+        within: &str,
     ) -> Result<Vec<DirectoryEntry>, sea_orm::DbErr> {
         let fs_entries = self
-            .list_directory_fs(sub_path)
+            .list_visible(sub_path, within)
             .await
             .map_err(|e| sea_orm::DbErr::Custom(format!("Filesystem error: {}", e)))?;
 
@@ -726,7 +728,7 @@ mod tests {
                 .expect("ensure file_a");
 
             let entries = storage
-                .list_directory(db, "")
+                .list_directory(db, "", "")
                 .await
                 .expect("list_directory");
 

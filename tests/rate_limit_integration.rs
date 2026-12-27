@@ -6,7 +6,9 @@
 //!    so heavy traffic over a valid link is never throttled,
 //!  - starts returning 429 once the per-IP budget of misses is exhausted,
 //!  - stamps a `Retry-After` header on the 429, and
-//!  - keys independently by client IP.
+//!  - keys independently by client IP, and
+//!  - counts an attempt before the handler runs, so concurrent misses cannot
+//!    all pass before the first one is recorded.
 //!
 //! No database is required: `/hit` stands for a resolved token, `/miss` for an
 //! unknown one. Because the
@@ -53,6 +55,16 @@ fn test_router() -> Router {
         .route(
             "/miss",
             get(|| async {
+                let mut res = StatusCode::NOT_FOUND.into_response();
+                res.extensions_mut().insert(ShareTokenMiss);
+                res
+            }),
+        )
+        .route(
+            "/slow-miss",
+            get(|| async {
+                // Still looking the token up while the others arrive.
+                tokio::time::sleep(std::time::Duration::from_millis(200)).await;
                 let mut res = StatusCode::NOT_FOUND.into_response();
                 res.extensions_mut().insert(ShareTokenMiss);
                 res
@@ -141,4 +153,27 @@ async fn limits_are_keyed_per_ip() {
     // A *different* IP still has its own, untouched budget.
     let other = app.oneshot(request_from("10.0.0.4", "/hit")).await.unwrap();
     assert_eq!(other.status(), StatusCode::OK);
+}
+
+#[tokio::test]
+async fn concurrent_misses_cannot_exceed_the_budget() {
+    ensure_config();
+    let app = test_router();
+    // 70 lookups in flight at once: the first 60 are admitted, the rest are
+    // refused before any of the admitted ones has finished.
+    let calls = (0..70).map(|_| {
+        let app = app.clone();
+        async move {
+            app.oneshot(request_from("10.0.0.5", "/slow-miss"))
+                .await
+                .unwrap()
+                .status()
+        }
+    });
+    let statuses = futures_util::future::join_all(calls).await;
+    let refused = statuses
+        .iter()
+        .filter(|s| **s == StatusCode::TOO_MANY_REQUESTS)
+        .count();
+    assert_eq!(refused, 10, "{statuses:?}");
 }

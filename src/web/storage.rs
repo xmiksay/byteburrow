@@ -108,7 +108,7 @@ impl From<meta::Model> for MetaResponse {
 /// Map a `StorageWrapper::find_by_id` DbErr to an ApiError, preserving the
 /// legacy "Storage {id} not found" message for the RecordNotFound case (the
 /// wrapper's own message is "Storage with id X not found").
-fn storage_lookup_err(e: sea_orm::DbErr, storage_id: i32) -> ApiError {
+pub(crate) fn storage_lookup_err(e: sea_orm::DbErr, storage_id: i32) -> ApiError {
     if matches!(e, sea_orm::DbErr::RecordNotFound(_)) {
         not_found_msg(format!("Storage {} not found", storage_id))
     } else {

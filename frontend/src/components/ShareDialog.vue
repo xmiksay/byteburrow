@@ -13,6 +13,7 @@ import {
 } from '@lucide/vue'
 import { storageService } from '../services/storage'
 import { publicShareUrl } from '../utils/url'
+import { expiresInDaysPayload } from '../utils/shareExpiry'
 import type { Storage, DirectoryEntry, Shared } from '../types'
 import UserSelect from './UserSelect.vue'
 import GroupSelect from './GroupSelect.vue'
@@ -31,7 +32,8 @@ const shares = ref<Shared[]>([])
 const loading = ref(true)
 const submitting = ref(false)
 const canWrite = ref(false)
-const expiresInDays = ref(7)
+// `null` on edit: untouched, the share keeps its current expiry.
+const expiresInDays = ref<number | string | null>(7)
 const selectedUserIds = ref<number[]>([])
 const selectedGroupIds = ref<number[]>([])
 const isPublicLink = ref(false)
@@ -57,8 +59,7 @@ const loadShareForEditing = (share: Shared) => {
   selectedUserIds.value = share.user_ids || []
   selectedGroupIds.value = share.group_ids || []
   canWrite.value = share.can_write
-  // Reset expiration to 0 (default) when loading for editing as we don't store "original duration"
-  expiresInDays.value = 0 
+  expiresInDays.value = null
 }
 
 const resetEditor = () => {
@@ -75,7 +76,7 @@ const handleShareOrUpdate = async () => {
     submitting.value = true
     const payload = {
       can_write: canWrite.value,
-      expires_in_days: expiresInDays.value > 0 ? expiresInDays.value : undefined,
+      expires_in_days: expiresInDaysPayload(expiresInDays.value),
       public_link: isPublicLink.value,
       user_ids: selectedUserIds.value,
       group_ids: selectedGroupIds.value
@@ -222,13 +223,14 @@ onMounted(async () => {
           <div class="setting-row">
             <div class="setting-info">
               <label>Expiration (days)</label>
-              <span>Set 0 for never</span>
+              <span>{{ editingShareId ? 'Empty keeps the current expiry; 0 for never' : 'Set 0 for never' }}</span>
             </div>
             <input 
               type="number" 
               v-model="expiresInDays" 
               class="number-input" 
               min="0"
+              :placeholder="editingShareId ? 'keep' : ''"
             />
           </div>
 

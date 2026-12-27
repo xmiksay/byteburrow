@@ -5262,7 +5262,7 @@
       },
       "ShareEntryRequest": {
         "type": "object",
-        "description": "Share entry request\n\nThe same body is used for create (`POST`) and update (`PUT`); both apply\nthe fields with replace semantics — the request fully describes the share.",
+        "description": "Share entry request\n\nThe same body is used for create (`POST`) and update (`PUT`); both apply\nthe fields with replace semantics — except an absent expiry on update.",
         "required": [
           "can_write",
           "public_link",
@@ -5279,7 +5279,7 @@
               "null"
             ],
             "format": "int64",
-            "description": "Days until the share expires, counted from now: a positive value sets\n`expires_at = now + days`; `0`, `null` or absent means never (issue\n#9 / B8 — create and update share this contract).",
+            "description": "Days until the share expires, counted from now: a positive value sets\n`expires_at = now + days`, `0` means never (issue #9 / B8). `null` or\nabsent means never on create and *keeps the current expiry* on update.",
             "minimum": 0
           },
           "group_ids": {
@@ -5332,7 +5332,7 @@
       },
       "ShareResponse": {
         "type": "object",
-        "description": "Share response\n\n`token` is the public-link token (`/s/{token}/`): a share identifier, not\na secret (ADR 0016), returned to the entry's owner on every read so the\nlink can be copied at any time; recipients (`with-me`) get only\n`has_public_link`. `storage_id` + `path` locate the shared entry:\nrecipients browse it with the `/api/storage/{storage_id}/…` routes.",
+        "description": "Share response\n\n`token` is the public-link token (`/s/{token}/`): a share identifier, not\na secret (ADR 0016), returned to the entry's owner on every read so the\nlink can be copied at any time — but not to an app password (ADR 0014);\nrecipients (`with-me`) get only `has_public_link`. `storage_id` + `path` locate the shared entry:\nrecipients browse it with the `/api/storage/{storage_id}/…` routes.",
         "required": [
           "id",
           "storage_id",

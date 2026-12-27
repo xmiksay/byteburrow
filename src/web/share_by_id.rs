@@ -61,7 +61,9 @@ pub(crate) async fn get_share_handler(
     State(state): State<Arc<AppState>>,
 ) -> Result<Json<ShareResponse>, ApiError> {
     let (share, row) = owned_share(&auth, share_id, &state.db).await?;
-    Ok(Json(ShareResponse::from_model(share, row)))
+    Ok(Json(
+        ShareResponse::from_model(share, row).for_caller(&auth),
+    ))
 }
 
 /// Update a share
@@ -99,7 +101,11 @@ pub(crate) async fn update_share_handler(
     active.can_write = Set(payload.can_write);
     active.user_ids = Set(payload.user_ids);
     active.group_ids = Set(payload.group_ids);
-    active.expires_at = Set(resolve_share_expiry(payload.expires_in_days));
+    // Absent/null keeps the current expiry, so editing other fields of a
+    // share never silently drops its expiry; `0` clears it.
+    if let Some(days) = payload.expires_in_days {
+        active.expires_at = Set(resolve_share_expiry(Some(days)));
+    }
     let updated = save_or_err(active, &state.db).await?;
     Ok(Json(ShareResponse::from_model(updated, row)))
 }

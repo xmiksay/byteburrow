@@ -1455,15 +1455,15 @@ export interface components {
          * @description Share entry request
          *
          *     The same body is used for create (`POST`) and update (`PUT`); both apply
-         *     the fields with replace semantics — the request fully describes the share.
+         *     the fields with replace semantics — except an absent expiry on update.
          */
         ShareEntryRequest: {
             can_write: boolean;
             /**
              * Format: int64
              * @description Days until the share expires, counted from now: a positive value sets
-             *     `expires_at = now + days`; `0`, `null` or absent means never (issue
-             *     #9 / B8 — create and update share this contract).
+             *     `expires_at = now + days`, `0` means never (issue #9 / B8). `null` or
+             *     absent means never on create and *keeps the current expiry* on update.
              */
             expires_in_days?: number | null;
             group_ids: number[];
@@ -1488,8 +1488,8 @@ export interface components {
          *
          *     `token` is the public-link token (`/s/{token}/`): a share identifier, not
          *     a secret (ADR 0016), returned to the entry's owner on every read so the
-         *     link can be copied at any time; recipients (`with-me`) get only
-         *     `has_public_link`. `storage_id` + `path` locate the shared entry:
+         *     link can be copied at any time — but not to an app password (ADR 0014);
+         *     recipients (`with-me`) get only `has_public_link`. `storage_id` + `path` locate the shared entry:
          *     recipients browse it with the `/api/storage/{storage_id}/…` routes.
          */
         ShareResponse: {

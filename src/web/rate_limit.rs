@@ -64,17 +64,19 @@ impl RateLimiter {
         }
     }
 
-    /// Record an attempt for `key` and return `true` if it is allowed (i.e. the
-    /// key is under its limit for the current window) or `false` if it must be
-    /// rejected with 429.
-    ///
-    /// The attempt is counted even when it tips the key over the limit, so a
-    /// flood of requests keeps the window "hot" and stays blocked until it
-    /// elapses — an attacker cannot burn their quota and then immediately retry.
-    ///
-    /// Expired entries (windows older than `window`) are pruned on every call so
-    /// the map cannot grow without bound from one-off clients.
+    /// Record an attempt for `key`: `true` if it is allowed, `false` if it
+    /// must be rejected with 429 (see [`reserve`](Self::reserve)).
     pub fn check(&self, key: &str) -> bool {
+        self.reserve(key).is_some()
+    }
+
+    /// Record an attempt for `key` and return the window it was counted in,
+    /// or `None` when the key is over its limit. The attempt is counted even
+    /// then, so a flood keeps the window "hot" until it elapses. A caller that
+    /// counts up front [`release`](Self::release)s the attempt once it turns
+    /// out not to count — so concurrent attempts cannot all pass before any
+    /// is recorded. Expired windows are pruned on every call.
+    pub fn reserve(&self, key: &str) -> Option<Instant> {
         let now = Instant::now();
         let max = self.max_requests;
         let window = self.window;
@@ -86,7 +88,7 @@ impl RateLimiter {
             Err(guard) => {
                 let mut map = guard.into_inner();
                 prune(&mut map, now, window);
-                return true;
+                return Some(now);
             }
         };
 
@@ -106,7 +108,21 @@ impl RateLimiter {
         }
 
         state.count += 1;
-        state.count <= max
+        (state.count <= max).then_some(state.window_start)
+    }
+
+    /// Give back an attempt [`reserve`](Self::reserve)d in `window_start`; a
+    /// no-op once that window has rolled over.
+    pub fn release(&self, key: &str, window_start: Instant) {
+        let mut map = match self.inner.lock() {
+            Ok(guard) => guard,
+            Err(guard) => guard.into_inner(),
+        };
+        if let Some(state) = map.get_mut(key)
+            && state.window_start == window_start
+        {
+            state.count = state.count.saturating_sub(1);
+        }
     }
 
     /// Whether `key` has already reached its limit in the current window,
@@ -193,11 +209,15 @@ fn client_ip(
 #[derive(Debug, Clone, Copy)]
 pub struct ShareTokenMiss;
 
-/// The response for a token that did not resolve, marked so
-/// [`share_rate_limit`] counts it.
+/// The response for a token that did not resolve. Only a real miss — 404
+/// unknown, 410 expired — is marked for [`share_rate_limit`] to count; a
+/// database error is the server's fault, not a guess.
 pub fn token_miss(e: crate::web::ApiError) -> axum::response::Response {
+    use axum::http::StatusCode;
     let mut response = axum::response::IntoResponse::into_response(e);
-    response.extensions_mut().insert(ShareTokenMiss);
+    if matches!(response.status(), StatusCode::NOT_FOUND | StatusCode::GONE) {
+        response.extensions_mut().insert(ShareTokenMiss);
+    }
     response
 }
 
@@ -207,6 +227,11 @@ pub fn token_miss(e: crate::web::ApiError) -> axum::response::Response {
 /// limiter (ADR 0013), so Kodi, `wget -r` or a video player seeking with
 /// Range requests over a valid link are never throttled; once an IP is over
 /// the limit, every token request from it gets 429 until the window ends.
+///
+/// Every request reserves an attempt *before* the handler runs and gives it
+/// back unless it was a miss, so concurrent misses cannot all slip past the
+/// limit before the first one is counted (at most the limit's worth of token
+/// requests from one IP are in flight at once).
 pub async fn share_rate_limit(
     request: axum::extract::Request,
     next: axum::middleware::Next,
@@ -220,7 +245,7 @@ pub async fn share_rate_limit(
         .map(|ci| ci.0);
     let ip = client_ip(request.headers(), connect_info);
 
-    if share_limiter().is_limited(&ip) {
+    let Some(window_start) = share_limiter().reserve(&ip) else {
         let retry_after = share_limiter().window().as_secs();
         return (
             StatusCode::TOO_MANY_REQUESTS,
@@ -230,10 +255,10 @@ pub async fn share_rate_limit(
             }),
         )
             .into_response();
-    }
+    };
     let response = next.run(request).await;
-    if response.extensions().get::<ShareTokenMiss>().is_some() {
-        share_limiter().check(&ip);
+    if response.extensions().get::<ShareTokenMiss>().is_none() {
+        share_limiter().release(&ip, window_start);
     }
     response
 }
@@ -329,6 +354,33 @@ mod tests {
         let limiter = RateLimiter::new(1, Duration::from_millis(0));
         limiter.check("k");
         assert!(!limiter.is_limited("k"));
+    }
+
+    #[test]
+    fn reserve_counts_up_front_and_release_gives_back() {
+        let limiter = RateLimiter::new(2, Duration::from_secs(60));
+        // Two in flight at once use the whole budget; a third is refused
+        // even though neither has finished.
+        let a = limiter.reserve("k").expect("first");
+        let b = limiter.reserve("k").expect("second");
+        assert!(limiter.reserve("k").is_none());
+        // Not misses after all: both give their attempt back (the refused
+        // one stays counted, as with `check`).
+        limiter.release("k", a);
+        limiter.release("k", b);
+        assert!(limiter.reserve("k").is_some());
+        // A release from another window is a no-op.
+        limiter.release("k", Instant::now() + Duration::from_secs(1));
+        assert!(limiter.is_limited("k"));
+    }
+
+    #[test]
+    fn only_unknown_or_expired_tokens_are_misses() {
+        use crate::web::{ApiError, not_found_msg};
+        let miss = |e| token_miss(e).extensions().get::<ShareTokenMiss>().is_some();
+        assert!(miss(not_found_msg("Share not found")));
+        assert!(miss(ApiError::Gone { msg: "x".into() }));
+        assert!(!miss(ApiError::Db(sea_orm::DbErr::Custom("down".into()))));
     }
 
     #[test]

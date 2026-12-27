@@ -44,13 +44,13 @@ pub fn router() -> Router<Arc<AppState>> {
 /// Share entry request
 ///
 /// The same body is used for create (`POST`) and update (`PUT`); both apply
-/// the fields with replace semantics — the request fully describes the share.
+/// the fields with replace semantics — except an absent expiry on update.
 #[derive(Debug, Deserialize, utoipa::ToSchema)]
 pub struct ShareEntryRequest {
     pub can_write: bool,
     /// Days until the share expires, counted from now: a positive value sets
-    /// `expires_at = now + days`; `0`, `null` or absent means never (issue
-    /// #9 / B8 — create and update share this contract).
+    /// `expires_at = now + days`, `0` means never (issue #9 / B8). `null` or
+    /// absent means never on create and *keeps the current expiry* on update.
     #[schema(minimum = 0)]
     pub expires_in_days: Option<u64>,
     pub public_link: bool,
@@ -62,8 +62,8 @@ pub struct ShareEntryRequest {
 ///
 /// `token` is the public-link token (`/s/{token}/`): a share identifier, not
 /// a secret (ADR 0016), returned to the entry's owner on every read so the
-/// link can be copied at any time; recipients (`with-me`) get only
-/// `has_public_link`. `storage_id` + `path` locate the shared entry:
+/// link can be copied at any time — but not to an app password (ADR 0014);
+/// recipients (`with-me`) get only `has_public_link`. `storage_id` + `path` locate the shared entry:
 /// recipients browse it with the `/api/storage/{storage_id}/…` routes.
 #[derive(Debug, serde::Serialize, utoipa::ToSchema)]
 pub struct ShareResponse {
@@ -97,6 +97,19 @@ impl ShareResponse {
             group_ids: m.group_ids,
             expires_at: m.expires_at,
             created_at: m.created_at,
+        }
+    }
+
+    /// The response as `auth` may see it: an app password never reads a
+    /// public-link token (ADR 0014 decision 6) — the session-only UI does.
+    pub fn for_caller(self, auth: &Auth) -> Self {
+        if auth.via_app_password {
+            Self {
+                token: None,
+                ..self
+            }
+        } else {
+            self
         }
     }
 }
@@ -160,7 +173,7 @@ pub(crate) async fn list_entry_shares_handler(
     Ok(Json(
         shares
             .into_iter()
-            .map(|s| ShareResponse::from_model(s, row.clone()))
+            .map(|s| ShareResponse::from_model(s, row.clone()).for_caller(&auth))
             .collect(),
     ))
 }
@@ -251,7 +264,7 @@ pub(crate) async fn list_my_shares_handler(
         .await?;
     Ok(Json(
         rows.into_iter()
-            .filter_map(|(s, e)| e.map(|e| ShareResponse::from_model(s, e)))
+            .filter_map(|(s, e)| e.map(|e| ShareResponse::from_model(s, e).for_caller(&auth)))
             .collect(),
     ))
 }
@@ -284,7 +297,7 @@ pub(crate) async fn list_shares_with_me_handler(
         .await?;
     Ok(Json(
         rows.into_iter()
-            .filter(|(s, _)| s.expires_at.is_none_or(|t| t > now))
+            .filter(|(s, _)| !s.is_expired(now))
             .filter_map(|(s, e)| e.map(|e| ShareResponse::from_model(s, e)))
             // A recipient learns that a public link exists, not the link.
             .map(|r| ShareResponse { token: None, ..r })

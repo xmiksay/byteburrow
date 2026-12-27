@@ -49,6 +49,14 @@ pub fn encode_segment(s: &str) -> String {
     utf8_percent_encode(s, SEGMENT).to_string()
 }
 
+/// [`encode_segment`] each segment of a `/`-separated path (a `Location`).
+pub fn encode_path(path: &str) -> String {
+    path.split('/')
+        .map(encode_segment)
+        .collect::<Vec<_>>()
+        .join("/")
+}
+
 /// The HTML template environment (`directory_index.html` + its filters).
 pub fn build_jinja() -> anyhow::Result<minijinja::Environment<'static>> {
     use anyhow::Context;
@@ -249,6 +257,7 @@ mod tests {
         assert_eq!(encode_segment("a b#c?d%e"), "a%20b%23c%3Fd%25e");
         assert_eq!(encode_segment(r#"x"y'z/<>"#), "x%22y%27z%2F%3C%3E");
         assert_eq!(encode_segment("čaj.txt"), "%C4%8Daj.txt");
+        assert_eq!(encode_path("a b/c#d/e:f"), "a%20b/c%23d/e%3Af");
     }
 
     #[tokio::test]

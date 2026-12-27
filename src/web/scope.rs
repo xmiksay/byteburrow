@@ -18,6 +18,7 @@ use crate::entity::shared;
 use crate::storage::{DirectoryEntry, Storage};
 use crate::web::content::read_err;
 use crate::web::rate_limit::token_miss;
+use crate::web::storage::storage_lookup_err;
 use crate::web::{
     ApiError, AppState, bad_request, forbidden, not_found_msg, require_storage_path_write_access,
     safe_path, storage_path_access, unauthorized_msg,
@@ -66,12 +67,7 @@ impl Scope {
     ) -> Result<Self, ApiError> {
         let storage = Storage::find_by_id(db, storage_id)
             .await
-            .map_err(|e| match e {
-                sea_orm::DbErr::RecordNotFound(_) => {
-                    not_found_msg(format!("Storage {storage_id} not found"))
-                }
-                other => ApiError::Db(other),
-            })?;
+            .map_err(|e| storage_lookup_err(e, storage_id))?;
         Ok(Self {
             storage,
             kind: Kind::User(auth),
@@ -87,9 +83,7 @@ impl Scope {
             .one(db)
             .await?
             .ok_or_else(|| not_found_msg("Share not found"))?;
-        if let Some(expires_at) = share.expires_at
-            && expires_at < chrono::Utc::now().naive_utc()
-        {
+        if share.is_expired(chrono::Utc::now().naive_utc()) {
             return Err(ApiError::Gone {
                 msg: "Share has expired".to_string(),
             });
