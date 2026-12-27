@@ -274,3 +274,95 @@ fn rearm_while_leased_reruns_after_completion_and_leases_renew() {
         assert!(!queue::renew(db, &mut again).await.unwrap(), "lease lost");
     });
 }
+
+/// A new reference to content whose processing gave up (`failed`) re-arms
+/// it; a `done` or still queued task is left alone.
+#[test]
+fn enqueue_content_rearms_only_failed_tasks() {
+    runtime().block_on(async {
+        let db = test_db().await;
+        let hash = format!("rearm-failed-{}", uniq()).into_bytes();
+        let set_status = |status: &'static str| {
+            let hash = hash.clone();
+            async move {
+                db.execute_raw(Statement::from_sql_and_values(
+                    sea_orm::DbBackend::Postgres,
+                    "UPDATE task SET status = $2, attempts = 5, last_error = 'boom' \
+                     WHERE hash = $1 AND kind = 'metadata'",
+                    [hash.into(), status.into()],
+                ))
+                .await
+                .unwrap();
+            }
+        };
+        let metadata = || async {
+            task::Entity::find()
+                .filter(task::Column::Hash.eq(hash.clone()))
+                .filter(task::Column::Kind.eq(queue::KIND_METADATA))
+                .one(db)
+                .await
+                .unwrap()
+                .expect("metadata task")
+        };
+        queue::enqueue_content(db, &hash).await.unwrap();
+
+        set_status("done").await;
+        queue::enqueue_content(db, &hash).await.unwrap();
+        assert_eq!(metadata().await.status, "done", "done stays done");
+
+        set_status("pending").await;
+        queue::enqueue_content(db, &hash).await.unwrap();
+        assert_eq!(metadata().await.attempts, 5, "a queued task is kept");
+
+        set_status("failed").await;
+        queue::enqueue_content(db, &hash).await.unwrap();
+        let t = metadata().await;
+        assert_eq!(t.status, "pending", "failed is re-armed: {t:?}");
+        assert_eq!(t.attempts, 0);
+        assert!(t.last_error.is_none());
+        queue::delete_for_hashes(db, std::slice::from_ref(&hash))
+            .await
+            .unwrap();
+    });
+}
+
+/// `POST /hash/{path}?mode=force` re-arms the done metadata task of the
+/// file's content.
+#[test]
+fn force_hash_rearms_the_metadata_task() {
+    runtime().block_on(async {
+        let db = test_db().await;
+        let owner = make_user(db, "force", "pw").await;
+        let mut admin: byteburrow::entity::user::ActiveModel = owner.clone().into();
+        admin.admin = sea_orm::Set(true);
+        sea_orm::ActiveModelTrait::update(admin, db).await.unwrap();
+        let (stor, root) = make_storage(db, &owner).await;
+        let content = format!("force me {}", uniq());
+        let row = Storage::new(stor.clone())
+            .put_bytes(db, "f.txt", content.as_bytes())
+            .await
+            .unwrap();
+        let hash = row.hash.clone().unwrap();
+        let done = common::run_task(db, &hash, queue::KIND_METADATA, "").await;
+        assert_eq!(done.status, "done");
+
+        let app = byteburrow::web::routes().with_state(make_state(db.clone()));
+        let req = Request::builder()
+            .method("POST")
+            .uri(format!("/api/storage/{}/hash/f.txt?mode=force", stor.id))
+            .header("Authorization", bearer(db, &owner).await)
+            .body(Body::empty())
+            .unwrap();
+        let (status, _, body) = send(app, req).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let rerun = common::run_task(db, &hash, queue::KIND_METADATA, "").await;
+        assert_eq!(rerun.id, done.id);
+        assert_eq!(rerun.status, "done");
+        // Re-arming stamps `next_attempt_at`, which completion keeps.
+        assert!(
+            rerun.next_attempt_at > done.next_attempt_at,
+            "re-armed and run again: {rerun:?}"
+        );
+        std::fs::remove_dir_all(root).ok();
+    });
+}

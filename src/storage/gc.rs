@@ -62,6 +62,25 @@ pub(crate) async fn lock_referenced<C: ConnectionTrait>(
         .is_some())
 }
 
+/// Re-run the metadata extraction of `hash` (force mode of the per-file
+/// hash endpoint): re-armed under [`lock_referenced`], so a GC that dropped
+/// the last reference meanwhile does not leave a task for gone content.
+pub(crate) async fn requeue_metadata(db: &DatabaseConnection, hash: &[u8]) -> Result<(), DbErr> {
+    let txn = db.begin().await?;
+    if lock_referenced(&txn, hash).await? {
+        crate::job::queue::enqueue(
+            &txn,
+            hash,
+            crate::job::queue::KIND_METADATA,
+            serde_json::json!({}),
+            "",
+            crate::job::queue::OnExisting::Rearm,
+        )
+        .await?;
+    }
+    txn.commit().await
+}
+
 /// Best-effort removal of the thumbnails of garbage-collected content; call
 /// after the transaction that dropped the last reference committed.
 pub(crate) async fn remove_thumbnails(hashes: &[Vec<u8>]) {

@@ -1,7 +1,8 @@
 //! Edge cases of the single write path (issue #89, review round 3): a write
 //! whose caller goes away still finishes (disk and rows never part), a
 //! dangling symlink or a file gone outside ByteBurrow can be removed, and
-//! renaming an untracked directory indexes its subtree and drops stale rows.
+//! renaming an untracked directory indexes its subtree and drops stale rows,
+//! and a dangling symlink at a move/copy destination counts as existing.
 
 mod common;
 
@@ -136,6 +137,42 @@ fn renaming_an_untracked_directory_indexes_its_subtree() {
         let child = row(db, stor.id, "dst/deep/f.txt").await.unwrap();
         let parent = row(db, stor.id, "dst/deep").await.unwrap();
         assert_eq!(child.parent_id, Some(parent.id));
+        std::fs::remove_dir_all(root).ok();
+    });
+}
+
+/// A dangling symlink at the destination is an existing destination: rename
+/// and copy without overwrite refuse it (409) and leave it; with overwrite
+/// the link itself is replaced.
+#[test]
+fn dangling_symlink_destination_is_not_silently_replaced() {
+    runtime().block_on(async {
+        let db = test_db().await;
+        let owner = make_user(db, "dstlink", "pw").await;
+        let (stor, root) = make_storage(db, &owner).await;
+        let storage = Storage::new(stor.clone());
+        storage.put_bytes(db, "src.txt", b"src").await.unwrap();
+        std::os::unix::fs::symlink(root.join("nowhere"), root.join("link")).unwrap();
+
+        let refused = |r: Result<(), byteburrow::storage::WriteError>| match r {
+            Err(byteburrow::storage::WriteError::Io(e)) => {
+                assert_eq!(e.kind(), std::io::ErrorKind::AlreadyExists)
+            }
+            other => panic!("expected AlreadyExists, got {other:?}"),
+        };
+        refused(storage.rename(db, "src.txt", "link", false).await);
+        refused(storage.copy(db, "src.txt", "link", false).await);
+        assert!(
+            std::fs::symlink_metadata(root.join("link"))
+                .unwrap()
+                .is_symlink()
+        );
+        assert!(root.join("src.txt").exists());
+
+        storage.rename(db, "src.txt", "link", true).await.unwrap();
+        let replaced = std::fs::symlink_metadata(root.join("link")).unwrap();
+        assert!(replaced.is_file(), "the link was replaced by the file");
+        assert!(!root.join("nowhere").exists(), "the target was not created");
         std::fs::remove_dir_all(root).ok();
     });
 }

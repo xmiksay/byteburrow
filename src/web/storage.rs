@@ -2349,15 +2349,7 @@ pub(crate) async fn trigger_hash_handler(
             )
             .await?;
             if let (true, Some(hash)) = (mode == "force", &row.hash) {
-                queue::enqueue(
-                    &state.db,
-                    hash,
-                    queue::KIND_METADATA,
-                    serde_json::json!({}),
-                    "",
-                    queue::OnExisting::Rearm,
-                )
-                .await?;
+                crate::storage::requeue_metadata(&state.db, hash).await?;
             }
             queue::wake();
         }

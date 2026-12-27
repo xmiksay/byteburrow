@@ -3,12 +3,12 @@ use std::path::Path;
 use anyhow::Context;
 use sea_orm::{
     ColumnTrait, ConnectionTrait, DatabaseConnection, DbBackend, EntityTrait, QueryFilter,
-    Statement, TransactionTrait,
+    QueryOrder, Statement, TransactionTrait,
 };
 use tracing::info;
 
 use crate::entity::entry;
-use crate::storage::{Storage, determine_content_type};
+use crate::storage::{Storage, determine_content_type, same_stat};
 
 use super::exif::{self, ExifMetadata};
 
@@ -17,18 +17,34 @@ use super::exif::{self, ExifMetadata};
 /// `photo`. Non-images are a no-op, and so is content no entry references
 /// any more (it was garbage-collected meanwhile).
 ///
-/// The content is read through any entry holding the hash — per-content work
-/// runs once per hash, whichever path it lives at (ADR 0011 decision 1).
+/// The content is read through an entry holding the hash — per-content work
+/// runs once per hash, whichever path it lives at (ADR 0011 decision 1) —
+/// but only one whose file still matches the row's stat: a file changed
+/// outside ByteBurrow keeps its old hash until its re-hash runs, and its new
+/// bytes must not be stored as this content's metadata. With no matching
+/// entry the task fails transiently and retries after the re-hash.
 pub(super) async fn extract_metadata(db: &DatabaseConnection, hash: &[u8]) -> anyhow::Result<()> {
-    let Some(entry) = entry::Entity::find()
+    let entries = entry::Entity::find()
         .filter(entry::Column::Hash.eq(hash.to_vec()))
-        .one(db)
-        .await?
-    else {
+        .order_by_asc(entry::Column::Id)
+        .all(db)
+        .await?;
+    if entries.is_empty() {
         return Ok(());
-    };
-    let storage = Storage::find_by_id(db, entry.storage_id).await?;
-    extract_from(db, &storage, &entry.path, hash).await
+    }
+    for entry in entries {
+        let storage = Storage::find_by_id(db, entry.storage_id).await?;
+        if let Ok(stat) = storage.stat_entry(&entry.path).await
+            && same_stat(&entry, &stat)
+        {
+            return extract_from(db, &storage, &entry.path, hash).await;
+        }
+    }
+    Err(std::io::Error::other(format!(
+        "no file of content {} matches its entry (re-hash pending)",
+        hex::encode(hash)
+    ))
+    .into())
 }
 
 async fn extract_from(

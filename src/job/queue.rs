@@ -64,7 +64,7 @@ pub fn backoff_secs(attempts: i32) -> i64 {
 /// What to do when the task already exists.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum OnExisting {
-    /// Keep it as is — a `done` task stays done (per-content processing).
+    /// Keep it as is — a `done` task stays done.
     Keep,
     /// Reset it to a fresh pending task (the work must run again). A task
     /// that is running (`leased`) stays leased — a second claimer must not
@@ -78,6 +78,9 @@ pub enum OnExisting {
     /// repeated scans neither reset the attempts cap nor re-arm a running
     /// task.
     RearmIfChanged,
+    /// [`Self::Keep`], except that a `failed` task starts over: a new
+    /// reference to the content gives processing that gave up another go.
+    RearmFailed,
 }
 
 /// Insert a task; see [`OnExisting`] for the conflict policy.
@@ -99,6 +102,7 @@ pub async fn enqueue<C: ConnectionTrait>(
         OnExisting::RearmIfChanged => format!(
             "{REARM} WHERE task.status = 'done' OR task.params IS DISTINCT FROM EXCLUDED.params"
         ),
+        OnExisting::RearmFailed => format!("{REARM} WHERE task.status = 'failed'"),
     };
     let sql = format!(
         "INSERT INTO task (hash, kind, params, params_key) VALUES ($1, $2, $3, $4) \
@@ -144,12 +148,20 @@ fn rehash_params(entry_id: i32, size: u64, modified_at: DateTime<Utc>) -> serde_
     json!({ "entry_id": entry_id, "size": size, "mtime": modified_at.timestamp_micros() })
 }
 
-/// Queue the per-content processing for `hash` unless it already ran. Call
-/// it in the transaction that makes an entry reference `hash`: the hash lock
+/// Queue the per-content processing for `hash` unless it already ran (or
+/// is queued/running); a `failed` one is re-armed. Call it in the transaction that makes an entry reference `hash`: the hash lock
 /// orders it against a concurrent garbage collection of the same content.
 pub async fn enqueue_content<C: ConnectionTrait>(db: &C, hash: &[u8]) -> Result<(), DbErr> {
     lock_hash(db, hash).await?;
-    enqueue(db, hash, KIND_METADATA, json!({}), "", OnExisting::Keep).await
+    enqueue(
+        db,
+        hash,
+        KIND_METADATA,
+        json!({}),
+        "",
+        OnExisting::RearmFailed,
+    )
+    .await
 }
 
 /// [`lock_hash`] every hash a transaction is about to touch, once each and in
@@ -340,7 +352,9 @@ pub async fn delete_for_hashes<C: ConnectionTrait>(
 }
 
 /// Delete the `hash` tasks of deleted entries (keyed by entry id, not by
-/// content, so [`delete_for_hashes`] does not reach them).
+/// content, so [`delete_for_hashes`] does not reach them). They always have
+/// an empty `hash`, which lets the delete use the `(hash, kind, params_key)`
+/// unique index.
 pub async fn delete_rehash_tasks<C: ConnectionTrait>(
     db: &C,
     entry_ids: &[i32],
@@ -351,7 +365,7 @@ pub async fn delete_rehash_tasks<C: ConnectionTrait>(
     let keys: Vec<String> = entry_ids.iter().map(i32::to_string).collect();
     db.execute_raw(Statement::from_sql_and_values(
         DbBackend::Postgres,
-        "DELETE FROM task WHERE kind = $1 AND params_key = ANY($2)",
+        "DELETE FROM task WHERE hash = ''::bytea AND kind = $1 AND params_key = ANY($2)",
         [KIND_HASH.into(), Value::from(keys)],
     ))
     .await?;
@@ -359,43 +373,4 @@ pub async fn delete_rehash_tasks<C: ConnectionTrait>(
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn backoff_doubles_from_thirty_seconds_and_caps_at_an_hour() {
-        assert_eq!(backoff_secs(1), 30);
-        assert_eq!(backoff_secs(2), 60);
-        assert_eq!(backoff_secs(3), 120);
-        assert_eq!(backoff_secs(8), 3600);
-        assert_eq!(backoff_secs(i32::MAX), 3600);
-        // Defensive: a zero/negative count never yields less than the base.
-        assert_eq!(backoff_secs(0), 30);
-        assert_eq!(backoff_secs(-4), 30);
-    }
-
-    #[test]
-    fn rematch_scope_round_trips_params() {
-        let params = json!({ "model_id": "arcface", "model_version": "1" });
-        assert_eq!(
-            rematch_scope(&params),
-            Some(("arcface".to_string(), "1".to_string()))
-        );
-        assert_eq!(rematch_scope(&json!({})), None);
-    }
-
-    #[test]
-    fn rehash_params_change_with_the_file_stat_only() {
-        let t = DateTime::from_timestamp(1_700_000_000, 123_456_789).unwrap();
-        assert_eq!(rehash_params(7, 10, t), rehash_params(7, 10, t));
-        assert_eq!(
-            rehash_params(7, 10, t)["mtime"],
-            json!(1_700_000_000_123_456_i64)
-        );
-        assert_ne!(rehash_params(7, 10, t), rehash_params(7, 11, t));
-        assert_ne!(
-            rehash_params(7, 10, t),
-            rehash_params(7, 10, t + chrono::Duration::microseconds(1))
-        );
-    }
-}
+mod tests;

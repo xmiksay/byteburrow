@@ -130,13 +130,20 @@ impl Storage {
     }
 
     /// The existing destination's stat (`None` when free); an existing one
-    /// is an error unless `overwrite`.
+    /// is an error unless `overwrite`. The link itself is stat'ed, never its
+    /// target: a dangling symlink is an existing destination too.
     pub(super) async fn destination_stat(
         &self,
         to: &str,
         overwrite: bool,
     ) -> Result<Option<super::EntryStat>, WriteError> {
-        match self.stat_entry(to).await.ok() {
+        let dst_full = self.resolve_safe_path_lexical(to).await?;
+        let stat = match fs::symlink_metadata(&dst_full).await {
+            Ok(meta) => Some(super::entry_stat(&meta)),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => None,
+            Err(e) => return Err(e.into()),
+        };
+        match stat {
             Some(_) if !overwrite => Err(WriteError::Io(io::Error::new(
                 io::ErrorKind::AlreadyExists,
                 "destination exists",
