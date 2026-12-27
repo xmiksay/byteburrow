@@ -33,9 +33,9 @@ pub fn runtime() -> &'static tokio::runtime::Runtime {
 /// poisoned with a dead `database_url`).
 pub async fn test_db() -> &'static DatabaseConnection {
     DB.get_or_init(|| async {
-        let database_url = std::env::var("DATABASE_URL").unwrap_or_else(|_| {
-            "postgres://user:password@localhost:15432/byteburrow_test".to_string()
-        });
+        let database_url = std::env::var("DATABASE_URL").expect(
+                "DATABASE_URL is not set — run via `make test-unit`/`make test-integration`, which export it from TEST_DATABASE_URL (.env)",
+            );
         let config = crate::config::Config::from_vars([
             ("BYTEBURROW__DATABASE_URL", database_url.as_str()),
             ("BYTEBURROW__SECRET_KEY", crate::config::TEST_SECRET_KEY),

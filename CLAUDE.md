@@ -29,6 +29,12 @@ Cross-compile for Turris Omnia (ARMv7, musl): `cross build --target armv7-unknow
 
 Frontend uses **nvm** — `make frontend-*` targets handle `nvm use` automatically; if running raw `npm` commands in `frontend/`, run `nvm use` first.
 
+### Testing
+
+- Tests run against the machine's **local Postgres** — never start Docker/Postgres containers for them. Set `TEST_DATABASE_URL` in `.env` (e.g. `postgres:///byteburrow_test?host=/run/postgresql`); `make test-unit` / `make test-integration` export it as `DATABASE_URL` via `scripts/test-db.sh` (CI sets `DATABASE_URL` directly).
+- **`*_test` guard**: the script refuses to run unless the database name ends in `_test`, so the dev database is never touched. Tests have no fallback URL — a missing `DATABASE_URL` panics with a pointer to `TEST_DATABASE_URL`.
+- Every work cycle ends with cleanup: `cargo clean`, `rm -rf frontend/dist`, and no leftover logs or scratch files.
+
 ### Required Environment Variables
 
 Config is read from the environment (a `.env` file in the project root is loaded automatically) with the `BYTEBURROW__` prefix — every variable below must be set as `BYTEBURROW__<NAME>` (e.g. `BYTEBURROW__DATABASE_URL=...`). See `.env.example`.
