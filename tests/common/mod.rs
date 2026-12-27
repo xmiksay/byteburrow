@@ -26,6 +26,8 @@ use std::sync::{Arc, Once, OnceLock};
 use tokio::sync::OnceCell;
 use tower::ServiceExt;
 
+pub mod content;
+
 static RUNTIME: OnceLock<tokio::runtime::Runtime> = OnceLock::new();
 static DB: OnceCell<DatabaseConnection> = OnceCell::const_new();
 static COUNTER: AtomicU32 = AtomicU32::new(0);

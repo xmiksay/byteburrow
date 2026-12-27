@@ -11,18 +11,20 @@
 //! * `meta.custom["face_embeddings"]` — the per-file contact array the UI
 //!   reads; kept in sync by [`job::sync_face_meta`].
 //!
-//! Access rules: reading follows storage access (a face is visible iff the
-//! caller can access at least one storage holding an entry with that hash —
-//! same rule as thumbnails/meta); every mutation is admin-only, matching the
-//! tag/contact management convention (the exemplar pool is global state, like
-//! tags).
+//! Access rules (#109, `web::access`): a face is visible iff the caller
+//! reaches an entry with its hash — a whole storage, or under one of their
+//! unexpired shares (same rule as thumbnails/meta). Assigning, confirming and
+//! unconfirming a face needs write on such an entry (a writable share
+//! suffices). Contacts are global: creating, renaming and deleting them and
+//! the full re-match stay admin-only. Share tokens reach none of this.
 
 use crate::auth::Auth;
-use crate::entity::{contact, entry, face_reference};
+use crate::entity::{contact, face_reference};
 use crate::job::{queue, sync_face_meta};
+use crate::web::access::{ContentAccess, require_hash_access};
 use crate::web::{
-    ApiError, AppState, ErrorResponse, MessageResponse, Page, Pagination, accessible_storage_ids,
-    bad_request, conflict, internal, message, not_found, require_admin, require_contact_exists,
+    ApiError, AppState, ErrorResponse, MessageResponse, Page, Pagination, bad_request, conflict,
+    internal, message, not_found, require_admin, require_contact_exists,
 };
 use axum::{
     Json, Router,
@@ -31,9 +33,11 @@ use axum::{
     response::IntoResponse,
     routing::{get, post, put},
 };
-use sea_orm::{ActiveModelTrait, ColumnTrait, EntityTrait, QueryFilter, QueryOrder, Set};
+use sea_orm::{
+    ActiveModelTrait, ColumnTrait, EntityTrait, PaginatorTrait, QueryFilter, QueryOrder, Set,
+};
 use serde::{Deserialize, Serialize};
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::sync::Arc;
 
 /// A named person faces can be matched to.
@@ -375,32 +379,21 @@ async fn list_face_refs_handler(
     if query.unassigned.unwrap_or(false) {
         find = find.filter(face_reference::Column::ContactId.is_null());
     }
-    let refs = find.all(&state.db).await?;
-
-    // Non-admins only see faces of files they can access (same rule as
-    // thumbnails: at least one entry with this hash in an accessible
-    // storage). Admins (`None`) skip the filter.
-    let accessible_hashes = accessible_face_hashes(&auth, &state, &refs).await?;
-    let visible: Vec<face_reference::Model> = match accessible_hashes {
-        None => refs,
-        Some(allowed) => refs
-            .into_iter()
-            .filter(|r| allowed.contains(&r.hash))
-            .collect(),
-    };
-
-    // Filters above are cheap SQL predicates, but visibility is per-row Rust
-    // (it needs the entry→storage join), so pagination applies after it —
-    // same trade-off as the storage list endpoint.
+    // Only faces of files the caller reaches (#109): in SQL, so the list
+    // stays paginated; a share-only hit must also resolve inside its share.
+    let access = ContentAccess::load(&auth, &state.db).await?;
+    if let Some(f) = access.hash_filter(r#""face_reference"."hash""#, false) {
+        find = find.filter(f);
+    }
     let pagination = query.pagination();
-    let total = visible.len() as u64;
-    let start = (pagination.page_index() * pagination.per_page()) as usize;
-    let items = visible
-        .into_iter()
-        .skip(start)
-        .take(pagination.per_page() as usize)
-        .map(FaceRefResponse::from)
-        .collect();
+    let paginator = find.paginate(&state.db, pagination.per_page());
+    let total = paginator.num_items().await?;
+    let mut refs = paginator.fetch_page(pagination.page_index()).await?;
+    let hashes: Vec<Vec<u8>> = refs.iter().map(|r| r.hash.clone()).collect();
+    if let Some(reachable) = access.reachable_hashes(&hashes, false, &state.db).await? {
+        refs.retain(|r| reachable.contains(&r.hash));
+    }
+    let items = refs.into_iter().map(FaceRefResponse::from).collect();
 
     Ok(Json(Page::new(items, total, &pagination)))
 }
@@ -416,7 +409,7 @@ async fn list_face_refs_handler(
     responses(
         (status = 200, description = "Label updated", body = FaceRefResponse),
         (status = 400, description = "Contact does not exist", body = ErrorResponse),
-        (status = 403, description = "Admin access required", body = ErrorResponse),
+        (status = 403, description = "No write access to the face's file", body = ErrorResponse),
         (status = 404, description = "Face not found", body = ErrorResponse),
     ),
     security(("bearer" = []))
@@ -427,12 +420,7 @@ async fn assign_face_handler(
     State(state): State<Arc<AppState>>,
     Json(payload): Json<AssignFaceRequest>,
 ) -> Result<Json<FaceRefResponse>, ApiError> {
-    require_admin(&auth)?;
-
-    let face = face_reference::Entity::find_by_id(face_id)
-        .one(&state.db)
-        .await?
-        .ok_or_else(|| not_found("Face", face_id))?;
+    let face = writable_face(&auth, face_id, &state).await?;
 
     if let Some(contact_id) = payload.contact_id {
         require_contact_exists(contact_id, &state.db).await?;
@@ -477,7 +465,7 @@ async fn assign_face_handler(
     responses(
         (status = 200, description = "Face confirmed, re-match queued", body = MessageResponse),
         (status = 400, description = "No contact assigned", body = ErrorResponse),
-        (status = 403, description = "Admin access required", body = ErrorResponse),
+        (status = 403, description = "No write access to the face's file", body = ErrorResponse),
         (status = 404, description = "Face not found", body = ErrorResponse),
     ),
     security(("bearer" = []))
@@ -488,12 +476,7 @@ async fn confirm_face_handler(
     State(state): State<Arc<AppState>>,
     Json(payload): Json<ConfirmFaceRequest>,
 ) -> Result<impl IntoResponse, ApiError> {
-    require_admin(&auth)?;
-
-    let face = face_reference::Entity::find_by_id(face_id)
-        .one(&state.db)
-        .await?
-        .ok_or_else(|| not_found("Face", face_id))?;
+    let face = writable_face(&auth, face_id, &state).await?;
 
     if let Some(contact_id) = payload.contact_id {
         require_contact_exists(contact_id, &state.db).await?;
@@ -535,7 +518,7 @@ async fn confirm_face_handler(
     params(("id" = i32, Path, description = "Face reference ID")),
     responses(
         (status = 200, description = "Exemplar withdrawn, re-match queued", body = MessageResponse),
-        (status = 403, description = "Admin access required", body = ErrorResponse),
+        (status = 403, description = "No write access to the face's file", body = ErrorResponse),
         (status = 404, description = "Face not found", body = ErrorResponse),
     ),
     security(("bearer" = []))
@@ -545,12 +528,7 @@ async fn unconfirm_face_handler(
     Path(face_id): Path<i32>,
     State(state): State<Arc<AppState>>,
 ) -> Result<Json<MessageResponse>, ApiError> {
-    require_admin(&auth)?;
-
-    let face = face_reference::Entity::find_by_id(face_id)
-        .one(&state.db)
-        .await?
-        .ok_or_else(|| not_found("Face", face_id))?;
+    let face = writable_face(&auth, face_id, &state).await?;
 
     let mut active: face_reference::ActiveModel = face.clone().into();
     active.confirmed = Set(false);
@@ -614,37 +592,18 @@ async fn contact_name_taken(
         .is_some())
 }
 
-/// The set of hashes (among `refs`) whose files the caller may see.
-/// `None` means "no filter" (admin). Mirrors the thumbnail/meta hash-access
-/// rule: at least one entry with the hash in a storage the user can access.
-async fn accessible_face_hashes(
+/// The face `face_id`, if the caller may change faces of its file: an admin,
+/// whole-storage access, or a writable share whose subtree holds the file
+/// (#109). 404 for an unknown face, 403 otherwise.
+async fn writable_face(
     auth: &Auth,
+    face_id: i32,
     state: &AppState,
-    refs: &[face_reference::Model],
-) -> Result<Option<HashSet<Vec<u8>>>, ApiError> {
-    let Some(accessible) = accessible_storage_ids(auth, &state.db).await? else {
-        return Ok(None);
-    };
-    if accessible.is_empty() || refs.is_empty() {
-        return Ok(Some(HashSet::new()));
-    }
-
-    let hashes: Vec<Vec<u8>> = refs.iter().map(|r| r.hash.clone()).collect();
-    let entries = entry::Entity::find()
-        .filter(entry::Column::Hash.is_in(hashes))
-        .all(&state.db)
-        .await?;
-
-    Ok(Some(
-        entries
-            .iter()
-            .filter_map(|e| {
-                // e.hash is Option<Vec<u8>>; keep hashes with an accessible entry.
-                e.hash
-                    .as_ref()
-                    .filter(|_| accessible.contains(&e.storage_id))
-                    .cloned()
-            })
-            .collect(),
-    ))
+) -> Result<face_reference::Model, ApiError> {
+    let face = face_reference::Entity::find_by_id(face_id)
+        .one(&state.db)
+        .await?
+        .ok_or_else(|| not_found("Face", face_id))?;
+    require_hash_access(auth, &face.hash, true, &state.db).await?;
+    Ok(face)
 }

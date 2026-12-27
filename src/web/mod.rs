@@ -1,3 +1,4 @@
+pub mod access;
 pub mod app_password;
 pub mod content;
 pub mod dav;
@@ -558,38 +559,6 @@ pub async fn require_storage_access(
     }
 
     Err(forbidden("Access denied to this storage"))
-}
-
-/// Load the set of storage ids a non-admin user is authorized to *see*
-/// (for listing purposes, mirroring [`require_storage_access`]): they own
-/// the storage, are in its default group, or have a share referencing any
-/// entry in it.
-///
-/// Returns `Ok(None)` for admins — meaning "no filter, all storages". For
-/// non-admins returns `Ok(Some(ids))`, which is empty when the user has
-/// access to no storage at all. Callers use the result to scope photo
-/// listings (see `src/web/photo.rs`): a photo is visible to a non-admin iff
-/// at least one of its entries lives in an accessible storage.
-pub async fn accessible_storage_ids(
-    auth: &Auth,
-    db: &DatabaseConnection,
-) -> Result<Option<Vec<i32>>, ApiError> {
-    if auth.user.admin {
-        return Ok(None);
-    }
-    let user_id = auth.user.id;
-    let groups = user_group_ids(db, user_id).await?;
-
-    let mut ids = Vec::new();
-    for storage in crate::entity::storage::Entity::find().all(db).await? {
-        if is_owner(&storage, user_id)
-            || groups.contains(&storage.default_group)
-            || has_share_for_storage(db, storage.id, user_id, &groups).await?
-        {
-            ids.push(storage.id);
-        }
-    }
-    Ok(Some(ids))
 }
 
 /// The user is the storage's default owner.
