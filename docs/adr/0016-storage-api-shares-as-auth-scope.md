@@ -171,7 +171,12 @@ else: the browsable index (relative links, Kodi), raw file bytes (`<img>`,
   walk a `loop -> .` cannot hang one; an absent `Depth` means 1. Hrefs are
   percent-encoded. Only an unexpired share grants a recipient anything
   (`shared::Model::is_expired`) — nor lists its storage
-  (`accessible_storage_ids`, one join per storage, no entry-id list).
+  (`has_share_for_storage`, one join per storage, no entry-id list).
+- Content reached by hash — photos, faces, meta, thumbnails — follows the
+  same scope (#109, ADR 0005 amendment): `web::access::ContentAccess`.
+  A logged-in recipient sees, inside the share, everything (photos, EXIF,
+  place, tags, faces with contact names) and, on a writable share, may change
+  tags and label/confirm faces; a token holder gets files only.
 - Tags live on the per-hash `meta` row, global to every copy of the content:
   token scopes have no tags route (`/api/share/entries/tags` is 404/405); the
   tags handler's 403 for a token scope is defence in depth.

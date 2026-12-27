@@ -128,3 +128,40 @@ share grants its recipients nothing. The token identifies
 the share (a capability link stored plain, ADR 0016), not a secret. The
 regression tests above were retargeted to the new routes (`?path=` queries,
 bodies, `/api/share/…`, `/s/…`).
+
+**Amended (#109): content reached by hash obeys the subtree too.** Photos,
+faces, `meta` and thumbnails are addressed by content hash, not path, and
+used to be visible to anyone with a share *anywhere* in the storage
+(`accessible_storage_ids` added the whole storage) — sharing `docs/a.pdf`
+showed every photo and face in it. Now a hash is reachable iff some `entry`
+row carrying it is: in a storage the caller reaches whole (admin, owner,
+default-group member — unchanged), or under the root of one of their
+unexpired shares (as a user or group recipient). One helper,
+`web::access::ContentAccess`, turns that into SQL (a path-prefix match of
+`entry.path` on the share roots, `%`/`_` escaped, bound as arrays) used by the
+photo listing, the face listing (still paginated in SQL), `meta/{hash}`,
+`thumbnail/{hash}` and the face mutations. Entry rows carry real storage
+paths, but a symlink inside a share is indexed at its own path with its
+target's content: as for paths (`Storage::resolves_within`), an entry reached
+only through a share must also resolve inside the share root, so a symlink
+leaving the share does not make its target's photo or faces visible. The
+face list counts its `total` by the SQL rule and drops such an item from its
+page — a page may then be one short.
+
+Two kinds of sharing, deliberately different:
+
+- **Public link / token** (`X-Share-Token`, `/s/{token}/`): the files and
+  their bytes only. No photo, face, contact or meta API takes a token, so a
+  token holder sees no faces and no contact names; tags are never changed
+  through a token (ADR 0016).
+- **Logged-in recipient**: inside the shared subtree, everything — photos,
+  EXIF and place, tags, faces with contact names. A writable share
+  (`can_write`) also lets them change tags and assign, confirm or unconfirm
+  faces; a read-only share answers those with 403. Outside the subtree:
+  nothing. Contacts stay global (creating, renaming, deleting them and the
+  full re-match are admin-only); confirming a face adds it to the global
+  exemplar pool, so a writable recipient's confirmation influences matching
+  everywhere — accepted, like tags on the per-hash `meta` row.
+
+Regression coverage: `tests/share_content_scope_integration.rs`,
+`tests/share_content_write_integration.rs`.

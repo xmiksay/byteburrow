@@ -53,8 +53,12 @@ implements it lands with the tests it names.
    builder; public links `/s/{token}/` are the plain HTML index sharing
    `/base.css` with the SPA; the frontend uses `openapi-fetch` and one URL
    helper. ADR 0016 is Validated.
-5. #109 **Photos and faces confined to shares**: a share recipient sees only
-   photos/faces under an unexpired share root, not the whole storage.
+5. ~~#109 **Photos and faces confined to shares**: a share recipient sees only
+   photos/faces under an unexpired share root, not the whole storage.~~ Done —
+   one SQL filter (`web::access::ContentAccess`) scopes the photo and face
+   listings, meta, thumbnails and face mutations; writable recipients label
+   faces inside their share, token holders get files only (ADR 0005
+   amendment).
 6. #108 **Merge binaries**: one integration test binary; one server binary with
    subcommands (`serve`, `migrate`, `user`, …) instead of three.
 7. #91 **Module split**: files over 400 lines (`web/storage.rs`, `web/mod.rs`, …).
