@@ -80,6 +80,9 @@ Full module map, request flow, OpenAPI tag grouping, and key patterns (auth, DB 
 - Frontend assets are embedded into the server binary at compile time via `rust_embed` (`#[folder = "frontend/dist"]` in `src/web/mod.rs`) and served by a fallback handler with SPA `index.html` routing — there is no runtime asset directory
 - CORS is opt-in and driven by `BYTEBURROW__CORS_ALLOWED_ORIGINS` (`build_cors_layer` in `src/web/mod.rs`); it is empty by default, so cross-origin access is disabled unless explicitly configured
 - Secrets (DB URL, `SECRET_KEY`, geocode API key, plugin config values, passwords in request DTOs, Nextcloud credentials) are `secrecy::SecretString` and exposed only at the point of use; `Config` and the `user`/`storage` entities have redacting `Debug` and no `Serialize`
+- Request paths (REST storage/share routes, DAV incl. the `Destination` header) with a `.`/`..` segment or a control character are rejected with 400 at the router boundary (`src/web/safe_path.rs`, ADR 0005) — authz helpers never see them
+- 500 responses carry only `"Internal server error"`; the detail is logged in the request span tagged with the `x-request-id` header every response carries (`src/web/request_id.rs`)
+- Basic auth and login verify passwords via `src/auth/basic.rs` (ADR 0013): Argon2 in `spawn_blocking`, 5-min verified-credential cache, dummy hash for unknown users, failed attempts limited per IP and per username (429 + `Retry-After`)
 - Structured logging via `tracing` with environment-based filtering (default: `byteburrow=debug,tower_http=debug,sea_orm=info,sqlx=warn`)
 
 ## Architecture Decision Records

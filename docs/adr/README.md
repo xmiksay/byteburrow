@@ -28,7 +28,7 @@ ADRs are judged through one lens: **is it good design for the deployment target,
 | [0002](0002-code-quality-remediation.md) | Code quality remediation: DRY/KISS/tests/CI | Superseded by issue tracker |
 | [0003](0003-argon2id-password-hashing.md) | Migrate password hashing to Argon2id | Accepted — global salt + legacy SHA-256 path superseded by 0009 |
 | [0004](0004-api-response-conventions.md) | API response conventions: envelopes, pagination, RPC naming | Accepted |
-| [0005](0005-share-access-scope.md) | Share access scope: entry-subtree, not storage-level | Accepted — enforcement gap, see Review |
+| [0005](0005-share-access-scope.md) | Share access scope: entry-subtree, not storage-level | Validated |
 | [0006](0006-plugin-ffi-contract.md) | Plugin FFI contract: accept Rust-ABI coupling, harden the host | Deprecated (pending 0010) |
 | [0007](0007-external-ml-provider-seam.md) | External ML provider seam: per-plugin enum, not a host trait | Deprecated (pending 0010) |
 | [0008](0008-nextcloud-connector.md) | Nextcloud connector: full remote storage backend over WebDAV | Accepted — gaps, see Review |
@@ -36,3 +36,4 @@ ADRs are judged through one lens: **is it good design for the deployment target,
 | [0010](0010-stateless-processing-worker.md) | Stateless processing worker with static plugins; core owns hashing, tree and queue | Proposed |
 | [0011](0011-content-identity-single-write-path.md) | Content identity by hash; single transactional write path | Proposed |
 | [0012](0012-postgresql-on-the-router.md) | PostgreSQL stays the only database, also on the router | Accepted |
+| [0013](0013-basic-auth-hardening.md) | Basic-auth hardening for DAV clients | Validated |

@@ -32,6 +32,8 @@ Passwords were hashed with SHA-256 plus a single global salt (`Auth::hash_string
   usernames skip the hash (user-enumeration timing). To be addressed by a
   verified-credential cache, `spawn_blocking`, a dummy hash for unknown users,
   rate limiting, and per-device app passwords (security ADR, pending).
+  *Addressed by [0013](0013-basic-auth-hardening.md) (cache, `spawn_blocking`,
+  dummy hash, rate limit); app passwords are 0013's follow-up.*
 - The legacy SHA-256 + global-salt path and the global salt itself are removed
   by ADR 0009 (fresh deployment, no accounts to migrate); the Argon2id part of
   this decision stands.

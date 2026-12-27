@@ -1,6 +1,7 @@
 # 0005. Share access scope: entry-subtree, not storage-level
 
-Status: Accepted
+Status: Validated
+Validated by: branch fix/security-critical — `tests/path_safety_integration.rs` (share recipient on the generic REST routes `show`/`raw`/`list`/`index`/`update`/`remove`/`rename` with raw `..`, `%2e%2e`/`%2E%2E` and `%2F`-encoded traversal, NUL/control characters; share-by-id routes; WebDAV GET/PUT/DELETE/PROPFIND; COPY/MOVE with `..` in `Destination`; MOVE needs write on source and destination; cross-storage COPY/MOVE rejected), `tests/storage_share_scope_integration.rs` (subtree scope, read-only shares), `tests/share_traversal_integration.rs` (share-token routes), `src/web/safe_path.rs` and `src/web/dav/destination.rs` unit tests
 Date: 2026-07-23
 
 ## Context
@@ -102,3 +103,11 @@ Required for this ADR to count as validated: paths are validated once at the
 request boundary (any `.`/`..` segment, NUL or control character → 400) so no
 authz helper ever sees an unnormalized path; MOVE requires write on source and
 destination; regression tests on the generic REST routes and every DAV verb.
+
+**Resolved (2026-12-27, branch fix/security-critical):** `src/web/safe_path.rs`
+rejects `.`/`..` segments, NUL and control characters — after
+percent-decoding, in the path and the DAV `Destination` header — with 400 as a
+layer on the storage and DAV routers, before `Auth` or any handler; the path
+authz helpers re-validate their input. WebDAV MOVE requires write on source
+and destination, cross-storage COPY/MOVE is rejected, and `Destination` is
+percent-decoded (`src/web/dav/destination.rs`). Status moved to Validated.

@@ -20,14 +20,30 @@ Deep reference for ByteBurrow's module layout, request flow, and key patterns. S
     `calendar-query`/`calendar-multiget` REPORT; `carddav.rs` adds
     `addressbook-query`/`addressbook-multiget` REPORT; `util.rs` holds the
     XML (de)serialization, `207 Multi-Status` rendering, and the in-memory
-    lock manager.
+    lock manager; `destination.rs` parses the COPY/MOVE `Destination` header
+    (percent-decoded, validated, same storage only — cross-storage COPY/MOVE
+    is a 400). MOVE needs write access on source and destination, COPY read
+    on the source and write on the destination.
+  - `safe_path.rs` — request-boundary path validation (ADR 0005): a
+    `from_fn` layer on the storage and DAV routers rejects, after
+    percent-decoding, any path (and DAV `Destination`) with a `.`/`..`
+    segment, NUL or control character with 400 — before `Auth` or any handler
+    runs. The path authz helpers call `safe_path::validate` again so
+    body-borne paths (e.g. `rename`'s `new_path`) are covered too.
+  - `request_id.rs` — `x-request-id` (UUID via tower-http `SetRequestIdLayer`,
+    echoed by `PropagateRequestIdLayer`) plus the `TraceLayer` span that
+    records it, so a logged 500 can be matched to the response.
+  - `rate_limit.rs` — process-local fixed-window limiters: login attempts and
+    share lookups per IP, and failed password verifications per IP and per
+    username (`auth_failure_limiter`, ADR 0013).
   - OpenAPI documentation via `utoipa` + `utoipa-swagger-ui` (available at `/api/docs/`)
 
 - **`src/auth/mod.rs`**: Authentication system
   - `Auth` extractor for Axum handlers (supports Bearer tokens, Basic auth, and the `session_token` cookie; `?token=` query auth was removed as a leakage vector, issue #36)
   - Token-based authentication with expiration and activity tracking
-  - Password hashing using Argon2id with a per-user random salt (`Auth::hash_password` / `Auth::verify_password`); only Argon2id PHC hashes verify (the legacy SHA-256 path was removed, ADR 0009). Session and share tokens are hashed at rest with `Auth::hash_token` — HMAC-SHA256 keyed by the token subkey derived from `BYTEBURROW__SECRET_KEY`.
+  - Password hashing using Argon2id with a per-user random salt (`Auth::hash_password` / `basic::verify_password`); only Argon2id PHC hashes verify (the legacy SHA-256 path was removed, ADR 0009). Session and share tokens are hashed at rest with `Auth::hash_token` — HMAC-SHA256 keyed by the token subkey derived from `BYTEBURROW__SECRET_KEY`.
   - User session management
+  - `src/auth/basic.rs` — password verification for Basic auth and `POST /api/user/login` (ADR 0013): Argon2 in `spawn_blocking`; a 5-min, 1024-entry cache of successful verifications keyed by the HMAC of `username\0password` (a hit is re-checked against the user's current password hash and `enabled`); a dummy Argon2 verification for unknown usernames; failed attempts rate-limited per client IP and per username (429 + `Retry-After`)
 
 - **`src/storage/`**: Core storage abstraction — local filesystem **and remote backends**
   - `Storage` wrapper; every seam (`list_directory_fs`, `save_file`, `create_directory`, `rename_entry`, `remove_entry`, hashing, `stat_entry`, `read_file`) dispatches per `storage.backend` (ADR 0008)
@@ -172,6 +188,12 @@ proxy/server access logs, `Referer` headers, browser history, and bookmarks,
 so a query-borne session token leaks far beyond the request that carried it.
 Requests authenticating *only* via `?token=` are rejected with 401.
 
+Basic credentials (sent on every DAV request) are verified through
+`auth::basic::authenticate` — see ADR 0013 for the verified-credential cache,
+the unknown-user dummy hash and the failed-attempt limits (10 failures / 60 s
+per client IP and per username → 429 with `Retry-After`; the login endpoint
+also keeps its all-attempts limit of 10 / 60 s per IP).
+
 Auth rejections render as the same JSON `ErrorResponse { error }` envelope as
 `ApiError` (see Response Envelopes below); 401s additionally carry
 `WWW-Authenticate: Basic realm="Cloud"` so credential-aware native clients
@@ -210,7 +232,9 @@ is, not that they may act on the requested resource:
   get full access; a share only grants access to *its own entry's subtree*
   (the requested path must equal or descend from the shared entry's path),
   and the write variant additionally requires the share's `can_write` flag.
-  `rename` must check both the source and destination path.
+  `rename` must check both the source and destination path. These helpers
+  only ever see validated paths: `.`/`..` segments and control characters are
+  rejected at the request boundary (`safe_path`), and again inside the helper.
 - `require_entry_owner(&auth, &entry, &db)` — share-management endpoints
   (list/create/update/delete a share). Deliberately stricter than
   `require_storage_access`: only admins, the entry's owner (`entry.user_id`),
@@ -261,7 +285,10 @@ The JSON surface follows a small set of shared shapes (see
 
 - **Errors** — `ErrorResponse { error }`, produced by the `ApiError` enum's
   `IntoResponse`. Handlers propagate with `?` / the `bad_request(..)`,
-  `forbidden(..)`, … constructors rather than building tuples by hand.
+  `forbidden(..)`, … constructors rather than building tuples by hand. A 500
+  (`ApiError::Internal` / `ApiError::Db`) always has the generic body
+  `"Internal server error"` (`INTERNAL_BODY`); the detail is only logged,
+  inside the request span carrying the `x-request-id` returned to the client.
 - **Acknowledgements** — `MessageResponse { message }`, built with the
   `message(..)` helper, for endpoints whose only useful response is a
   confirmation (deletes, queued jobs, tag updates). Do **not** reintroduce
