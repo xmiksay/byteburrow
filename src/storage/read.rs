@@ -97,7 +97,12 @@ impl Storage {
         let mut file = tokio::fs::File::open(&full_path).await?;
         file.seek(io::SeekFrom::Start(range.start)).await?;
         let len = range.end.saturating_sub(range.start);
-        Ok(Box::pin(tokio_util::io::ReaderStream::new(file.take(len))))
+        // 64 KiB chunks: the default 4 KiB means many small reads and frames
+        // for every large download.
+        Ok(Box::pin(tokio_util::io::ReaderStream::with_capacity(
+            file.take(len),
+            64 * 1024,
+        )))
     }
 }
 

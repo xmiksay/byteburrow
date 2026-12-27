@@ -13,8 +13,8 @@ use crate::web::app_password::require_session;
 use crate::web::entries::{PathQuery, write_err};
 use crate::web::share_by_id;
 use crate::web::{
-    ApiError, AppState, ErrorResponse, not_found_msg, require_entry_owner, safe_path,
-    user_group_ids,
+    ApiError, AppState, ErrorResponse, not_found_msg, require_entry_owner,
+    require_storage_path_access, safe_path, user_group_ids,
 };
 use axum::{
     Json, Router,
@@ -147,7 +147,11 @@ pub(crate) async fn list_entry_shares_handler(
     State(state): State<Arc<AppState>>,
 ) -> Result<Json<Vec<ShareResponse>>, ApiError> {
     safe_path::validate(&q.path)?;
-    let Some(row) = entry_at(&state.db, id, q.path.trim_matches('/')).await? else {
+    let path = q.path.trim_matches('/');
+    // Authorize before looking anything up: no probing of foreign paths.
+    let storage = Storage::find_by_id(&state.db, id).await?;
+    require_storage_path_access(&auth, &storage.model, path, &state.db).await?;
+    let Some(row) = entry_at(&state.db, id, path).await? else {
         return Ok(Json(vec![]));
     };
     require_entry_owner(&auth, &row, &state.db).await?;
@@ -191,6 +195,9 @@ pub(crate) async fn create_share_handler(
     safe_path::validate(&q.path)?;
     let path = q.path.trim_matches('/');
     let storage = Storage::find_by_id(&state.db, id).await?;
+    // Authorize before the lookup and `ensure_entry`, which inserts a row:
+    // no creating rows in, or probing, a storage the caller cannot see.
+    require_storage_path_access(&auth, &storage.model, path, &state.db).await?;
     // Track the entry if it exists on disk but has no row yet (an explicit
     // mutation, unlike the side-effect free listings — issue #37).
     let row = match entry_at(&state.db, id, path).await? {

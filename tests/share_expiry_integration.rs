@@ -283,8 +283,8 @@ fn expired_share_returns_410_gone_on_share_index() {
             .unwrap();
         let res = app.clone().oneshot(req).await.unwrap();
         assert_eq!(res.status(), StatusCode::GONE);
-        let body: serde_json::Value = serde_json::from_str(&body_string(res).await).unwrap();
-        assert_eq!(body, serde_json::json!({"error": "Share has expired"}));
+        // The public link is the plain index: a text body, not JSON.
+        assert_eq!(body_string(res).await, "410 Gone");
 
         // The token JSON API resolves through the same `Scope::for_token`
         // expiry gate and must be gone too.
@@ -356,8 +356,7 @@ fn expiry_boundary_one_second_ago_is_expired() {
                 StatusCode::GONE,
                 "expires_at = {expires_at} must read as expired"
             );
-            let body: serde_json::Value = serde_json::from_str(&body_string(res).await).unwrap();
-            assert_eq!(body, serde_json::json!({"error": "Share has expired"}));
+            assert_eq!(body_string(res).await, "410 Gone");
         }
     });
 }

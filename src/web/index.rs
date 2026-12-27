@@ -31,6 +31,8 @@ const SEGMENT: &AsciiSet = &CONTROLS
     .add(b'%')
     .add(b'\'')
     .add(b'/')
+    .add(b':')
+    .add(b';')
     .add(b'<')
     .add(b'>')
     .add(b'?')
@@ -135,6 +137,29 @@ pub async fn browse(
     }
 }
 
+/// Browsers, Kodi and wget read the index: an error becomes a plain-text
+/// body with the same status instead of the JSON `ApiError` one.
+pub fn plain_error(res: Response) -> Response {
+    let status = res.status();
+    if !(status.is_client_error() || status.is_server_error()) {
+        return res;
+    }
+    // Keep the parts: headers (WWW-Authenticate, Retry-After, request id)
+    // and extensions (the share rate limiter's token-miss marker).
+    let (mut parts, _) = res.into_parts();
+    let text = format!(
+        "{} {}",
+        status.as_u16(),
+        status.canonical_reason().unwrap_or_default()
+    );
+    parts.headers.remove(header::CONTENT_LENGTH);
+    parts.headers.insert(
+        header::CONTENT_TYPE,
+        HeaderValue::from_static("text/plain; charset=utf-8"),
+    );
+    Response::from_parts(parts, axum::body::Body::from(text))
+}
+
 /// Index auth (ADR 0016 decision 6): an `Authorization` header must carry an
 /// app password; without one the caller came in on the session cookie.
 fn require_index_auth(auth: &Auth, headers: &HeaderMap) -> Result<(), Response> {
@@ -167,9 +192,11 @@ pub(crate) async fn storage_index_handler(
     {
         return denied;
     }
-    browse(&state, &scope, &client, uri.path(), &method, &headers)
-        .await
-        .into_response()
+    plain_error(
+        browse(&state, &scope, &client, uri.path(), &method, &headers)
+            .await
+            .into_response(),
+    )
 }
 
 /// The listing a DAV client gets when it GETs a collection.
@@ -228,6 +255,7 @@ mod tests {
         let entries = [
             entry("docs/z dir", true),
             entry("docs/evil\" <b>#1?.txt", false),
+            entry("docs/http:evil.example", false),
         ];
         let html =
             body(render_listing(&jinja, "Index of s/docs", true, &entries).expect("render")).await;
@@ -238,9 +266,26 @@ mod tests {
             html.contains("href=\"evil%22%20%3Cb%3E%231%3F.txt\""),
             "{html}"
         );
+        // A colon would make the relative href a URL scheme.
+        assert!(html.contains("href=\"http%3Aevil.example\""), "{html}");
         assert!(!html.contains("<b>#1"), "link text is HTML-escaped: {html}");
         assert!(html.contains("2.0 KB"), "{html}");
         // Directories come first.
         assert!(html.find("z%20dir").expect("dir") < html.find("evil%22").expect("file"));
+    }
+
+    #[tokio::test]
+    async fn errors_become_plain_text_with_the_same_status() {
+        let res = plain_error(not_found_msg("File not found").into_response());
+        assert_eq!(res.status(), StatusCode::NOT_FOUND);
+        assert_eq!(
+            res.headers()[header::CONTENT_TYPE],
+            "text/plain; charset=utf-8"
+        );
+        assert_eq!(body(res).await, "404 Not Found");
+        // Extensions survive (the share rate limiter reads one).
+        let mut res = not_found_msg("x").into_response();
+        res.extensions_mut().insert(7u8);
+        assert_eq!(plain_error(res).extensions().get::<u8>(), Some(&7));
     }
 }

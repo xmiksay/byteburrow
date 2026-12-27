@@ -8,7 +8,7 @@
 //! the logs: the trace span redacts it (`request_id::redact_path`) and no
 //! handler here records it.
 
-use crate::web::index::browse;
+use crate::web::index::{browse, plain_error};
 use crate::web::scope::{Scope, token_miss};
 use crate::web::{AppState, rate_limit, safe_path};
 use axum::{
@@ -41,11 +41,11 @@ async fn public_share_handler(
 ) -> Response {
     let token = params.get("token").map(String::as_str).unwrap_or_default();
     let client = params.get("path").map(String::as_str).unwrap_or_default();
-    let scope = match Scope::for_token(token, &state.db).await {
-        Ok(scope) => scope,
-        Err(e) => return token_miss(e),
+    let res = match Scope::for_token(token, &state.db).await {
+        Ok(scope) => browse(&state, &scope, client, uri.path(), &method, &headers)
+            .await
+            .into_response(),
+        Err(e) => token_miss(e),
     };
-    browse(&state, &scope, client, uri.path(), &method, &headers)
-        .await
-        .into_response()
+    plain_error(res)
 }

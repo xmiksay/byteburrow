@@ -87,10 +87,55 @@ fn file_is_served_as_bytes_and_unknown_tokens_are_404() {
         let (s, _, body) = send(full_app(&db), req).await;
         assert_eq!((s, body.as_str()), (StatusCode::PARTIAL_CONTENT, "el"));
 
-        let (s, _, _) = get(&db, "/s/not-a-token/").await;
-        assert_eq!(s, StatusCode::NOT_FOUND);
+        let (s, h, body) = get(&db, "/s/not-a-token/").await;
+        assert_eq!((s, body.as_str()), (StatusCode::NOT_FOUND, "404 Not Found"));
+        assert_eq!(h[header::CONTENT_TYPE], "text/plain; charset=utf-8");
         let (s, _, _) = get(&db, &format!("/s/{token}/missing.txt")).await;
         assert_eq!(s, StatusCode::NOT_FOUND);
+    });
+}
+
+/// A request from `ip` (the TCP peer, as `into_make_service_with_connect_info`
+/// injects it), optionally carrying `X-Share-Token`.
+fn from_ip(ip: &str, uri: &str, share_token: Option<&str>) -> Request<Body> {
+    let addr: std::net::SocketAddr = format!("{ip}:0").parse().expect("addr");
+    let mut req = Request::get(uri).extension(axum::extract::ConnectInfo(addr));
+    if let Some(t) = share_token {
+        req = req.header("x-share-token", t);
+    }
+    req.body(Body::empty()).expect("req")
+}
+
+#[test]
+fn real_token_routers_throttle_only_token_misses_per_ip() {
+    runtime().block_on(async {
+        let (db, token, _) = fixture().await;
+        // IPs of their own: the limiter is process-global.
+        let (bad, good) = ("10.77.0.1", "10.77.0.2");
+        // Hits over a valid link never count.
+        for _ in 0..70 {
+            let req = from_ip(good, &format!("/s/{token}/notes.txt"), None);
+            assert_eq!(send(full_app(&db), req).await.0, StatusCode::OK);
+        }
+        for i in 0..60 {
+            let req = from_ip(bad, &format!("/s/unknown-{i}/"), None);
+            assert_eq!(send(full_app(&db), req).await.0, StatusCode::NOT_FOUND);
+        }
+        let req = from_ip(bad, "/s/unknown-61/", None);
+        let (s, h, _) = send(full_app(&db), req).await;
+        assert_eq!(s, StatusCode::TOO_MANY_REQUESTS);
+        assert_eq!(h[header::RETRY_AFTER], "60");
+        // The JSON token API shares the budget, even for a valid token.
+        let req = from_ip(bad, "/api/share", Some(&token));
+        assert_eq!(
+            send(full_app(&db), req).await.0,
+            StatusCode::TOO_MANY_REQUESTS
+        );
+        // Another IP with a valid token is unaffected.
+        let req = from_ip(good, &format!("/s/{token}/"), None);
+        assert_eq!(send(full_app(&db), req).await.0, StatusCode::OK);
+        let req = from_ip(good, "/api/share", Some(&token));
+        assert_eq!(send(full_app(&db), req).await.0, StatusCode::OK);
     });
 }
 

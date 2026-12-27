@@ -151,11 +151,23 @@ impl Scope {
     pub fn client_path(&self, storage_path: &str) -> String {
         let path = storage_path.trim_matches('/');
         match &self.kind {
-            Kind::Token { root, .. } if !root.is_empty() => path
-                .strip_prefix(root.as_str())
-                .map(|rest| rest.trim_start_matches('/'))
-                .unwrap_or(path)
-                .to_string(),
+            Kind::Token { root, .. } if !root.is_empty() => {
+                if path == root {
+                    return String::new();
+                }
+                match path
+                    .strip_prefix(root.as_str())
+                    .and_then(|r| r.strip_prefix('/'))
+                {
+                    Some(rest) => rest.to_string(),
+                    // Fail closed: a path outside the share never reveals
+                    // where the share lives in the storage.
+                    None => {
+                        tracing::warn!("client_path called with a path outside the share root");
+                        path.rsplit('/').next().unwrap_or_default().to_string()
+                    }
+                }
+            }
             _ => path.to_string(),
         }
     }
@@ -342,6 +354,9 @@ mod tests {
         );
         assert_eq!(s.client_path("photos/2024/a/b.jpg"), "a/b.jpg");
         assert_eq!(s.client_path("photos/2024"), "");
+        // Outside the root (or only sharing a name prefix) fails closed.
+        assert_eq!(s.client_path("photos/2024b/c.jpg"), "c.jpg");
+        assert_eq!(s.client_path("secret/x.txt"), "x.txt");
         assert_eq!(s.label(), "2024");
         // A whole-storage share has an empty root.
         let s = token_scope("");
