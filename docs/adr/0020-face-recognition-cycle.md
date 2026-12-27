@@ -22,8 +22,8 @@ lives — must be fixed so the worker stays context-free.
    other faces. Assigning a face to a person needs that context and therefore
    happens only in core.
 2. **Typed results, no plugin blob.** Core validates the result and stores it
-   in typed tables in one transaction: faces in `face_reference` (unique
-   `(hash, face_index)`, upsert), keywords and colours in `meta`. A worker
+   in typed tables in one transaction: faces in `face` (unique
+   `(hash, face_index)`, upsert) and `face_embedding` (decision 3), keywords and colours in `meta`. A worker
    result is not written as opaque "plugin data"; a new op that core must not
    interpret gets its own ADR (and, if needed, a generic `analysis(hash, kind,
    model, data jsonb)` table then — not before).
@@ -60,8 +60,8 @@ lives — must be fixed so the worker stays context-free.
    (union-find over neighbour pairs, in batches); the UI offers a cluster as
    "who is this?" and naming it confirms all its faces at once.
 7. **Model change** = a new model identity: core enqueues that model's
-   embedding tasks for all faces (the worker embeds the stored face crops'
-   source images; detection is reused). Confirmations live on `face`, so
+   embedding tasks for all images with faces; the claimed task carries the
+   stored bboxes, so the worker only crops and embeds — detection is reused. Confirmations live on `face`, so
    every confirmed face automatically becomes an exemplar for the new model —
    **nothing has to be re-confirmed**. Once the new model covers the library
    it is made active; the old model's rows and index are dropped when no
