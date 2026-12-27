@@ -16,6 +16,7 @@ import {
   ChevronRight,
   Share2,
   Key,
+  KeyRound,
   Camera,
   ScanFace
 } from 'lucide-vue-next'
@@ -61,6 +62,11 @@ const vClickOutside = {
 const openPasswordDialog = () => {
   showPasswordDialog.value = true
   showUserMenu.value = false
+}
+
+const openAppPasswords = () => {
+  showUserMenu.value = false
+  router.push('/app-passwords')
 }
 
 const toggleUserMenu = () => {
@@ -292,6 +298,10 @@ onMounted(async () => {
                   <button class="dropdown-item" @click="openPasswordDialog">
                     <Key :size="16" />
                     <span>Change Password</span>
+                  </button>
+                  <button class="dropdown-item" @click="openAppPasswords">
+                    <KeyRound :size="16" />
+                    <span>App Passwords</span>
                   </button>
                   <div class="dropdown-divider"></div>
                   <button class="dropdown-item danger" @click="handleLogout">
