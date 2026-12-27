@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { ref, computed, onMounted, onUnmounted } from 'vue'
-import { Search, ChevronDown, Check, User as UserIcon, X } from 'lucide-vue-next'
+import { Search, ChevronDown, Check, User as UserIcon, X } from '@lucide/vue'
 import { userService } from '../services/user'
 import type { User } from '../types'
 

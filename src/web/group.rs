@@ -1,13 +1,13 @@
 use crate::auth::Auth;
 use crate::entity::group;
 use crate::web::{
-    conflict, group_name_taken, message, not_found, require_admin, save_or_err, ApiError, AppState,
-    ErrorResponse, MessageResponse, Page, Pagination,
+    ApiError, AppState, ErrorResponse, MessageResponse, Page, Pagination, conflict,
+    group_name_taken, message, not_found, require_admin, save_or_err,
 };
 use axum::{
+    Json, Router,
     extract::{Path, Query, State},
     routing::get,
-    Json, Router,
 };
 use sea_orm::{ActiveModelTrait, EntityTrait, PaginatorTrait, Set};
 use serde::{Deserialize, Serialize};
@@ -50,7 +50,7 @@ pub fn router() -> Router<Arc<AppState>> {
     Router::new()
         .route("/", get(list_groups_handler).post(create_group_handler))
         .route(
-            "/:id",
+            "/{id}",
             get(get_group_handler)
                 .put(update_group_handler)
                 .delete(delete_group_handler),
@@ -86,7 +86,7 @@ async fn list_groups_handler(
 }
 
 /// Get group by ID
-/// GET /api/group/:id
+/// GET /api/group/{id}
 #[utoipa::path(
     get,
     path = "/api/group/{id}",
@@ -154,7 +154,7 @@ async fn create_group_handler(
 }
 
 /// Update group
-/// PUT /api/group/:id
+/// PUT /api/group/{id}
 #[utoipa::path(
     put,
     path = "/api/group/{id}",
@@ -182,13 +182,14 @@ async fn update_group_handler(
         .await?
         .ok_or_else(|| not_found("Group", group_id))?;
 
-    if let Some(ref new_name) = payload.name {
-        if new_name != &group.name && group_name_taken(&state.db, new_name).await? {
-            return Err(conflict(format!(
-                "Group with name '{}' already exists",
-                new_name
-            )));
-        }
+    if let Some(ref new_name) = payload.name
+        && new_name != &group.name
+        && group_name_taken(&state.db, new_name).await?
+    {
+        return Err(conflict(format!(
+            "Group with name '{}' already exists",
+            new_name
+        )));
     }
 
     let mut active_group: group::ActiveModel = group.into();
@@ -206,7 +207,7 @@ async fn update_group_handler(
 }
 
 /// Delete group
-/// DELETE /api/group/:id
+/// DELETE /api/group/{id}
 #[utoipa::path(
     delete,
     path = "/api/group/{id}",

@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { ref, onMounted, computed } from 'vue'
-import { Info, Loader2, Tag as TagIcon, Brain, ChevronDown, ChevronRight } from 'lucide-vue-next'
+import { Info, LoaderCircle, Tag as TagIcon, Brain, ChevronDown, ChevronRight } from '@lucide/vue'
 import { storageService } from '../services/storage'
 import { tagService } from '../services/tag'
 import type { DirectoryEntry, MetaResponse, Tag } from '../types'
@@ -74,7 +74,7 @@ onMounted(fetchMeta)
 <template>
   <div class="meta-panel">
     <div v-if="loading" class="meta-loading">
-      <Loader2 :size="16" class="spin" />
+      <LoaderCircle :size="16" class="spin" />
       <span>Loading metadata...</span>
     </div>
 

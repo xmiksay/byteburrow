@@ -8,16 +8,16 @@
 //! mint a fresh app password or reset the account password, and revoking the
 //! stolen token would no longer cut the thief off.
 
-use crate::auth::{app_password as core, Auth};
+use crate::auth::{Auth, app_password as core};
 use crate::entity::app_password;
 use crate::web::{
-    bad_request, forbidden, internal, message, not_found, ApiError, AppState, ErrorResponse,
-    MessageResponse, Page, Pagination,
+    ApiError, AppState, ErrorResponse, MessageResponse, Page, Pagination, bad_request, forbidden,
+    internal, message, not_found,
 };
 use axum::{
+    Json, Router,
     extract::{Path, Query, State},
     routing::{delete, get},
-    Json, Router,
 };
 use chrono::{DateTime, Utc};
 use sea_orm::{ColumnTrait, EntityTrait, PaginatorTrait, QueryFilter, QueryOrder};
@@ -33,7 +33,7 @@ const NAME_MAX_CHARS: usize = 100;
 pub fn router() -> Router<Arc<AppState>> {
     Router::new()
         .route("/me/app-passwords", get(list_handler).post(create_handler))
-        .route("/me/app-passwords/:id", delete(delete_handler))
+        .route("/me/app-passwords/{id}", delete(delete_handler))
 }
 
 /// OpenAPI fragment, nested into the main `ApiDoc` under `/api/user/me`.

@@ -11,8 +11,8 @@ import {
   HardDrive,
   FilePlus,
   FolderPlus,
-  Trash2,
-  Edit2,
+  Trash,
+  Pen,
   X,
   Save,
   Link,
@@ -20,7 +20,7 @@ import {
   Share2,
   Hash,
   Search
-} from 'lucide-vue-next'
+} from '@lucide/vue'
 import { storageService } from '../services/storage'
 import { tagService } from '../services/tag'
 import { useAuth } from '../composables/useAuth'
@@ -432,10 +432,10 @@ const deleteEntry = async (entry: DirectoryEntry) => {
                 </a>
               </template>
               <button class="btn-icon-sm" @click="openRenameModal(entry)" title="Rename">
-                <Edit2 :size="16" />
+                <Pen :size="16" />
               </button>
               <button class="btn-icon-sm danger" @click="deleteEntry(entry)" title="Delete">
-                <Trash2 :size="16" />
+                <Trash :size="16" />
               </button>
               <button v-if="user?.admin" class="btn-icon-sm" @click="openTagsModal(entry)" title="Manage Tags">
                 <TagIcon :size="16" />

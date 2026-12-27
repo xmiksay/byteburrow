@@ -4,10 +4,10 @@
 //! is UB / a process abort), and a plugin built against an incompatible API
 //! version must be rejected at load. See ADR 0006.
 
-use std::panic::{catch_unwind, AssertUnwindSafe};
+use std::panic::{AssertUnwindSafe, catch_unwind};
 
 use byteburrow_plugin_api::{
-    ClassificationResult, ClassifierPlugin, FileContext, API_VERSION_MAJOR, API_VERSION_MINOR,
+    API_VERSION_MAJOR, API_VERSION_MINOR, ClassificationResult, ClassifierPlugin, FileContext,
 };
 
 /// Outcome of a single guarded `classify` call.

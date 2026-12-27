@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { X, Save } from 'lucide-vue-next'
+import { X, Save } from '@lucide/vue'
 
 defineProps<{
   mode: 'create' | 'rename'

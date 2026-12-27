@@ -15,7 +15,10 @@ pub mod password_input;
 pub mod plugin;
 pub mod storage;
 pub mod web;
+pub mod xml;
 
+#[cfg(test)]
+mod test_db_guard;
 #[cfg(test)]
 pub mod test_support;
 

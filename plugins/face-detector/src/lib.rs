@@ -475,8 +475,14 @@ mod tests {
     #[test]
     fn config_env_fallback() {
         // Unique key names so parallel tests can't interfere.
-        std::env::set_var("BYTEBURROW_FACE_TEST_UNIQ_A", "7.5");
-        std::env::set_var("BYTEBURROW__FACE_TEST_UNIQ_B", "990");
+        // SAFETY: not actually guaranteed — the parse_* tests run in parallel
+        // and read the environment through `setting()`, so this setenv can
+        // race their getenv. Accepted as test-only debt: this crate is
+        // removed together with the FFI plugins (ADR 0010, phase 2).
+        unsafe {
+            std::env::set_var("BYTEBURROW_FACE_TEST_UNIQ_A", "7.5");
+            std::env::set_var("BYTEBURROW__FACE_TEST_UNIQ_B", "990");
+        }
         assert_eq!(
             setting(&PluginConfig::new(), "face_test_uniq_a"),
             Some("7.5".to_string())
@@ -493,8 +499,11 @@ mod tests {
             setting(&config, "face_test_uniq_a"),
             Some("1.5".to_string())
         );
-        std::env::remove_var("BYTEBURROW_FACE_TEST_UNIQ_A");
-        std::env::remove_var("BYTEBURROW__FACE_TEST_UNIQ_B");
+        // SAFETY: as above.
+        unsafe {
+            std::env::remove_var("BYTEBURROW_FACE_TEST_UNIQ_A");
+            std::env::remove_var("BYTEBURROW__FACE_TEST_UNIQ_B");
+        }
     }
 
     // ── EXIF orientation parsing ─────────────────────────────────

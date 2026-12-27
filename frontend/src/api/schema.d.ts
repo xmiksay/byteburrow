@@ -38,7 +38,7 @@ export interface paths {
         get?: never;
         /**
          * Rename a contact
-         *     PUT /api/face/contacts/:id
+         *     PUT /api/face/contacts/{id}
          */
         put: operations["update_contact_handler"];
         post?: never;
@@ -46,7 +46,7 @@ export interface paths {
          * Delete a contact. Its face rows cascade away (FK), shrinking the exemplar
          *     pool, so a full re-match pass is queued afterwards — remaining suggestions
          *     that only matched this person get withdrawn.
-         *     DELETE /api/face/contacts/:id
+         *     DELETE /api/face/contacts/{id}
          */
         delete: operations["delete_contact_handler"];
         options?: never;
@@ -84,7 +84,7 @@ export interface paths {
         get?: never;
         /**
          * Set, replace, or clear a face's human label
-         *     PUT /api/face/refs/:id/assignment
+         *     PUT /api/face/refs/{id}/assignment
          */
         put: operations["assign_face_handler"];
         post?: never;
@@ -108,14 +108,14 @@ export interface paths {
          *     (issue #27): other faces of the same embedding model are re-decided
          *     against the now-larger pool, so naming a person retroactively tags their
          *     existing photos.
-         *     POST /api/face/refs/:id/confirm
+         *     POST /api/face/refs/{id}/confirm
          */
         post: operations["confirm_face_handler"];
         /**
          * Withdraw exemplar status. The human label is kept (as a pinned label), but
          *     the face stops contributing to the matching pool; a scoped re-match is
          *     queued since assignments may change.
-         *     DELETE /api/face/refs/:id/confirm
+         *     DELETE /api/face/refs/{id}/confirm
          */
         delete: operations["unconfirm_face_handler"];
         options?: never;
@@ -179,18 +179,18 @@ export interface paths {
         };
         /**
          * Get group by ID
-         *     GET /api/group/:id
+         *     GET /api/group/{id}
          */
         get: operations["get_group_handler"];
         /**
          * Update group
-         *     PUT /api/group/:id
+         *     PUT /api/group/{id}
          */
         put: operations["update_group_handler"];
         post?: never;
         /**
          * Delete group
-         *     DELETE /api/group/:id
+         *     DELETE /api/group/{id}
          */
         delete: operations["delete_group_handler"];
         options?: never;
@@ -244,7 +244,7 @@ export interface paths {
         };
         /**
          * List photos by year
-         *     GET /api/photo/list/:year
+         *     GET /api/photo/list/{year}
          */
         get: operations["list_by_year"];
         put?: never;
@@ -264,7 +264,7 @@ export interface paths {
         };
         /**
          * List photos by year and month
-         *     GET /api/photo/list/:year/:month
+         *     GET /api/photo/list/{year}/{month}
          */
         get: operations["list_by_year_month"];
         put?: never;
@@ -284,7 +284,7 @@ export interface paths {
         };
         /**
          * List photos by year, month, and day
-         *     GET /api/photo/list/:year/:month/:day
+         *     GET /api/photo/list/{year}/{month}/{day}
          */
         get: operations["list_by_year_month_day"];
         put?: never;
@@ -306,7 +306,7 @@ export interface paths {
         put?: never;
         /**
          * Regenerate thumbnail for a photo
-         *     POST /api/photo/regenerate/:hash
+         *     POST /api/photo/regenerate/{hash}
          */
         post: operations["regenerate_thumbnail"];
         delete?: never;
@@ -349,7 +349,7 @@ export interface paths {
         };
         /**
          * Get meta information by hash
-         *     GET /api/storage/meta/:hash
+         *     GET /api/storage/meta/{hash}
          */
         get: operations["get_meta_handler"];
         put?: never;
@@ -409,18 +409,18 @@ export interface paths {
         };
         /**
          * Get share info
-         *     GET /api/storage/share/:share_id
+         *     GET /api/storage/share/{share_id}
          */
         get: operations["get_share_info_handler"];
         /**
          * Update a share
-         *     PUT /api/storage/share/:share_id
+         *     PUT /api/storage/share/{share_id}
          */
         put: operations["update_share_handler"];
         post?: never;
         /**
          * Delete a share
-         *     DELETE /api/storage/share/:share_id
+         *     DELETE /api/storage/share/{share_id}
          */
         delete: operations["delete_share_handler"];
         options?: never;
@@ -439,7 +439,7 @@ export interface paths {
         put?: never;
         /**
          * Create file or folder via share
-         *     POST /api/storage/share/:share_id/create/*path
+         *     POST /api/storage/share/{share_id}/create/{*path}
          */
         post: operations["share_create_handler"];
         delete?: never;
@@ -457,7 +457,7 @@ export interface paths {
         };
         /**
          * List share root directory
-         *     GET /api/storage/share/:share_id/list
+         *     GET /api/storage/share/{share_id}/list
          */
         get: operations["share_list_root_handler"];
         put?: never;
@@ -477,7 +477,7 @@ export interface paths {
         };
         /**
          * List share subdirectory
-         *     GET /api/storage/share/:share_id/list/*path
+         *     GET /api/storage/share/{share_id}/list/{*path}
          */
         get: operations["share_list_handler"];
         put?: never;
@@ -500,7 +500,7 @@ export interface paths {
         post?: never;
         /**
          * Delete file or folder via share
-         *     DELETE /api/storage/share/:share_id/remove/*path
+         *     DELETE /api/storage/share/{share_id}/remove/{*path}
          */
         delete: operations["share_remove_handler"];
         options?: never;
@@ -519,7 +519,7 @@ export interface paths {
         put?: never;
         /**
          * Rename file or folder via share
-         *     POST /api/storage/share/:share_id/rename/*path
+         *     POST /api/storage/share/{share_id}/rename/{*path}
          */
         post: operations["share_rename_handler"];
         delete?: never;
@@ -537,7 +537,7 @@ export interface paths {
         };
         /**
          * Get file content via share
-         *     GET /api/storage/share/:share_id/show/*path
+         *     GET /api/storage/share/{share_id}/show/{*path}
          */
         get: operations["share_show_handler"];
         put?: never;
@@ -558,7 +558,7 @@ export interface paths {
         get?: never;
         /**
          * Set the tags on a file or directory via share
-         *     PUT /api/storage/share/:share_id/tags/*path
+         *     PUT /api/storage/share/{share_id}/tags/{*path}
          */
         put: operations["share_update_entry_tags_handler"];
         post?: never;
@@ -578,7 +578,7 @@ export interface paths {
         get?: never;
         /**
          * Update file content via share
-         *     PUT /api/storage/share/:share_id/update/*path
+         *     PUT /api/storage/share/{share_id}/update/{*path}
          */
         put: operations["share_update_handler"];
         post?: never;
@@ -598,7 +598,7 @@ export interface paths {
         /**
          * Thumbnail endpoint - serves thumbnail by entry hash (requires access to a
          *     storage entry with this content hash, same gate as `get_meta_handler`)
-         *     GET /api/storage/thumbnail/:hash/:size
+         *     GET /api/storage/thumbnail/{hash}/{size}
          */
         get: operations["thumbnail_handler"];
         put?: never;
@@ -618,18 +618,18 @@ export interface paths {
         };
         /**
          * Get storage by ID
-         *     GET /api/storage/:id
+         *     GET /api/storage/{id}
          */
         get: operations["get_storage_handler"];
         /**
          * Update storage
-         *     PUT /api/storage/:id
+         *     PUT /api/storage/{id}
          */
         put: operations["update_storage_handler"];
         post?: never;
         /**
          * Delete storage
-         *     DELETE /api/storage/:id
+         *     DELETE /api/storage/{id}
          */
         delete: operations["delete_storage_handler"];
         options?: never;
@@ -648,7 +648,7 @@ export interface paths {
         put?: never;
         /**
          * Create a new file or directory entry
-         *     POST /api/storage/:id/create/*path
+         *     POST /api/storage/{id}/create/{*path}
          */
         post: operations["create_entry_handler"];
         delete?: never;
@@ -668,7 +668,7 @@ export interface paths {
         put?: never;
         /**
          * Trigger file processing job
-         *     POST /api/storage/:id/hash/*path?mode=auto|force|hash_only
+         *     POST /api/storage/{id}/hash/{*path}?mode=auto|force|hash_only
          */
         post: operations["trigger_hash_handler"];
         delete?: never;
@@ -686,7 +686,7 @@ export interface paths {
         };
         /**
          * List directory contents (JSON)
-         *     GET /api/storage/:id/list/*path
+         *     GET /api/storage/{id}/list/{*path}
          */
         get: operations["list_directory_handler"];
         put?: never;
@@ -706,7 +706,7 @@ export interface paths {
         };
         /**
          * Download file as octet-stream
-         *     GET /api/storage/:id/raw/*path
+         *     GET /api/storage/{id}/raw/{*path}
          */
         get: operations["download_file_handler"];
         put?: never;
@@ -729,7 +729,7 @@ export interface paths {
         post?: never;
         /**
          * Remove a file or directory
-         *     DELETE /api/storage/:id/remove/*path
+         *     DELETE /api/storage/{id}/remove/{*path}
          */
         delete: operations["remove_entry_handler"];
         options?: never;
@@ -748,7 +748,7 @@ export interface paths {
         put?: never;
         /**
          * Rename a file or directory
-         *     POST /api/storage/:id/rename/*path
+         *     POST /api/storage/{id}/rename/{*path}
          */
         post: operations["rename_entry_handler"];
         delete?: never;
@@ -773,13 +773,13 @@ export interface paths {
          * @description This is the explicit replacement for the GET-triggered hashing that used
          *     to live in the directory-listing handlers (issue #37): listing endpoints
          *     are now side-effect free; only this POST (and the inotify watcher /
-         *     per-file `POST /:id/hash/*path`) enqueues work.
+         *     per-file `POST /{id}/hash/{*path}`) enqueues work.
          *
          *     Like the inotify initial scan, the walk runs to completion within the
          *     request — bounded by the storage tree, with the storage's ignore patterns
          *     applied. Symlinked directories are classified as `EntryType::Symlink` and
          *     therefore not recursed into, so the walk cannot cycle or escape the tree.
-         *     POST /api/storage/:id/scan
+         *     POST /api/storage/{id}/scan
          */
         post: operations["scan_storage_handler"];
         delete?: never;
@@ -797,13 +797,13 @@ export interface paths {
         };
         /**
          * List shares for an entry
-         *     GET /api/storage/:id/share/*path
+         *     GET /api/storage/{id}/share/{*path}
          */
         get: operations["list_shares_handler"];
         put?: never;
         /**
          * Create a share for an entry
-         *     POST /api/storage/:id/share/*path
+         *     POST /api/storage/{id}/share/{*path}
          */
         post: operations["share_entry_handler"];
         delete?: never;
@@ -821,7 +821,7 @@ export interface paths {
         };
         /**
          * Get file content with detected content type
-         *     GET /api/storage/:id/show/*path
+         *     GET /api/storage/{id}/show/{*path}
          */
         get: operations["get_file_content_handler"];
         put?: never;
@@ -842,7 +842,7 @@ export interface paths {
         get?: never;
         /**
          * Set the tags on a file or directory
-         *     PUT /api/storage/:id/tags/*path
+         *     PUT /api/storage/{id}/tags/{*path}
          */
         put: operations["update_entry_tags_handler"];
         post?: never;
@@ -862,7 +862,7 @@ export interface paths {
         get?: never;
         /**
          * Update file content
-         *     PUT /api/storage/:id/update/*path
+         *     PUT /api/storage/{id}/update/{*path}
          */
         put: operations["update_file_content_handler"];
         post?: never;
@@ -905,18 +905,18 @@ export interface paths {
         };
         /**
          * Get tag by ID (only if it belongs to the user)
-         *     GET /api/tag/:id
+         *     GET /api/tag/{id}
          */
         get: operations["get_tag_handler"];
         /**
          * Update tag
-         *     PUT /api/tag/:id
+         *     PUT /api/tag/{id}
          */
         put: operations["update_tag_handler"];
         post?: never;
         /**
          * Delete tag
-         *     DELETE /api/tag/:id
+         *     DELETE /api/tag/{id}
          */
         delete: operations["delete_tag_handler"];
         options?: never;
@@ -1052,18 +1052,18 @@ export interface paths {
         };
         /**
          * Get user by ID
-         *     GET /api/user/:id
+         *     GET /api/user/{id}
          */
         get: operations["get_user_handler"];
         /**
          * Update user
-         *     PUT /api/user/:id
+         *     PUT /api/user/{id}
          */
         put: operations["update_user_handler"];
         post?: never;
         /**
          * Delete user
-         *     DELETE /api/user/:id
+         *     DELETE /api/user/{id}
          */
         delete: operations["delete_user_handler"];
         options?: never;
@@ -1082,7 +1082,7 @@ export interface paths {
         put?: never;
         /**
          * Change password handler
-         *     POST /api/user/:id/password
+         *     POST /api/user/{id}/password
          */
         post: operations["change_password_handler"];
         delete?: never;
@@ -1629,7 +1629,7 @@ export interface components {
         RenameEntryRequest: {
             new_path: string;
         };
-        /** @description Scan summary returned by `POST /api/storage/:id/scan`. */
+        /** @description Scan summary returned by `POST /api/storage/{id}/scan`. */
         ScanResponse: {
             /** @description Number of `entry` rows the scan created. */
             created: number;

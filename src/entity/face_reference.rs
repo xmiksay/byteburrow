@@ -24,7 +24,7 @@ pub struct Model {
     pub dim: i32,
     pub confirmed: bool,
     /// Human label that must survive re-matching. `true` for rows assigned
-    /// through the API (`PATCH /api/face/:id`); machine suggestions from the
+    /// through the API (`PATCH /api/face/{id}`); machine suggestions from the
     /// matcher/backfill are `false` and get recomputed. Irrelevant for
     /// `confirmed` rows (exemplars are implicitly human-chosen).
     pub pinned: bool,

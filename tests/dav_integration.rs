@@ -6,14 +6,17 @@
 //! MOVE, LOCK/UNLOCK. CalDAV/CardDAV REPORT coverage is included as a smoke
 //! test.
 //!
-//! Requires `DATABASE_URL` to point at a scratch database (migrations run
-//! automatically on first use). Defaults to the local docker-compose DB.
+//! Requires `DATABASE_URL` to point at a `*_test` database (migrations run
+//! automatically on first use). `make test-*` exports it from
+//! `TEST_DATABASE_URL` (local Postgres); there is no default.
+
+mod common;
 
 use std::sync::{Arc, Once, OnceLock};
 use std::time::SystemTime;
 
-use axum::body::{to_bytes, Body};
-use axum::http::{header, HeaderName, Method, Request, StatusCode};
+use axum::body::{Body, to_bytes};
+use axum::http::{HeaderName, Method, Request, StatusCode, header};
 use sea_orm::{ActiveModelTrait, DatabaseConnection, Set};
 use sea_orm_migration::MigratorTrait;
 use tokio::sync::OnceCell;
@@ -23,8 +26,8 @@ use byteburrow::auth::Auth;
 use byteburrow::config::Config;
 use byteburrow::entity::{storage, user};
 use byteburrow::migration::Migrator;
-use byteburrow::web::dav;
 use byteburrow::web::AppState;
+use byteburrow::web::dav;
 
 // Shared process-lifetime runtime + DB, mirroring `auth_integration.rs`.
 static RUNTIME: OnceLock<tokio::runtime::Runtime> = OnceLock::new();
@@ -38,9 +41,7 @@ fn runtime() -> &'static tokio::runtime::Runtime {
 async fn test_db() -> &'static DatabaseConnection {
     DB.get_or_init(|| async {
         CONFIG_INIT.call_once(|| {
-            let database_url = std::env::var("DATABASE_URL").unwrap_or_else(|_| {
-                "postgres://user:password@localhost:15432/byteburrow_test".to_string()
-            });
+            let database_url = common::test_database_url();
             let config = Config::from_vars([
                 ("BYTEBURROW__DATABASE_URL", database_url.as_str()),
                 (
@@ -223,13 +224,14 @@ fn options_advertises_dav_versions() {
             .body(Body::empty())
             .unwrap();
         let resp = app.oneshot(req).await.unwrap();
-        assert!(resp
-            .headers()
-            .get("dav")
-            .unwrap()
-            .to_str()
-            .unwrap()
-            .contains("calendar-access"));
+        assert!(
+            resp.headers()
+                .get("dav")
+                .unwrap()
+                .to_str()
+                .unwrap()
+                .contains("calendar-access")
+        );
     });
 }
 

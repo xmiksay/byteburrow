@@ -7,17 +7,19 @@
 //! is then driven through its public seam methods — the same calls the web
 //! handlers and job runner make — against a real DB row.
 
+mod common;
+
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::OnceLock;
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, Once};
 
+use axum::Router;
 use axum::body::Body;
 use axum::extract::State;
-use axum::http::{header, Request, StatusCode, Uri};
+use axum::http::{Request, StatusCode, Uri, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::any;
-use axum::Router;
 use base64::Engine as _;
 use sea_orm::{DatabaseConnection, Set};
 use secrecy::SecretString;
@@ -26,7 +28,7 @@ use tokio::sync::OnceCell;
 use byteburrow::auth::Auth;
 use byteburrow::config::Config;
 use byteburrow::entity::{group, storage, user};
-use byteburrow::storage::{DirectoryEntry, Storage as StorageWrapper, BACKEND_NEXTCLOUD};
+use byteburrow::storage::{BACKEND_NEXTCLOUD, DirectoryEntry, Storage as StorageWrapper};
 use sea_orm_migration::MigratorTrait;
 
 static RUNTIME: OnceLock<tokio::runtime::Runtime> = OnceLock::new();
@@ -45,9 +47,7 @@ async fn test_db() -> &'static DatabaseConnection {
     DB.get_or_init(|| async {
         static CONFIG_INIT: Once = Once::new();
         CONFIG_INIT.call_once(|| {
-            let database_url = std::env::var("DATABASE_URL").unwrap_or_else(|_| {
-                "postgres://user:password@localhost:15432/byteburrow_test".to_string()
-            });
+            let database_url = common::test_database_url();
             let config = Config::from_vars([
                 ("BYTEBURROW__DATABASE_URL", database_url.as_str()),
                 (
@@ -371,7 +371,7 @@ async fn spawn_mock_dav(tree: Tree) -> (String, MockDav) {
             ),
         )
         .route(
-            "/remote.php/dav/files/*path",
+            "/remote.php/dav/files/{*path}",
             any(
                 |State(state): State<MockDav>, req: Request<Body>| async move {
                     state.handle(req).await

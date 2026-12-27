@@ -5,14 +5,14 @@ import {
   Save, 
   Eye, 
   Edit3, 
-  Loader2,
+  LoaderCircle,
   FileText,
-  AlertCircle,
+  CircleExclamationPoint,
   Maximize2,
   Minimize2,
   Info,
   Tag as TagIcon
-} from 'lucide-vue-next'
+} from '@lucide/vue'
 import { marked } from 'marked'
 import { markedHighlight } from 'marked-highlight'
 import DOMPurify from 'dompurify'
@@ -202,7 +202,7 @@ onMounted(fetchTags)
           </div>
 
           <button v-if="canEdit" class="btn-primary" :disabled="!isDirty || saving" @click="handleSave">
-            <Loader2 v-if="saving" :size="16" class="spin" />
+            <LoaderCircle v-if="saving" :size="16" class="spin" />
             <Save v-else :size="16" />
             <span>{{ saving ? 'Saving...' : 'Save' }}</span>
           </button>
@@ -236,7 +236,7 @@ onMounted(fetchTags)
           </div>
 
           <div v-else-if="error" class="body-error">
-            <AlertCircle :size="48" class="error-icon" />
+            <CircleExclamationPoint :size="48" class="error-icon" />
             <p>{{ error }}</p>
             <button class="btn-secondary" @click="fetchContent">Retry</button>
           </div>

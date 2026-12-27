@@ -2,15 +2,15 @@ use crate::auth::{Auth, AuthError};
 use crate::entity::user;
 use crate::web::app_password::{require_session, validate_account_password};
 use crate::web::{
-    bad_request, conflict, forbidden, internal, message, not_found, require_admin, save_or_err,
-    user_name_taken, ApiError, AppState, ErrorResponse, MessageResponse, Page, Pagination,
+    ApiError, AppState, ErrorResponse, MessageResponse, Page, Pagination, bad_request, conflict,
+    forbidden, internal, message, not_found, require_admin, save_or_err, user_name_taken,
 };
 use axum::{
+    Json, Router,
     extract::{ConnectInfo, Path, Query, State},
-    http::{header, HeaderMap},
+    http::{HeaderMap, header},
     response::IntoResponse,
     routing::{get, post},
-    Json, Router,
 };
 use sea_orm::{ActiveModelTrait, ColumnTrait, EntityTrait, PaginatorTrait, QueryFilter, Set};
 use secrecy::{ExposeSecret, SecretString};
@@ -93,12 +93,12 @@ pub fn router() -> Router<Arc<AppState>> {
         .route("/me", get(me_handler))
         .route("/", get(list_users_handler).post(create_user_handler))
         .route(
-            "/:id",
+            "/{id}",
             get(get_user_handler)
                 .put(update_user_handler)
                 .delete(delete_user_handler),
         )
-        .route("/:id/password", post(change_password_handler))
+        .route("/{id}/password", post(change_password_handler))
 }
 
 /// Change password request
@@ -109,7 +109,7 @@ pub struct ChangePasswordRequest {
 }
 
 /// Change password handler
-/// POST /api/user/:id/password
+/// POST /api/user/{id}/password
 #[utoipa::path(
     post,
     path = "/api/user/{id}/password",
@@ -330,7 +330,7 @@ async fn list_users_handler(
 }
 
 /// Get user by ID
-/// GET /api/user/:id
+/// GET /api/user/{id}
 #[utoipa::path(
     get,
     path = "/api/user/{id}",
@@ -408,7 +408,7 @@ async fn create_user_handler(
 }
 
 /// Update user
-/// PUT /api/user/:id
+/// PUT /api/user/{id}
 #[utoipa::path(
     put,
     path = "/api/user/{id}",
@@ -436,13 +436,14 @@ async fn update_user_handler(
         .await?
         .ok_or_else(|| not_found("User", user_id))?;
 
-    if let Some(ref new_username) = payload.username {
-        if new_username != &user.username && user_name_taken(&state.db, new_username).await? {
-            return Err(conflict(format!(
-                "Username '{}' already exists",
-                new_username
-            )));
-        }
+    if let Some(ref new_username) = payload.username
+        && new_username != &user.username
+        && user_name_taken(&state.db, new_username).await?
+    {
+        return Err(conflict(format!(
+            "Username '{}' already exists",
+            new_username
+        )));
     }
 
     if let Some(ref password) = payload.password {
@@ -495,7 +496,7 @@ async fn update_user_handler(
 }
 
 /// Delete user
-/// DELETE /api/user/:id
+/// DELETE /api/user/{id}
 #[utoipa::path(
     delete,
     path = "/api/user/{id}",

@@ -7,8 +7,8 @@
 //! carry the same id the client sees, so a report can be matched to the log.
 
 use axum::{
-    http::{HeaderName, Request},
     Router,
+    http::{HeaderName, Request},
 };
 use tower_http::request_id::{MakeRequestUuid, PropagateRequestIdLayer, SetRequestIdLayer};
 use tower_http::trace::TraceLayer;

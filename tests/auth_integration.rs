@@ -1,17 +1,20 @@
 //! Integration tests for `byteburrow::auth` against a real Postgres database.
 //!
-//! Requires `DATABASE_URL` to point at a scratch database (migrations run
-//! automatically on first use). Defaults to the local docker-compose DB.
+//! Requires `DATABASE_URL` to point at a `*_test` database (migrations run
+//! automatically on first use). `make test-*` exports it from
+//! `TEST_DATABASE_URL` (local Postgres); there is no default.
 //!
 //! All tests share one process-lifetime Tokio runtime (`runtime()`) rather
 //! than `#[tokio::test]`'s per-test runtime: the DB connection pool spawns
 //! background tasks on the runtime that created it, so reusing the pool
 //! from a different (and by-then-dropped) per-test runtime hangs.
 
-use axum::body::{to_bytes, Body};
-use axum::http::{header, Request, StatusCode};
-use axum::routing::get;
+mod common;
+
 use axum::Router;
+use axum::body::{Body, to_bytes};
+use axum::http::{Request, StatusCode, header};
+use axum::routing::get;
 use byteburrow::auth::{Auth, AuthError};
 use byteburrow::config::Config;
 use byteburrow::entity::user;
@@ -49,9 +52,7 @@ async fn test_db() -> &'static DatabaseConnection {
     DB.get_or_init(|| async {
         static CONFIG_INIT: Once = Once::new();
         CONFIG_INIT.call_once(|| {
-            let database_url = std::env::var("DATABASE_URL").unwrap_or_else(|_| {
-                "postgres://user:password@localhost:15432/byteburrow_test".to_string()
-            });
+            let database_url = common::test_database_url();
             let config = Config::from_vars([
                 ("BYTEBURROW__DATABASE_URL", database_url.as_str()),
                 (
@@ -147,7 +148,7 @@ fn login_with_legacy_sha256_hash_is_rejected() {
         let db = test_db().await;
         let username = format!("it_login_legacy_{}", uniq());
         let user = create_test_user(db, &username, "correct-password", true).await;
-        let legacy = format!("{:x}", Sha256::digest(b"correct-password"));
+        let legacy = hex::encode(Sha256::digest(b"correct-password"));
         let mut active: user::ActiveModel = user.clone().into();
         active.password = Set(legacy.clone());
         active.update(db).await.expect("seed legacy hash");

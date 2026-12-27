@@ -4,7 +4,7 @@ export BYTEBURROW__PLUGIN_DIR ?= target/plugins
 .DEFAULT_GOAL := help
 .PHONY: help build run dev build-plugins frontend-install frontend-dev frontend-build frontend-dist-stub \
         check fmt fmt-check clippy lint frontend-typecheck frontend-lint \
-        test test-unit test-integration frontend-test verify coverage install-hooks \
+        test test-guard test-unit test-integration frontend-test verify coverage install-hooks \
         openapi-spec openapi-generate openapi-check \
         migrate-up migrate-down clean
 
@@ -96,12 +96,18 @@ lint: fmt-check clippy openapi-check frontend-typecheck frontend-lint ## fmt-che
 
 ## --- Tests ---
 
-test-unit: frontend-dist-stub ## Unit tests (in-module #[cfg(test)])
-	cargo test --workspace --lib --bins
+# Both test targets run against the *test* database: scripts/test-db.sh exports
+# DATABASE_URL from TEST_DATABASE_URL (env or .env; CI's DATABASE_URL otherwise)
+# and refuses any database whose name does not end in `_test`.
+test-guard: ## Self-check the *_test database guard (scripts/test-db.sh)
+	scripts/test-db-guard-check.sh
 
-test-integration: frontend-dist-stub ## Integration tests (tests/*.rs — needs DATABASE_URL, e.g. via docker-compose)
+test-unit: frontend-dist-stub ## Unit tests (in-module #[cfg(test)]; DB-backed ones use TEST_DATABASE_URL)
+	scripts/test-db.sh cargo test --workspace --lib --bins
+
+test-integration: frontend-dist-stub ## Integration tests (tests/*.rs — local Postgres via TEST_DATABASE_URL)
 	@if ls tests/*.rs >/dev/null 2>&1; then \
-		cargo test --workspace --test '*'; \
+		scripts/test-db.sh cargo test --workspace --test '*'; \
 	else \
 		echo "No integration tests yet (tests/ is empty)"; \
 	fi
@@ -109,12 +115,12 @@ test-integration: frontend-dist-stub ## Integration tests (tests/*.rs — needs 
 frontend-test: frontend-install ## Frontend unit tests (Vitest)
 	cd frontend && . "$$NVM_DIR/nvm.sh" && nvm use && npm run test
 
-test: test-unit test-integration frontend-test ## All tests
+test: test-guard test-unit test-integration frontend-test ## All tests
 
 verify: lint test ## Pre-"done" gate: lint + all tests
 
 coverage: frontend-dist-stub ## Generate an HTML coverage report (cargo-llvm-cov) into coverage/
-	cargo llvm-cov --workspace --lib --bins --html --output-dir coverage
+	scripts/test-db.sh cargo llvm-cov --workspace --lib --bins --html --output-dir coverage
 	@echo "Report: coverage/html/index.html"
 
 install-hooks: ## Wire up the repo's git hooks (pre-push: run tests before pushing)

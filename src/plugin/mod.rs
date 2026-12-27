@@ -1,20 +1,20 @@
 use secrecy::{ExposeSecret, SecretString};
 use std::collections::HashMap;
 use std::mem::ManuallyDrop;
-use std::panic::{catch_unwind, AssertUnwindSafe};
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use byteburrow_plugin_api::{
-    ClassifierPlugin, FileContext, PluginConfig, PluginConstructor, PluginDestructor,
-    PLUGIN_CONSTRUCTOR_SYMBOL, PLUGIN_DESTRUCTOR_SYMBOL,
+    ClassifierPlugin, FileContext, PLUGIN_CONSTRUCTOR_SYMBOL, PLUGIN_DESTRUCTOR_SYMBOL,
+    PluginConfig, PluginConstructor, PluginDestructor,
 };
 use libloading::{Library, Symbol};
 use tracing::{error, info, warn};
 
 mod guard;
 mod merge;
-use guard::{check_api_version, run_classify, PluginOutcome};
+use guard::{PluginOutcome, check_api_version, run_classify};
 pub use merge::MergedClassification;
 
 const MAX_PASSES: usize = 10;

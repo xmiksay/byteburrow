@@ -20,16 +20,17 @@
 
 use axum::{
     body::Body,
-    http::{header, HeaderValue, StatusCode},
+    http::{HeaderValue, StatusCode, header},
     response::{IntoResponse, Response},
 };
 use std::sync::Arc;
 
 use crate::auth::Auth;
 use crate::storage::Storage;
-use crate::web::{internal, require_storage_path_access, ApiError, AppState};
+use crate::web::{ApiError, AppState, internal, require_storage_path_access};
 
-use super::util::{multistatus, DavProp, DavResponse};
+use super::report::{body_contains, extract_hrefs, parse_report_element};
+use super::util::{DavProp, DavResponse, multistatus};
 
 /// Marker file placed in a calendar collection's directory so we can report
 /// `<calendar/>` in its `resourcetype` on PROPFIND.
@@ -65,7 +66,7 @@ async fn calendar_query(
 ) -> Result<Response, ApiError> {
     require_storage_path_access(auth, &storage.model, path, &state.db).await?;
 
-    let want_calendar_data = body_contains(body, b"calendar-data");
+    let want_calendar_data = body_contains(body, "calendar-data");
     let hrefs = object_resources_in(storage, path).await?;
 
     let mut responses = Vec::new();
@@ -101,7 +102,7 @@ async fn calendar_multiget(
     _path: &str,
     body: &[u8],
 ) -> Result<Response, ApiError> {
-    let want_calendar_data = body_contains(body, b"calendar-data");
+    let want_calendar_data = body_contains(body, "calendar-data");
     let requested_hrefs = extract_hrefs(body);
 
     let mut responses = Vec::new();
@@ -171,84 +172,6 @@ async fn object_resources_in(storage: &Storage, path: &str) -> Result<Vec<String
         })
         .map(|e| e.path)
         .collect())
-}
-
-/// Extract the local name of the REPORT's root element (e.g.
-/// `calendar-query`, `addressbook-query`).
-fn parse_report_element(body: &[u8]) -> Option<String> {
-    use quick_xml::events::Event;
-    use quick_xml::Reader;
-    let s = std::str::from_utf8(body).ok()?;
-    let mut reader = Reader::from_str(s);
-    reader.config_mut().trim_text(true);
-    let mut buf = Vec::new();
-    loop {
-        match reader.read_event_into(&mut buf) {
-            Ok(Event::Start(e)) | Ok(Event::Empty(e)) => {
-                let name = std::str::from_utf8(e.name().into_inner()).ok()?;
-                let local = name.rsplit(':').next()?;
-                // Skip the wrapper `<propfind>`-ish element; we want the first
-                // element whose local name ends in `-query` or `-multiget`.
-                if local.ends_with("-query") || local.ends_with("-multiget") {
-                    return Some(local.to_string());
-                }
-            }
-            Ok(Event::Eof) => return None,
-            Err(_) => return None,
-            _ => {}
-        }
-        buf.clear();
-    }
-}
-
-/// Cheap presence check: returns `true` iff the body contains an element with
-/// the given local name. Used to detect whether the client asked for the
-/// `calendar-data` / `address-data` prop without fully parsing.
-fn body_contains(body: &[u8], needle: &[u8]) -> bool {
-    std::str::from_utf8(body)
-        .map(|s| s.contains(std::str::from_utf8(needle).unwrap_or("")))
-        .unwrap_or(false)
-}
-
-/// Pull every `<D:href>` (or `<href>`) value out of an XML body, in order.
-fn extract_hrefs(body: &[u8]) -> Vec<String> {
-    use quick_xml::events::Event;
-    use quick_xml::Reader;
-    let s = match std::str::from_utf8(body) {
-        Ok(s) => s,
-        Err(_) => return Vec::new(),
-    };
-    let mut reader = Reader::from_str(s);
-    reader.config_mut().trim_text(true);
-    let mut buf = Vec::new();
-    let mut in_href = false;
-    let mut out = Vec::new();
-    loop {
-        match reader.read_event_into(&mut buf) {
-            Ok(Event::Start(e)) => {
-                let name = std::str::from_utf8(e.name().into_inner()).unwrap_or("");
-                if name.rsplit(':').next() == Some("href") {
-                    in_href = true;
-                }
-            }
-            Ok(Event::End(e)) => {
-                let name = std::str::from_utf8(e.name().into_inner()).unwrap_or("");
-                if name.rsplit(':').next() == Some("href") {
-                    in_href = false;
-                }
-            }
-            Ok(Event::Text(t)) => {
-                if in_href {
-                    out.push(t.unescape().map(|c| c.into_owned()).unwrap_or_default());
-                }
-            }
-            Ok(Event::Eof) => break,
-            Err(_) => break,
-            _ => {}
-        }
-        buf.clear();
-    }
-    out
 }
 
 /// Create a calendar collection at `path`: a directory containing the marker

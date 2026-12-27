@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { ref, onMounted } from 'vue'
-import { Users, Edit, Trash2, X, Save, UserPlus, Key } from 'lucide-vue-next'
+import { Users, SquarePen, Trash, X, Save, UserPlus, Key } from '@lucide/vue'
 import { api } from '../utils/api'
 import ChangePasswordDialog from './ChangePasswordDialog.vue'
 
@@ -255,13 +255,13 @@ onMounted(() => {
             <td>
               <div class="actions">
                 <button class="btn-icon" @click="openEditModal(user)" title="Edit user">
-                  <Edit :size="16" />
+                  <SquarePen :size="16" />
                 </button>
                 <button class="btn-icon" @click="openPasswordDialog(user)" title="Change Password">
                   <Key :size="16" />
                 </button>
                 <button class="btn-icon danger" @click="deleteUser(user.id, user.username)" title="Delete user">
-                  <Trash2 :size="16" />
+                  <Trash :size="16" />
                 </button>
               </div>
             </td>

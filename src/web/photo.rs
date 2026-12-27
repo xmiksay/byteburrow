@@ -2,15 +2,15 @@ use crate::auth::Auth;
 use crate::entity::{entry, photo};
 use crate::job::Job;
 use crate::web::{
-    accessible_storage_ids, bad_request, internal, message, not_found_msg, require_admin, ApiError,
-    AppState, ErrorResponse, MessageResponse,
+    ApiError, AppState, ErrorResponse, MessageResponse, accessible_storage_ids, bad_request,
+    internal, message, not_found_msg, require_admin,
 };
 use axum::{
+    Json, Router,
     extract::{Path, State},
     http::StatusCode,
     response::IntoResponse,
     routing::{get, post},
-    Json, Router,
 };
 use chrono::{NaiveDate, NaiveDateTime};
 use sea_orm::{ColumnTrait, EntityTrait, QueryFilter, QueryOrder};
@@ -36,10 +36,10 @@ pub struct PhotoResponse {
 pub fn router() -> Router<Arc<AppState>> {
     Router::new()
         .route("/", get(list_photos))
-        .route("/list/:year", get(list_by_year))
-        .route("/list/:year/:month", get(list_by_year_month))
-        .route("/list/:year/:month/:day", get(list_by_year_month_day))
-        .route("/regenerate/:hash", post(regenerate_thumbnail))
+        .route("/list/{year}", get(list_by_year))
+        .route("/list/{year}/{month}", get(list_by_year_month))
+        .route("/list/{year}/{month}/{day}", get(list_by_year_month_day))
+        .route("/regenerate/{hash}", post(regenerate_thumbnail))
 }
 
 async fn enrich_photos(
@@ -177,7 +177,7 @@ pub(crate) async fn list_photos(
 }
 
 /// List photos by year
-/// GET /api/photo/list/:year
+/// GET /api/photo/list/{year}
 #[utoipa::path(
     get,
     path = "/api/photo/list/{year}",
@@ -211,7 +211,7 @@ pub(crate) async fn list_by_year(
 }
 
 /// List photos by year and month
-/// GET /api/photo/list/:year/:month
+/// GET /api/photo/list/{year}/{month}
 #[utoipa::path(
     get,
     path = "/api/photo/list/{year}/{month}",
@@ -248,7 +248,7 @@ pub(crate) async fn list_by_year_month(
 }
 
 /// List photos by year, month, and day
-/// GET /api/photo/list/:year/:month/:day
+/// GET /api/photo/list/{year}/{month}/{day}
 #[utoipa::path(
     get,
     path = "/api/photo/list/{year}/{month}/{day}",
@@ -286,7 +286,7 @@ pub(crate) async fn list_by_year_month_day(
 }
 
 /// Regenerate thumbnail for a photo
-/// POST /api/photo/regenerate/:hash
+/// POST /api/photo/regenerate/{hash}
 #[utoipa::path(
     post,
     path = "/api/photo/regenerate/{hash}",

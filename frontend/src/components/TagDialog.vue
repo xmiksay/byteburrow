@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { ref, onMounted } from 'vue'
-import { X, Save, Tag as TagIcon } from 'lucide-vue-next'
+import { X, Save, Tag as TagIcon } from '@lucide/vue'
 import { tagService } from '../services/tag'
 import { storageService } from '../services/storage'
 import type { Tag, DirectoryEntry, Storage } from '../types'

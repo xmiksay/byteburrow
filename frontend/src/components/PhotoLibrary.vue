@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { ref, computed, onMounted, onUnmounted, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import { Camera, ChevronLeft, ChevronRight, Calendar, MapPin, X, RefreshCw } from 'lucide-vue-next'
+import { Camera, ChevronLeft, ChevronRight, Calendar, MapPin, X, RefreshCw } from '@lucide/vue'
 import { photoService } from '../services/photo'
 import { useAuth } from '../composables/useAuth'
 import type { Photo } from '../types'

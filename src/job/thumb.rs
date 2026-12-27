@@ -1,10 +1,10 @@
-use image::imageops::FilterType;
 use image::GenericImageView;
+use image::imageops::FilterType;
 use tracing::{info, warn};
 
 use crate::config::Config;
-use crate::storage::thumbnail::{self, StorageSource};
 use crate::storage::Storage;
+use crate::storage::thumbnail::{self, StorageSource};
 
 /// Generate the mini/small/large thumbnail set for a file if missing.
 /// Called from `JobRunner::process_file` and `JobRunner::create_thumbnail`.

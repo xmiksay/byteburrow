@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { ref } from 'vue'
-import { Users, Plus, Edit2, Trash2 } from 'lucide-vue-next'
+import { Users, Plus, Pen, Trash } from '@lucide/vue'
 import { faceService } from '../services/face'
 import { errorMessage } from '../utils/errors'
 import FaceContactModal from './FaceContactModal.vue'
@@ -117,10 +117,10 @@ const deleteContact = async (contact: Contact) => {
             <td v-if="isAdmin">
               <div class="actions">
                 <button class="btn-icon" title="Rename" @click="openRenameModal(contact)">
-                  <Edit2 :size="16" />
+                  <Pen :size="16" />
                 </button>
                 <button class="btn-icon danger" title="Delete" @click="deleteContact(contact)">
-                  <Trash2 :size="16" />
+                  <Trash :size="16" />
                 </button>
               </div>
             </td>

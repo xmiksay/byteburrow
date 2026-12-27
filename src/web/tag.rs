@@ -1,13 +1,13 @@
 use crate::auth::Auth;
 use crate::entity::tag;
 use crate::web::{
-    conflict, message, not_found, require_admin, save_or_err, tag_name_taken, ApiError, AppState,
-    ErrorResponse, MessageResponse, Page, Pagination,
+    ApiError, AppState, ErrorResponse, MessageResponse, Page, Pagination, conflict, message,
+    not_found, require_admin, save_or_err, tag_name_taken,
 };
 use axum::{
+    Json, Router,
     extract::{Path, Query, State},
     routing::get,
-    Json, Router,
 };
 use sea_orm::{ActiveModelTrait, EntityTrait, PaginatorTrait, Set};
 use serde::{Deserialize, Serialize};
@@ -50,7 +50,7 @@ pub fn router() -> Router<Arc<AppState>> {
     Router::new()
         .route("/", get(list_tags_handler).post(create_tag_handler))
         .route(
-            "/:id",
+            "/{id}",
             get(get_tag_handler)
                 .put(update_tag_handler)
                 .delete(delete_tag_handler),
@@ -82,7 +82,7 @@ async fn list_tags_handler(
 }
 
 /// Get tag by ID (only if it belongs to the user)
-/// GET /api/tag/:id
+/// GET /api/tag/{id}
 #[utoipa::path(
     get,
     path = "/api/tag/{id}",
@@ -146,7 +146,7 @@ async fn create_tag_handler(
 }
 
 /// Update tag
-/// PUT /api/tag/:id
+/// PUT /api/tag/{id}
 #[utoipa::path(
     put,
     path = "/api/tag/{id}",
@@ -174,13 +174,14 @@ async fn update_tag_handler(
         .await?
         .ok_or_else(|| not_found("Tag", tag_id))?;
 
-    if let Some(ref new_name) = payload.name {
-        if new_name != &tag.name && tag_name_taken(&state.db, new_name).await? {
-            return Err(conflict(format!(
-                "Tag with name '{}' already exists",
-                new_name
-            )));
-        }
+    if let Some(ref new_name) = payload.name
+        && new_name != &tag.name
+        && tag_name_taken(&state.db, new_name).await?
+    {
+        return Err(conflict(format!(
+            "Tag with name '{}' already exists",
+            new_name
+        )));
     }
 
     let mut active_tag: tag::ActiveModel = tag.into();
@@ -198,7 +199,7 @@ async fn update_tag_handler(
 }
 
 /// Delete tag
-/// DELETE /api/tag/:id
+/// DELETE /api/tag/{id}
 #[utoipa::path(
     delete,
     path = "/api/tag/{id}",

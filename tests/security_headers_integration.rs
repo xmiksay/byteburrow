@@ -7,11 +7,11 @@
 //! HSTS conditional (HTTPS vs HTTP) is covered by running the same router
 //! under both `base_url` schemes.
 
+use axum::Router;
 use axum::body::Body;
-use axum::http::{header, Request, StatusCode};
+use axum::http::{Request, StatusCode, header};
 use axum::middleware::from_fn;
 use axum::routing::get;
-use axum::Router;
 use byteburrow::config::Config;
 use byteburrow::web::security_headers;
 use std::sync::{Arc, Once, OnceLock};
@@ -109,12 +109,13 @@ fn headers_present_on_error_responses() {
         assert_eq!(h.get(header::X_CONTENT_TYPE_OPTIONS).unwrap(), "nosniff");
         assert_eq!(h.get(header::X_FRAME_OPTIONS).unwrap(), "DENY");
         assert_eq!(h.get(header::REFERRER_POLICY).unwrap(), "no-referrer");
-        assert!(h
-            .get(header::CONTENT_SECURITY_POLICY)
-            .unwrap()
-            .to_str()
-            .unwrap()
-            .contains("script-src 'self'"));
+        assert!(
+            h.get(header::CONTENT_SECURITY_POLICY)
+                .unwrap()
+                .to_str()
+                .unwrap()
+                .contains("script-src 'self'")
+        );
     });
 }
 

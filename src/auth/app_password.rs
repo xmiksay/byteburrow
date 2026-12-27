@@ -13,11 +13,11 @@
 //! `via_app_password`, which keeps it out of credential and admin management
 //! (`web::app_password::require_session`).
 
-use axum::http::request::Parts;
 use axum::RequestPartsExt;
-use axum_extra::headers::authorization::{Basic, Bearer};
-use axum_extra::headers::Authorization;
+use axum::http::request::Parts;
 use axum_extra::TypedHeader;
+use axum_extra::headers::Authorization;
+use axum_extra::headers::authorization::{Basic, Bearer};
 use chrono::{DateTime, Duration, Utc};
 use sea_orm::sea_query::Expr;
 use sea_orm::{
@@ -25,9 +25,9 @@ use sea_orm::{
 };
 use secrecy::SecretString;
 
-use super::{basic, Auth, AuthError};
+use super::{Auth, AuthError, basic};
 use crate::entity::{app_password, user};
-use crate::web::rate_limit::{auth_failure_limiter, RateLimiter};
+use crate::web::rate_limit::{RateLimiter, auth_failure_limiter};
 
 /// Prefix that marks a credential as an app password.
 pub const PREFIX: &str = "bbapp_";
@@ -103,12 +103,11 @@ pub async fn authenticate_header<C: ConnectionTrait>(
     }
     if let Ok(TypedHeader(Authorization(bearer))) =
         parts.extract::<TypedHeader<Authorization<Bearer>>>().await
+        && is_app_password(bearer.token())
     {
-        if is_app_password(bearer.token()) {
-            let limiter = auth_failure_limiter();
-            let user = authenticate_with(db, limiter, None, bearer.token(), client_ip).await?;
-            return Ok(Some(via_app_password(user)));
-        }
+        let limiter = auth_failure_limiter();
+        let user = authenticate_with(db, limiter, None, bearer.token(), client_ip).await?;
+        return Ok(Some(via_app_password(user)));
     }
     Ok(None)
 }

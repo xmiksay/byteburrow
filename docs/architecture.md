@@ -7,8 +7,8 @@ Deep reference for ByteBurrow's module layout, request flow, and key patterns. S
 - **`src/web/`**: Axum HTTP layer
   - `mod.rs` — `routes()` assembles every route (API under `/api`, DAV, Swagger, SPA fallback); `run()` adds the CSRF/CORS/security-header layers and serves it. Integration tests that need the real nesting use `routes()`
   - Route modules: `user.rs`, `app_password.rs`, `group.rs`, `storage.rs`, `tag.rs`, `photo.rs`, `face.rs`
-  - `app_password.rs` — the caller's own app passwords (tag `user`, merged into the `/api/user` router): `GET`/`POST /api/user/me/app-passwords`, `DELETE /api/user/me/app-passwords/:id` (404 for another user's id, admins included; 403 when called with an app password, as are share create/update/delete). The plaintext token is only in the create response (ADR 0014). Its OpenAPI fragment (`AppPasswordApi`) is nested into `ApiDoc` under `/api/user/me`.
-  - `face.rs` — the contacts/faces management API (tag `face`, mounted at `/api/face`): contact CRUD, paginated listing of detected faces (`GET /refs`, filtered by `contact_id`/`confirmed`/`unassigned`), the human assignment (`PUT /refs/:id/assignment`) and confirm step (`POST`/`DELETE /refs/:id/confirm`), and the synchronous backfill (`POST /rematch`). Reads follow the thumbnail/meta hash-access rule (a face is visible iff the caller can access a storage holding an entry with that hash); every mutation is admin-only, like tag management. See "Face recognition confirmation flow" below.
+  - `app_password.rs` — the caller's own app passwords (tag `user`, merged into the `/api/user` router): `GET`/`POST /api/user/me/app-passwords`, `DELETE /api/user/me/app-passwords/{id}` (404 for another user's id, admins included; 403 when called with an app password, as are share create/update/delete). The plaintext token is only in the create response (ADR 0014). Its OpenAPI fragment (`AppPasswordApi`) is nested into `ApiDoc` under `/api/user/me`.
+  - `face.rs` — the contacts/faces management API (tag `face`, mounted at `/api/face`): contact CRUD, paginated listing of detected faces (`GET /refs`, filtered by `contact_id`/`confirmed`/`unassigned`), the human assignment (`PUT /refs/{id}/assignment`) and confirm step (`POST`/`DELETE /refs/{id}/confirm`), and the synchronous backfill (`POST /rematch`). Reads follow the thumbnail/meta hash-access rule (a face is visible iff the caller can access a storage holding an entry with that hash); every mutation is admin-only, like tag management. See "Face recognition confirmation flow" below.
   - WebSocket support in `ws/`
   - **DAV gateway** (`dav/`): WebDAV (RFC 4918), CalDAV (RFC 4791), and
     CardDAV (RFC 6352) served under `/dav/storage/<storage_id>/<path>`. All
@@ -20,7 +20,8 @@ Deep reference for ByteBurrow's module layout, request flow, and key patterns. S
     method surface (OPTIONS, PROPFIND, GET/HEAD/PUT, MKCOL, DELETE, COPY,
     MOVE, LOCK/UNLOCK, PROPPATCH); `caldav.rs` adds `MKCALENDAR` +
     `calendar-query`/`calendar-multiget` REPORT; `carddav.rs` adds
-    `addressbook-query`/`addressbook-multiget` REPORT; `util.rs` holds the
+    `addressbook-query`/`addressbook-multiget` REPORT (the REPORT body
+    parsing both share lives in `report.rs`); `util.rs` holds the
     XML (de)serialization, `207 Multi-Status` rendering, and the in-memory
     lock manager; `destination.rs` parses the COPY/MOVE `Destination` header
     (percent-decoded, validated, same storage only — cross-storage COPY/MOVE
@@ -102,16 +103,17 @@ Deep reference for ByteBurrow's module layout, request flow, and key patterns. S
   - Access via `Config::get()` throughout the application
   - Secrets are `secrecy::SecretString` (`database_url`, `reverse_geocode_api_key`, every `plugin` value) or `crypto::Keys` (`secret_key`); `Config` derives a redacting `Debug` and is not `Serialize`
 - **`src/crypto.rs`**: Keys derived from `BYTEBURROW__SECRET_KEY` (ADR 0009) — HKDF-SHA256 expands the 32-byte master key into a token-HMAC subkey (`Keys::hash_token`) and a ChaCha20-Poly1305 subkey (`Keys::encrypt`/`decrypt`, stored as `v1:` + base64(nonce ‖ ciphertext)). `Keys` has a redacted `Debug`
+- **`src/xml.rs`**: Shared `quick-xml` text helper. quick-xml reports entity/char references (`&amp;`, `&#233;`) as separate `GeneralRef` events, so every parser (DAV request bodies, the Nextcloud Multi-Status parser) accumulates text across `Text` + `GeneralRef` via `push_general_ref` and trims the whole value — never per fragment
 - **`src/password_input.rs`**: CLI password input (hidden TTY prompt via `rpassword`, or one stdin line) — passwords are never CLI arguments
 
 ## Frontend Structure
 
-- **Vue 3 + TypeScript** with Vite build system
-- **Routing**: Vue Router for SPA navigation
+- **Vue 3.5 + TypeScript 5.9** with Vite 8; Vitest 5 + jsdom for tests; ESLint 10 (flat config) + typescript-eslint. Node version pinned in `frontend/.nvmrc` (26); CI reads the same file
+- **Routing**: Vue Router 5 for SPA navigation
 - **Key libraries**:
   - `highlight.js`: syntax highlighting for code files
   - `marked`: Markdown parsing and rendering
-  - `lucide-vue-next`: icon system
+  - `@lucide/vue` (1.x, successor of the deprecated `lucide-vue-next`): icon system — use the canonical 1.x icon names (`Trash`, `Pen`, `LoaderCircle`, …), not the legacy aliases
 - **Components**: located in `frontend/src/components/`
   - Reusable UI components like FileExplorer, FileViewer, UserSelect
   - Management pages mirror each other (header + list + modal + confirm pattern): UserManagement, GroupManagement, TagManagement, StorageManagement, ShareManagement, FaceManagement (contacts + face review queue, `/faces` — the UI half of the #26 confirmation flow)
@@ -226,9 +228,9 @@ Client IP addresses recorded on tokens (`token.ip_address`) only trust
 config — otherwise the real TCP peer address (`ConnectInfo`) is used, since
 these headers are trivially spoofable by any direct client.
 
-`GET /api/ws` and `GET /api/storage/thumbnail/:hash/:size` both require
+`GET /api/ws` and `GET /api/storage/thumbnail/{hash}/{size}` both require
 `Auth` — the thumbnail route additionally calls the same `require_hash_access`
-gate as `GET /api/storage/meta/:hash` (below), since thumbnails are otherwise
+gate as `GET /api/storage/meta/{hash}` (below), since thumbnails are otherwise
 content-addressable and guessable.
 
 Admin-only routes additionally call `require_admin(&auth)` (which also
@@ -238,7 +240,7 @@ Handlers that touch a specific storage or entry must additionally enforce
 ownership to avoid IDOR — the `Auth` extractor only proves *who* the caller
 is, not that they may act on the requested resource:
 - `require_storage_access(&auth, &storage, &db)` — storage *metadata* only
-  (`GET /api/storage`, `GET /api/storage/:id`). Grants access to admins, the
+  (`GET /api/storage`, `GET /api/storage/{id}`). Grants access to admins, the
   storage's default owner/group, and anyone holding a share on any entry in
   that storage. Does not gate content — never use it to authorize a handler
   that reads or mutates a specific path.
@@ -258,7 +260,7 @@ is, not that they may act on the requested resource:
   and members of the entry's owning group (`entry.group_id`) may manage its
   shares — being a share *recipient* does not grant management rights.
 - `require_hash_access(&auth, &hash, &db)` — content-addressed endpoints
-  (`GET /api/storage/meta/:hash`, `GET /api/storage/thumbnail/:hash/:size`).
+  (`GET /api/storage/meta/{hash}`, `GET /api/storage/thumbnail/{hash}/{size}`).
   These aren't owned directly, so access is granted when the caller can reach
   at least one storage entry with that content hash via
   `require_storage_path_access`; admins always pass.
@@ -419,9 +421,9 @@ Recognition is a three-state loop over `face_reference` rows, closed by the
    *machine suggestion*. Suggestions are (re)computed by the matcher and
    mirrored into `meta.custom["face_embeddings"]` (the per-file contact array
    the UI reads; rebuilt by `job::sync_face_meta`).
-2. **Human labeling** through the API: `PUT /api/face/refs/:id/assignment`
+2. **Human labeling** through the API: `PUT /api/face/refs/{id}/assignment`
    sets/replaces/clears a face's contact and **pins** it (`pinned = true`) so
-   re-matching never overwrites a human decision. `POST /api/face/refs/:id/confirm`
+   re-matching never overwrites a human decision. `POST /api/face/refs/{id}/confirm`
    additionally marks the row a **confirmed exemplar** — it joins the matching
    pool that `match_embedding` scores against. `DELETE .../confirm` withdraws
    exemplar status but keeps the pinned label.

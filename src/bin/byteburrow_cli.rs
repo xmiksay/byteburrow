@@ -4,7 +4,7 @@ use byteburrow::{
     config::Config,
     db_connect,
     entity::{contact, face_reference, group, group_user, user},
-    face_match::{bytes_to_floats, match_embedding, Exemplar, MatchParams},
+    face_match::{Exemplar, MatchParams, bytes_to_floats, match_embedding},
 };
 use clap::{Args, Parser, Subcommand};
 use sea_orm::{ActiveModelTrait, ColumnTrait, EntityTrait, NotSet, QueryFilter, Set};
@@ -481,10 +481,10 @@ async fn face_match(
         }
         let emb = bytes_to_floats(&r.embedding);
         let outcome = match_embedding(&emb, &r.model_id, &r.model_version, &exemplars, params);
-        if let Some(m) = outcome.best {
-            if m.contact_id == contact_id {
-                matches.push((m.similarity, m.runner_up, r));
-            }
+        if let Some(m) = outcome.best
+            && m.contact_id == contact_id
+        {
+            matches.push((m.similarity, m.runner_up, r));
         }
     }
 

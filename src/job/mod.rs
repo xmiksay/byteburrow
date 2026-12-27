@@ -8,7 +8,7 @@ mod thumb;
 // meta after every label change, the explicit rematch endpoint runs the
 // backfill synchronously (#26/#27), and the CLI `face_match`/`face_rematch`
 // tools share the exact same code paths.
-pub use face::{rematch_unconfirmed_faces, sync_face_meta, RematchOutcome, RematchScope};
+pub use face::{RematchOutcome, RematchScope, rematch_unconfirmed_faces, sync_face_meta};
 
 use std::future::Future;
 use std::path::Path;
@@ -16,13 +16,13 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use sea_orm::{ColumnTrait, DatabaseConnection, EntityTrait, QueryFilter};
-use tokio::sync::{mpsc, Semaphore};
+use tokio::sync::{Semaphore, mpsc};
 use tracing::{error, info, instrument, warn};
 
 use crate::config::Config;
 use crate::entity::entry;
 use crate::plugin::PluginRegistry;
-use crate::storage::{thumbnail, Storage};
+use crate::storage::{Storage, thumbnail};
 
 /// Default nice value for background job threads (lower priority than web server).
 /// Range: 0 (normal) to 19 (lowest priority). 10 is a reasonable background level.
@@ -358,10 +358,7 @@ impl JobRunner {
                 Self::process_file(db, plugins, *storage_id, path, *mode).await?;
             }
 
-            Job::CreateThumbnail {
-                ref hash,
-                regenerate,
-            } => {
+            Job::CreateThumbnail { hash, regenerate } => {
                 Self::create_thumbnail(db, hash, *regenerate).await?;
             }
 

@@ -2,28 +2,28 @@ use crate::auth::Auth;
 use crate::entity::entry::EntryType;
 use crate::entity::{entry, meta, shared, storage};
 use crate::storage::{
-    determine_content_type, thumbnail, validate_storage_path, DirectoryEntry,
-    Storage as StorageWrapper,
+    DirectoryEntry, Storage as StorageWrapper, determine_content_type, thumbnail,
+    validate_storage_path,
 };
 use crate::web::app_password::require_session;
 use crate::web::{
-    bad_request, conflict, forbidden, internal, message, not_found, not_found_msg, require_admin,
-    require_entry_owner, require_group_exists, require_storage_access, require_storage_path_access,
+    ApiError, AppState, ErrorResponse, MessageResponse, Page, Pagination, bad_request, conflict,
+    forbidden, internal, message, not_found, not_found_msg, require_admin, require_entry_owner,
+    require_group_exists, require_storage_access, require_storage_path_access,
     require_storage_path_write_access, require_user_exists, safe_path, save_or_err,
-    storage_name_taken, storage_path_taken, unauthorized_msg, user_group_ids, ApiError, AppState,
-    ErrorResponse, MessageResponse, Page, Pagination,
+    storage_name_taken, storage_path_taken, unauthorized_msg, user_group_ids,
 };
 use axum::{
+    Json, Router,
     body::Body,
     extract::{Path as AxumPath, Query, State},
-    http::{header, Request, StatusCode},
+    http::{Request, StatusCode, header},
     response::{Html, IntoResponse},
     routing::{get, post, put},
-    Json, Router,
 };
 use sea_orm::{
-    sea_query::Expr, ActiveModelTrait, ColumnTrait, Condition, EntityTrait, PaginatorTrait,
-    QueryFilter, Set,
+    ActiveModelTrait, ColumnTrait, Condition, EntityTrait, PaginatorTrait, QueryFilter, Set,
+    sea_query::Expr,
 };
 use secrecy::{ExposeSecret, SecretString};
 use serde::Deserialize;
@@ -407,31 +407,40 @@ pub fn router() -> Router<Arc<AppState>> {
     // That makes the `{share_id}` segment a brute-force/enumeration target
     // (H16), so this group is wrapped in the per-IP share rate limiter.
     // Authenticated share-management routes (`/share`, `/share/with-me`,
-    // `/:id/share/…`) live outside it: they require a session. All routes
+    // `/{id}/share/…`) live outside it: they require a session. All routes
     // reject `.`/`..`/control-char paths up front (`safe_path`, ADR 0005).
     let share_access = Router::new()
         .route(
-            "/share/:share_id",
+            "/share/{share_id}",
             get(get_share_info_handler)
                 .put(update_share_handler)
                 .delete(delete_share_handler),
         )
-        .route("/share/:share_id/list", get(share_list_root_handler))
-        .route("/share/:share_id/list/", get(share_list_root_handler))
-        .route("/share/:share_id/list/*path", get(share_list_handler))
-        .route("/share/:share_id/index", get(share_index_root_handler))
-        .route("/share/:share_id/index/", get(share_index_root_handler))
-        .route("/share/:share_id/index/*path", get(share_index_handler))
-        .route("/share/:share_id/show/*path", get(share_show_handler))
-        .route("/share/:share_id/update/*path", put(share_update_handler))
-        .route("/share/:share_id/create/*path", post(share_create_handler))
-        .route("/share/:share_id/rename/*path", post(share_rename_handler))
+        .route("/share/{share_id}/list", get(share_list_root_handler))
+        .route("/share/{share_id}/list/", get(share_list_root_handler))
+        .route("/share/{share_id}/list/{*path}", get(share_list_handler))
+        .route("/share/{share_id}/index", get(share_index_root_handler))
+        .route("/share/{share_id}/index/", get(share_index_root_handler))
+        .route("/share/{share_id}/index/{*path}", get(share_index_handler))
+        .route("/share/{share_id}/show/{*path}", get(share_show_handler))
         .route(
-            "/share/:share_id/remove/*path",
+            "/share/{share_id}/update/{*path}",
+            put(share_update_handler),
+        )
+        .route(
+            "/share/{share_id}/create/{*path}",
+            post(share_create_handler),
+        )
+        .route(
+            "/share/{share_id}/rename/{*path}",
+            post(share_rename_handler),
+        )
+        .route(
+            "/share/{share_id}/remove/{*path}",
             axum::routing::delete(share_remove_handler),
         )
         .route(
-            "/share/:share_id/tags/*path",
+            "/share/{share_id}/tags/{*path}",
             put(share_update_entry_tags_handler),
         )
         .layer(axum::middleware::from_fn(
@@ -443,34 +452,34 @@ pub fn router() -> Router<Arc<AppState>> {
         .route("/share", get(list_all_user_shares_handler))
         .route("/share/with-me", get(list_shares_with_me_handler))
         .route(
-            "/:id",
+            "/{id}",
             get(get_storage_handler)
                 .put(update_storage_handler)
                 .delete(delete_storage_handler),
         )
-        .route("/:id/list", get(list_directory_root_handler))
-        .route("/:id/list/", get(list_directory_root_handler))
-        .route("/:id/list/*path", get(list_directory_handler))
-        .route("/:id/index", get(directory_index_root_handler))
-        .route("/:id/index/", get(directory_index_root_handler))
-        .route("/:id/index/*path", get(directory_index_handler))
-        .route("/:id/show/*path", get(get_file_content_handler))
-        .route("/:id/update/*path", put(update_file_content_handler))
-        .route("/:id/raw/*path", get(download_file_handler))
-        .route("/:id/create/*path", post(create_entry_handler))
-        .route("/:id/rename/*path", post(rename_entry_handler))
+        .route("/{id}/list", get(list_directory_root_handler))
+        .route("/{id}/list/", get(list_directory_root_handler))
+        .route("/{id}/list/{*path}", get(list_directory_handler))
+        .route("/{id}/index", get(directory_index_root_handler))
+        .route("/{id}/index/", get(directory_index_root_handler))
+        .route("/{id}/index/{*path}", get(directory_index_handler))
+        .route("/{id}/show/{*path}", get(get_file_content_handler))
+        .route("/{id}/update/{*path}", put(update_file_content_handler))
+        .route("/{id}/raw/{*path}", get(download_file_handler))
+        .route("/{id}/create/{*path}", post(create_entry_handler))
+        .route("/{id}/rename/{*path}", post(rename_entry_handler))
         .route(
-            "/:id/remove/*path",
+            "/{id}/remove/{*path}",
             axum::routing::delete(remove_entry_handler),
         )
-        .route("/:id/hash/*path", post(trigger_hash_handler))
-        .route("/:id/scan", post(scan_storage_handler))
-        .route("/:id/tags/*path", put(update_entry_tags_handler))
-        .route("/:id/share/*path", get(list_shares_handler))
-        .route("/:id/share/*path", post(share_entry_handler))
+        .route("/{id}/hash/{*path}", post(trigger_hash_handler))
+        .route("/{id}/scan", post(scan_storage_handler))
+        .route("/{id}/tags/{*path}", put(update_entry_tags_handler))
+        .route("/{id}/share/{*path}", get(list_shares_handler))
+        .route("/{id}/share/{*path}", post(share_entry_handler))
         .merge(share_access)
-        .route("/thumbnail/:hash/:size", get(thumbnail_handler))
-        .route("/meta/:hash", get(get_meta_handler))
+        .route("/thumbnail/{hash}/{size}", get(thumbnail_handler))
+        .route("/meta/{hash}", get(get_meta_handler))
         .layer(axum::middleware::from_fn(safe_path::reject_unsafe_paths))
 }
 
@@ -479,7 +488,7 @@ pub fn router() -> Router<Arc<AppState>> {
 // ---------------------------------------------------------------------------
 
 /// Get meta information by hash
-/// GET /api/storage/meta/:hash
+/// GET /api/storage/meta/{hash}
 #[utoipa::path(
     get,
     path = "/api/storage/meta/{hash}",
@@ -514,7 +523,7 @@ pub(crate) async fn get_meta_handler(
 
 /// Thumbnail endpoint - serves thumbnail by entry hash (requires access to a
 /// storage entry with this content hash, same gate as `get_meta_handler`)
-/// GET /api/storage/thumbnail/:hash/:size
+/// GET /api/storage/thumbnail/{hash}/{size}
 #[utoipa::path(
     get,
     path = "/api/storage/thumbnail/{hash}/{size}",
@@ -673,7 +682,7 @@ async fn create_storage_handler(
 }
 
 /// Get storage by ID
-/// GET /api/storage/:id
+/// GET /api/storage/{id}
 #[utoipa::path(
     get,
     path = "/api/storage/{id}",
@@ -703,7 +712,7 @@ async fn get_storage_handler(
 }
 
 /// Update storage
-/// PUT /api/storage/:id
+/// PUT /api/storage/{id}
 #[utoipa::path(
     put,
     path = "/api/storage/{id}",
@@ -810,13 +819,14 @@ async fn update_storage_handler(
     }
 
     // Check name conflict if changed
-    if let Some(ref new_name) = payload.name {
-        if new_name != &storage.name && storage_name_taken(&state.db, new_name).await? {
-            return Err(conflict(format!(
-                "Storage with name '{}' already exists",
-                new_name
-            )));
-        }
+    if let Some(ref new_name) = payload.name
+        && new_name != &storage.name
+        && storage_name_taken(&state.db, new_name).await?
+    {
+        return Err(conflict(format!(
+            "Storage with name '{}' already exists",
+            new_name
+        )));
     }
 
     // Validate default_user if being changed
@@ -878,7 +888,7 @@ async fn update_storage_handler(
 }
 
 /// Delete storage
-/// DELETE /api/storage/:id
+/// DELETE /api/storage/{id}
 #[utoipa::path(
     delete,
     path = "/api/storage/{id}",
@@ -1011,7 +1021,7 @@ async fn directory_index_impl(
     state: Arc<AppState>,
     req: Request<Body>,
     auth: &Auth,
-) -> Result<impl IntoResponse, ApiError> {
+) -> Result<impl IntoResponse + use<>, ApiError> {
     let storage = StorageWrapper::find_by_id(&state.db, storage_id)
         .await
         .map_err(|e| storage_lookup_err(e, storage_id))?;
@@ -1023,20 +1033,20 @@ async fn directory_index_impl(
 
     // If it's a file, serve it directly with content-type (any backend).
     if !storage.is_local() {
-        if let Ok(stat) = storage.stat_entry(normalized_path).await {
-            if !stat.is_dir() {
-                return Ok(serve_storage_file(&storage, normalized_path, None, req)
-                    .await?
-                    .into_response());
-            }
-        }
-    } else if let Ok(full_path) = storage.get_full_path(normalized_path) {
-        if full_path.is_file() {
-            let content_type = detect_content_type(&full_path).await;
-            return Ok(serve_file_response(full_path, content_type, req)
-                .await
+        if let Ok(stat) = storage.stat_entry(normalized_path).await
+            && !stat.is_dir()
+        {
+            return Ok(serve_storage_file(&storage, normalized_path, None, req)
+                .await?
                 .into_response());
         }
+    } else if let Ok(full_path) = storage.get_full_path(normalized_path)
+        && full_path.is_file()
+    {
+        let content_type = detect_content_type(&full_path).await;
+        return Ok(serve_file_response(full_path, content_type, req)
+            .await
+            .into_response());
     }
 
     // It's a directory - list entries and return HTML
@@ -1054,7 +1064,7 @@ async fn directory_index_impl(
 }
 
 /// Get file content with detected content type
-/// GET /api/storage/:id/show/*path
+/// GET /api/storage/{id}/show/{*path}
 #[utoipa::path(
     get,
     path = "/api/storage/{id}/show/{path}",
@@ -1080,7 +1090,7 @@ pub(crate) async fn get_file_content_handler(
 }
 
 /// Download file as octet-stream
-/// GET /api/storage/:id/raw/*path
+/// GET /api/storage/{id}/raw/{*path}
 #[utoipa::path(
     get,
     path = "/api/storage/{id}/raw/{path}",
@@ -1121,7 +1131,7 @@ async fn serve_file_with_content_type(
     req: Request<Body>,
     forced_content_type: Option<&'static str>,
     auth: &Auth,
-) -> Result<impl IntoResponse, ApiError> {
+) -> Result<impl IntoResponse + use<>, ApiError> {
     let storage = StorageWrapper::find_by_id(&state.db, storage_id)
         .await
         .map_err(|e| storage_lookup_err(e, storage_id))?;
@@ -1136,7 +1146,7 @@ async fn serve_file_with_content_type(
 }
 
 /// Update file content
-/// PUT /api/storage/:id/update/*path
+/// PUT /api/storage/{id}/update/{*path}
 #[utoipa::path(
     put,
     path = "/api/storage/{id}/update/{path}",
@@ -1175,7 +1185,7 @@ pub(crate) async fn update_file_content_handler(
 }
 
 /// Create a new file or directory entry
-/// POST /api/storage/:id/create/*path
+/// POST /api/storage/{id}/create/{*path}
 #[utoipa::path(
     post,
     path = "/api/storage/{id}/create/{path}",
@@ -1233,7 +1243,7 @@ pub(crate) async fn create_entry_handler(
 }
 
 /// Rename a file or directory
-/// POST /api/storage/:id/rename/*path
+/// POST /api/storage/{id}/rename/{*path}
 #[utoipa::path(
     post,
     path = "/api/storage/{id}/rename/{path}",
@@ -1272,7 +1282,7 @@ pub(crate) async fn rename_entry_handler(
 }
 
 /// Set the tags on a file or directory
-/// PUT /api/storage/:id/tags/*path
+/// PUT /api/storage/{id}/tags/{*path}
 #[utoipa::path(
     put,
     path = "/api/storage/{id}/tags/{path}",
@@ -1317,7 +1327,7 @@ pub(crate) async fn update_entry_tags_handler(
 }
 
 /// Remove a file or directory
-/// DELETE /api/storage/:id/remove/*path
+/// DELETE /api/storage/{id}/remove/{*path}
 #[utoipa::path(
     delete,
     path = "/api/storage/{id}/remove/{path}",
@@ -1362,7 +1372,7 @@ pub struct DirectoryListingResponse {
 }
 
 /// List directory contents (JSON)
-/// GET /api/storage/:id/list/*path
+/// GET /api/storage/{id}/list/{*path}
 #[utoipa::path(
     get,
     path = "/api/storage/{id}/list/{path}",
@@ -1448,13 +1458,13 @@ fn generate_directory_index(
     });
 
     let template = state.jinja.get_template("directory_index.html")?;
-    template.render(serde_json::json!({
-        "title": title,
-        "storage_id": storage_id,
-        "path": path,
-        "parent_path": parent_path.unwrap_or(""),
-        "entries": sorted_entries,
-    }))
+    template.render(minijinja::context! {
+        title,
+        storage_id,
+        path,
+        parent_path => parent_path.unwrap_or(""),
+        entries => minijinja::value::Serde(&sorted_entries),
+    })
 }
 
 // ---------------------------------------------------------------------------
@@ -1538,7 +1548,7 @@ impl ShareResponse {
 }
 
 /// List shares for an entry
-/// GET /api/storage/:id/share/*path
+/// GET /api/storage/{id}/share/{*path}
 #[utoipa::path(
     get,
     path = "/api/storage/{id}/share/{path}",
@@ -1665,7 +1675,7 @@ pub(crate) async fn list_shares_with_me_handler(
 }
 
 /// Create a share for an entry
-/// POST /api/storage/:id/share/*path
+/// POST /api/storage/{id}/share/{*path}
 #[utoipa::path(
     post,
     path = "/api/storage/{id}/share/{path}",
@@ -1761,7 +1771,7 @@ pub(crate) async fn share_entry_handler(
 }
 
 /// Delete a share
-/// DELETE /api/storage/share/:share_id
+/// DELETE /api/storage/share/{share_id}
 #[utoipa::path(
     delete,
     path = "/api/storage/share/{share_id}",
@@ -1801,7 +1811,7 @@ pub(crate) async fn delete_share_handler(
 }
 
 /// Update a share
-/// PUT /api/storage/share/:share_id
+/// PUT /api/storage/share/{share_id}
 #[utoipa::path(
     put,
     path = "/api/storage/share/{share_id}",
@@ -1923,12 +1933,12 @@ async fn get_share_context(
     .ok_or_else(|| not_found_msg("Share not found"))?;
 
     // Check expiration.
-    if let Some(expires_at) = share.expires_at {
-        if expires_at < chrono::Utc::now().naive_utc() {
-            return Err(ApiError::Gone {
-                msg: "Share has expired".to_string(),
-            });
-        }
+    if let Some(expires_at) = share.expires_at
+        && expires_at < chrono::Utc::now().naive_utc()
+    {
+        return Err(ApiError::Gone {
+            msg: "Share has expired".to_string(),
+        });
     }
 
     // Verify access.
@@ -1969,7 +1979,7 @@ pub struct ShareInfoResponse {
 }
 
 /// Get share info
-/// GET /api/storage/share/:share_id
+/// GET /api/storage/share/{share_id}
 #[utoipa::path(
     get,
     path = "/api/storage/share/{share_id}",
@@ -2007,7 +2017,7 @@ pub(crate) async fn get_share_info_handler(
 }
 
 /// List share root directory
-/// GET /api/storage/share/:share_id/list
+/// GET /api/storage/share/{share_id}/list
 #[utoipa::path(
     get,
     path = "/api/storage/share/{share_id}/list",
@@ -2028,7 +2038,7 @@ pub(crate) async fn share_list_root_handler(
 }
 
 /// List share subdirectory
-/// GET /api/storage/share/:share_id/list/*path
+/// GET /api/storage/share/{share_id}/list/{*path}
 #[utoipa::path(
     get,
     path = "/api/storage/share/{share_id}/list/{path}",
@@ -2130,20 +2140,20 @@ async fn share_index_impl(
 
     // If it's a file, serve it directly (any backend)
     if !storage.is_local() {
-        if let Ok(stat) = storage.stat_entry(&full_path).await {
-            if !stat.is_dir() {
-                return Ok(serve_storage_file(&storage, &full_path, None, req)
-                    .await?
-                    .into_response());
-            }
-        }
-    } else if let Ok(abs_path) = storage.get_full_path(&full_path) {
-        if abs_path.is_file() {
-            let content_type = detect_content_type(&abs_path).await;
-            return Ok(serve_file_response(abs_path, content_type, req)
-                .await
+        if let Ok(stat) = storage.stat_entry(&full_path).await
+            && !stat.is_dir()
+        {
+            return Ok(serve_storage_file(&storage, &full_path, None, req)
+                .await?
                 .into_response());
         }
+    } else if let Ok(abs_path) = storage.get_full_path(&full_path)
+        && abs_path.is_file()
+    {
+        let content_type = detect_content_type(&abs_path).await;
+        return Ok(serve_file_response(abs_path, content_type, req)
+            .await
+            .into_response());
     }
 
     // Directory listing → HTML
@@ -2187,7 +2197,7 @@ fn make_entries_relative(entries: Vec<DirectoryEntry>, base_path: &str) -> Vec<D
 }
 
 /// Get file content via share
-/// GET /api/storage/share/:share_id/show/*path
+/// GET /api/storage/share/{share_id}/show/{*path}
 #[utoipa::path(
     get,
     path = "/api/storage/share/{share_id}/show/{path}",
@@ -2233,7 +2243,7 @@ pub(crate) async fn share_show_handler(
 }
 
 /// Update file content via share
-/// PUT /api/storage/share/:share_id/update/*path
+/// PUT /api/storage/share/{share_id}/update/{*path}
 #[utoipa::path(
     put,
     path = "/api/storage/share/{share_id}/update/{path}",
@@ -2273,7 +2283,7 @@ pub(crate) async fn share_update_handler(
 }
 
 /// Create file or folder via share
-/// POST /api/storage/share/:share_id/create/*path
+/// POST /api/storage/share/{share_id}/create/{*path}
 #[utoipa::path(
     post,
     path = "/api/storage/share/{share_id}/create/{path}",
@@ -2324,7 +2334,7 @@ pub(crate) async fn share_create_handler(
 }
 
 /// Rename file or folder via share
-/// POST /api/storage/share/:share_id/rename/*path
+/// POST /api/storage/share/{share_id}/rename/{*path}
 #[utoipa::path(
     post,
     path = "/api/storage/share/{share_id}/rename/{path}",
@@ -2366,7 +2376,7 @@ pub(crate) async fn share_rename_handler(
 }
 
 /// Delete file or folder via share
-/// DELETE /api/storage/share/:share_id/remove/*path
+/// DELETE /api/storage/share/{share_id}/remove/{*path}
 #[utoipa::path(
     delete,
     path = "/api/storage/share/{share_id}/remove/{path}",
@@ -2410,7 +2420,7 @@ pub(crate) async fn share_remove_handler(
 }
 
 /// Set the tags on a file or directory via share
-/// PUT /api/storage/share/:share_id/tags/*path
+/// PUT /api/storage/share/{share_id}/tags/{*path}
 #[utoipa::path(
     put,
     path = "/api/storage/share/{share_id}/tags/{path}",
@@ -2462,7 +2472,7 @@ pub(crate) struct ProcessQuery {
 }
 
 /// Trigger file processing job
-/// POST /api/storage/:id/hash/*path?mode=auto|force|hash_only
+/// POST /api/storage/{id}/hash/{*path}?mode=auto|force|hash_only
 #[utoipa::path(
     post,
     path = "/api/storage/{id}/hash/{path}",
@@ -2503,7 +2513,7 @@ pub(crate) async fn trigger_hash_handler(
     Ok(message("Hash calculation queued"))
 }
 
-/// Scan summary returned by `POST /api/storage/:id/scan`.
+/// Scan summary returned by `POST /api/storage/{id}/scan`.
 #[derive(Debug, serde::Serialize, utoipa::ToSchema)]
 pub struct ScanResponse {
     /// Number of `entry` rows the scan created.
@@ -2519,13 +2529,13 @@ pub struct ScanResponse {
 /// This is the explicit replacement for the GET-triggered hashing that used
 /// to live in the directory-listing handlers (issue #37): listing endpoints
 /// are now side-effect free; only this POST (and the inotify watcher /
-/// per-file `POST /:id/hash/*path`) enqueues work.
+/// per-file `POST /{id}/hash/{*path}`) enqueues work.
 ///
 /// Like the inotify initial scan, the walk runs to completion within the
 /// request — bounded by the storage tree, with the storage's ignore patterns
 /// applied. Symlinked directories are classified as `EntryType::Symlink` and
 /// therefore not recursed into, so the walk cannot cycle or escape the tree.
-/// POST /api/storage/:id/scan
+/// POST /api/storage/{id}/scan
 #[utoipa::path(
     post,
     path = "/api/storage/{id}/scan",
@@ -2597,7 +2607,7 @@ async fn scan_tree(
         Err(e) => {
             return Err(internal(format!(
                 "Error scanning directory '{sub_path}': {e}"
-            )))
+            )));
         }
     };
 

@@ -1,5 +1,5 @@
 [workspace]
-resolver = "2"
+resolver = "3"
 members = [".", "byteburrow-plugin-api", "plugins/*"]
 exclude = ["plugins/face-embedder/service"]
 
@@ -8,11 +8,15 @@ name = "byteburrow"
 version.workspace = true
 edition.workspace = true
 authors.workspace = true
+description.workspace = true
+documentation.workspace = true
 
 [dependencies]
 axum = { workspace = true, features = ["ws"] }
 tokio = { workspace = true, features = ["full"] }
-sea-orm = { workspace = true, features = ["sqlx-postgres", "runtime-tokio-rustls", "macros"] }
+# `postgres-use-serial-pk`: SeaORM 2 emits IDENTITY for auto-increment keys;
+# keep the existing (append-only) migrations producing the same `serial` DDL.
+sea-orm = { workspace = true, features = ["sqlx-postgres", "runtime-tokio-rustls", "macros", "postgres-use-serial-pk"] }
 serde = { workspace = true, features = ["derive"] }
 serde_json = { workspace = true }
 clap = { workspace = true, features = ["derive"] }
@@ -28,55 +32,55 @@ tower = { workspace = true, features = ["util"] }
 axum-extra = { workspace = true, features = ["typed-header"] }
 chrono = { workspace = true }
 anyhow = "1"
-argon2 = "0.5.3"
+argon2 = "0.6"
 getrandom = "0.4"
 hex = "0.4.3"
-minijinja = "2.15.1"
-utoipa = { version = "5.4.0", features = ["axum_extras", "chrono"] }
-utoipa-swagger-ui = { version = "8.1.0", features = ["axum"] }
+minijinja = { version = "3.1.0", features = ["serde"] }
+utoipa = { version = "6", features = ["axum_extras", "chrono"] }
+utoipa-swagger-ui = { version = "10", features = ["axum"] }
 kamadak-exif = { workspace = true }
 image = { workspace = true }
-notify = "8.2.0"
+notify = "9.0.1"
 rust-embed = "8"
 mime_guess = "2"
 percent-encoding = "2"
-base64 = "0.22"
-quick-xml = { version = "0.36", features = ["serialize"] }
+base64 = "0.23"
+quick-xml = { version = "0.43", features = ["serialize"] }
 ureq = { version = "3", features = ["json"] }
 libloading = "0.9.0"
 byteburrow-plugin-api = { path = "byteburrow-plugin-api" }
 libc = "0.2"
 secrecy = { version = "0.10", features = ["serde"] }
-hkdf = "0.12"
-hmac = "0.12"
-chacha20poly1305 = "0.10"
-rpassword = "7"
+hkdf = "0.13"
+hmac = "0.13"
+chacha20poly1305 = "0.11"
+rpassword = "8"
 zeroize = "1"
 
 [workspace.package]
 version = "0.1.0"
-edition = "2021"
+edition = "2024"
 authors = ["Martin Miksanik"]
 description = "ByteBurrow - Personal cloud system"
 documentation = "https://gitlab.com/xmiksay/byteburrow#"
 
 [workspace.dependencies]
-axum = { version = "0.7.9" }
+axum = { version = "0.8.9" }
 tokio = { version = "1.0" }
-sea-orm = { version = "1.0" }
+sea-orm = { version = "2.0.4" }
 serde = { version = "1.0" }
 serde_json = "1.0"
 clap = { version = "4.0" }
-tower-http = { version = "0.5", features = ["fs", "cors"] }
+tower-http = { version = "0.7", features = ["fs", "cors"] }
 dotenvy = "0.15"
-config = { version = "0.14", default-features = false }
+config = { version = "0.15", default-features = false }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3" }
-sea-orm-migration = { version = "1.0", features = ["runtime-tokio-rustls", "sqlx-postgres"] }
+sea-orm-migration = { version = "2.0.4", features = ["runtime-tokio-rustls", "sqlx-postgres"] }
 uuid = { version = "1.23.0" }
-sha2 = "0.10"
-tower = "0.4"
-axum-extra = "0.9.6"
+sha2 = "0.11"
+tower = "0.5"
+axum-extra = "0.12.7"
 chrono = "0.4.44"
 image = "0.25"
 kamadak-exif = "0.6.1"

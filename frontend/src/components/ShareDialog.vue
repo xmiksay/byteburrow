@@ -4,13 +4,13 @@ import {
   X, 
   Share2, 
   Copy, 
-  Trash2, 
+  Trash, 
   Clock, 
   Lock, 
   Globe, 
   UserPlus,
   Users as GroupsIcon
-} from 'lucide-vue-next'
+} from '@lucide/vue'
 import { storageService } from '../services/storage'
 import type { Storage, DirectoryEntry, Shared } from '../types'
 import UserSelect from './UserSelect.vue'
@@ -323,7 +323,7 @@ onMounted(async () => {
                   @click="deleteShare(share.id)"
                   title="Revoke share"
                 >
-                  <Trash2 :size="14" />
+                  <Trash :size="14" />
                 </button>
               </div>
             </div>

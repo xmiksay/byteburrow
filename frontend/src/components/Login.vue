@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { ref } from 'vue'
 import { useAuth } from '../composables/useAuth'
-import { LogIn, User, Lock, AlertCircle } from 'lucide-vue-next'
+import { LogIn, User, Lock, CircleExclamationPoint } from '@lucide/vue'
 
 const { login, isLoading, error, clearError } = useAuth()
 
@@ -57,7 +57,7 @@ const handleSubmit = async () => {
         </div>
 
         <div v-if="error" class="error-message">
-          <AlertCircle :size="16" />
+          <CircleExclamationPoint :size="16" />
           <span>{{ error }}</span>
         </div>
 

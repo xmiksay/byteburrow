@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { ref, computed, onMounted } from 'vue'
-import { ScanFace, RefreshCw } from 'lucide-vue-next'
+import { ScanFace, RefreshCw } from '@lucide/vue'
 import { faceService } from '../services/face'
 import { useAuth } from '../composables/useAuth'
 import { errorMessage } from '../utils/errors'

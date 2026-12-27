@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { ref, computed, onMounted, onUnmounted } from 'vue'
-import { Search, ChevronDown, Check, Users as GroupIcon, X } from 'lucide-vue-next'
+import { Search, ChevronDown, Check, Users as GroupIcon, X } from '@lucide/vue'
 import { groupService } from '../services/group'
 import type { Group } from '../types'
 

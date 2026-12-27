@@ -3,15 +3,14 @@ pub mod basic;
 
 use crate::entity::{group, token, user};
 use axum::{
-    async_trait,
-    extract::{ConnectInfo, FromRequestParts},
-    http::{request::Parts, HeaderMap, StatusCode},
-    response::{IntoResponse, Response},
     RequestPartsExt,
+    extract::{ConnectInfo, FromRequestParts, OptionalFromRequestParts},
+    http::{HeaderMap, StatusCode, request::Parts},
+    response::{IntoResponse, Response},
 };
 use axum_extra::{
-    headers::{authorization::Bearer, Authorization},
     TypedHeader,
+    headers::{Authorization, authorization::Bearer},
 };
 use chrono::{Duration, Utc};
 use sea_orm::{ActiveModelTrait, ColumnTrait, ConnectionTrait, EntityTrait, QueryFilter, Set};
@@ -101,7 +100,6 @@ impl IntoResponse for AuthError {
 }
 
 /// Extractor for Basic Auth and Bearer Token
-#[async_trait]
 impl FromRequestParts<Arc<AppState>> for Auth {
     type Rejection = AuthError;
 
@@ -138,6 +136,23 @@ impl FromRequestParts<Arc<AppState>> for Auth {
     }
 }
 
+/// `Option<Auth>`: any rejection (missing or invalid credentials) means an
+/// anonymous request — the handler (e.g. public share access) decides.
+impl OptionalFromRequestParts<Arc<AppState>> for Auth {
+    type Rejection = std::convert::Infallible;
+
+    async fn from_request_parts(
+        parts: &mut Parts,
+        state: &Arc<AppState>,
+    ) -> Result<Option<Self>, Self::Rejection> {
+        Ok(
+            <Self as FromRequestParts<_>>::from_request_parts(parts, state)
+                .await
+                .ok(),
+        )
+    }
+}
+
 /// Try the non-DB credential sources in priority order and return the first
 /// token string found, or `None` when no credentials are present.
 ///
@@ -160,13 +175,13 @@ pub(crate) async fn extract_token(parts: &mut Parts) -> Option<String> {
     }
 
     // 2. Cookie: session_token=...
-    if let Some(cookie_header) = parts.headers.get(axum::http::header::COOKIE) {
-        if let Ok(cookies) = cookie_header.to_str() {
-            for cookie in cookies.split(';') {
-                let cookie = cookie.trim();
-                if let Some(token_value) = cookie.strip_prefix("session_token=") {
-                    return Some(token_value.trim().to_string());
-                }
+    if let Some(cookie_header) = parts.headers.get(axum::http::header::COOKIE)
+        && let Ok(cookies) = cookie_header.to_str()
+    {
+        for cookie in cookies.split(';') {
+            let cookie = cookie.trim();
+            if let Some(token_value) = cookie.strip_prefix("session_token=") {
+                return Some(token_value.trim().to_string());
             }
         }
     }
@@ -226,12 +241,12 @@ impl Auth {
     /// returning a self-describing PHC string (algorithm + params + salt +
     /// hash all encoded together).
     pub fn hash_password(password: &str) -> Result<String, AuthError> {
-        use argon2::password_hash::{rand_core::OsRng, PasswordHasher, SaltString};
         use argon2::Argon2;
+        use argon2::password_hash::PasswordHasher;
 
-        let salt = SaltString::generate(&mut OsRng);
+        // Fresh 16-byte salt from the OS RNG (`getrandom` feature).
         Argon2::default()
-            .hash_password(password.as_bytes(), &salt)
+            .hash_password(password.as_bytes())
             .map(|hash| hash.to_string())
             .map_err(|_| AuthError::PasswordHashFailed)
     }
@@ -449,7 +464,7 @@ pub(crate) mod tests {
     fn hash_token_is_keyed_hmac_not_plain_sha256() {
         use sha2::Digest;
         init_test_config();
-        let plain = format!("{:x}", sha2::Sha256::digest(b"password123"));
+        let plain = hex::encode(sha2::Sha256::digest(b"password123"));
         assert_ne!(Auth::hash_token("password123"), plain);
         assert_ne!(Auth::hash_token("password123"), "password123");
     }

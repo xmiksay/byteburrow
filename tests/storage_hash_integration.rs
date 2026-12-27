@@ -5,6 +5,8 @@
 //! Shares the process-lifetime runtime/DB setup pattern with the other
 //! `*_integration.rs` tests (see `storage_access_integration.rs`).
 
+mod common;
+
 use byteburrow::config::Config;
 use byteburrow::entity::{entry, group, storage, user};
 use byteburrow::migration::Migrator;
@@ -28,9 +30,7 @@ async fn test_db() -> &'static DatabaseConnection {
     DB.get_or_init(|| async {
         static CONFIG_INIT: Once = Once::new();
         CONFIG_INIT.call_once(|| {
-            let database_url = std::env::var("DATABASE_URL").unwrap_or_else(|_| {
-                "postgres://user:password@localhost:15432/byteburrow_test".to_string()
-            });
+            let database_url = common::test_database_url();
             let config = Config::from_vars([
                 ("BYTEBURROW__DATABASE_URL", database_url.as_str()),
                 (

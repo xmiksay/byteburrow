@@ -16,12 +16,12 @@ use crate::config::Config;
 use crate::job::JobSender;
 use crate::storage::format_size;
 use axum::{
+    Json, Router,
     extract::State,
-    http::{header, HeaderValue, Method, StatusCode, Uri},
+    http::{HeaderValue, Method, StatusCode, Uri, header},
     middleware::from_fn,
     response::IntoResponse,
     routing::get,
-    Json, Router,
 };
 use minijinja::Environment;
 use rust_embed::Embed;
@@ -29,8 +29,8 @@ use sea_orm::{ConnectionTrait, DatabaseConnection, Statement};
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 use utoipa::{
-    openapi::security::{HttpAuthScheme, HttpBuilder, SecurityScheme},
     Modify, OpenApi,
+    openapi::security::{HttpAuthScheme, HttpBuilder, SecurityScheme},
 };
 use utoipa_swagger_ui::SwaggerUi;
 
@@ -1369,7 +1369,7 @@ pub async fn health_handler(State(state): State<Arc<AppState>>) -> Json<HealthRe
     let db_backend = state.db.get_database_backend();
     let db_status = match state
         .db
-        .execute(Statement::from_string(db_backend, "SELECT 1"))
+        .execute_raw(Statement::from_string(db_backend, "SELECT 1"))
         .await
     {
         Ok(_) => "ok",
@@ -1720,10 +1720,11 @@ mod tests {
             "nosniff"
         );
         // HSTS absent under http, present under https.
-        assert!(resp
-            .headers()
-            .get(header::STRICT_TRANSPORT_SECURITY)
-            .is_none());
+        assert!(
+            resp.headers()
+                .get(header::STRICT_TRANSPORT_SECURITY)
+                .is_none()
+        );
     }
 
     #[test]
@@ -1734,12 +1735,13 @@ mod tests {
         assert_eq!(h.get(header::X_CONTENT_TYPE_OPTIONS).unwrap(), "nosniff");
         assert_eq!(h.get(header::X_FRAME_OPTIONS).unwrap(), "DENY");
         assert_eq!(h.get(header::REFERRER_POLICY).unwrap(), "no-referrer");
-        assert!(h
-            .get(header::CONTENT_SECURITY_POLICY)
-            .unwrap()
-            .to_str()
-            .unwrap()
-            .contains("script-src 'self'"));
+        assert!(
+            h.get(header::CONTENT_SECURITY_POLICY)
+                .unwrap()
+                .to_str()
+                .unwrap()
+                .contains("script-src 'self'")
+        );
         assert_eq!(
             h.get(header::STRICT_TRANSPORT_SECURITY).unwrap(),
             "max-age=31536000; includeSubDomains"

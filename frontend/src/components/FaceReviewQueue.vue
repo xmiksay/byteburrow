@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { ref, reactive, onMounted, watch } from 'vue'
-import { ScanFace, ChevronLeft, ChevronRight } from 'lucide-vue-next'
+import { ScanFace, ChevronLeft, ChevronRight } from '@lucide/vue'
 import { faceService } from '../services/face'
 import { errorMessage } from '../utils/errors'
 import FaceRefRow from './FaceRefRow.vue'

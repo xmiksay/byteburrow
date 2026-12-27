@@ -12,13 +12,13 @@ import {
   Calendar,
   ChevronRight,
   Home,
-  AlertCircle,
+  CircleExclamationPoint,
   Plus,
   Upload,
-  Edit2,
-  Trash2,
+  Pen,
+  Trash,
   Tag as TagIcon
-} from 'lucide-vue-next'
+} from '@lucide/vue'
 import { storageService } from '../services/storage'
 import { tagService } from '../services/tag'
 import FileViewer from './FileViewer.vue'
@@ -302,7 +302,7 @@ onMounted(() => {
 
     <div class="main-content">
       <div v-if="error" class="error-banner glass-panel">
-        <AlertCircle :size="20" />
+        <CircleExclamationPoint :size="20" />
         <p>{{ error }}</p>
       </div>
 
@@ -384,13 +384,13 @@ onMounted(() => {
                   </button>
                   <template v-if="canWrite">
                     <button class="btn-icon" @click.stop="handleRename(entry)" title="Rename" :disabled="isWriting">
-                      <Edit2 :size="16" />
+                      <Pen :size="16" />
                     </button>
                     <button class="btn-icon" @click.stop="openTagsModal(entry)" title="Manage Tags" :disabled="isWriting">
                       <TagIcon :size="16" />
                     </button>
                     <button class="btn-icon danger" @click.stop="handleDelete(entry)" title="Delete" :disabled="isWriting">
-                      <Trash2 :size="16" />
+                      <Trash :size="16" />
                     </button>
                   </template>
                 </td>

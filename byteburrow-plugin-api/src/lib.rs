@@ -142,7 +142,7 @@ pub type PluginDestructor = unsafe extern "C" fn(*mut dyn ClassifierPlugin);
 ///
 /// Centralizes the `unsafe` ABI boundary so every plugin exports a matching,
 /// correctly-attributed pair instead of copy-pasting it (a wrong signature or a
-/// missing `#[no_mangle]` is a load failure or worse). Pass an expression that
+/// missing `#[unsafe(no_mangle)]` is a load failure or worse). Pass an expression that
 /// builds the plugin value:
 ///
 /// ```ignore
@@ -153,7 +153,7 @@ macro_rules! declare_plugin {
     ($constructor:expr) => {
         /// Host-called constructor. Returns an owning fat pointer; free it via
         /// `byteburrow_destroy_plugin`.
-        #[no_mangle]
+        #[unsafe(no_mangle)]
         #[allow(improper_ctypes_definitions)]
         pub extern "C" fn byteburrow_create_plugin() -> *mut dyn $crate::ClassifierPlugin {
             let plugin: ::std::boxed::Box<dyn $crate::ClassifierPlugin> =
@@ -167,7 +167,7 @@ macro_rules! declare_plugin {
         /// # Safety
         /// `plugin` must be a pointer returned by `byteburrow_create_plugin` from
         /// this same library, dropped at most once.
-        #[no_mangle]
+        #[unsafe(no_mangle)]
         #[allow(improper_ctypes_definitions)]
         pub unsafe extern "C" fn byteburrow_destroy_plugin(
             plugin: *mut dyn $crate::ClassifierPlugin,

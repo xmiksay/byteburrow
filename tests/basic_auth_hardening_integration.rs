@@ -8,7 +8,7 @@ mod common;
 
 use axum::body::Body;
 use axum::extract::ConnectInfo;
-use axum::http::{header, Method, Request, StatusCode};
+use axum::http::{Method, Request, StatusCode, header};
 use byteburrow::auth::Auth;
 use byteburrow::entity::user;
 use byteburrow::web::user as user_web;

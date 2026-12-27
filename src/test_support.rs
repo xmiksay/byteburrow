@@ -33,9 +33,7 @@ pub fn runtime() -> &'static tokio::runtime::Runtime {
 /// poisoned with a dead `database_url`).
 pub async fn test_db() -> &'static DatabaseConnection {
     DB.get_or_init(|| async {
-        let database_url = std::env::var("DATABASE_URL").unwrap_or_else(|_| {
-            "postgres://user:password@localhost:15432/byteburrow_test".to_string()
-        });
+        let database_url = crate::test_db_guard::test_database_url();
         let config = crate::config::Config::from_vars([
             ("BYTEBURROW__DATABASE_URL", database_url.as_str()),
             ("BYTEBURROW__SECRET_KEY", crate::config::TEST_SECRET_KEY),
@@ -51,4 +49,37 @@ pub async fn test_db() -> &'static DatabaseConnection {
         db
     })
     .await
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::test_db_guard::effective_database_name;
+
+    #[test]
+    fn effective_name_comes_from_path() {
+        assert_eq!(
+            effective_database_name("postgres:///byteburrow_test?host=/run/postgresql").as_deref(),
+            Some("byteburrow_test")
+        );
+    }
+
+    #[test]
+    fn dbname_query_parameter_overrides_path() {
+        // The guard must see the database sqlx really connects to.
+        assert_eq!(
+            effective_database_name(
+                "postgres:///byteburrow_test?host=/run/postgresql&dbname=byteburrow"
+            )
+            .as_deref(),
+            Some("byteburrow")
+        );
+    }
+
+    #[test]
+    fn percent_encoded_name_is_decoded() {
+        assert_eq!(
+            effective_database_name("postgres://localhost/byteburrow%5Ftest").as_deref(),
+            Some("byteburrow_test")
+        );
+    }
 }
