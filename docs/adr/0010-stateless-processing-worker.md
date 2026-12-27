@@ -127,6 +127,38 @@ A PC on the LAN already runs the face-embedding service and will run llama.cpp
    follow). Implemented with the worker (#94); until then the authenticated
    `GET /api/storage/thumbnail/{hash}/{size}` serves whatever exists and the
    frontend shows a placeholder on 404.
+9. **Everything a task needs travels with the task; the worker has no
+   access to the DB or to storages.** Examples beyond images: a video frame
+   or PDF page, film metadata and poster, subtitles.
+   - **Task parameters**: `task(hash, kind, params)`; dedup is per
+     `(hash, kind, params key)` (generalises ADR 0020's per-model key), so
+     e.g. subtitles in another language are a separate task. The claim
+     response carries the params plus only the inputs the op needs — e.g. the
+     file's base name for title/year parsing; never the full path or the
+     storage.
+   - **Content** is read through `GET /api/worker/tasks/{id}/content` with
+     Range — a subtitle hash (first/last 64 KB + size) or one video frame
+     never downloads the whole file.
+   - **Where settings live**: deployment config and secrets (external API
+     keys, model / llama.cpp URLs) in the worker's env — core never sees them;
+     policy and preferences (subtitle languages, which storage is a film or
+     series library, which ops are enabled) in core, sent per task; quotas of
+     external APIs are state, so core rate-limits per kind and a worker
+     report of a 429 reschedules the task.
+   - **Results are stored by core only**: typed tables (e.g. `video(hash,
+     title, year, external_id, …)`), posters/frames in `THUMBNAIL_STORAGE`
+     like thumbnails, and files that belong next to the content — subtitles
+     as `Film.cs.srt` for Kodi — written into the user's storage by core
+     through the single write path (ADR 0011).
+   - **What triggers tasks**: rules in core by content type (video → frame),
+     by library kind (films → metadata) and user actions (fetch subtitles in
+     a language).
+   - **Why no DB access**: a DB credential on the worker host would expose
+     users, credential hashes, shares and permissions; it would bypass the
+     single write path, dedup, GC, result validation and the face decisions
+     (ADR 0020); and it would tie every schema migration to a lockstep worker
+     deploy. This holds even when the worker runs on the DB host — the
+     boundary is the `/api/worker/…` contract, not the location.
 
 Supersedes ADR 0006 (plugin model kept, FFI loading dropped) and ADR 0007 (once Accepted).
 
