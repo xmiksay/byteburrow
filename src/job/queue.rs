@@ -7,7 +7,8 @@
 //! claims due tasks exactly like the future worker will — `FOR UPDATE SKIP
 //! LOCKED` plus a lease; an expired lease puts the task back in the queue, a
 //! failure schedules a retry with exponential backoff, and after
-//! [`MAX_ATTEMPTS`] the task stays `failed`.
+//! [`MAX_ATTEMPTS`] the task stays `failed`. A running task's holder renews
+//! its lease ([`renew`]), so only a dead holder's lease expires.
 
 use std::sync::LazyLock;
 use std::time::Duration;
@@ -33,7 +34,8 @@ pub const CORE_KINDS: [&str; 3] = [KIND_HASH, KIND_METADATA, KIND_FACE_REMATCH];
 
 /// Attempts (claims) a task gets before it is left `failed`.
 pub const MAX_ATTEMPTS: i32 = 5;
-/// How long a claim holds a task before it returns to the queue.
+/// How long a claim (or its last [`renew`]al) holds a task before it
+/// returns to the queue.
 pub const LEASE_SECS: i64 = 600;
 const BACKOFF_BASE_SECS: i64 = 30;
 const BACKOFF_CAP_SECS: i64 = 3600;
@@ -64,7 +66,11 @@ pub fn backoff_secs(attempts: i32) -> i64 {
 pub enum OnExisting {
     /// Keep it as is — a `done` task stays done (per-content processing).
     Keep,
-    /// Reset it to a fresh pending task (the work must run again).
+    /// Reset it to a fresh pending task (the work must run again). A task
+    /// that is running (`leased`) stays leased — a second claimer must not
+    /// run it at the same time — but is marked for a re-run: its attempts
+    /// drop to 0, so [`complete`] (whose claim counted ≥ 1) puts it back to
+    /// `pending` instead of `done`.
     Rearm,
     /// [`Self::Rearm`] only when the params differ (the input changed since
     /// the task was queued) or the task is `done`. A pending or leased task
@@ -83,8 +89,10 @@ pub async fn enqueue<C: ConnectionTrait>(
     params_key: &str,
     on_existing: OnExisting,
 ) -> Result<(), DbErr> {
-    const REARM: &str = "DO UPDATE SET params = EXCLUDED.params, status = 'pending', \
-         attempts = 0, next_attempt_at = now(), lease_until = NULL, last_error = NULL";
+    const REARM: &str = "DO UPDATE SET params = EXCLUDED.params, attempts = 0, \
+         next_attempt_at = now(), last_error = NULL, \
+         status = CASE WHEN task.status = 'leased' THEN 'leased' ELSE 'pending' END, \
+         lease_until = CASE WHEN task.status = 'leased' THEN task.lease_until END";
     let conflict = match on_existing {
         OnExisting::Keep => "DO NOTHING".to_string(),
         OnExisting::Rearm => REARM.to_string(),
@@ -235,21 +243,30 @@ pub async fn claim<C: ConnectionTrait>(
     .await
 }
 
-/// Mark a claimed task done. A no-op when the lease was lost (expired and
-/// re-claimed) or the task was re-armed meanwhile — it then runs again.
+/// Mark a claimed task done — or `pending` again when it was re-armed while
+/// running ([`OnExisting::Rearm`]). A no-op when the lease was lost (expired
+/// and re-claimed).
 pub async fn complete<C: ConnectionTrait>(db: &C, task: &task::Model) -> Result<(), DbErr> {
     db.execute_raw(Statement::from_sql_and_values(
         DbBackend::Postgres,
-        "UPDATE task SET status = 'done', lease_until = NULL, last_error = NULL \
+        "UPDATE task SET \
+             status = CASE WHEN attempts = $3 THEN 'done' ELSE 'pending' END, \
+             next_attempt_at = CASE WHEN attempts = $3 THEN next_attempt_at ELSE now() END, \
+             lease_until = NULL, last_error = NULL \
          WHERE id = $1 AND status = 'leased' AND lease_until = $2",
-        [task.id.into(), task.lease_until.into()],
+        [
+            task.id.into(),
+            task.lease_until.into(),
+            task.attempts.into(),
+        ],
     ))
     .await?;
     Ok(())
 }
 
 /// Record a failed attempt: back to `pending` after [`backoff_secs`] when
-/// `retryable` and attempts remain, otherwise `failed`.
+/// `retryable` and attempts remain, otherwise `failed`. A task re-armed
+/// while running is `pending` again at once (the failure was on old input).
 pub async fn fail<C: ConnectionTrait>(
     db: &C,
     task: &task::Model,
@@ -259,8 +276,10 @@ pub async fn fail<C: ConnectionTrait>(
     db.execute_raw(Statement::from_sql_and_values(
         DbBackend::Postgres,
         "UPDATE task SET \
-             status = CASE WHEN $3 AND attempts < $4 THEN 'pending' ELSE 'failed' END, \
-             next_attempt_at = now() + make_interval(secs => $5::double precision), \
+             status = CASE WHEN attempts <> $7 OR ($3 AND attempts < $4) \
+                 THEN 'pending' ELSE 'failed' END, \
+             next_attempt_at = CASE WHEN attempts <> $7 THEN now() \
+                 ELSE now() + make_interval(secs => $5::double precision) END, \
              lease_until = NULL, last_error = $2 \
          WHERE id = $1 AND status = 'leased' AND lease_until = $6",
         [
@@ -270,10 +289,37 @@ pub async fn fail<C: ConnectionTrait>(
             MAX_ATTEMPTS.into(),
             backoff_secs(task.attempts).into(),
             task.lease_until.into(),
+            task.attempts.into(),
         ],
     ))
     .await?;
     Ok(())
+}
+
+/// Extend a held lease by [`LEASE_SECS`] from now; on success `task` carries
+/// the new `lease_until` (which [`complete`]/[`fail`] match on). Returns
+/// `false` when the lease was lost meanwhile.
+pub async fn renew<C: ConnectionTrait>(db: &C, task: &mut task::Model) -> Result<bool, DbErr> {
+    #[derive(FromQueryResult)]
+    struct Renewed {
+        lease_until: Option<DateTime<chrono::FixedOffset>>,
+    }
+    let renewed = Renewed::find_by_statement(Statement::from_sql_and_values(
+        DbBackend::Postgres,
+        "UPDATE task SET lease_until = now() + make_interval(secs => $3::double precision) \
+         WHERE id = $1 AND status = 'leased' AND lease_until = $2 \
+         RETURNING lease_until",
+        [task.id.into(), task.lease_until.into(), LEASE_SECS.into()],
+    ))
+    .one(db)
+    .await?;
+    Ok(match renewed {
+        Some(r) => {
+            task.lease_until = r.lease_until;
+            true
+        }
+        None => false,
+    })
 }
 
 /// Delete every task of the given content hashes (GC, ADR 0011 decision 6).

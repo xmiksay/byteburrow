@@ -19,8 +19,23 @@ impl Storage {
     /// with `overwrite` (WebDAV `Overwrite: T`); otherwise it is an
     /// [`io::ErrorKind::AlreadyExists`] error (409). The rows keep their ids,
     /// so shares, owners and flags survive; a directory's subtree is
-    /// rewritten in one statement.
+    /// rewritten in one statement. An untracked source is indexed at `to`
+    /// (a directory with its subtree).
     pub async fn rename(
+        &self,
+        db: &DatabaseConnection,
+        from: &str,
+        to: &str,
+        overwrite: bool,
+    ) -> Result<(), WriteError> {
+        let (from, to) = (from.to_string(), to.to_string());
+        self.detached(db, move |s, db| async move {
+            s.rename_now(&db, &from, &to, overwrite).await
+        })
+        .await
+    }
+
+    async fn rename_now(
         &self,
         db: &DatabaseConnection,
         from: &str,
@@ -40,20 +55,23 @@ impl Storage {
         let txn = db.begin().await?;
         let parent_id = self.ensure_ancestors(&txn, to).await?;
         let row = self.lock_pair(&txn, from, to).await?;
+        let row_missing = row.is_none();
         // Re-checked under the destination lock: a put/mkdir/copy creating
         // `to` meanwhile is not silently replaced.
         let dst_stat = self.destination_stat(to, overwrite).await?;
         // Rows at `to` go even when nothing is on disk there: a row of a
         // file deleted outside ByteBurrow would block the move (unique path).
-        let stale = self.delete_rows(&txn, to).await?;
-        let rehash = match row {
-            Some(row) => {
-                self.move_rows(&txn, row.id, from, to, parent_id).await?;
-                false
+        let mut stale = self.delete_rows(&txn, to).await?;
+        match row {
+            Some(row) => self.move_rows(&txn, row.id, from, to, parent_id).await?,
+            // Untracked source: index the destination like a new path. Rows
+            // of descendants tracked without it would be left pointing at
+            // nothing; the subtree is indexed by a scan after commit.
+            None => {
+                stale.extend(self.delete_rows(&txn, from).await?);
+                self.track(&txn, to, parent_id, &src_stat).await?;
             }
-            // Untracked source: index the destination like a new path.
-            None => self.track(&txn, to, parent_id, &src_stat).await?,
-        };
+        }
         let orphans = gc_hashes(&txn, stale).await?;
         // The filesystem last, so a failing statement above leaves it as is.
         if let Some(dst) = dst_stat {
@@ -66,7 +84,14 @@ impl Storage {
         fs::rename(&src_full, &dst_full).await?;
         txn.commit().await?;
         remove_thumbnails(&orphans).await;
-        if rehash {
+        if row_missing && src_stat.is_dir() {
+            // The rename itself succeeded; a failing index is only logged
+            // (the next scan retries it).
+            if let Err(e) = self.scan(db, to).await {
+                tracing::warn!(path = %to, error = %e, "Indexing a moved untracked tree failed");
+            }
+        }
+        if row_missing {
             queue::wake();
         }
         Ok(())

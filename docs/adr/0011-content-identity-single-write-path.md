@@ -27,7 +27,10 @@ re-hash tasks and storage content collected on delete) and its ordering in
 `tests/write_path_ordering_integration.rs` (a stale row at a rename destination
 does not strand the moved file or its share; a subtree remove racing puts under
 it hits no deadlock; a re-scan keeps a failing re-hash task's attempts; a scan
-racing renames keeps the moved rows)
+racing renames keeps the moved rows); its edge cases in
+`tests/write_path_edge_integration.rs` (a write whose caller is dropped still
+completes, dangling symlinks and vanished files are removable, an untracked
+directory renamed is indexed with its subtree)
 Date: 2026-12-27
 
 ## Context
@@ -95,9 +98,12 @@ recorded as a decision, and the code does not hold it together:
   queue is `src/job/queue.rs` (ADR 0010).
 - Order inside a write transaction: every DB statement first, the filesystem
   operation last, right before commit — a failing statement leaves the disk
-  untouched, a failing filesystem operation rolls the rows back. (A commit
-  failing after the filesystem operation, or a partially failed tree removal,
-  is the remaining window; the next scan reconciles it.)
+  untouched, a failing filesystem operation rolls the rows back. The
+  transactional part runs on a spawned task (`Storage::detached`), so a
+  dropped request future (client disconnect) cannot cancel it between the
+  filesystem operation and the commit. (A commit failing after the
+  filesystem operation, a crash in that window, or a partially failed tree
+  removal is the remaining gap; the next scan reconciles it.)
 - Lock order: ancestors top-down (`FOR KEY SHARE`, not written when present),
   then the target rows (`lock_path_row`; a rename/copy also locks its
   destination, two paths in path order), a subtree delete parent-first

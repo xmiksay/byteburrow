@@ -8,9 +8,10 @@
 //!   enqueues nothing when every file is already hashed.
 //! - `POST /:id/scan` requires auth and denies non-owners.
 //!
-//! The job channel is never drained in these tests (`JobRunner::run` is not
-//! started), so the handler's `queued` count is deterministic; side effects on
-//! the DB are asserted directly via `entry` rows.
+//! Queued work lands in the durable `task` table and is not executed here
+//! (nothing calls `run_batch`/`run_until_idle`), so the handler's `queued`
+//! count is deterministic; side effects on the DB are asserted directly via
+//! `entry` rows.
 //!
 //! Shares the process-lifetime runtime/DB setup pattern with
 //! `storage_access_integration.rs` / `security_hardening_integration.rs`.

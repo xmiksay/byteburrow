@@ -352,18 +352,16 @@ impl Storage {
     }
 
     /// Track an untracked path that the write path is moving into place
-    /// (`stat` is the source's); returns whether hashing was queued.
+    /// (`stat` is the source's); a file's hashing is queued.
     pub(crate) async fn track<C: sea_orm::ConnectionTrait>(
         &self,
         db: &C,
         path: &str,
         parent_id: Option<i32>,
         stat: &EntryStat,
-    ) -> Result<bool, WriteError> {
-        Ok(self
-            .insert_with_stat(db, path, parent_id, stat)
-            .await?
-            .is_file())
+    ) -> Result<(), WriteError> {
+        self.insert_with_stat(db, path, parent_id, stat).await?;
+        Ok(())
     }
 
     /// Set the notify (inotify watch) flag on a directory, tracking it first

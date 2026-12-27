@@ -60,13 +60,7 @@ async fn extract_from(
     // the content: a GC that dropped the last reference meanwhile would
     // otherwise leave these rows behind for good (ADR 0011 decision 6).
     let txn = db.begin().await?;
-    crate::job::queue::lock_hash(&txn, hash).await?;
-    let referenced = entry::Entity::find()
-        .filter(entry::Column::Hash.eq(hash.to_vec()))
-        .one(&txn)
-        .await?
-        .is_some();
-    if !referenced {
+    if !crate::storage::lock_referenced(&txn, hash).await? {
         return Ok(());
     }
     persist_meta(&txn, hash, &exif).await?;

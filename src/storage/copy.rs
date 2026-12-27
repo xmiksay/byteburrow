@@ -29,6 +29,20 @@ impl Storage {
         to: &str,
         overwrite: bool,
     ) -> Result<(), WriteError> {
+        let (from, to) = (from.to_string(), to.to_string());
+        self.detached(db, move |s, db| async move {
+            s.copy_now(&db, &from, &to, overwrite).await
+        })
+        .await
+    }
+
+    async fn copy_now(
+        &self,
+        db: &DatabaseConnection,
+        from: &str,
+        to: &str,
+        overwrite: bool,
+    ) -> Result<(), WriteError> {
         let (from, to) = (norm(from), norm(to));
         check_pair(from, to)?;
         if from == to {

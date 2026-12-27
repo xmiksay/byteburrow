@@ -26,6 +26,11 @@ const JOB_THREAD_NICE: i32 = 10;
 /// that became due, tasks enqueued by another process).
 const IDLE_POLL: Duration = Duration::from_secs(5);
 
+/// How often a running task's lease is renewed — well inside
+/// [`queue::LEASE_SECS`], so a long task (a re-match over a large pool,
+/// hashing a big file on a slow disk) keeps its lease.
+const HEARTBEAT: Duration = Duration::from_secs(queue::LEASE_SECS as u64 / 3);
+
 /// Executes core's own task kinds from the durable queue (`queue`), on a
 /// dedicated low-priority runtime. It claims tasks exactly as an external
 /// worker will (lease + `SKIP LOCKED`), so nothing is lost on restart: an
@@ -94,8 +99,8 @@ impl TaskRunner {
 pub async fn run_batch(db: &DatabaseConnection, max: u64) -> anyhow::Result<usize> {
     let tasks = queue::claim(db, &queue::CORE_KINDS, max).await?;
     let claimed = tasks.len();
-    let runs = tasks.into_iter().map(|task| async move {
-        let outcome = execute(db, &task).await;
+    let runs = tasks.into_iter().map(|mut task| async move {
+        let outcome = execute_leased(db, &mut task, HEARTBEAT).await;
         let recorded = match &outcome {
             Ok(()) => queue::complete(db, &task).await,
             Err(e) => {
@@ -124,6 +129,31 @@ pub async fn run_until_idle(db: &DatabaseConnection) -> anyhow::Result<usize> {
             return Ok(total);
         }
         total += n;
+    }
+}
+
+/// [`execute`] while renewing the task's lease every `heartbeat`; `task`
+/// ends up carrying the current lease for [`queue::complete`]/[`queue::fail`].
+async fn execute_leased(
+    db: &DatabaseConnection,
+    task: &mut task::Model,
+    heartbeat: Duration,
+) -> anyhow::Result<()> {
+    let job = task.clone();
+    let run = execute(db, &job);
+    tokio::pin!(run);
+    let mut beat = tokio::time::interval_at(tokio::time::Instant::now() + heartbeat, heartbeat);
+    loop {
+        tokio::select! {
+            outcome = &mut run => return outcome,
+            _ = beat.tick() => match queue::renew(db, task).await {
+                Ok(true) => {}
+                // Another claimer holds it now; finishing is harmless (the
+                // outcome is not recorded), the work is idempotent.
+                Ok(false) => warn!(task_id = task.id, "Task lease lost while running"),
+                Err(e) => warn!(task_id = task.id, error = %e, "Renewing a task lease failed"),
+            },
+        }
     }
 }
 

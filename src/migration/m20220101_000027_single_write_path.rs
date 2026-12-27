@@ -3,7 +3,8 @@ use sea_orm_migration::prelude::*;
 /// Single write path + durable task queue (issue #89, ADR 0011 / ADR 0010).
 ///
 /// - `entry`: duplicate `(storage_id, path)` rows are merged into the oldest
-///   one (shares, children and the notify flag are re-pointed first), then
+///   one (shares, children and the notify flag are re-pointed first; the
+///   per-content data of hashes only a dropped duplicate held goes), then
 ///   `(storage_id, path)` becomes unique and `parent_id` gets an index; the
 ///   unused `skip_plugins` column is dropped.
 /// - `face_reference`: duplicate `(hash, face_index)` rows are dropped (a
@@ -24,7 +25,15 @@ UPDATE entry e SET parent_id = d.keep FROM entry_dup d WHERE e.parent_id = d.id;
 UPDATE entry k SET notify = true
     FROM entry_dup d JOIN entry x ON x.id = d.id
     WHERE k.id = d.keep AND x.notify;
+CREATE TEMP TABLE entry_dup_hash ON COMMIT DROP AS
+    SELECT DISTINCT x.hash FROM entry_dup d JOIN entry x ON x.id = d.id
+    WHERE x.hash IS NOT NULL;
 DELETE FROM entry e USING entry_dup d WHERE e.id = d.id;
+-- Per-content data only a dropped duplicate referenced (ADR 0011 decision 6).
+DELETE FROM entry_dup_hash h WHERE EXISTS (SELECT 1 FROM entry e WHERE e.hash = h.hash);
+DELETE FROM meta WHERE hash IN (SELECT hash FROM entry_dup_hash);
+DELETE FROM photo WHERE hash IN (SELECT hash FROM entry_dup_hash);
+DELETE FROM face_reference WHERE hash IN (SELECT hash FROM entry_dup_hash);
 "#;
 
 const DEDUP_FACE_REFERENCE: &str = r#"

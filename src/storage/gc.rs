@@ -22,13 +22,7 @@ pub(crate) async fn gc_hashes<C: ConnectionTrait>(
     hashes.dedup();
     let mut orphans = Vec::new();
     for hash in hashes {
-        crate::job::queue::lock_hash(db, &hash).await?;
-        let referenced = entry::Entity::find()
-            .filter(entry::Column::Hash.eq(hash.clone()))
-            .one(db)
-            .await?
-            .is_some();
-        if !referenced {
+        if !lock_referenced(db, &hash).await? {
             orphans.push(hash);
         }
     }
@@ -49,6 +43,23 @@ pub(crate) async fn gc_hashes<C: ConnectionTrait>(
         .await?;
     crate::job::queue::delete_for_hashes(db, &orphans).await?;
     Ok(orphans)
+}
+
+/// Take `hash`'s advisory lock ([`crate::job::queue::lock_hash`]) and tell
+/// whether an entry still references it. Per-content data may only be
+/// written while this is `true`, inside the same transaction: a GC that
+/// dropped the last reference meanwhile would otherwise leave the rows
+/// behind for good.
+pub(crate) async fn lock_referenced<C: ConnectionTrait>(
+    db: &C,
+    hash: &[u8],
+) -> Result<bool, DbErr> {
+    crate::job::queue::lock_hash(db, hash).await?;
+    Ok(entry::Entity::find()
+        .filter(entry::Column::Hash.eq(hash.to_vec()))
+        .one(db)
+        .await?
+        .is_some())
 }
 
 /// Best-effort removal of the thumbnails of garbage-collected content; call
@@ -101,4 +112,23 @@ pub async fn purge_storage(db: &DatabaseConnection, storage_id: i32) -> Result<b
     txn.commit().await?;
     remove_thumbnails(&orphans).await;
     Ok(deleted)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::test_support::{runtime, test_db};
+
+    /// Content nobody references is reported as such (callers then skip
+    /// writing per-content rows), under the hash lock of a transaction.
+    #[test]
+    fn lock_referenced_is_false_for_unreferenced_content() {
+        runtime().block_on(async {
+            let db = test_db().await;
+            let hash = format!("gc-unreferenced-{}", uuid::Uuid::new_v4()).into_bytes();
+            let txn = db.begin().await.expect("begin");
+            assert!(!lock_referenced(&txn, &hash).await.expect("lock"));
+            txn.rollback().await.expect("rollback");
+        });
+    }
 }

@@ -6,7 +6,11 @@
 //! filesystem operation is the last step inside the transaction, right
 //! before commit, so neither a failing statement (a constraint, a deadlock)
 //! nor a failing filesystem operation leaves the disk and the rows apart.
+//! The transactional part runs detached ([`Storage::detached`]): a dropped
+//! request future (client disconnect) cannot cancel it between the
+//! filesystem step and the commit.
 
+use std::future::Future;
 use std::io;
 use std::path::Path;
 
@@ -18,7 +22,7 @@ use tokio::io::AsyncWriteExt;
 
 use super::Storage;
 use super::gc::{gc_hashes, remove_thumbnails};
-use super::rows::{NewRow, lock_path_row, norm, parent_of};
+use super::rows::{NewRow, find_row, lock_path_row, norm, parent_of};
 use super::temp::{TempGuard, is_temp_name, temp_path};
 use crate::entity::entry::{self, EntryType};
 use crate::job::queue;
@@ -143,9 +147,13 @@ impl Storage {
 
         // The guard removes the temp file on failure and when this future is
         // dropped mid-way (client disconnect, shutdown).
-        let mut tmp = TempGuard::new(temp_path(&dir));
+        let tmp = TempGuard::new(temp_path(&dir));
         let hash = write_hashed(tmp.path(), body, max_bytes).await?;
-        self.commit_put(db, rel, &mut tmp, &full, hash).await
+        let rel = rel.to_string();
+        self.detached(db, |s, db| async move {
+            s.commit_put(&db, &rel, tmp, &full, hash).await
+        })
+        .await
     }
 
     /// [`Self::put`] for an in-memory body (empty files, DAV markers).
@@ -163,7 +171,7 @@ impl Storage {
         &self,
         db: &DatabaseConnection,
         rel: &str,
-        tmp: &mut TempGuard,
+        mut tmp: TempGuard,
         full: &Path,
         hash: Vec<u8>,
     ) -> Result<entry::Model, WriteError> {
@@ -208,6 +216,16 @@ impl Storage {
         db: &DatabaseConnection,
         path: &str,
     ) -> Result<entry::Model, WriteError> {
+        let path = path.to_string();
+        self.detached(db, |s, db| async move { s.mkdir_now(&db, &path).await })
+            .await
+    }
+
+    async fn mkdir_now(
+        &self,
+        db: &DatabaseConnection,
+        path: &str,
+    ) -> Result<entry::Model, WriteError> {
         let rel = norm(path);
         if rel.is_empty() {
             return Err(invalid("cannot create the storage root"));
@@ -244,16 +262,37 @@ impl Storage {
     }
 
     /// Remove a file or a directory tree with its rows; content no other
-    /// entry references is garbage-collected.
+    /// entry references is garbage-collected. A dangling symlink is removed
+    /// like any file; when nothing is on disk any more (removed outside
+    /// ByteBurrow) the rows are forgotten, and only a path with neither is
+    /// [`io::ErrorKind::NotFound`].
     pub async fn remove(&self, db: &DatabaseConnection, path: &str) -> Result<(), WriteError> {
+        let path = path.to_string();
+        self.detached(db, |s, db| async move { s.remove_now(&db, &path).await })
+            .await
+    }
+
+    async fn remove_now(&self, db: &DatabaseConnection, path: &str) -> Result<(), WriteError> {
         let rel = norm(path);
         if rel.is_empty() {
             return Err(invalid("cannot remove the storage root"));
         }
-        // Resolving canonically checks containment; the removal itself acts
-        // on the lexical path so a symlink is removed, not its target.
-        self.resolve_safe_path(rel).await?;
+        // Containment is checked on the canonical parent; the entry itself is
+        // looked at (and removed) lexically, so a symlink — dangling or not —
+        // is removed, never its target.
         let full = self.resolve_safe_path_lexical(rel).await?;
+        let parent_exists = match parent_of(rel) {
+            Some(parent) => not_found_as_none(self.resolve_safe_path(parent).await)?.is_some(),
+            None => true,
+        };
+        let on_disk =
+            parent_exists && not_found_as_none(fs::symlink_metadata(&full).await)?.is_some();
+        if !on_disk {
+            if find_row(db, self.model.id, rel).await?.is_none() {
+                return Err(io::Error::from(io::ErrorKind::NotFound).into());
+            }
+            return self.forget(db, rel).await;
+        }
         let txn = db.begin().await?;
         let hashes = self.delete_rows(&txn, rel).await?;
         let orphans = gc_hashes(&txn, hashes).await?;
@@ -261,6 +300,33 @@ impl Storage {
         txn.commit().await?;
         remove_thumbnails(&orphans).await;
         Ok(())
+    }
+
+    /// Run `op` on a spawned task and wait for it. Once started it runs to
+    /// the end even when the caller's future is dropped (a client
+    /// disconnect), so the filesystem step and the commit never part.
+    pub(super) async fn detached<T, F, Fut>(
+        &self,
+        db: &DatabaseConnection,
+        op: F,
+    ) -> Result<T, WriteError>
+    where
+        F: FnOnce(Storage, DatabaseConnection) -> Fut,
+        Fut: Future<Output = Result<T, WriteError>> + Send + 'static,
+        T: Send + 'static,
+    {
+        tokio::spawn(op(self.clone(), db.clone()))
+            .await
+            .map_err(|e| WriteError::Io(io::Error::other(format!("write task failed: {e}"))))?
+    }
+}
+
+/// `Ok(None)` for a `NotFound` error.
+fn not_found_as_none<T>(result: io::Result<T>) -> io::Result<Option<T>> {
+    match result {
+        Ok(v) => Ok(Some(v)),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e),
     }
 }
 

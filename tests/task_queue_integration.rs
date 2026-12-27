@@ -230,3 +230,47 @@ fn unchanged_rescan_does_not_read_the_file() {
         std::fs::remove_dir_all(root).ok();
     });
 }
+
+/// Re-arming a running task leaves it leased (no second claimer runs it at
+/// the same time) and marks it for a re-run: completing it puts it back to
+/// `pending`. Renewing a lease extends it and keeps completion working.
+#[test]
+fn rearm_while_leased_reruns_after_completion_and_leases_renew() {
+    runtime().block_on(async {
+        let db = test_db().await;
+        let kind = format!("test-rearm-{}", uniq());
+        let kinds = [kind.as_str()];
+        let enqueue = |on_existing| {
+            queue::enqueue(db, b"rearm", &kind, serde_json::json!({}), "", on_existing)
+        };
+        enqueue(queue::OnExisting::Keep).await.unwrap();
+        let mut held = queue::claim(db, &kinds, 1).await.unwrap().remove(0);
+
+        let before = held.lease_until;
+        assert!(queue::renew(db, &mut held).await.unwrap(), "lease renewed");
+        assert!(held.lease_until >= before);
+
+        enqueue(queue::OnExisting::Rearm).await.unwrap();
+        let t = find_task(db, &kind, "").await.unwrap();
+        assert_eq!(t.status, "leased", "a running task stays leased");
+        assert_eq!(t.lease_until, held.lease_until);
+        assert!(
+            queue::claim(db, &kinds, 1).await.unwrap().is_empty(),
+            "no second claim while running"
+        );
+
+        queue::complete(db, &held).await.unwrap();
+        let t = find_task(db, &kind, "").await.unwrap();
+        assert_eq!(t.status, "pending", "re-armed while running: runs again");
+        let mut again = queue::claim(db, &kinds, 1).await.unwrap().remove(0);
+        assert_eq!(again.attempts, 1);
+        queue::complete(db, &again).await.unwrap();
+        assert_eq!(find_task(db, &kind, "").await.unwrap().status, "done");
+
+        // A lease that is not the held one (lost) cannot be renewed.
+        enqueue(queue::OnExisting::Rearm).await.unwrap();
+        again = queue::claim(db, &kinds, 1).await.unwrap().remove(0);
+        again.lease_until = again.lease_until.map(|t| t - chrono::Duration::seconds(1));
+        assert!(!queue::renew(db, &mut again).await.unwrap(), "lease lost");
+    });
+}

@@ -20,12 +20,13 @@ mod temp;
 pub mod thumbnail;
 mod write;
 pub use content_type::determine_content_type;
+pub(crate) use gc::lock_referenced;
 pub use gc::purge_storage;
 pub use reconcile::{Reconciled, ScanSummary};
 pub use temp::{TMP_PREFIX, is_temp_name};
 pub use write::WriteError;
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct Storage {
     pub model: storage::Model,
 }

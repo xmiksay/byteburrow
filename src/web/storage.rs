@@ -319,10 +319,10 @@ fn require_within_share(base_path: &str, full_path: &str) -> Result<(), ApiError
     }
 }
 
-/// Upsert the `tags` column of the `meta` row keyed by `entry.hash`,
-/// preserving any existing `keywords`/`custom` data.
-/// Fails with 409 if the entry hasn't been hashed yet (tags are
-/// content-addressed, same as the rest of `meta`).
+/// Upsert the `tags` of the `meta` row keyed by `entry.hash` (keywords and
+/// custom data kept); 409 if the entry is not hashed yet. Written under the
+/// hash lock while an entry still references the content (ADR 0011
+/// decision 6), else a concurrent GC could leave the row orphaned.
 async fn set_entry_tags(
     db: &sea_orm::DatabaseConnection,
     entry_model: &entry::Model,
@@ -332,8 +332,10 @@ async fn set_entry_tags(
         .hash
         .clone()
         .ok_or_else(|| conflict("Entry has not been hashed yet; tags are unavailable"))?;
-
-    // ON CONFLICT: concurrent tag writes on one hash converge (ADR 0011).
+    let txn = sea_orm::TransactionTrait::begin(db).await?;
+    if !crate::storage::lock_referenced(&txn, &hash).await? {
+        return Err(not_found_msg("Entry no longer exists"));
+    }
     meta::Entity::insert(meta::ActiveModel {
         hash: Set(hash),
         tags: Set(tags),
@@ -345,9 +347,9 @@ async fn set_entry_tags(
             .update_column(meta::Column::Tags)
             .to_owned(),
     )
-    .exec(db)
+    .exec(&txn)
     .await?;
-
+    txn.commit().await?;
     Ok(())
 }
 
