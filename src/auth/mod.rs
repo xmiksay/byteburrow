@@ -1,3 +1,5 @@
+pub mod basic;
+
 use crate::entity::{group, token, user};
 use axum::{
     async_trait,
@@ -32,6 +34,11 @@ pub enum AuthError {
     TokenGenerationFailed,
     /// Hashing a password with Argon2id failed.
     PasswordHashFailed,
+    /// Too many failed password attempts for this client IP or username
+    /// (429 + `Retry-After`, ADR 0013).
+    RateLimited {
+        retry_after_secs: u64,
+    },
     DbError(sea_orm::DbErr),
 }
 
@@ -44,6 +51,9 @@ impl From<sea_orm::DbErr> for AuthError {
 impl IntoResponse for AuthError {
     fn into_response(self) -> Response {
         let (status, message) = match self {
+            AuthError::RateLimited { retry_after_secs } => {
+                return crate::web::rate_limited(retry_after_secs).into_response();
+            }
             AuthError::InvalidCredentials => (StatusCode::UNAUTHORIZED, "Invalid credentials"),
             AuthError::InvalidToken => (StatusCode::UNAUTHORIZED, "Invalid token"),
             AuthError::TokenExpired => (StatusCode::UNAUTHORIZED, "Token expired"),
@@ -59,7 +69,10 @@ impl IntoResponse for AuthError {
             AuthError::PasswordHashFailed => {
                 (StatusCode::INTERNAL_SERVER_ERROR, "Failed to hash password")
             }
-            AuthError::DbError(_) => (StatusCode::INTERNAL_SERVER_ERROR, "Database error"),
+            AuthError::DbError(e) => {
+                tracing::error!("Database error during authentication: {e}");
+                (StatusCode::INTERNAL_SERVER_ERROR, "Database error")
+            }
         };
 
         if status == StatusCode::UNAUTHORIZED {
@@ -116,7 +129,14 @@ impl FromRequestParts<Arc<AppState>> for Auth {
         if let Ok(TypedHeader(Authorization(basic))) =
             parts.extract::<TypedHeader<Authorization<Basic>>>().await
         {
-            return Auth::from_basic_auth(&basic, &state.db).await;
+            let user = basic::authenticate(
+                &state.db,
+                basic.username(),
+                basic.password(),
+                ip_address.as_deref(),
+            )
+            .await?;
+            return Ok(Auth::new(user));
         }
 
         let token = extract_token(parts)
@@ -221,20 +241,6 @@ impl Auth {
             .map_err(|_| AuthError::PasswordHashFailed)
     }
 
-    /// Verify a password against a stored Argon2id PHC hash. Anything that
-    /// does not parse as a PHC string is rejected (ADR 0009 dropped the legacy
-    /// SHA-256 format).
-    fn verify_password(password: &str, stored: &str) -> bool {
-        use argon2::password_hash::{PasswordHash, PasswordVerifier};
-        use argon2::Argon2;
-
-        PasswordHash::new(stored).is_ok_and(|parsed| {
-            Argon2::default()
-                .verify_password(password.as_bytes(), &parsed)
-                .is_ok()
-        })
-    }
-
     /// Create Auth from a user model
     pub fn new(user: user::Model) -> Self {
         Self { user }
@@ -243,17 +249,6 @@ impl Auth {
     // ------------------------------------------------------------------------
     // Authentication Methods
     // ------------------------------------------------------------------------
-
-    /// Authenticate using basic auth credentials
-    pub async fn from_basic_auth<C: ConnectionTrait>(
-        basic: &Basic,
-        db: &C,
-    ) -> Result<Self, AuthError> {
-        let username = basic.username();
-        let password = basic.password();
-
-        Self::from_user_password(username, password, db).await
-    }
 
     /// Authenticate using raw token string
     pub async fn from_token<C: ConnectionTrait>(
@@ -293,27 +288,16 @@ impl Auth {
         Ok(Self::new(user))
     }
 
-    /// Authenticate using username and password
+    /// Authenticate using username and password (no client IP known — the
+    /// per-IP failure bucket is skipped; see [`basic::authenticate`]).
     pub async fn from_user_password<C: ConnectionTrait>(
         username: &str,
         password: &str,
         db: &C,
     ) -> Result<Self, AuthError> {
-        let user = user::Entity::find()
-            .filter(user::Column::Username.eq(username))
-            .one(db)
-            .await?
-            .ok_or(AuthError::InvalidCredentials)?;
-
-        if !Self::verify_password(password, &user.password) {
-            return Err(AuthError::InvalidCredentials);
-        }
-
-        if !user.enabled {
-            return Err(AuthError::UserDisabled);
-        }
-
-        Ok(Self::new(user))
+        basic::authenticate(db, username, password, None)
+            .await
+            .map(Self::new)
     }
 
     // ------------------------------------------------------------------------
@@ -432,14 +416,14 @@ pub async fn group_exists<C: ConnectionTrait>(
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use axum::http::Request;
     use std::sync::{Arc, Once};
 
     /// `Config` is a process-wide `OnceLock` — initialize it once for all
     /// tests in this binary that need `Auth::hash_token`.
-    fn init_test_config() {
+    pub(crate) fn init_test_config() {
         static INIT: Once = Once::new();
         INIT.call_once(|| {
             let config = crate::config::Config::from_vars([
@@ -483,29 +467,6 @@ mod tests {
         let a = Auth::hash_password("hunter2").expect("hashing should succeed");
         let b = Auth::hash_password("hunter2").expect("hashing should succeed");
         assert_ne!(a, b);
-    }
-
-    #[test]
-    fn verify_password_accepts_correct_argon2_hash() {
-        let hash = Auth::hash_password("hunter2").expect("hashing should succeed");
-        assert!(Auth::verify_password("hunter2", &hash));
-    }
-
-    #[test]
-    fn verify_password_rejects_wrong_password_against_argon2_hash() {
-        let hash = Auth::hash_password("hunter2").expect("hashing should succeed");
-        assert!(!Auth::verify_password("wrong-password", &hash));
-    }
-
-    #[test]
-    fn verify_password_rejects_non_phc_hashes() {
-        use sha2::Digest;
-        // A legacy-style 64-char hex SHA-256 digest of the right password
-        // must no longer authenticate.
-        let legacy = format!("{:x}", sha2::Sha256::digest(b"hunter2"));
-        assert!(!Auth::verify_password("hunter2", &legacy));
-        assert!(!Auth::verify_password("hunter2", "hunter2"));
-        assert!(!Auth::verify_password("", ""));
     }
 
     async fn parts_for_uri(uri: &str) -> Parts {

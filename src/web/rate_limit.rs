@@ -109,6 +109,21 @@ impl RateLimiter {
         state.count <= max
     }
 
+    /// Whether `key` has already reached its limit in the current window,
+    /// without counting an attempt. Pairs with [`check`](Self::check) used as
+    /// "record one" when only *failures* should count (ADR 0013): peek before
+    /// the expensive work, record only when it fails.
+    pub fn is_limited(&self, key: &str) -> bool {
+        let map = match self.inner.lock() {
+            Ok(guard) => guard,
+            Err(guard) => guard.into_inner(),
+        };
+        map.get(key).is_some_and(|state| {
+            Instant::now().duration_since(state.window_start) < self.window
+                && state.count >= self.max_requests
+        })
+    }
+
     /// The window length this limiter was configured with. Used to populate the
     /// `Retry-After` header on 429 responses.
     pub fn window(&self) -> Duration {
@@ -131,12 +146,23 @@ const LOGIN_MAX: u32 = 10;
 const SHARE_MAX: u32 = 60;
 const WINDOW: Duration = Duration::from_secs(60);
 
+/// 10 failed password verifications per 60 s, per client IP and per
+/// username (Basic auth + login).
+const AUTH_FAILURE_MAX: u32 = 10;
+
 static LOGIN: OnceLock<RateLimiter> = OnceLock::new();
+static AUTH_FAILURE: OnceLock<RateLimiter> = OnceLock::new();
 static SHARE: OnceLock<RateLimiter> = OnceLock::new();
 
 /// The login brute-force limiter.
 pub fn login_limiter() -> &'static RateLimiter {
     LOGIN.get_or_init(|| RateLimiter::new(LOGIN_MAX, WINDOW))
+}
+
+/// The failed-password limiter (ADR 0013). Keys are `ip:<addr>` and
+/// `user:<name>`; only failed verifications are recorded.
+pub fn auth_failure_limiter() -> &'static RateLimiter {
+    AUTH_FAILURE.get_or_init(|| RateLimiter::new(AUTH_FAILURE_MAX, WINDOW))
 }
 
 /// The share-lookup (token-enumeration) limiter.
@@ -266,6 +292,25 @@ mod tests {
             !map.contains_key("idle"),
             "expired entry should have been pruned"
         );
+    }
+
+    #[test]
+    fn is_limited_peeks_without_counting() {
+        let limiter = RateLimiter::new(2, Duration::from_secs(60));
+        assert!(!limiter.is_limited("k"));
+        assert!(!limiter.is_limited("k"), "peeking must not count");
+        limiter.check("k");
+        assert!(!limiter.is_limited("k"));
+        limiter.check("k");
+        assert!(limiter.is_limited("k"));
+        assert!(!limiter.is_limited("other"));
+    }
+
+    #[test]
+    fn is_limited_resets_after_window() {
+        let limiter = RateLimiter::new(1, Duration::from_millis(0));
+        limiter.check("k");
+        assert!(!limiter.is_limited("k"));
     }
 
     #[test]
