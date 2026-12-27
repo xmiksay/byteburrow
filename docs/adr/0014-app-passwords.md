@@ -88,5 +88,12 @@ the one you lost") — no scopes, no expiry policies, no admin console.
   working for web login but not for Basic/DAV; the user has to change it.
 - Changing the account password does not revoke app passwords (they are
   independent credentials); disabling the user does.
+- An admin's app password keeps the admin's **data** access: the storage
+  access helpers grant admins every storage, and that bypass applies to
+  app-password requests too (only admin *management* endpoints are refused).
+  Admins should keep app passwords on trusted devices or use a non-admin
+  account for DAV/Kodi.
+- `last_used_at` is bookkeeping: a failed update is logged and the request
+  still succeeds.
 - No scopes or expiry: deliberately out of scope for the target audience.
   A read-only or per-storage scope would be a new ADR.

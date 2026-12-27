@@ -146,7 +146,15 @@ pub(crate) async fn authenticate_with<C: ConnectionTrait>(
         Some((ap, Some(owner)))
             if owner.enabled && username.is_none_or(|name| name == owner.username) =>
         {
-            touch(db, &ap, Utc::now()).await?;
+            // `last_used_at` is bookkeeping: a failed update must not reject
+            // a request that presented a valid credential.
+            if let Err(err) = touch(db, &ap, Utc::now()).await {
+                tracing::warn!(
+                    app_password_id = ap.id,
+                    ?err,
+                    "failed to update last_used_at"
+                );
+            }
             Ok(owner)
         }
         _ => {
