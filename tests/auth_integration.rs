@@ -147,7 +147,7 @@ fn login_with_legacy_sha256_hash_is_rejected() {
         let db = test_db().await;
         let username = format!("it_login_legacy_{}", uniq());
         let user = create_test_user(db, &username, "correct-password", true).await;
-        let legacy = format!("{:x}", Sha256::digest(b"correct-password"));
+        let legacy = hex::encode(Sha256::digest(b"correct-password"));
         let mut active: user::ActiveModel = user.clone().into();
         active.password = Set(legacy.clone());
         active.update(db).await.expect("seed legacy hash");

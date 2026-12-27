@@ -20,15 +20,23 @@ fn verify_password_rejects_non_phc_hashes() {
     use sha2::Digest;
     // A legacy-style hex SHA-256 digest of the right password must no longer
     // authenticate.
-    let legacy = format!("{:x}", sha2::Sha256::digest(b"hunter2"));
+    let legacy = hex::encode(sha2::Sha256::digest(b"hunter2"));
     assert!(!verify_password("hunter2", &legacy));
     assert!(!verify_password("hunter2", "hunter2"));
     assert!(!verify_password("", ""));
 }
 
+/// A PHC string produced by argon2 0.5 must keep verifying after upgrades.
+#[test]
+fn pre_upgrade_phc_hash_still_verifies() {
+    let stored = "$argon2id$v=19$m=19456,t=2,p=1$eBBBvqY2A9FvXqRVU/vt9Q$nNFd+PELhNijXkNEP/SWt0rK7Vd8gWVHERV4kY6IyT4";
+    assert!(verify_password("golden-password", stored));
+    assert!(!verify_password("golden-passwore", stored));
+}
+
 #[test]
 fn dummy_hash_is_a_default_params_argon2id_hash() {
-    use argon2::password_hash::PasswordHash;
+    use argon2::password_hash::phc::PasswordHash;
     let parsed = PasswordHash::new(DUMMY_HASH).expect("dummy hash parses");
     assert_eq!(parsed.algorithm.as_str(), "argon2id");
     let params = argon2::Params::try_from(&parsed).expect("params");

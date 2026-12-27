@@ -242,11 +242,11 @@ impl Auth {
     /// hash all encoded together).
     pub fn hash_password(password: &str) -> Result<String, AuthError> {
         use argon2::Argon2;
-        use argon2::password_hash::{PasswordHasher, SaltString, rand_core::OsRng};
+        use argon2::password_hash::PasswordHasher;
 
-        let salt = SaltString::generate(&mut OsRng);
+        // Fresh 16-byte salt from the OS RNG (`getrandom` feature).
         Argon2::default()
-            .hash_password(password.as_bytes(), &salt)
+            .hash_password(password.as_bytes())
             .map(|hash| hash.to_string())
             .map_err(|_| AuthError::PasswordHashFailed)
     }
@@ -464,7 +464,7 @@ pub(crate) mod tests {
     fn hash_token_is_keyed_hmac_not_plain_sha256() {
         use sha2::Digest;
         init_test_config();
-        let plain = format!("{:x}", sha2::Sha256::digest(b"password123"));
+        let plain = hex::encode(sha2::Sha256::digest(b"password123"));
         assert_ne!(Auth::hash_token("password123"), plain);
         assert_ne!(Auth::hash_token("password123"), "password123");
     }

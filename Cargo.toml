@@ -32,7 +32,7 @@ tower = { workspace = true, features = ["util"] }
 axum-extra = { workspace = true, features = ["typed-header"] }
 chrono = { workspace = true }
 anyhow = "1"
-argon2 = "0.5.3"
+argon2 = "0.6"
 getrandom = "0.4"
 hex = "0.4.3"
 minijinja = "2.15.1"
@@ -51,9 +51,9 @@ libloading = "0.9.0"
 byteburrow-plugin-api = { path = "byteburrow-plugin-api" }
 libc = "0.2"
 secrecy = { version = "0.10", features = ["serde"] }
-hkdf = "0.12"
-hmac = "0.12"
-chacha20poly1305 = "0.10"
+hkdf = "0.13"
+hmac = "0.13"
+chacha20poly1305 = "0.11"
 rpassword = "7"
 zeroize = "1"
 
@@ -78,7 +78,7 @@ tracing = "0.1"
 tracing-subscriber = { version = "0.3" }
 sea-orm-migration = { version = "2.0.4", features = ["runtime-tokio-rustls", "sqlx-postgres"] }
 uuid = { version = "1.23.0" }
-sha2 = "0.10"
+sha2 = "0.11"
 tower = "0.5"
 axum-extra = "0.12.7"
 chrono = "0.4.44"

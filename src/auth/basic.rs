@@ -123,7 +123,7 @@ fn cache() -> &'static CredentialCache {
 /// format). CPU-heavy — call through [`verify_blocking`] from async code.
 pub(crate) fn verify_password(password: &str, stored: &str) -> bool {
     use argon2::Argon2;
-    use argon2::password_hash::{PasswordHash, PasswordVerifier};
+    use argon2::password_hash::{PasswordVerifier, phc::PasswordHash};
 
     PasswordHash::new(stored).is_ok_and(|parsed| {
         Argon2::default()

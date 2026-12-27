@@ -9,7 +9,7 @@
 
 use anyhow::{Context, Result, anyhow, bail};
 use base64::Engine;
-use chacha20poly1305::aead::{Aead, AeadCore, KeyInit, OsRng};
+use chacha20poly1305::aead::{Aead, KeyInit};
 use chacha20poly1305::{ChaCha20Poly1305, Nonce};
 use hkdf::Hkdf;
 use hmac::{Hmac, Mac};
@@ -56,9 +56,9 @@ impl Keys {
             .expect("32 bytes is a valid HKDF-SHA256 output length");
 
         Self {
-            token_mac: <Hmac<Sha256> as Mac>::new_from_slice(token_key.as_ref())
+            token_mac: <Hmac<Sha256> as KeyInit>::new_from_slice(token_key.as_ref())
                 .expect("HMAC accepts keys of any length"),
-            cipher: ChaCha20Poly1305::new(enc_key.as_ref().into()),
+            cipher: ChaCha20Poly1305::new((&*enc_key).into()),
         }
     }
 
@@ -89,7 +89,8 @@ impl Keys {
     /// Encrypt a secret for storage: `v1:` + base64(nonce || ciphertext),
     /// with a fresh random 96-bit nonce per call.
     pub fn encrypt(&self, plaintext: &SecretString) -> Result<String> {
-        let nonce = ChaCha20Poly1305::generate_nonce(&mut OsRng);
+        let mut nonce = Nonce::default();
+        getrandom::fill(nonce.as_mut_slice()).map_err(|_| anyhow!("generating nonce failed"))?;
         let ciphertext = self
             .cipher
             .encrypt(&nonce, plaintext.expose_secret().as_bytes())
@@ -115,9 +116,10 @@ impl Keys {
             bail!("stored secret is truncated");
         }
         let (nonce, ciphertext) = blob.split_at(NONCE_LEN);
+        let nonce = Nonce::try_from(nonce).map_err(|_| anyhow!("stored secret is truncated"))?;
         let plaintext = Zeroizing::new(
             self.cipher
-                .decrypt(Nonce::from_slice(nonce), ciphertext)
+                .decrypt(&nonce, ciphertext)
                 .map_err(|_| anyhow!("decrypting stored secret failed (wrong SECRET_KEY?)"))?,
         );
         let text = std::str::from_utf8(&plaintext).context("stored secret is not UTF-8")?;
@@ -201,6 +203,19 @@ mod tests {
 
         assert!(k.decrypt("pw").is_err());
         assert!(k.decrypt("v1:AAAA").is_err());
+    }
+
+    /// Values produced before the RustCrypto 0.10→0.11 / 0.12→0.13 upgrade:
+    /// stored token hashes and `v1:` ciphertexts must stay valid across it.
+    #[test]
+    fn pre_upgrade_token_hash_and_ciphertext_still_match() {
+        let k = keys(9);
+        assert_eq!(
+            k.hash_token("golden-token"),
+            "c0a559434abae7dee27c653f498940fcbf1155a10c24bce42b2c173c6a11af66"
+        );
+        let stored = "v1:h0zhmZbxOifw/EE5jJD3eLxkKm5UevPe0+g9o5ZH7dWMTsdhxWKHmgU=";
+        assert_eq!(k.decrypt(stored).unwrap().expose_secret(), "golden-secret");
     }
 
     #[test]
