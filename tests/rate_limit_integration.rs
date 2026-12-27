@@ -48,7 +48,7 @@ fn ensure_config() {
 /// without a database or real share handlers.
 fn test_router() -> Router {
     Router::new()
-        .route("/share/:id", get(|| async { "ok" }))
+        .route("/share/{id}", get(|| async { "ok" }))
         .layer(from_fn(share_rate_limit))
 }
 

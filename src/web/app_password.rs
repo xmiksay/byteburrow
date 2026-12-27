@@ -33,7 +33,7 @@ const NAME_MAX_CHARS: usize = 100;
 pub fn router() -> Router<Arc<AppState>> {
     Router::new()
         .route("/me/app-passwords", get(list_handler).post(create_handler))
-        .route("/me/app-passwords/:id", delete(delete_handler))
+        .route("/me/app-passwords/{id}", delete(delete_handler))
 }
 
 /// OpenAPI fragment, nested into the main `ApiDoc` under `/api/user/me`.

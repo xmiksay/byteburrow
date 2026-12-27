@@ -50,7 +50,7 @@ pub fn router() -> Router<Arc<AppState>> {
     Router::new()
         .route("/", get(list_groups_handler).post(create_group_handler))
         .route(
-            "/:id",
+            "/{id}",
             get(get_group_handler)
                 .put(update_group_handler)
                 .delete(delete_group_handler),

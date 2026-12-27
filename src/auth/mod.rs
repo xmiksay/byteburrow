@@ -3,8 +3,8 @@ pub mod basic;
 
 use crate::entity::{group, token, user};
 use axum::{
-    RequestPartsExt, async_trait,
-    extract::{ConnectInfo, FromRequestParts},
+    RequestPartsExt,
+    extract::{ConnectInfo, FromRequestParts, OptionalFromRequestParts},
     http::{HeaderMap, StatusCode, request::Parts},
     response::{IntoResponse, Response},
 };
@@ -100,7 +100,6 @@ impl IntoResponse for AuthError {
 }
 
 /// Extractor for Basic Auth and Bearer Token
-#[async_trait]
 impl FromRequestParts<Arc<AppState>> for Auth {
     type Rejection = AuthError;
 
@@ -134,6 +133,23 @@ impl FromRequestParts<Arc<AppState>> for Auth {
             .await
             .ok_or(AuthError::MissingCredentials)?;
         Self::from_token(&token, &state.db, user_agent, ip_address).await
+    }
+}
+
+/// `Option<Auth>`: any rejection (missing or invalid credentials) means an
+/// anonymous request — the handler (e.g. public share access) decides.
+impl OptionalFromRequestParts<Arc<AppState>> for Auth {
+    type Rejection = std::convert::Infallible;
+
+    async fn from_request_parts(
+        parts: &mut Parts,
+        state: &Arc<AppState>,
+    ) -> Result<Option<Self>, Self::Rejection> {
+        Ok(
+            <Self as FromRequestParts<_>>::from_request_parts(parts, state)
+                .await
+                .ok(),
+        )
     }
 }
 

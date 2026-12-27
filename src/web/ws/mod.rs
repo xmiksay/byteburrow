@@ -26,7 +26,7 @@ async fn handle_socket(mut socket: WebSocket) {
                 Message::Text(text) => {
                     tracing::debug!("Received text: {}", text);
                     if socket
-                        .send(Message::Text(format!("Echo: {}", text)))
+                        .send(Message::Text(format!("Echo: {}", text).into()))
                         .await
                         .is_err()
                     {

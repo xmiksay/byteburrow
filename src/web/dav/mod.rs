@@ -42,17 +42,17 @@ pub fn router() -> Router<Arc<AppState>> {
         // Advertise DAV protocol versions at the root (RFC 4918 §10.1).
         .route("/dav", any(webdav::root_handler))
         // Storage-scoped catch-all: any method on any sub-path.
-        .route("/dav/storage/:id/*path", any(webdav::dispatch))
+        .route("/dav/storage/{id}/{*path}", any(webdav::dispatch))
         // `/dav/storage/:id` with no trailing path → root of the storage.
         // Axum's `/*path` requires a non-empty segment, hence the explicit
         // root route.
-        .route("/dav/storage/:id", any(webdav::dispatch_root))
+        .route("/dav/storage/{id}", any(webdav::dispatch_root))
         // `/dav/storage/:id/` (trailing slash, empty catch-all) → also the
         // storage root. In Axum 0.7 a trailing slash with an empty `/*path`
         // segment matches NEITHER `/dav/storage/:id` NOR
         // `/dav/storage/:id/*path`, so we need an explicit route for it —
         // otherwise a directory listing of the storage root 404s.
-        .route("/dav/storage/:id/", any(webdav::dispatch_root))
+        .route("/dav/storage/{id}/", any(webdav::dispatch_root))
         // Reject dot segments / control characters in the path and the
         // `Destination` header before auth or any handler runs (ADR 0005).
         .layer(axum::middleware::from_fn(
@@ -83,16 +83,16 @@ mod tests {
         let app: Router<()> = Router::new()
             .route("/dav", any(|| async { (StatusCode::OK, "root") }))
             .route(
-                "/dav/storage/:id/*path",
+                "/dav/storage/{id}/{*path}",
                 any(|| async { (StatusCode::OK, "catchall") }),
             )
             .route(
-                "/dav/storage/:id",
+                "/dav/storage/{id}",
                 any(|| async { (StatusCode::OK, "dispatch-root") }),
             )
             // The fix under test.
             .route(
-                "/dav/storage/:id/",
+                "/dav/storage/{id}/",
                 any(|| async { (StatusCode::OK, "dispatch-root") }),
             );
 
@@ -135,11 +135,11 @@ mod tests {
     fn storage_root_trailing_slash_404s_without_explicit_route() {
         let app: Router<()> = Router::new()
             .route(
-                "/dav/storage/:id/*path",
+                "/dav/storage/{id}/{*path}",
                 any(|| async { (StatusCode::OK, "catchall") }),
             )
             .route(
-                "/dav/storage/:id",
+                "/dav/storage/{id}",
                 any(|| async { (StatusCode::OK, "dispatch-root") }),
             );
 

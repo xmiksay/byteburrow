@@ -161,13 +161,13 @@ pub fn router() -> Router<Arc<AppState>> {
             get(list_contacts_handler).post(create_contact_handler),
         )
         .route(
-            "/contacts/:id",
+            "/contacts/{id}",
             put(update_contact_handler).delete(delete_contact_handler),
         )
         .route("/refs", get(list_face_refs_handler))
-        .route("/refs/:id/assignment", put(assign_face_handler))
+        .route("/refs/{id}/assignment", put(assign_face_handler))
         .route(
-            "/refs/:id/confirm",
+            "/refs/{id}/confirm",
             post(confirm_face_handler).delete(unconfirm_face_handler),
         )
         .route("/rematch", post(rematch_handler))

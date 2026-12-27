@@ -35,7 +35,7 @@ getrandom = "0.4"
 hex = "0.4.3"
 minijinja = "2.15.1"
 utoipa = { version = "5.4.0", features = ["axum_extras", "chrono"] }
-utoipa-swagger-ui = { version = "8.1.0", features = ["axum"] }
+utoipa-swagger-ui = { version = "9", features = ["axum"] }
 kamadak-exif = { workspace = true }
 image = { workspace = true }
 notify = "8.2.0"
@@ -63,13 +63,13 @@ description = "ByteBurrow - Personal cloud system"
 documentation = "https://gitlab.com/xmiksay/byteburrow#"
 
 [workspace.dependencies]
-axum = { version = "0.7.9" }
+axum = { version = "0.8.9" }
 tokio = { version = "1.0" }
 sea-orm = { version = "1.0" }
 serde = { version = "1.0" }
 serde_json = "1.0"
 clap = { version = "4.0" }
-tower-http = { version = "0.5", features = ["fs", "cors"] }
+tower-http = { version = "0.7", features = ["fs", "cors"] }
 dotenvy = "0.15"
 config = { version = "0.14", default-features = false }
 tracing = "0.1"
@@ -77,8 +77,8 @@ tracing-subscriber = { version = "0.3" }
 sea-orm-migration = { version = "1.0", features = ["runtime-tokio-rustls", "sqlx-postgres"] }
 uuid = { version = "1.23.0" }
 sha2 = "0.10"
-tower = "0.4"
-axum-extra = "0.9.6"
+tower = "0.5"
+axum-extra = "0.12.7"
 chrono = "0.4.44"
 image = "0.25"
 kamadak-exif = "0.6.1"

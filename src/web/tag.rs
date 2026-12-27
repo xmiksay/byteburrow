@@ -50,7 +50,7 @@ pub fn router() -> Router<Arc<AppState>> {
     Router::new()
         .route("/", get(list_tags_handler).post(create_tag_handler))
         .route(
-            "/:id",
+            "/{id}",
             get(get_tag_handler)
                 .put(update_tag_handler)
                 .delete(delete_tag_handler),

@@ -411,27 +411,36 @@ pub fn router() -> Router<Arc<AppState>> {
     // reject `.`/`..`/control-char paths up front (`safe_path`, ADR 0005).
     let share_access = Router::new()
         .route(
-            "/share/:share_id",
+            "/share/{share_id}",
             get(get_share_info_handler)
                 .put(update_share_handler)
                 .delete(delete_share_handler),
         )
-        .route("/share/:share_id/list", get(share_list_root_handler))
-        .route("/share/:share_id/list/", get(share_list_root_handler))
-        .route("/share/:share_id/list/*path", get(share_list_handler))
-        .route("/share/:share_id/index", get(share_index_root_handler))
-        .route("/share/:share_id/index/", get(share_index_root_handler))
-        .route("/share/:share_id/index/*path", get(share_index_handler))
-        .route("/share/:share_id/show/*path", get(share_show_handler))
-        .route("/share/:share_id/update/*path", put(share_update_handler))
-        .route("/share/:share_id/create/*path", post(share_create_handler))
-        .route("/share/:share_id/rename/*path", post(share_rename_handler))
+        .route("/share/{share_id}/list", get(share_list_root_handler))
+        .route("/share/{share_id}/list/", get(share_list_root_handler))
+        .route("/share/{share_id}/list/{*path}", get(share_list_handler))
+        .route("/share/{share_id}/index", get(share_index_root_handler))
+        .route("/share/{share_id}/index/", get(share_index_root_handler))
+        .route("/share/{share_id}/index/{*path}", get(share_index_handler))
+        .route("/share/{share_id}/show/{*path}", get(share_show_handler))
         .route(
-            "/share/:share_id/remove/*path",
+            "/share/{share_id}/update/{*path}",
+            put(share_update_handler),
+        )
+        .route(
+            "/share/{share_id}/create/{*path}",
+            post(share_create_handler),
+        )
+        .route(
+            "/share/{share_id}/rename/{*path}",
+            post(share_rename_handler),
+        )
+        .route(
+            "/share/{share_id}/remove/{*path}",
             axum::routing::delete(share_remove_handler),
         )
         .route(
-            "/share/:share_id/tags/*path",
+            "/share/{share_id}/tags/{*path}",
             put(share_update_entry_tags_handler),
         )
         .layer(axum::middleware::from_fn(
@@ -443,34 +452,34 @@ pub fn router() -> Router<Arc<AppState>> {
         .route("/share", get(list_all_user_shares_handler))
         .route("/share/with-me", get(list_shares_with_me_handler))
         .route(
-            "/:id",
+            "/{id}",
             get(get_storage_handler)
                 .put(update_storage_handler)
                 .delete(delete_storage_handler),
         )
-        .route("/:id/list", get(list_directory_root_handler))
-        .route("/:id/list/", get(list_directory_root_handler))
-        .route("/:id/list/*path", get(list_directory_handler))
-        .route("/:id/index", get(directory_index_root_handler))
-        .route("/:id/index/", get(directory_index_root_handler))
-        .route("/:id/index/*path", get(directory_index_handler))
-        .route("/:id/show/*path", get(get_file_content_handler))
-        .route("/:id/update/*path", put(update_file_content_handler))
-        .route("/:id/raw/*path", get(download_file_handler))
-        .route("/:id/create/*path", post(create_entry_handler))
-        .route("/:id/rename/*path", post(rename_entry_handler))
+        .route("/{id}/list", get(list_directory_root_handler))
+        .route("/{id}/list/", get(list_directory_root_handler))
+        .route("/{id}/list/{*path}", get(list_directory_handler))
+        .route("/{id}/index", get(directory_index_root_handler))
+        .route("/{id}/index/", get(directory_index_root_handler))
+        .route("/{id}/index/{*path}", get(directory_index_handler))
+        .route("/{id}/show/{*path}", get(get_file_content_handler))
+        .route("/{id}/update/{*path}", put(update_file_content_handler))
+        .route("/{id}/raw/{*path}", get(download_file_handler))
+        .route("/{id}/create/{*path}", post(create_entry_handler))
+        .route("/{id}/rename/{*path}", post(rename_entry_handler))
         .route(
-            "/:id/remove/*path",
+            "/{id}/remove/{*path}",
             axum::routing::delete(remove_entry_handler),
         )
-        .route("/:id/hash/*path", post(trigger_hash_handler))
-        .route("/:id/scan", post(scan_storage_handler))
-        .route("/:id/tags/*path", put(update_entry_tags_handler))
-        .route("/:id/share/*path", get(list_shares_handler))
-        .route("/:id/share/*path", post(share_entry_handler))
+        .route("/{id}/hash/{*path}", post(trigger_hash_handler))
+        .route("/{id}/scan", post(scan_storage_handler))
+        .route("/{id}/tags/{*path}", put(update_entry_tags_handler))
+        .route("/{id}/share/{*path}", get(list_shares_handler))
+        .route("/{id}/share/{*path}", post(share_entry_handler))
         .merge(share_access)
-        .route("/thumbnail/:hash/:size", get(thumbnail_handler))
-        .route("/meta/:hash", get(get_meta_handler))
+        .route("/thumbnail/{hash}/{size}", get(thumbnail_handler))
+        .route("/meta/{hash}", get(get_meta_handler))
         .layer(axum::middleware::from_fn(safe_path::reject_unsafe_paths))
 }
 

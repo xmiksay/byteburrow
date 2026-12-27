@@ -93,12 +93,12 @@ pub fn router() -> Router<Arc<AppState>> {
         .route("/me", get(me_handler))
         .route("/", get(list_users_handler).post(create_user_handler))
         .route(
-            "/:id",
+            "/{id}",
             get(get_user_handler)
                 .put(update_user_handler)
                 .delete(delete_user_handler),
         )
-        .route("/:id/password", post(change_password_handler))
+        .route("/{id}/password", post(change_password_handler))
 }
 
 /// Change password request

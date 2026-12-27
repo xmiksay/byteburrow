@@ -36,10 +36,10 @@ pub struct PhotoResponse {
 pub fn router() -> Router<Arc<AppState>> {
     Router::new()
         .route("/", get(list_photos))
-        .route("/list/:year", get(list_by_year))
-        .route("/list/:year/:month", get(list_by_year_month))
-        .route("/list/:year/:month/:day", get(list_by_year_month_day))
-        .route("/regenerate/:hash", post(regenerate_thumbnail))
+        .route("/list/{year}", get(list_by_year))
+        .route("/list/{year}/{month}", get(list_by_year_month))
+        .route("/list/{year}/{month}/{day}", get(list_by_year_month_day))
+        .route("/regenerate/{hash}", post(regenerate_thumbnail))
 }
 
 async fn enrich_photos(

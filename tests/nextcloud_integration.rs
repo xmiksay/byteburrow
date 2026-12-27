@@ -371,7 +371,7 @@ async fn spawn_mock_dav(tree: Tree) -> (String, MockDav) {
             ),
         )
         .route(
-            "/remote.php/dav/files/*path",
+            "/remote.php/dav/files/{*path}",
             any(
                 |State(state): State<MockDav>, req: Request<Body>| async move {
                     state.handle(req).await
