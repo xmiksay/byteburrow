@@ -1143,7 +1143,7 @@ export interface components {
             path: string;
             /**
              * @description Nextcloud **app password**. Required when `backend == "nextcloud"`,
-             *     write-only (never returned).
+             *     write-only (never returned), encrypted at rest.
              */
             remote_password?: string | null;
             /**

@@ -20,7 +20,15 @@ async fn main() {
         .with(tracing_subscriber::fmt::layer())
         .init();
 
-    let config = Config::from_env();
+    let config = match Config::from_env() {
+        Ok(config) => config,
+        Err(e) => {
+            // `{:#}` prints the cause chain; config errors never carry secret
+            // values (see `Config::from_env`).
+            eprintln!("Configuration error: {e:#}");
+            std::process::exit(1);
+        }
+    };
     Config::set(std::sync::Arc::new(config.clone()));
     let db = db_connect(&config)
         .await

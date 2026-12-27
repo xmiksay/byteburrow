@@ -12,7 +12,6 @@ use axum_extra::{
 };
 use chrono::{Duration, Utc};
 use sea_orm::{ActiveModelTrait, ColumnTrait, ConnectionTrait, EntityTrait, QueryFilter, Set};
-use sha2::Digest;
 use std::net::SocketAddr;
 use std::sync::Arc;
 
@@ -200,17 +199,12 @@ pub struct Auth {
 }
 
 impl Auth {
-    /// Hash a string using SHA256 with salt from config.
-    ///
-    /// Only appropriate for high-entropy random values (session tokens),
-    /// where fast unsalted-per-value hashing is not a brute-force risk. Do
-    /// not use for passwords — see [`Auth::hash_password`].
-    pub fn hash_string(s: &str) -> String {
-        let salt = crate::config::Config::get().salt.clone();
-        let mut hasher = sha2::Sha256::new();
-        hasher.update(salt.as_bytes());
-        hasher.update(s.as_bytes());
-        format!("{:x}", hasher.finalize())
+    /// Keyed hash (HMAC-SHA256 under the token subkey derived from
+    /// `BYTEBURROW__SECRET_KEY`) of a high-entropy token — session and share
+    /// tokens are stored and looked up by this value, never in plaintext.
+    /// Not for passwords — see [`Auth::hash_password`].
+    pub fn hash_token(token: &str) -> String {
+        crate::config::Config::get().secret_key.hash_token(token)
     }
 
     /// Hash a password with Argon2id and a fresh per-user random salt,
@@ -227,24 +221,18 @@ impl Auth {
             .map_err(|_| AuthError::PasswordHashFailed)
     }
 
-    /// Verify a password against a stored hash.
-    ///
-    /// Accepts both current Argon2id PHC hashes (`$argon2id$...`) and
-    /// legacy SHA-256 + global-salt hashes (plain 64-char hex, no `$`
-    /// prefix) so existing accounts keep working — see
-    /// [`Auth::from_user_password`] for the transparent rehash-on-login
-    /// migration path (issue #8).
+    /// Verify a password against a stored Argon2id PHC hash. Anything that
+    /// does not parse as a PHC string is rejected (ADR 0009 dropped the legacy
+    /// SHA-256 format).
     fn verify_password(password: &str, stored: &str) -> bool {
         use argon2::password_hash::{PasswordHash, PasswordVerifier};
         use argon2::Argon2;
 
-        if let Ok(parsed) = PasswordHash::new(stored) {
-            return Argon2::default()
+        PasswordHash::new(stored).is_ok_and(|parsed| {
+            Argon2::default()
                 .verify_password(password.as_bytes(), &parsed)
-                .is_ok();
-        }
-
-        stored == Self::hash_string(password)
+                .is_ok()
+        })
     }
 
     /// Create Auth from a user model
@@ -274,7 +262,7 @@ impl Auth {
         user_agent: Option<String>,
         ip_address: Option<String>,
     ) -> Result<Self, AuthError> {
-        let token_hash = Self::hash_string(token);
+        let token_hash = Self::hash_token(token);
 
         let token = token::Entity::find_by_id(token_hash)
             .one(db)
@@ -325,38 +313,7 @@ impl Auth {
             return Err(AuthError::UserDisabled);
         }
 
-        let user = Self::rehash_if_legacy(user, password, db).await;
-
         Ok(Self::new(user))
-    }
-
-    /// Transparently upgrade a legacy SHA-256 password hash to Argon2id
-    /// after a successful login (issue #8 migration path). Best-effort: a
-    /// failure here must not fail an otherwise-valid login.
-    async fn rehash_if_legacy<C: ConnectionTrait>(
-        user: user::Model,
-        password: &str,
-        db: &C,
-    ) -> user::Model {
-        if argon2::password_hash::PasswordHash::new(&user.password).is_ok() {
-            return user;
-        }
-
-        let Ok(rehashed) = Self::hash_password(password) else {
-            return user;
-        };
-
-        let user_id = user.id;
-        let fallback = user.clone();
-        let mut active: user::ActiveModel = user.into();
-        active.password = Set(rehashed);
-        match active.update(db).await {
-            Ok(updated) => updated,
-            Err(err) => {
-                tracing::warn!("failed to rehash legacy password for user {user_id}: {err}");
-                fallback
-            }
-        }
     }
 
     // ------------------------------------------------------------------------
@@ -394,7 +351,7 @@ impl Auth {
         let now = Utc::now();
 
         let token = token::ActiveModel {
-            nonce: Set(Self::hash_string(&raw_token)),
+            nonce: Set(Self::hash_token(&raw_token)),
             user_id: Set(self.user.id),
             expires_at: Set(now + Duration::days(config.token_expiration_days)),
             user_agent: Set(user_agent),
@@ -413,7 +370,7 @@ impl Auth {
         token_str: &str,
         db: &C,
     ) -> Result<(), AuthError> {
-        let token_hash = Self::hash_string(token_str);
+        let token_hash = Self::hash_token(token_str);
 
         let token_record = token::Entity::find_by_id(token_hash).one(db).await?;
 
@@ -431,7 +388,7 @@ impl Auth {
         token_str: &str,
         db: &C,
     ) -> Result<(), AuthError> {
-        let token_hash = Self::hash_string(token_str);
+        let token_hash = Self::hash_token(token_str);
         token::Entity::delete_by_id(token_hash).exec(db).await?;
         Ok(())
     }
@@ -481,48 +438,38 @@ mod tests {
     use std::sync::{Arc, Once};
 
     /// `Config` is a process-wide `OnceLock` — initialize it once for all
-    /// tests in this binary that need `Auth::hash_string`.
+    /// tests in this binary that need `Auth::hash_token`.
     fn init_test_config() {
         static INIT: Once = Once::new();
         INIT.call_once(|| {
-            crate::config::Config::set(Arc::new(crate::config::Config {
-                database_url: "postgres://unused".to_string(),
-                salt: "test-salt".to_string(),
-                server_addr: "0.0.0.0:3000".to_string(),
-                thumbnail_storage: "/tmp/thumbnails".to_string(),
-                base_url: "http://localhost:3000".to_string(),
-                token_expiration_days: 30,
-                token_length: 32,
-                plugin_dir: "/etc/byteburrow/plugins".to_string(),
-                ignore_patterns: vec![],
-                cors_allowed_origins: String::new(),
-                trust_forwarded_headers: false,
-                face_match_threshold: 0.8,
-                face_match_margin: 0.05,
-                plugin: std::collections::HashMap::new(),
-                reverse_geocode_url: String::new(),
-                reverse_geocode_api_key: String::new(),
-                reverse_geocode_timeout: 10,
-            }));
+            let config = crate::config::Config::from_vars([
+                ("BYTEBURROW__DATABASE_URL", "postgres://unused"),
+                ("BYTEBURROW__SECRET_KEY", crate::config::TEST_SECRET_KEY),
+            ])
+            .expect("test config");
+            crate::config::Config::set(Arc::new(config));
         });
     }
 
     #[test]
-    fn hash_string_is_deterministic() {
+    fn hash_token_is_deterministic() {
         init_test_config();
-        assert_eq!(Auth::hash_string("hello"), Auth::hash_string("hello"));
+        assert_eq!(Auth::hash_token("hello"), Auth::hash_token("hello"));
     }
 
     #[test]
-    fn hash_string_differs_for_different_input() {
+    fn hash_token_differs_for_different_input() {
         init_test_config();
-        assert_ne!(Auth::hash_string("hello"), Auth::hash_string("world"));
+        assert_ne!(Auth::hash_token("hello"), Auth::hash_token("world"));
     }
 
     #[test]
-    fn hash_string_is_not_the_plain_input() {
+    fn hash_token_is_keyed_hmac_not_plain_sha256() {
+        use sha2::Digest;
         init_test_config();
-        assert_ne!(Auth::hash_string("password123"), "password123");
+        let plain = format!("{:x}", sha2::Sha256::digest(b"password123"));
+        assert_ne!(Auth::hash_token("password123"), plain);
+        assert_ne!(Auth::hash_token("password123"), "password123");
     }
 
     #[test]
@@ -551,17 +498,14 @@ mod tests {
     }
 
     #[test]
-    fn verify_password_accepts_legacy_sha256_hash() {
-        init_test_config();
-        let legacy = Auth::hash_string("hunter2");
-        assert!(Auth::verify_password("hunter2", &legacy));
-    }
-
-    #[test]
-    fn verify_password_rejects_wrong_password_against_legacy_hash() {
-        init_test_config();
-        let legacy = Auth::hash_string("hunter2");
-        assert!(!Auth::verify_password("wrong-password", &legacy));
+    fn verify_password_rejects_non_phc_hashes() {
+        use sha2::Digest;
+        // A legacy-style 64-char hex SHA-256 digest of the right password
+        // must no longer authenticate.
+        let legacy = format!("{:x}", sha2::Sha256::digest(b"hunter2"));
+        assert!(!Auth::verify_password("hunter2", &legacy));
+        assert!(!Auth::verify_password("hunter2", "hunter2"));
+        assert!(!Auth::verify_password("", ""));
     }
 
     async fn parts_for_uri(uri: &str) -> Parts {

@@ -1,3 +1,4 @@
+use secrecy::{ExposeSecret, SecretString};
 use std::collections::HashMap;
 use std::mem::ManuallyDrop;
 use std::panic::{catch_unwind, AssertUnwindSafe};
@@ -231,8 +232,17 @@ pub struct PluginRegistry {
 
 impl PluginRegistry {
     /// Scan `dir` for `*.so` files, load each, version-check, and init.
-    pub fn load_from_directory(dir: &Path, config: &PluginConfig) -> Self {
+    ///
+    /// `config` values may be secrets: they are exposed into the plain
+    /// [`PluginConfig`] only here, for the duration of loading, because the
+    /// plugin FFI contract takes plain strings.
+    pub fn load_from_directory(dir: &Path, config: &HashMap<String, SecretString>) -> Self {
         let mut plugins = Vec::new();
+        let config: PluginConfig = config
+            .iter()
+            .map(|(k, v)| (k.clone(), v.expose_secret().to_string()))
+            .collect();
+        let config = &config;
 
         let entries = match std::fs::read_dir(dir) {
             Ok(e) => e,

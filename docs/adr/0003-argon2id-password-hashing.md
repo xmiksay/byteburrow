@@ -1,6 +1,6 @@
 # 0003. Migrate password hashing to Argon2id
 
-Status: Accepted
+Status: Accepted — global-salt token hashing and the legacy SHA-256 path superseded by [0009](0009-secret-key-and-at-rest-encryption.md)
 Date: 2026-07-20
 
 ## Context

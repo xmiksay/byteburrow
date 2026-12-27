@@ -1,14 +1,23 @@
+use anyhow::Context;
 use config::Environment;
+use secrecy::SecretString;
 use serde::Deserialize;
 use std::collections::HashMap;
 use std::sync::{Arc, OnceLock};
 
+use crate::crypto::Keys;
+
 static INSTANCE: OnceLock<Arc<Config>> = OnceLock::new();
 
-#[derive(Clone, Deserialize)]
+/// Runtime configuration. Secrets are `SecretString`/[`Keys`] so `Debug`
+/// redacts them; deliberately not `Serialize`.
+#[derive(Clone, Debug, Deserialize)]
 pub struct Config {
-    pub database_url: String,
-    pub salt: String,
+    pub database_url: SecretString,
+    /// Subkeys derived from the required `BYTEBURROW__SECRET_KEY` (32 random
+    /// bytes, base64) — see `crate::crypto` and ADR 0009. Deserializing
+    /// validates and derives; the raw master key is not retained.
+    pub secret_key: Keys,
     #[serde(default = "defaults::server_addr")]
     pub server_addr: String,
     #[serde(default = "defaults::thumbnail_storage")]
@@ -53,7 +62,9 @@ pub struct Config {
     /// bundled plugin accepts are documented in `docs/architecture.md` and
     /// `.env.example`.
     #[serde(default)]
-    pub plugin: HashMap<String, String>,
+    /// Values are secrets (API keys may live here); they are exposed only
+    /// where the map is handed to plugin `init`.
+    pub plugin: HashMap<String, SecretString>,
     /// Reverse-geocoding URL template for photo locations (#2, `src/geo`).
     /// `{lat}`, `{lng}` and `{key}` are substituted before the request. The
     /// default is the Google Maps Geocoding API format; a self-hosted
@@ -66,7 +77,7 @@ pub struct Config {
     /// keyless templates (self-hosted Nominatim) ignore it. When the template
     /// contains `{key}` and this is empty, lookups are skipped.
     #[serde(default)]
-    pub reverse_geocode_api_key: String,
+    pub reverse_geocode_api_key: SecretString,
     /// Reverse-geocode request timeout in seconds.
     #[serde(default = "defaults::reverse_geocode_timeout")]
     pub reverse_geocode_timeout: u64,
@@ -129,66 +140,91 @@ impl Config {
             .unwrap_or_else(|_| panic!("Config already initialized"));
     }
 
-    pub fn from_env() -> Self {
+    /// Load from `BYTEBURROW__*` environment variables (and `.env`). Errors
+    /// name the offending setting but never contain secret values.
+    pub fn from_env() -> anyhow::Result<Self> {
         dotenvy::dotenv().ok();
-
-        Self::from_source(
-            Environment::with_prefix("BYTEBURROW")
-                .separator("__")
-                .try_parsing(true),
-        )
+        Self::from_source(Self::environment())
     }
 
-    /// Build the config from a prepared `Environment` source. Split out from
-    /// `from_env` so tests can inject variables instead of mutating the
-    /// process-wide environment.
-    fn from_source(env: Environment) -> Self {
+    /// Build from explicit `BYTEBURROW__<NAME>` variables instead of the
+    /// process environment, with the same parsing and defaults as
+    /// [`Self::from_env`]. Used by tests that need a full `Config`.
+    pub fn from_vars<K: Into<String>, V: Into<String>>(
+        vars: impl IntoIterator<Item = (K, V)>,
+    ) -> anyhow::Result<Self> {
+        let map: HashMap<String, String> = vars
+            .into_iter()
+            .map(|(k, v)| (k.into(), v.into()))
+            .collect();
+        Self::from_source(Self::environment().source(Some(map)))
+    }
+
+    fn environment() -> Environment {
+        Environment::with_prefix("BYTEBURROW")
+            .separator("__")
+            .try_parsing(true)
+    }
+
+    fn from_source(env: Environment) -> anyhow::Result<Self> {
         config::Config::builder()
             .add_source(env)
             .build()
-            .expect("Failed to build configuration")
+            .context("failed to read configuration")?
             .try_deserialize()
-            .expect("Failed to deserialize configuration")
+            .context("invalid configuration")
     }
 }
+
+/// A fixed, valid `BYTEBURROW__SECRET_KEY` (32 x `A`) for tests. Never use
+/// it outside tests.
+pub const TEST_SECRET_KEY: &str = "QUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUE=";
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use secrecy::ExposeSecret;
 
-    fn env_from(vars: &[(&str, &str)]) -> Environment {
-        let map: HashMap<String, String> = vars
-            .iter()
-            .map(|(k, v)| (k.to_string(), v.to_string()))
-            .collect();
-        Environment::with_prefix("BYTEBURROW")
-            .separator("__")
-            .try_parsing(true)
-            .source(Some(map))
+    fn base_vars() -> Vec<(&'static str, &'static str)> {
+        vec![
+            ("BYTEBURROW__DATABASE_URL", "postgres://u:db-pass-xyz@h/db"),
+            ("BYTEBURROW__SECRET_KEY", TEST_SECRET_KEY),
+        ]
+    }
+
+    fn config_with(extra: &[(&'static str, &'static str)]) -> Config {
+        let mut vars = base_vars();
+        vars.extend_from_slice(extra);
+        Config::from_vars(vars).expect("valid config")
+    }
+
+    fn plugin_value(config: &Config, key: &str) -> Option<String> {
+        config
+            .plugin
+            .get(key)
+            .map(|v| v.expose_secret().to_string())
     }
 
     #[test]
     fn plugin_section_collects_prefixed_vars() {
         // BYTEBURROW__PLUGIN__<KEY> lands in the `plugin` map as `<key>`, which
         // is exactly what the host forwards into every plugin's `init`.
-        let config = Config::from_source(env_from(&[
-            ("BYTEBURROW__DATABASE_URL", "postgres://x"),
-            ("BYTEBURROW__SALT", "s"),
+        let config = config_with(&[
             ("BYTEBURROW__PLUGIN__OLLAMA_URL", "http://ollama:11434"),
             ("BYTEBURROW__PLUGIN__OLLAMA_MODEL", "llava"),
             ("BYTEBURROW__PLUGIN__FACE_MAX_DIM", "1024"),
-        ]));
+        ]);
 
         assert_eq!(
-            config.plugin.get("ollama_url").map(String::as_str),
+            plugin_value(&config, "ollama_url").as_deref(),
             Some("http://ollama:11434")
         );
         assert_eq!(
-            config.plugin.get("ollama_model").map(String::as_str),
+            plugin_value(&config, "ollama_model").as_deref(),
             Some("llava")
         );
         assert_eq!(
-            config.plugin.get("face_max_dim").map(String::as_str),
+            plugin_value(&config, "face_max_dim").as_deref(),
             Some("1024")
         );
     }
@@ -197,13 +233,56 @@ mod tests {
     fn plugin_section_defaults_empty_and_does_not_swallow_plugin_dir() {
         // `PLUGIN_DIR` (single underscore) is a top-level key, not part of the
         // `PLUGIN__` (double underscore) plugin section.
-        let config = Config::from_source(env_from(&[
-            ("BYTEBURROW__DATABASE_URL", "postgres://x"),
-            ("BYTEBURROW__SALT", "s"),
-            ("BYTEBURROW__PLUGIN_DIR", "/opt/plugins"),
-        ]));
+        let config = config_with(&[("BYTEBURROW__PLUGIN_DIR", "/opt/plugins")]);
 
         assert!(config.plugin.is_empty());
         assert_eq!(config.plugin_dir, "/opt/plugins");
+    }
+
+    #[test]
+    fn debug_output_redacts_every_secret() {
+        let config = config_with(&[
+            ("BYTEBURROW__PLUGIN__OLLAMA_URL", "http://plugin-secret-abc"),
+            ("BYTEBURROW__REVERSE_GEOCODE_API_KEY", "geo-key-secret-123"),
+        ]);
+        let debug = format!("{config:?}");
+
+        for secret in [
+            "db-pass-xyz",
+            "postgres://",
+            TEST_SECRET_KEY,
+            "plugin-secret-abc",
+            "geo-key-secret-123",
+        ] {
+            assert!(!debug.contains(secret), "Debug leaks {secret}: {debug}");
+        }
+        // Non-secret fields stay visible for diagnostics.
+        assert!(debug.contains("server_addr"));
+    }
+
+    #[test]
+    fn missing_secret_key_fails_with_clear_error() {
+        let err = Config::from_vars([("BYTEBURROW__DATABASE_URL", "postgres://x")])
+            .expect_err("secret_key is required");
+        assert!(format!("{err:#}").contains("secret_key"), "{err:#}");
+    }
+
+    #[test]
+    fn short_secret_key_fails_without_echoing_it() {
+        let err = Config::from_vars([
+            ("BYTEBURROW__DATABASE_URL", "postgres://x"),
+            ("BYTEBURROW__SECRET_KEY", "c2hvcnQta2V5"),
+        ])
+        .expect_err("16-byte key must be rejected");
+        let msg = format!("{err:#}");
+        assert!(msg.contains("openssl rand -base64 32"), "{msg}");
+        assert!(!msg.contains("c2hvcnQta2V5"), "{msg}");
+    }
+
+    #[test]
+    fn salt_is_no_longer_a_setting() {
+        // Removed with ADR 0009; a stale variable is ignored, not required.
+        let config = config_with(&[("BYTEBURROW__SALT", "old")]);
+        assert!(!format!("{config:?}").contains("salt"));
     }
 }

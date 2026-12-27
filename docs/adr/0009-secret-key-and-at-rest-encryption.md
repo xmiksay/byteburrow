@@ -1,0 +1,86 @@
+# 0009. One master secret key: keyed token hashing and at-rest encryption
+
+Status: Accepted
+Date: 2026-12-27
+
+Supersedes the global-salt token hashing and the legacy SHA-256 password
+path of [0003](0003-argon2id-password-hashing.md).
+
+## Context
+
+Secrets were handled inconsistently:
+
+- Session and share tokens were hashed at rest with SHA-256 over a global
+  `BYTEBURROW__SALT` string concatenated with the token — a prefix-salted
+  plain hash, not a keyed MAC, and the salt had no length or entropy
+  requirement.
+- `verify_password` still accepted legacy SHA-256 + global-salt password
+  hashes and rehashed them on login (ADR 0003). Every password created since
+  is Argon2id; the legacy path only kept weak hashes verifiable.
+- Nextcloud app passwords sat in plaintext in `storage.remote_password`
+  (ADR 0008 consequence), so a DB dump alone handed out working credentials
+  for remote servers.
+- Secrets were plain `String`s: `Config` held the DB URL (with credentials),
+  the geocoding API key and plugin config; request DTOs carrying passwords
+  and the `storage`/`user` entities derived `Debug`. `#[instrument]` on the
+  storage update handler recorded the request payload (including the app
+  password) in its span. The CLI printed the DB URL (`test-db`) and took
+  passwords as arguments (`user add --password`), and the migration binary
+  copied the URL into the process environment.
+
+The service is redeployed with a fresh database, so no data migration or
+backwards compatibility is required.
+
+## Decision
+
+- **One required master key**, `BYTEBURROW__SECRET_KEY`: 32 random bytes,
+  base64 (`openssl rand -base64 32`). Startup fails with a clear error —
+  never echoing the value — if it is missing or the wrong length.
+  `BYTEBURROW__SALT` is removed.
+- **HKDF-SHA256** (crate `hkdf`, no salt, distinct info labels
+  `byteburrow/v1/token-hmac` and `byteburrow/v1/at-rest-encryption`) derives
+  two independent subkeys in `src/crypto.rs`. They live in `crypto::Keys`
+  (held as keyed primitives, redacted `Debug`); the raw master key is not
+  retained after derivation.
+- **Token hashing** (`Auth::hash_token`, formerly `hash_string`) is
+  HMAC-SHA256 under the token subkey, hex-encoded, for session tokens and
+  public-link share tokens. Deterministic, so lookup-by-hash still works.
+- **Passwords**: `verify_password` accepts Argon2id PHC strings only; the
+  legacy SHA-256 branch and rehash-on-login are deleted.
+- **At-rest encryption** of `storage.remote_password` with
+  ChaCha20-Poly1305 (crate `chacha20poly1305`) under the encryption subkey,
+  a fresh random 96-bit nonce per value, stored as
+  `v1:` + base64(nonce ‖ ciphertext). The column stays `Option<String>`;
+  encryption/decryption happens at the storage boundary
+  (`storage::encrypt_remote_password`, `storage::Model::decrypt_remote_password`)
+  and the plaintext only exists as a `SecretString`.
+- **`secrecy::SecretString` everywhere a secret is read** — `Config`
+  (`database_url`, `reverse_geocode_api_key`, every `plugin` value), request
+  DTOs with passwords (`#[schema(value_type = String)]` keeps the OpenAPI
+  shape), the Nextcloud client's Basic-auth header, the geocoding request
+  URL. Exposed only at the point of use. `Config` and the `user`/`storage`
+  entities have redacting `Debug` and no `Serialize`.
+- **CLI/bins**: `test-db` does not print the URL; `user add` reads the
+  password from a hidden TTY prompt (twice) or one stdin line, never an
+  argument; the migration binary connects with the configured URL directly
+  (own clap subcommands calling `MigratorTrait`) instead of
+  `set_var("DATABASE_URL")` + `cli::run_cli`.
+- Plugin config values stay a `HashMap<String, SecretString>` exposed into
+  the FFI's plain `PluginConfig` only while plugins are loaded — a stopgap
+  until plugin config moves to the database.
+
+## Consequences
+
+- A DB dump alone no longer yields usable Nextcloud credentials or lets an
+  attacker verify token guesses offline; both now also need the key.
+- **Key rotation is disruptive by design**: a new key invalidates every
+  session and share token (users log in again, public links must be
+  regenerated) and makes stored app passwords undecryptable (they must be
+  re-entered). There is no multi-key / re-encryption support; the `v1:`
+  prefix leaves room for one if ever needed.
+- Losing the key loses the stored app passwords — back it up with the
+  deployment secrets, not the database.
+- Pre-existing legacy SHA-256 password hashes no longer verify (acceptable:
+  fresh database).
+- Every deployment must set the new variable; a missing key is a hard
+  startup error rather than a silent weak default.

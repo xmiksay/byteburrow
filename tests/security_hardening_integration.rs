@@ -40,25 +40,15 @@ async fn test_db() -> &'static DatabaseConnection {
             let database_url = std::env::var("DATABASE_URL").unwrap_or_else(|_| {
                 "postgres://user:password@localhost:15432/byteburrow_test".to_string()
             });
-            Config::set(Arc::new(Config {
-                database_url,
-                salt: "integration-test-salt".to_string(),
-                server_addr: "0.0.0.0:3000".to_string(),
-                thumbnail_storage: "/tmp/thumbnails".to_string(),
-                base_url: "http://localhost:3000".to_string(),
-                token_expiration_days: 30,
-                token_length: 32,
-                plugin_dir: "/tmp".to_string(),
-                ignore_patterns: vec![],
-                cors_allowed_origins: String::new(),
-                trust_forwarded_headers: false,
-                face_match_threshold: 0.8,
-                face_match_margin: 0.05,
-                plugin: std::collections::HashMap::new(),
-                reverse_geocode_url: String::new(),
-                reverse_geocode_api_key: String::new(),
-                reverse_geocode_timeout: 10,
-            }));
+            let config = Config::from_vars([
+                ("BYTEBURROW__DATABASE_URL", database_url.as_str()),
+                (
+                    "BYTEBURROW__SECRET_KEY",
+                    byteburrow::config::TEST_SECRET_KEY,
+                ),
+            ])
+            .expect("test config");
+            Config::set(Arc::new(config));
         });
 
         let db = byteburrow::db_connect(&Config::get())
@@ -81,7 +71,7 @@ async fn make_user(db: &DatabaseConnection, tag: &str, admin: bool) -> user::Mod
         name: Set(name.clone()),
         description: Set(None),
         username: Set(name),
-        password: Set(Auth::hash_string("pw")),
+        password: Set(Auth::hash_password("pw").expect("hash password")),
         enabled: Set(true),
         admin: Set(admin),
         ..Default::default()
@@ -229,7 +219,7 @@ fn creating_a_public_share_returns_plaintext_but_persists_only_a_hash() {
             stored_token, plaintext,
             "share token must not be stored in plaintext"
         );
-        assert_eq!(stored_token, Auth::hash_string(&plaintext));
+        assert_eq!(stored_token, Auth::hash_token(&plaintext));
     });
 }
 
@@ -247,7 +237,7 @@ fn listing_shares_never_echoes_the_token() {
         shared::ActiveModel {
             path_id: Set(ent.id),
             owner_id: Set(owner.id),
-            token: Set(Some(Auth::hash_string("some-plaintext-token"))),
+            token: Set(Some(Auth::hash_token("some-plaintext-token"))),
             can_write: Set(false),
             user_ids: Set(vec![]),
             group_ids: Set(vec![]),

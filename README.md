@@ -95,7 +95,7 @@ Common commands are wrapped in the root `Makefile` (`make help` for the full lis
 ```env
 BYTEBURROW__DATABASE_URL=postgres://user:password@localhost/byteburrow
 BYTEBURROW__SERVER_ADDR=127.0.0.1:3000
-BYTEBURROW__SALT=your-random-secret-string
+BYTEBURROW__SECRET_KEY=<output of: openssl rand -base64 32>
 BYTEBURROW__THUMBNAIL_STORAGE=/path/to/thumbnails
 BYTEBURROW__BASE_URL=http://localhost:3000
 BYTEBURROW__TOKEN_EXPIRATION_DAYS=30
@@ -110,7 +110,7 @@ BYTEBURROW__TRUST_FORWARDED_HEADERS=false
 |----------|----------|---------|-------------|
 | `BYTEBURROW__DATABASE_URL` | Yes | — | PostgreSQL connection string |
 | `BYTEBURROW__SERVER_ADDR` | No | `0.0.0.0:3000` | Address and port the server binds to |
-| `BYTEBURROW__SALT` | Yes | — | Secret string used for password hashing |
+| `BYTEBURROW__SECRET_KEY` | Yes | — | Master key, 32 random bytes base64 (`openssl rand -base64 32`). Keys token hashing and at-rest encryption of Nextcloud app passwords (ADR 0009) |
 | `BYTEBURROW__THUMBNAIL_STORAGE` | No | `/tmp/thumbnails` | Directory where generated image thumbnails are stored |
 | `BYTEBURROW__BASE_URL` | No | `http://localhost:3000` | Public base URL of the application |
 | `BYTEBURROW__TOKEN_EXPIRATION_DAYS` | No | `30` | How long auth tokens remain valid |
@@ -121,7 +121,7 @@ BYTEBURROW__TRUST_FORWARDED_HEADERS=false
 | `BYTEBURROW__TRUST_FORWARDED_HEADERS` | No | `false` | Trust `X-Forwarded-For`/`X-Real-IP` for client-IP logging; only enable behind a reverse proxy that sets them itself |
 2. Run migrations:
 ```bash
-cargo run --bin byteburrow-migration up
+cargo run --bin byteburrow_migration up
 ```
 3. Start the server:
 ```bash

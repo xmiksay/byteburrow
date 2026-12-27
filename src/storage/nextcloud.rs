@@ -20,6 +20,9 @@ use chrono::{DateTime, Utc};
 use percent_encoding::{percent_decode_str, utf8_percent_encode, AsciiSet, CONTROLS};
 use ureq::http::{Method, Request};
 
+use secrecy::{ExposeSecret, SecretString};
+
+use crate::crypto::Keys;
 use crate::entity::storage;
 
 mod xml;
@@ -176,14 +179,18 @@ pub struct NextcloudClient {
     /// (e.g. `/remote.php/dav/files/a dmin`), used to relativize PROPFIND
     /// hrefs — servers echo hrefs percent-encoded, so compare decoded.
     dav_base_path: String,
-    basic_auth: String,
+    /// `Basic <base64(user:password)>` — a credential, so `SecretString`
+    /// keeps the derived `Debug` redacted.
+    basic_auth: SecretString,
 }
 
 impl NextcloudClient {
     /// Build a client from a storage row. Missing remote fields surface as
     /// [`io::ErrorKind::InvalidInput`] — a configuration bug, not a runtime
     /// condition.
-    pub fn from_model(model: &storage::Model) -> io::Result<Self> {
+    /// The stored password is decrypted with `keys` here, at the storage
+    /// boundary.
+    pub fn from_model(model: &storage::Model, keys: &Keys) -> io::Result<Self> {
         if normalize_backend(&model.backend) != BACKEND_NEXTCLOUD {
             return Err(invalid_input(format!(
                 "backend '{}' has no remote client",
@@ -203,18 +210,18 @@ impl NextcloudClient {
             .filter(|u| !u.is_empty())
             .ok_or_else(|| invalid_input("nextcloud storage is missing remote_username"))?;
         let password = model
-            .remote_password
-            .as_deref()
-            .filter(|p| !p.trim().is_empty())
+            .decrypt_remote_password(keys)
+            .map_err(|e| invalid_input(format!("nextcloud storage remote_password: {e:#}")))?
+            .filter(|p| !p.expose_secret().trim().is_empty())
             .ok_or_else(|| invalid_input("nextcloud storage is missing remote_password"))?;
 
-        Self::new(url, username, password)
+        Self::new(url, username, &password)
     }
 
     /// Build a client from explicit credentials (used by the storage
     /// create/update validation path). [`Self::from_model`] is the row-backed
     /// variant used by `Storage`'s dispatch.
-    pub fn new(url: &str, username: &str, password: &str) -> io::Result<Self> {
+    pub fn new(url: &str, username: &str, password: &SecretString) -> io::Result<Self> {
         let dav_base = dav_base_url(url, username)?;
 
         let uri: ureq::http::Uri = dav_base
@@ -225,14 +232,14 @@ impl NextcloudClient {
             .map_err(|_| invalid_input("remote_url path is not valid UTF-8"))?
             .into_owned();
 
-        let creds =
-            base64::engine::general_purpose::STANDARD.encode(format!("{username}:{password}"));
+        let creds = zeroize::Zeroizing::new(format!("{username}:{}", password.expose_secret()));
+        let encoded = base64::engine::general_purpose::STANDARD.encode(creds.as_bytes());
 
         Ok(Self {
             agent: shared_agent().clone(),
             dav_base,
             dav_base_path,
-            basic_auth: format!("Basic {creds}"),
+            basic_auth: SecretString::from(format!("Basic {encoded}")),
         })
     }
 
@@ -272,7 +279,7 @@ impl NextcloudClient {
                     .map_err(|e| invalid_input(format!("method {method}: {e}")))?,
             )
             .uri(url)
-            .header("authorization", self.basic_auth.as_str());
+            .header("authorization", self.basic_auth.expose_secret());
         if let Some(ct) = content_type {
             builder = builder.header("content-type", ct);
         }
@@ -547,6 +554,14 @@ impl NextcloudClient {
 mod tests {
     use super::*;
 
+    fn keys() -> Keys {
+        Keys::from_master(&[1; 32])
+    }
+
+    fn encrypted(pass: &str) -> Option<String> {
+        Some(keys().encrypt(&SecretString::from(pass)).unwrap())
+    }
+
     fn model(url: &str, user: &str, pass: &str) -> storage::Model {
         storage::Model {
             id: 1,
@@ -559,7 +574,7 @@ mod tests {
             backend: BACKEND_NEXTCLOUD.to_string(),
             remote_url: Some(url.to_string()),
             remote_username: Some(user.to_string()),
-            remote_password: Some(pass.to_string()),
+            remote_password: encrypted(pass),
         }
     }
 
@@ -583,30 +598,52 @@ mod tests {
     fn from_model_rejects_missing_credentials() {
         let mut m = model("https://cloud.example.org", "admin", "secret");
         m.remote_password = None;
-        let err = NextcloudClient::from_model(&m).expect_err("must reject");
+        let err = NextcloudClient::from_model(&m, &keys()).expect_err("must reject");
         assert_eq!(err.kind(), io::ErrorKind::InvalidInput);
 
-        m.remote_password = Some("   ".to_string());
-        let err = NextcloudClient::from_model(&m).expect_err("must reject");
+        m.remote_password = encrypted("   ");
+        let err = NextcloudClient::from_model(&m, &keys()).expect_err("must reject");
         assert_eq!(err.kind(), io::ErrorKind::InvalidInput);
 
-        m.remote_password = Some("secret".to_string());
+        m.remote_password = Some("plain-pw-42".to_string());
+        let err =
+            NextcloudClient::from_model(&m, &keys()).expect_err("plaintext is not decryptable");
+        assert_eq!(err.kind(), io::ErrorKind::InvalidInput);
+        assert!(!err.to_string().contains("plain-pw-42"), "{err}");
+
+        m.remote_password = encrypted("secret");
         m.backend = BACKEND_LOCAL.to_string();
-        let err = NextcloudClient::from_model(&m).expect_err("local has no remote client");
+        let err = NextcloudClient::from_model(&m, &keys()).expect_err("local has no remote client");
         assert_eq!(err.kind(), io::ErrorKind::InvalidInput);
     }
 
     #[test]
+    fn debug_does_not_expose_basic_auth() {
+        let c = NextcloudClient::from_model(
+            &model("https://cloud.example.org", "admin", "app-pw-123"),
+            &keys(),
+        )
+        .unwrap();
+        let debug = format!("{c:?}");
+        let creds = base64::engine::general_purpose::STANDARD.encode("admin:app-pw-123");
+        assert!(!debug.contains(&creds), "{debug}");
+        assert!(!debug.contains("app-pw-123"), "{debug}");
+    }
+
+    #[test]
     fn from_model_rejects_invalid_url() {
-        let err = NextcloudClient::from_model(&model("not a url at all", "u", "p"))
+        let err = NextcloudClient::from_model(&model("not a url at all", "u", "p"), &keys())
             .expect_err("must reject");
         assert_eq!(err.kind(), io::ErrorKind::InvalidInput);
     }
 
     #[test]
     fn urls_encode_segments_and_keep_structure() {
-        let c = NextcloudClient::from_model(&model("https://cloud.example.org/", "a dmin", "s"))
-            .unwrap();
+        let c = NextcloudClient::from_model(
+            &model("https://cloud.example.org/", "a dmin", "s"),
+            &keys(),
+        )
+        .unwrap();
         assert_eq!(
             c.dav_base,
             "https://cloud.example.org/remote.php/dav/files/a%20dmin"
@@ -629,7 +666,8 @@ mod tests {
     #[test]
     fn relativize_href_strips_base_and_trailing_slash() {
         let c =
-            NextcloudClient::from_model(&model("https://cloud.example.org", "admin", "s")).unwrap();
+            NextcloudClient::from_model(&model("https://cloud.example.org", "admin", "s"), &keys())
+                .unwrap();
         assert_eq!(
             c.relativize_href("/remote.php/dav/files/admin/photos/"),
             Some("photos".to_string())

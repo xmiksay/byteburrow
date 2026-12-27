@@ -24,6 +24,7 @@ use sea_orm::{
     sea_query::Expr, ActiveModelTrait, ColumnTrait, Condition, EntityTrait, PaginatorTrait,
     QueryFilter, Set,
 };
+use secrecy::{ExposeSecret, SecretString};
 use serde::Deserialize;
 use std::sync::Arc;
 use tokio::fs;
@@ -92,8 +93,9 @@ pub struct CreateStorageRequest {
     /// Nextcloud login name. Required when `backend == "nextcloud"`.
     pub remote_username: Option<String>,
     /// Nextcloud **app password**. Required when `backend == "nextcloud"`,
-    /// write-only (never returned).
-    pub remote_password: Option<String>,
+    /// write-only (never returned), encrypted at rest.
+    #[schema(value_type = Option<String>)]
+    pub remote_password: Option<SecretString>,
 }
 
 /// Sentinel for "clear the stored app password" on update: any other string
@@ -116,7 +118,8 @@ pub struct UpdateStorageRequest {
     pub backend: Option<String>,
     pub remote_url: Option<String>,
     pub remote_username: Option<String>,
-    pub remote_password: Option<String>,
+    #[schema(value_type = Option<String>)]
+    pub remote_password: Option<SecretString>,
 }
 
 /// Create entry request
@@ -291,13 +294,19 @@ async fn require_hash_access(auth: &Auth, hash: &[u8], state: &AppState) -> Resu
     Err(forbidden("Access denied to this content"))
 }
 
+/// Encrypt a Nextcloud app password for the `storage.remote_password` column.
+fn encrypt_password(password: &SecretString) -> Result<String, ApiError> {
+    storage::encrypt_remote_password(&crate::config::Config::get().secret_key, password)
+        .map_err(|e| internal(format!("Failed to encrypt remote password: {e:#}")))
+}
+
 /// Generate a new public-link share token: a fresh random plaintext (UUIDv4,
 /// 122 bits of entropy) and its hash for storage. Only the hash is persisted
 /// to `shared.token` — the plaintext must be returned to the caller now, as
 /// it cannot be recovered from the stored hash later (issue #10).
 fn generate_share_token() -> (String, String) {
     let plaintext = uuid::Uuid::new_v4().as_simple().to_string();
-    let hash = Auth::hash_string(&plaintext);
+    let hash = Auth::hash_token(&plaintext);
     (plaintext, hash)
 }
 
@@ -600,8 +609,8 @@ async fn create_storage_handler(
         crate::storage::BACKEND_NEXTCLOUD => {
             let url = payload.remote_url.as_deref().unwrap_or("");
             let username = payload.remote_username.as_deref().unwrap_or("");
-            let password = payload.remote_password.as_deref().unwrap_or("");
-            crate::storage::validate_remote_storage(url, username, password)
+            let password = payload.remote_password.clone().unwrap_or_default();
+            crate::storage::validate_remote_storage(url, username, &password)
                 .await
                 .map_err(|e| bad_request(e.to_string()))?;
             crate::storage::nextcloud::dav_base_url(url, username)
@@ -632,6 +641,12 @@ async fn create_storage_handler(
         .ignore_patterns
         .unwrap_or_else(|| crate::config::Config::get().ignore_patterns.join(","));
 
+    // Write-only and encrypted at rest (ADR 0009); never echoed back.
+    let remote_password = match (backend.as_str(), &payload.remote_password) {
+        (crate::storage::BACKEND_NEXTCLOUD, Some(password)) => Some(encrypt_password(password)?),
+        _ => None,
+    };
+
     let new_storage = storage::ActiveModel {
         name: Set(payload.name),
         description: Set(payload.description),
@@ -646,8 +661,7 @@ async fn create_storage_handler(
             None
         }),
         remote_username: Set(payload.remote_username),
-        // Write-only: stored, never echoed back in responses.
-        remote_password: Set(payload.remote_password),
+        remote_password: Set(remote_password),
         ..Default::default()
     };
 
@@ -746,10 +760,12 @@ async fn update_storage_handler(
     // Sentinel semantics: absent → keep the stored password (it is never
     // echoed back, so "unchanged" cannot be expressed any other way);
     // empty string → clear it; anything else → replace it.
-    let effective_password = match payload.remote_password.as_deref() {
-        None => storage.remote_password.clone(),
-        Some(CLEAR_PASSWORD) => None,
-        Some(p) => Some(p.to_string()),
+    let effective_password = match &payload.remote_password {
+        None => storage
+            .decrypt_remote_password(&crate::config::Config::get().secret_key)
+            .map_err(|e| internal(format!("Stored remote password is unreadable: {e:#}")))?,
+        Some(p) if p.expose_secret() == CLEAR_PASSWORD => None,
+        Some(p) => Some(p.clone()),
     };
 
     // Validate + derive the effective canonical path.
@@ -847,10 +863,11 @@ async fn update_storage_handler(
     } else {
         None
     });
-    active_storage.remote_password = Set(if new_backend == crate::storage::BACKEND_NEXTCLOUD {
-        effective_password
-    } else {
-        None
+    active_storage.remote_password = Set(match effective_password {
+        Some(password) if new_backend == crate::storage::BACKEND_NEXTCLOUD => {
+            Some(encrypt_password(&password)?)
+        }
+        _ => None,
     });
 
     let updated_storage = save_or_err(active_storage, &state.db).await?;
@@ -1888,7 +1905,7 @@ async fn get_share_context(
         shared::Entity::find_by_id(share_id).one(&state.db).await?
     } else {
         shared::Entity::find()
-            .filter(shared::Column::Token.eq(Auth::hash_string(share_identifier)))
+            .filter(shared::Column::Token.eq(Auth::hash_token(share_identifier)))
             .one(&state.db)
             .await?
     }
@@ -1990,7 +2007,7 @@ pub(crate) async fn get_share_info_handler(
         (status = 404, description = "Share not found", body = ErrorResponse),
     )
 )]
-#[instrument(skip(state, auth))]
+#[instrument(skip(state, auth, share_id))]
 pub(crate) async fn share_list_root_handler(
     auth: Option<Auth>,
     AxumPath(share_id): AxumPath<String>,
@@ -2014,7 +2031,7 @@ pub(crate) async fn share_list_root_handler(
         (status = 404, description = "Share not found", body = ErrorResponse),
     )
 )]
-#[instrument(skip(state, auth))]
+#[instrument(skip(state, auth, share_id))]
 pub(crate) async fn share_list_handler(
     auth: Option<Auth>,
     AxumPath((share_id, path)): AxumPath<(String, String)>,
@@ -2060,7 +2077,7 @@ async fn share_index_root_handler(
 }
 
 /// Share index handler - Kodi-compatible directory listing or file serving for shares
-#[instrument(skip(state, auth, req))]
+#[instrument(skip(state, auth, req, share_id))]
 async fn share_index_handler(
     auth: Option<Auth>,
     AxumPath((share_id, path)): AxumPath<(String, String)>,
@@ -2173,7 +2190,7 @@ fn make_entries_relative(entries: Vec<DirectoryEntry>, base_path: &str) -> Vec<D
         (status = 404, description = "File not found", body = ErrorResponse),
     )
 )]
-#[instrument(skip(state, auth))]
+#[instrument(skip(state, auth, share_id))]
 pub(crate) async fn share_show_handler(
     auth: Option<Auth>,
     AxumPath((share_id, path)): AxumPath<(String, String)>,
@@ -2220,7 +2237,7 @@ pub(crate) async fn share_show_handler(
         (status = 403, description = "Write access denied", body = ErrorResponse),
     )
 )]
-#[instrument(skip(state, auth, body))]
+#[instrument(skip(state, auth, body, share_id))]
 pub(crate) async fn share_update_handler(
     auth: Option<Auth>,
     AxumPath((share_id, path)): AxumPath<(String, String)>,
@@ -2260,7 +2277,7 @@ pub(crate) async fn share_update_handler(
         (status = 403, description = "Write access denied", body = ErrorResponse),
     )
 )]
-#[instrument(skip(state, auth))]
+#[instrument(skip(state, auth, share_id))]
 pub(crate) async fn share_create_handler(
     auth: Option<Auth>,
     AxumPath((share_id, path)): AxumPath<(String, String)>,
@@ -2311,7 +2328,7 @@ pub(crate) async fn share_create_handler(
         (status = 403, description = "Write access denied", body = ErrorResponse),
     )
 )]
-#[instrument(skip(state, auth))]
+#[instrument(skip(state, auth, share_id))]
 pub(crate) async fn share_rename_handler(
     auth: Option<Auth>,
     AxumPath((share_id, path)): AxumPath<(String, String)>,
@@ -2353,7 +2370,7 @@ pub(crate) async fn share_rename_handler(
         (status = 403, description = "Write access denied", body = ErrorResponse),
     )
 )]
-#[instrument(skip(state, auth))]
+#[instrument(skip(state, auth, share_id))]
 pub(crate) async fn share_remove_handler(
     auth: Option<Auth>,
     AxumPath((share_id, path)): AxumPath<(String, String)>,
@@ -2400,7 +2417,7 @@ pub(crate) async fn share_remove_handler(
         (status = 409, description = "Entry has not been hashed yet", body = ErrorResponse),
     )
 )]
-#[instrument(skip(state, auth))]
+#[instrument(skip(state, auth, share_id))]
 pub(crate) async fn share_update_entry_tags_handler(
     auth: Option<Auth>,
     AxumPath((share_id, path)): AxumPath<(String, String)>,

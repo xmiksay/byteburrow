@@ -124,10 +124,10 @@ install-hooks: ## Wire up the repo's git hooks (pre-push: run tests before pushi
 ## --- Database ---
 
 migrate-up: ## Apply pending database migrations
-	cargo run --bin byteburrow-migration up
+	cargo run --bin byteburrow_migration up
 
 migrate-down: ## Roll back the last database migration
-	cargo run --bin byteburrow-migration down
+	cargo run --bin byteburrow_migration down
 
 ## --- Cleanup ---
 
