@@ -86,7 +86,7 @@ implements it lands with the tests it names.
 - #103 Storage option `follow_external_symlinks` (off by default; read and write through symlinks that leave the storage root).
 - #107 SPA view of public shares on its own URL, on the `/api/share/…` JSON API (`/s/{token}/` stays the plain HTML index).
 
-## Minor follow-ups (any time) — #100, #110
+## Minor follow-ups (any time) — #100, #110, #112
 
 - Validate a client-supplied `x-request-id` (length/charset).
 - `Auth::hash_password` in `web/user.rs` runs Argon2 on async threads — move to `spawn_blocking`.
