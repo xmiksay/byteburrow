@@ -6,8 +6,8 @@
 //! `getcontentlength` and `getlastmodified`.
 
 use chrono::{DateTime, Utc};
-use quick_xml::events::Event;
 use quick_xml::Reader;
+use quick_xml::events::Event;
 
 /// One `<d:response>` from a Multi-Status body.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]

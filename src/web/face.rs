@@ -19,17 +19,17 @@
 
 use crate::auth::Auth;
 use crate::entity::{contact, entry, face_reference};
-use crate::job::{sync_face_meta, Job};
+use crate::job::{Job, sync_face_meta};
 use crate::web::{
-    accessible_storage_ids, bad_request, conflict, internal, message, not_found, require_admin,
-    require_contact_exists, ApiError, AppState, ErrorResponse, MessageResponse, Page, Pagination,
+    ApiError, AppState, ErrorResponse, MessageResponse, Page, Pagination, accessible_storage_ids,
+    bad_request, conflict, internal, message, not_found, require_admin, require_contact_exists,
 };
 use axum::{
+    Json, Router,
     extract::{Path, Query, State},
     http::StatusCode,
     response::IntoResponse,
     routing::{get, post, put},
-    Json, Router,
 };
 use sea_orm::{ActiveModelTrait, ColumnTrait, EntityTrait, QueryFilter, QueryOrder, Set};
 use serde::{Deserialize, Serialize};

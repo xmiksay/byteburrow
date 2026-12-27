@@ -1,13 +1,13 @@
 use crate::auth::Auth;
 use crate::entity::tag;
 use crate::web::{
-    conflict, message, not_found, require_admin, save_or_err, tag_name_taken, ApiError, AppState,
-    ErrorResponse, MessageResponse, Page, Pagination,
+    ApiError, AppState, ErrorResponse, MessageResponse, Page, Pagination, conflict, message,
+    not_found, require_admin, save_or_err, tag_name_taken,
 };
 use axum::{
+    Json, Router,
     extract::{Path, Query, State},
     routing::get,
-    Json, Router,
 };
 use sea_orm::{ActiveModelTrait, EntityTrait, PaginatorTrait, Set};
 use serde::{Deserialize, Serialize};
@@ -174,13 +174,14 @@ async fn update_tag_handler(
         .await?
         .ok_or_else(|| not_found("Tag", tag_id))?;
 
-    if let Some(ref new_name) = payload.name {
-        if new_name != &tag.name && tag_name_taken(&state.db, new_name).await? {
-            return Err(conflict(format!(
-                "Tag with name '{}' already exists",
-                new_name
-            )));
-        }
+    if let Some(ref new_name) = payload.name
+        && new_name != &tag.name
+        && tag_name_taken(&state.db, new_name).await?
+    {
+        return Err(conflict(format!(
+            "Tag with name '{}' already exists",
+            new_name
+        )));
     }
 
     let mut active_tag: tag::ActiveModel = tag.into();

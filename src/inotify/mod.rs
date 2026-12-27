@@ -1,8 +1,8 @@
 use crate::entity::{entry, face_reference, meta, photo, storage};
 use crate::job::{Job, JobSender, ProcessMode};
 use notify::{
-    event::{CreateKind, ModifyKind, RemoveKind, RenameMode},
     Event, EventKind, RecommendedWatcher, RecursiveMode, Result as NotifyResult, Watcher,
+    event::{CreateKind, ModifyKind, RemoveKind, RenameMode},
 };
 use sea_orm::{
     ColumnTrait, Condition, DatabaseConnection, EntityTrait, PaginatorTrait, QueryFilter,
@@ -154,19 +154,19 @@ impl InotifyHandler {
             let ignore_patterns = crate::ignore::parse_patterns(&storage_model.ignore_patterns);
 
             // Check if already watching the same path
-            if let Some(existing) = self.watched_entries.get(&entry_model.id) {
-                if existing.abs_path == abs_path {
-                    new_watched.insert(
-                        entry_model.id,
-                        WatchedEntry {
-                            storage_id: entry_model.storage_id,
-                            storage_base,
-                            abs_path,
-                            ignore_patterns,
-                        },
-                    );
-                    continue;
-                }
+            if let Some(existing) = self.watched_entries.get(&entry_model.id)
+                && existing.abs_path == abs_path
+            {
+                new_watched.insert(
+                    entry_model.id,
+                    WatchedEntry {
+                        storage_id: entry_model.storage_id,
+                        storage_base,
+                        abs_path,
+                        ignore_patterns,
+                    },
+                );
+                continue;
             }
 
             if let Some(watcher) = &mut self.watcher {

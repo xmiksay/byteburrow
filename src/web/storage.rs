@@ -2,28 +2,28 @@ use crate::auth::Auth;
 use crate::entity::entry::EntryType;
 use crate::entity::{entry, meta, shared, storage};
 use crate::storage::{
-    determine_content_type, thumbnail, validate_storage_path, DirectoryEntry,
-    Storage as StorageWrapper,
+    DirectoryEntry, Storage as StorageWrapper, determine_content_type, thumbnail,
+    validate_storage_path,
 };
 use crate::web::app_password::require_session;
 use crate::web::{
-    bad_request, conflict, forbidden, internal, message, not_found, not_found_msg, require_admin,
-    require_entry_owner, require_group_exists, require_storage_access, require_storage_path_access,
+    ApiError, AppState, ErrorResponse, MessageResponse, Page, Pagination, bad_request, conflict,
+    forbidden, internal, message, not_found, not_found_msg, require_admin, require_entry_owner,
+    require_group_exists, require_storage_access, require_storage_path_access,
     require_storage_path_write_access, require_user_exists, safe_path, save_or_err,
-    storage_name_taken, storage_path_taken, unauthorized_msg, user_group_ids, ApiError, AppState,
-    ErrorResponse, MessageResponse, Page, Pagination,
+    storage_name_taken, storage_path_taken, unauthorized_msg, user_group_ids,
 };
 use axum::{
+    Json, Router,
     body::Body,
     extract::{Path as AxumPath, Query, State},
-    http::{header, Request, StatusCode},
+    http::{Request, StatusCode, header},
     response::{Html, IntoResponse},
     routing::{get, post, put},
-    Json, Router,
 };
 use sea_orm::{
-    sea_query::Expr, ActiveModelTrait, ColumnTrait, Condition, EntityTrait, PaginatorTrait,
-    QueryFilter, Set,
+    ActiveModelTrait, ColumnTrait, Condition, EntityTrait, PaginatorTrait, QueryFilter, Set,
+    sea_query::Expr,
 };
 use secrecy::{ExposeSecret, SecretString};
 use serde::Deserialize;
@@ -810,13 +810,14 @@ async fn update_storage_handler(
     }
 
     // Check name conflict if changed
-    if let Some(ref new_name) = payload.name {
-        if new_name != &storage.name && storage_name_taken(&state.db, new_name).await? {
-            return Err(conflict(format!(
-                "Storage with name '{}' already exists",
-                new_name
-            )));
-        }
+    if let Some(ref new_name) = payload.name
+        && new_name != &storage.name
+        && storage_name_taken(&state.db, new_name).await?
+    {
+        return Err(conflict(format!(
+            "Storage with name '{}' already exists",
+            new_name
+        )));
     }
 
     // Validate default_user if being changed
@@ -1011,7 +1012,7 @@ async fn directory_index_impl(
     state: Arc<AppState>,
     req: Request<Body>,
     auth: &Auth,
-) -> Result<impl IntoResponse, ApiError> {
+) -> Result<impl IntoResponse + use<>, ApiError> {
     let storage = StorageWrapper::find_by_id(&state.db, storage_id)
         .await
         .map_err(|e| storage_lookup_err(e, storage_id))?;
@@ -1023,20 +1024,20 @@ async fn directory_index_impl(
 
     // If it's a file, serve it directly with content-type (any backend).
     if !storage.is_local() {
-        if let Ok(stat) = storage.stat_entry(normalized_path).await {
-            if !stat.is_dir() {
-                return Ok(serve_storage_file(&storage, normalized_path, None, req)
-                    .await?
-                    .into_response());
-            }
-        }
-    } else if let Ok(full_path) = storage.get_full_path(normalized_path) {
-        if full_path.is_file() {
-            let content_type = detect_content_type(&full_path).await;
-            return Ok(serve_file_response(full_path, content_type, req)
-                .await
+        if let Ok(stat) = storage.stat_entry(normalized_path).await
+            && !stat.is_dir()
+        {
+            return Ok(serve_storage_file(&storage, normalized_path, None, req)
+                .await?
                 .into_response());
         }
+    } else if let Ok(full_path) = storage.get_full_path(normalized_path)
+        && full_path.is_file()
+    {
+        let content_type = detect_content_type(&full_path).await;
+        return Ok(serve_file_response(full_path, content_type, req)
+            .await
+            .into_response());
     }
 
     // It's a directory - list entries and return HTML
@@ -1121,7 +1122,7 @@ async fn serve_file_with_content_type(
     req: Request<Body>,
     forced_content_type: Option<&'static str>,
     auth: &Auth,
-) -> Result<impl IntoResponse, ApiError> {
+) -> Result<impl IntoResponse + use<>, ApiError> {
     let storage = StorageWrapper::find_by_id(&state.db, storage_id)
         .await
         .map_err(|e| storage_lookup_err(e, storage_id))?;
@@ -1923,12 +1924,12 @@ async fn get_share_context(
     .ok_or_else(|| not_found_msg("Share not found"))?;
 
     // Check expiration.
-    if let Some(expires_at) = share.expires_at {
-        if expires_at < chrono::Utc::now().naive_utc() {
-            return Err(ApiError::Gone {
-                msg: "Share has expired".to_string(),
-            });
-        }
+    if let Some(expires_at) = share.expires_at
+        && expires_at < chrono::Utc::now().naive_utc()
+    {
+        return Err(ApiError::Gone {
+            msg: "Share has expired".to_string(),
+        });
     }
 
     // Verify access.
@@ -2130,20 +2131,20 @@ async fn share_index_impl(
 
     // If it's a file, serve it directly (any backend)
     if !storage.is_local() {
-        if let Ok(stat) = storage.stat_entry(&full_path).await {
-            if !stat.is_dir() {
-                return Ok(serve_storage_file(&storage, &full_path, None, req)
-                    .await?
-                    .into_response());
-            }
-        }
-    } else if let Ok(abs_path) = storage.get_full_path(&full_path) {
-        if abs_path.is_file() {
-            let content_type = detect_content_type(&abs_path).await;
-            return Ok(serve_file_response(abs_path, content_type, req)
-                .await
+        if let Ok(stat) = storage.stat_entry(&full_path).await
+            && !stat.is_dir()
+        {
+            return Ok(serve_storage_file(&storage, &full_path, None, req)
+                .await?
                 .into_response());
         }
+    } else if let Ok(abs_path) = storage.get_full_path(&full_path)
+        && abs_path.is_file()
+    {
+        let content_type = detect_content_type(&abs_path).await;
+        return Ok(serve_file_response(abs_path, content_type, req)
+            .await
+            .into_response());
     }
 
     // Directory listing → HTML
@@ -2597,7 +2598,7 @@ async fn scan_tree(
         Err(e) => {
             return Err(internal(format!(
                 "Error scanning directory '{sub_path}': {e}"
-            )))
+            )));
         }
     };
 

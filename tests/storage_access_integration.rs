@@ -10,7 +10,7 @@ use byteburrow::auth::Auth;
 use byteburrow::config::Config;
 use byteburrow::entity::{group, group_user, storage, user};
 use byteburrow::migration::Migrator;
-use byteburrow::web::{require_storage_access, ApiError};
+use byteburrow::web::{ApiError, require_storage_access};
 use sea_orm::{ActiveModelTrait, DatabaseConnection, Set};
 use sea_orm_migration::MigratorTrait;
 use std::sync::atomic::{AtomicU32, Ordering};

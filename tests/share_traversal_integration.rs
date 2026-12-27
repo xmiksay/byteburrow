@@ -19,7 +19,7 @@ use byteburrow::entity::{entry, group, shared, storage, user};
 use byteburrow::job::JobRunner;
 use byteburrow::migration::Migrator;
 use byteburrow::plugin::PluginRegistry;
-use byteburrow::web::{storage as storage_web, AppState};
+use byteburrow::web::{AppState, storage as storage_web};
 use chrono::Utc;
 use minijinja::Environment;
 use sea_orm::{ActiveModelTrait, DatabaseConnection, Set};

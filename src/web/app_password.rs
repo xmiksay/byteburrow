@@ -8,16 +8,16 @@
 //! mint a fresh app password or reset the account password, and revoking the
 //! stolen token would no longer cut the thief off.
 
-use crate::auth::{app_password as core, Auth};
+use crate::auth::{Auth, app_password as core};
 use crate::entity::app_password;
 use crate::web::{
-    bad_request, forbidden, internal, message, not_found, ApiError, AppState, ErrorResponse,
-    MessageResponse, Page, Pagination,
+    ApiError, AppState, ErrorResponse, MessageResponse, Page, Pagination, bad_request, forbidden,
+    internal, message, not_found,
 };
 use axum::{
+    Json, Router,
     extract::{Path, Query, State},
     routing::{delete, get},
-    Json, Router,
 };
 use chrono::{DateTime, Utc};
 use sea_orm::{ColumnTrait, EntityTrait, PaginatorTrait, QueryFilter, QueryOrder};

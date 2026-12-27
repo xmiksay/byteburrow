@@ -7,7 +7,7 @@
 use axum::{
     body::{Body, Bytes},
     extract::{Path as AxumPath, Request, State},
-    http::{header, HeaderMap, HeaderName, HeaderValue, Method, StatusCode},
+    http::{HeaderMap, HeaderName, HeaderValue, Method, StatusCode, header},
     response::{IntoResponse, Response},
 };
 use chrono::{DateTime, Utc};
@@ -16,15 +16,15 @@ use std::time::SystemTime;
 
 use crate::auth::Auth;
 use crate::entity::entry::EntryType;
-use crate::storage::{determine_content_type, Storage};
+use crate::storage::{Storage, determine_content_type};
 use crate::web::{
-    bad_request, conflict, internal, not_found_msg, require_storage_path_access,
-    require_storage_path_write_access, ApiError, AppState,
+    ApiError, AppState, bad_request, conflict, internal, not_found_msg,
+    require_storage_path_access, require_storage_path_write_access,
 };
 
 use super::util::{
-    check_lock_for_write, delete_lock_async, if_header_tokens, multistatus, parse_timeout,
-    persist_lock, DavProp, DavResponse, LockManager, PropFind,
+    DavProp, DavResponse, LockManager, PropFind, check_lock_for_write, delete_lock_async,
+    if_header_tokens, multistatus, parse_timeout, persist_lock,
 };
 
 /// Maximum WebDAV request body we'll buffer in memory (e.g. a PUT). Larger
@@ -46,7 +46,10 @@ pub async fn root_handler() -> impl IntoResponse {
     (
         StatusCode::OK,
         [
-            (H_DAV, HeaderValue::from_static("1, 2, calendar-access, addressbook")),
+            (
+                H_DAV,
+                HeaderValue::from_static("1, 2, calendar-access, addressbook"),
+            ),
             (H_MS_AUTHOR_VIA, HeaderValue::from_static("DAV")),
             (
                 header::ALLOW,
@@ -918,7 +921,7 @@ fn escape_html(s: &str) -> String {
 /// still contains only ASCII, so it is safe to interpolate into an HTML
 /// attribute without further escaping.
 fn encode_path_segment(s: &str) -> String {
-    use percent_encoding::{utf8_percent_encode, AsciiSet, CONTROLS};
+    use percent_encoding::{AsciiSet, CONTROLS, utf8_percent_encode};
 
     // Reserved + delimiters that have meaning in a URL path. We keep `/` so a
     // segment containing a slash round-trips; everything else that's special

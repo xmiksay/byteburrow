@@ -5,11 +5,11 @@
 //!
 //! Requires `DATABASE_URL` (see `auth_integration.rs`).
 
+use axum::Router;
 use axum::body::Body;
-use axum::http::{header, Request, StatusCode};
+use axum::http::{Request, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::any;
-use axum::Router;
 use base64::Engine as _;
 use byteburrow::auth::Auth;
 use byteburrow::config::Config;
@@ -17,7 +17,7 @@ use byteburrow::entity::{group, storage, user};
 use byteburrow::job::JobRunner;
 use byteburrow::migration::Migrator;
 use byteburrow::plugin::PluginRegistry;
-use byteburrow::web::{storage as storage_web, AppState};
+use byteburrow::web::{AppState, storage as storage_web};
 use minijinja::Environment;
 use sea_orm::{ActiveModelTrait, DatabaseConnection, EntityTrait, Set};
 use sea_orm_migration::MigratorTrait;

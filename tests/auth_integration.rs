@@ -8,10 +8,10 @@
 //! background tasks on the runtime that created it, so reusing the pool
 //! from a different (and by-then-dropped) per-test runtime hangs.
 
-use axum::body::{to_bytes, Body};
-use axum::http::{header, Request, StatusCode};
-use axum::routing::get;
 use axum::Router;
+use axum::body::{Body, to_bytes};
+use axum::http::{Request, StatusCode, header};
+use axum::routing::get;
 use byteburrow::auth::{Auth, AuthError};
 use byteburrow::config::Config;
 use byteburrow::entity::user;

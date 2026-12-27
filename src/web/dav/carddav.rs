@@ -9,16 +9,16 @@
 
 use axum::{
     body::Body,
-    http::{header, HeaderValue, StatusCode},
+    http::{HeaderValue, StatusCode, header},
     response::{IntoResponse, Response},
 };
 use std::sync::Arc;
 
 use crate::auth::Auth;
 use crate::storage::Storage;
-use crate::web::{internal, require_storage_path_access, ApiError, AppState};
+use crate::web::{ApiError, AppState, internal, require_storage_path_access};
 
-use super::util::{multistatus, DavProp, DavResponse};
+use super::util::{DavProp, DavResponse, multistatus};
 
 /// Marker file placed in an address book collection's directory.
 pub const ADDRESSBOOK_MARKER: &str = ".carddav-addressbook";
@@ -162,8 +162,8 @@ async fn object_resources_in(storage: &Storage, path: &str) -> Result<Vec<String
 }
 
 fn parse_report_element(body: &[u8]) -> Option<String> {
-    use quick_xml::events::Event;
     use quick_xml::Reader;
+    use quick_xml::events::Event;
     let s = std::str::from_utf8(body).ok()?;
     let mut reader = Reader::from_str(s);
     reader.config_mut().trim_text(true);
@@ -192,8 +192,8 @@ fn body_contains(body: &[u8], needle: &[u8]) -> bool {
 }
 
 fn extract_hrefs(body: &[u8]) -> Vec<String> {
-    use quick_xml::events::Event;
     use quick_xml::Reader;
+    use quick_xml::events::Event;
     let s = match std::str::from_utf8(body) {
         Ok(s) => s,
         Err(_) => return Vec::new(),

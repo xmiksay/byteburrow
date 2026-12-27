@@ -4,9 +4,9 @@
 //! user/group/storage fixtures and request helpers.
 #![allow(dead_code)]
 
+use axum::Router;
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
-use axum::Router;
 use base64::Engine;
 use byteburrow::auth::Auth;
 use byteburrow::config::Config;

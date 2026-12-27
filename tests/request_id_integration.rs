@@ -2,11 +2,11 @@
 //! `INTERNAL_BODY`, and the response carries the `x-request-id` that the
 //! logged error is tagged with (`web::request_id`).
 
+use axum::Router;
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
 use axum::routing::get;
-use axum::Router;
-use byteburrow::web::{internal, request_id, ApiError, INTERNAL_BODY};
+use byteburrow::web::{ApiError, INTERNAL_BODY, internal, request_id};
 use tower::ServiceExt;
 
 fn app() -> Router {

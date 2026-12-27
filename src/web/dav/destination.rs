@@ -2,7 +2,7 @@
 
 use axum::http::{HeaderMap, HeaderName};
 
-use crate::web::{bad_request, safe_path, ApiError};
+use crate::web::{ApiError, bad_request, safe_path};
 
 const H_DESTINATION: HeaderName = HeaderName::from_static("destination");
 

@@ -1,7 +1,7 @@
 //! Reading a new password for CLI commands without it ever being a CLI
 //! argument (which would land in shell history and `ps`).
 
-use anyhow::{bail, Context, Result};
+use anyhow::{Context, Result, bail};
 use secrecy::{ExposeSecret, SecretString};
 use std::io::{BufRead, IsTerminal};
 

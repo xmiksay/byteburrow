@@ -7,7 +7,7 @@ use tracing::info;
 
 use crate::entity::{entry, meta, photo};
 use crate::plugin::{MergedClassification, PluginRegistry};
-use crate::storage::{determine_content_type, Storage};
+use crate::storage::{Storage, determine_content_type};
 
 use super::{exif, face};
 
@@ -427,7 +427,7 @@ mod tests {
     // takes through `face_match::match_embedding`.
 
     use crate::entity::{contact, face_reference};
-    use crate::face_match::{floats_to_bytes, MatchParams};
+    use crate::face_match::{MatchParams, floats_to_bytes};
     use chrono::{FixedOffset, Utc};
 
     /// Insert a contact with a fixed id so face_reference rows can point at it.

@@ -121,18 +121,22 @@ mod tests {
         let m = model(Some(stored));
         let pw = m.decrypt_remote_password(&keys).unwrap().unwrap();
         assert_eq!(pw.expose_secret(), "app-pw");
-        assert!(model(None)
-            .decrypt_remote_password(&keys)
-            .unwrap()
-            .is_none());
+        assert!(
+            model(None)
+                .decrypt_remote_password(&keys)
+                .unwrap()
+                .is_none()
+        );
     }
 
     #[test]
     fn plaintext_column_value_is_rejected() {
         let keys = Keys::from_master(&[9; 32]);
-        assert!(model(Some("app-pw".into()))
-            .decrypt_remote_password(&keys)
-            .is_err());
+        assert!(
+            model(Some("app-pw".into()))
+                .decrypt_remote_password(&keys)
+                .is_err()
+        );
     }
 
     #[test]

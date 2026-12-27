@@ -23,7 +23,7 @@ use byteburrow::entity::{entry, group, storage, user};
 use byteburrow::job::JobRunner;
 use byteburrow::migration::Migrator;
 use byteburrow::plugin::PluginRegistry;
-use byteburrow::web::{storage as storage_web, AppState};
+use byteburrow::web::{AppState, storage as storage_web};
 use sea_orm::{
     ActiveModelTrait, ColumnTrait, DatabaseConnection, EntityTrait, PaginatorTrait, QueryFilter,
     Set,

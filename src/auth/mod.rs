@@ -3,15 +3,14 @@ pub mod basic;
 
 use crate::entity::{group, token, user};
 use axum::{
-    async_trait,
+    RequestPartsExt, async_trait,
     extract::{ConnectInfo, FromRequestParts},
-    http::{request::Parts, HeaderMap, StatusCode},
+    http::{HeaderMap, StatusCode, request::Parts},
     response::{IntoResponse, Response},
-    RequestPartsExt,
 };
 use axum_extra::{
-    headers::{authorization::Bearer, Authorization},
     TypedHeader,
+    headers::{Authorization, authorization::Bearer},
 };
 use chrono::{Duration, Utc};
 use sea_orm::{ActiveModelTrait, ColumnTrait, ConnectionTrait, EntityTrait, QueryFilter, Set};
@@ -160,13 +159,13 @@ pub(crate) async fn extract_token(parts: &mut Parts) -> Option<String> {
     }
 
     // 2. Cookie: session_token=...
-    if let Some(cookie_header) = parts.headers.get(axum::http::header::COOKIE) {
-        if let Ok(cookies) = cookie_header.to_str() {
-            for cookie in cookies.split(';') {
-                let cookie = cookie.trim();
-                if let Some(token_value) = cookie.strip_prefix("session_token=") {
-                    return Some(token_value.trim().to_string());
-                }
+    if let Some(cookie_header) = parts.headers.get(axum::http::header::COOKIE)
+        && let Ok(cookies) = cookie_header.to_str()
+    {
+        for cookie in cookies.split(';') {
+            let cookie = cookie.trim();
+            if let Some(token_value) = cookie.strip_prefix("session_token=") {
+                return Some(token_value.trim().to_string());
             }
         }
     }
@@ -226,8 +225,8 @@ impl Auth {
     /// returning a self-describing PHC string (algorithm + params + salt +
     /// hash all encoded together).
     pub fn hash_password(password: &str) -> Result<String, AuthError> {
-        use argon2::password_hash::{rand_core::OsRng, PasswordHasher, SaltString};
         use argon2::Argon2;
+        use argon2::password_hash::{PasswordHasher, SaltString, rand_core::OsRng};
 
         let salt = SaltString::generate(&mut OsRng);
         Argon2::default()

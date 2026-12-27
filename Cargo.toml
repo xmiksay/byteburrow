@@ -1,5 +1,5 @@
 [workspace]
-resolver = "2"
+resolver = "3"
 members = [".", "byteburrow-plugin-api", "plugins/*"]
 exclude = ["plugins/face-embedder/service"]
 
@@ -8,6 +8,8 @@ name = "byteburrow"
 version.workspace = true
 edition.workspace = true
 authors.workspace = true
+description.workspace = true
+documentation.workspace = true
 
 [dependencies]
 axum = { workspace = true, features = ["ws"] }
@@ -55,7 +57,7 @@ zeroize = "1"
 
 [workspace.package]
 version = "0.1.0"
-edition = "2021"
+edition = "2024"
 authors = ["Martin Miksanik"]
 description = "ByteBurrow - Personal cloud system"
 documentation = "https://gitlab.com/xmiksay/byteburrow#"

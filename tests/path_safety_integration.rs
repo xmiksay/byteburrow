@@ -12,7 +12,7 @@
 mod common;
 
 use axum::body::Body;
-use axum::http::{header, Method, Request, StatusCode};
+use axum::http::{Method, Request, StatusCode, header};
 use byteburrow::entity::storage;
 use byteburrow::web::{dav, storage as storage_web};
 use common::*;

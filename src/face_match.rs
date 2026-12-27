@@ -106,11 +106,11 @@ pub fn match_embedding(
                 return None;
             }
             let runner_up = ranked.get(1).map(|(_, s)| *s);
-            if let Some(second) = runner_up {
-                if similarity - second < params.margin {
-                    // Ambiguous: two contacts are within the margin of each other.
-                    return None;
-                }
+            if let Some(second) = runner_up
+                && similarity - second < params.margin
+            {
+                // Ambiguous: two contacts are within the margin of each other.
+                return None;
             }
             Some(FaceMatch {
                 contact_id,

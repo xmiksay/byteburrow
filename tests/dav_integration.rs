@@ -12,8 +12,8 @@
 use std::sync::{Arc, Once, OnceLock};
 use std::time::SystemTime;
 
-use axum::body::{to_bytes, Body};
-use axum::http::{header, HeaderName, Method, Request, StatusCode};
+use axum::body::{Body, to_bytes};
+use axum::http::{HeaderName, Method, Request, StatusCode, header};
 use sea_orm::{ActiveModelTrait, DatabaseConnection, Set};
 use sea_orm_migration::MigratorTrait;
 use tokio::sync::OnceCell;
@@ -23,8 +23,8 @@ use byteburrow::auth::Auth;
 use byteburrow::config::Config;
 use byteburrow::entity::{storage, user};
 use byteburrow::migration::Migrator;
-use byteburrow::web::dav;
 use byteburrow::web::AppState;
+use byteburrow::web::dav;
 
 // Shared process-lifetime runtime + DB, mirroring `auth_integration.rs`.
 static RUNTIME: OnceLock<tokio::runtime::Runtime> = OnceLock::new();
@@ -223,13 +223,14 @@ fn options_advertises_dav_versions() {
             .body(Body::empty())
             .unwrap();
         let resp = app.oneshot(req).await.unwrap();
-        assert!(resp
-            .headers()
-            .get("dav")
-            .unwrap()
-            .to_str()
-            .unwrap()
-            .contains("calendar-access"));
+        assert!(
+            resp.headers()
+                .get("dav")
+                .unwrap()
+                .to_str()
+                .unwrap()
+                .contains("calendar-access")
+        );
     });
 }
 

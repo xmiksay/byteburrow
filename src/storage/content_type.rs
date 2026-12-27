@@ -15,10 +15,9 @@ pub fn determine_content_type(path: &Path, data: &[u8]) -> &'static str {
         .and_then(|e| e.to_str())
         .map(|e| !e.is_empty())
         .unwrap_or(false)
+        && let Some(mime) = mime_guess::from_path(path).first()
     {
-        if let Some(mime) = mime_guess::from_path(path).first() {
-            return intern(mime.essence_str());
-        }
+        return intern(mime.essence_str());
     }
 
     // 2. Magic-byte fallback for binary formats.

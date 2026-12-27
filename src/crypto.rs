@@ -7,7 +7,7 @@
 //! (Nextcloud app passwords). Distinct info labels keep the subkeys
 //! independent, so neither use can leak material useful to the other.
 
-use anyhow::{anyhow, bail, Context, Result};
+use anyhow::{Context, Result, anyhow, bail};
 use base64::Engine;
 use chacha20poly1305::aead::{Aead, AeadCore, KeyInit, OsRng};
 use chacha20poly1305::{ChaCha20Poly1305, Nonce};

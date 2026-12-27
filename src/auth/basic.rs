@@ -25,7 +25,7 @@ use zeroize::Zeroizing;
 
 use super::AuthError;
 use crate::entity::user;
-use crate::web::rate_limit::{auth_failure_limiter, RateLimiter};
+use crate::web::rate_limit::{RateLimiter, auth_failure_limiter};
 
 pub const CACHE_TTL: Duration = Duration::from_secs(5 * 60);
 pub const CACHE_CAPACITY: usize = 1024;
@@ -122,8 +122,8 @@ fn cache() -> &'static CredentialCache {
 /// not parse as a PHC string is rejected (ADR 0009 dropped the legacy SHA-256
 /// format). CPU-heavy — call through [`verify_blocking`] from async code.
 pub(crate) fn verify_password(password: &str, stored: &str) -> bool {
-    use argon2::password_hash::{PasswordHash, PasswordVerifier};
     use argon2::Argon2;
+    use argon2::password_hash::{PasswordHash, PasswordVerifier};
 
     PasswordHash::new(stored).is_ok_and(|parsed| {
         Argon2::default()

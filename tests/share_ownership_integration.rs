@@ -16,7 +16,7 @@ use byteburrow::entity::{entry, group, group_user, shared, storage, user};
 use byteburrow::job::JobRunner;
 use byteburrow::migration::Migrator;
 use byteburrow::plugin::PluginRegistry;
-use byteburrow::web::{require_entry_owner, storage as storage_web, ApiError, AppState};
+use byteburrow::web::{ApiError, AppState, require_entry_owner, storage as storage_web};
 use minijinja::Environment;
 use sea_orm::{ActiveModelTrait, DatabaseConnection, Set};
 use sea_orm_migration::MigratorTrait;

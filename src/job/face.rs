@@ -3,7 +3,7 @@ use std::collections::HashSet;
 use tracing::{info, warn};
 
 use crate::entity::{face_reference, meta};
-use crate::face_match::{bytes_to_floats, floats_to_bytes, match_embedding, Exemplar, MatchParams};
+use crate::face_match::{Exemplar, MatchParams, bytes_to_floats, floats_to_bytes, match_embedding};
 use crate::plugin::MergedClassification;
 
 /// Model identity assumed for embeddings that predate model metadata (rows
@@ -294,7 +294,11 @@ impl std::fmt::Display for RematchOutcome {
         write!(
             f,
             "{} considered, {} assigned, {} cleared, {} unchanged, {} skipped, {} file metas updated",
-            self.considered, self.assigned, self.cleared, self.unchanged, self.skipped,
+            self.considered,
+            self.assigned,
+            self.cleared,
+            self.unchanged,
+            self.skipped,
             self.metas_updated
         )
     }

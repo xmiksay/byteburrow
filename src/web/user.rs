@@ -2,15 +2,15 @@ use crate::auth::{Auth, AuthError};
 use crate::entity::user;
 use crate::web::app_password::{require_session, validate_account_password};
 use crate::web::{
-    bad_request, conflict, forbidden, internal, message, not_found, require_admin, save_or_err,
-    user_name_taken, ApiError, AppState, ErrorResponse, MessageResponse, Page, Pagination,
+    ApiError, AppState, ErrorResponse, MessageResponse, Page, Pagination, bad_request, conflict,
+    forbidden, internal, message, not_found, require_admin, save_or_err, user_name_taken,
 };
 use axum::{
+    Json, Router,
     extract::{ConnectInfo, Path, Query, State},
-    http::{header, HeaderMap},
+    http::{HeaderMap, header},
     response::IntoResponse,
     routing::{get, post},
-    Json, Router,
 };
 use sea_orm::{ActiveModelTrait, ColumnTrait, EntityTrait, PaginatorTrait, QueryFilter, Set};
 use secrecy::{ExposeSecret, SecretString};
@@ -436,13 +436,14 @@ async fn update_user_handler(
         .await?
         .ok_or_else(|| not_found("User", user_id))?;
 
-    if let Some(ref new_username) = payload.username {
-        if new_username != &user.username && user_name_taken(&state.db, new_username).await? {
-            return Err(conflict(format!(
-                "Username '{}' already exists",
-                new_username
-            )));
-        }
+    if let Some(ref new_username) = payload.username
+        && new_username != &user.username
+        && user_name_taken(&state.db, new_username).await?
+    {
+        return Err(conflict(format!(
+            "Username '{}' already exists",
+            new_username
+        )));
     }
 
     if let Some(ref password) = payload.password {

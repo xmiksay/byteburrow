@@ -27,7 +27,7 @@ pub mod destination;
 pub mod util;
 pub mod webdav;
 
-use axum::{routing::any, Router};
+use axum::{Router, routing::any};
 
 use crate::web::AppState;
 use std::sync::Arc;
@@ -62,10 +62,10 @@ pub fn router() -> Router<Arc<AppState>> {
 
 #[cfg(test)]
 mod tests {
+    use axum::Router;
     use axum::body::Body;
     use axum::http::{Method, Request, StatusCode};
     use axum::routing::any;
-    use axum::Router;
     use tower::ServiceExt;
 
     /// Routing regression for the storage-root directory listing.

@@ -12,7 +12,7 @@ use tracing::instrument;
 pub mod nextcloud;
 
 pub use nextcloud::{
-    is_local_backend, normalize_backend, NextcloudClient, BACKEND_LOCAL, BACKEND_NEXTCLOUD,
+    BACKEND_LOCAL, BACKEND_NEXTCLOUD, NextcloudClient, is_local_backend, normalize_backend,
 };
 
 mod content_type;

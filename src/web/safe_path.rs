@@ -18,7 +18,7 @@
 use axum::{extract::Request, http::HeaderName, middleware::Next, response::IntoResponse};
 use percent_encoding::percent_decode_str;
 
-use crate::web::{bad_request, ApiError};
+use crate::web::{ApiError, bad_request};
 
 const DESTINATION: HeaderName = HeaderName::from_static("destination");
 

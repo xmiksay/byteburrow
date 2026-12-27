@@ -1,7 +1,7 @@
 use base64::Engine;
 use byteburrow_plugin_api::{
-    declare_plugin, ClassificationResult, ClassifierPlugin, FileContext, PluginConfig,
-    API_VERSION_MAJOR, API_VERSION_MINOR,
+    API_VERSION_MAJOR, API_VERSION_MINOR, ClassificationResult, ClassifierPlugin, FileContext,
+    PluginConfig, declare_plugin,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -146,12 +146,12 @@ fn parse_keywords(raw: &str) -> Result<Vec<String>, String> {
     }
 
     // Try to find a JSON array in the response
-    if let Some(start) = trimmed.find('[') {
-        if let Some(end) = trimmed.rfind(']') {
-            let slice = &trimmed[start..=end];
-            if let Ok(keywords) = serde_json::from_str::<Vec<String>>(slice) {
-                return Ok(clean_keywords(keywords));
-            }
+    if let Some(start) = trimmed.find('[')
+        && let Some(end) = trimmed.rfind(']')
+    {
+        let slice = &trimmed[start..=end];
+        if let Ok(keywords) = serde_json::from_str::<Vec<String>>(slice) {
+            return Ok(clean_keywords(keywords));
         }
     }
 

@@ -6,10 +6,10 @@
 //! Shares the process-lifetime runtime/DB setup pattern with
 //! `auth_integration.rs` / `storage_access_integration.rs`.
 
+use axum::Router;
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
 use axum::routing::get;
-use axum::Router;
 use byteburrow::auth::Auth;
 use byteburrow::config::Config;
 use byteburrow::entity::entry::EntryType;
@@ -17,7 +17,7 @@ use byteburrow::entity::{entry, group, shared, storage, user};
 use byteburrow::job::JobRunner;
 use byteburrow::migration::Migrator;
 use byteburrow::plugin::PluginRegistry;
-use byteburrow::web::{storage as storage_web, ws, AppState};
+use byteburrow::web::{AppState, storage as storage_web, ws};
 use sea_orm::{ActiveModelTrait, DatabaseConnection, EntityTrait, Set};
 use sea_orm_migration::MigratorTrait;
 use std::sync::atomic::{AtomicU32, Ordering};

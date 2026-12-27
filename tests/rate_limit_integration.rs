@@ -13,11 +13,11 @@
 //! run to avoid cross-test interference with whatever quota state earlier tests
 //! in the binary may have left behind.
 
+use axum::Router;
 use axum::body::Body;
-use axum::http::{header, Request, StatusCode};
+use axum::http::{Request, StatusCode, header};
 use axum::middleware::from_fn;
 use axum::routing::get;
-use axum::Router;
 use byteburrow::config::Config;
 use byteburrow::web::rate_limit::share_rate_limit;
 use std::sync::{Arc, Once};
