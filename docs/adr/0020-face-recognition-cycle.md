@@ -27,15 +27,27 @@ lives — must be fixed so the worker stays context-free.
    result is not written as opaque "plugin data"; a new op that core must not
    interpret gets its own ADR (and, if needed, a generic `analysis(hash, kind,
    model, data jsonb)` table then — not before).
-3. **Embeddings are `halfvec`** (pgvector, half precision — half the size of
-   `f32`, accuracy loss irrelevant for cosine matching). Each embedding
-   carries `model_id`, `model_version`, `dim`; embeddings of different models
-   are never compared. Search uses a partial HNSW index per model
-   (`USING hnsw ((embedding::halfvec(N)) halfvec_cosine_ops) WHERE
-   model_id = … AND model_version = …`), created by core when a model
-   identity is first seen.
-4. **Matching (core, SQL)**: for a new face, a kNN query over *confirmed*
-   faces of the same model returns the nearest exemplars per contact; the
+3. **A face and its embeddings are separate rows; several models coexist.**
+   - `face(id, hash, face_index, bbox, contact_id, confirmed, pinned)` — the
+     detected face and the user's decision about it. Model-independent.
+   - `face_embedding(face_id, model_id, model_version, dim, embedding
+     halfvec)`, unique `(face_id, model_id, model_version)` — one row per
+     model that embedded the face. `halfvec` (half precision) halves the size;
+     the accuracy loss is irrelevant for cosine matching.
+   - Embeddings of different models are never compared. Search uses a
+     partial HNSW index per model (`USING hnsw ((embedding::halfvec(N))
+     halfvec_cosine_ops) WHERE model_id = … AND model_version = …`), created
+     by core when a model identity is first seen.
+   - Queue dedup is per model: `task(hash, kind, model)`, so adding a model
+     enqueues only that model's work; detection and other ops are not
+     repeated.
+   - **One active model decides** (core config `FACE_MODEL`). Other models'
+     embeddings are stored and indexed but only used once made active — e.g.
+     to compare quality before switching. No voting across models.
+   - The same pattern serves other embedding kinds later (e.g. whole-image
+     embeddings for semantic search: `image_embedding(hash, model, …)`).
+4. **Matching (core, SQL)**: for a new face, a kNN query over the active
+   model's embeddings of *confirmed* faces returns the nearest exemplars per contact; the
    existing rule decides — best similarity ≥ threshold and ≥ margin ahead of
    the best *different* contact (`FACE_MATCH_THRESHOLD`/`_MARGIN`). A match is
    a **suggestion** (`contact_id` set, `confirmed = false`).
@@ -47,10 +59,16 @@ lives — must be fixed so the worker stays context-free.
    faces without a suggestion by kNN neighbours above the threshold
    (union-find over neighbour pairs, in batches); the UI offers a cluster as
    "who is this?" and naming it confirms all its faces at once.
-7. **Model change** = new model identity: core re-enqueues `analyze` for all
-   hashes; old-model faces stay until the new ones exist, then are deleted;
-   exemplars must be re-confirmed (assisted by clustering), because vectors of
-   two models are not comparable.
+7. **Model change** = a new model identity: core enqueues that model's
+   embedding tasks for all faces (the worker embeds the stored face crops'
+   source images; detection is reused). Confirmations live on `face`, so
+   every confirmed face automatically becomes an exemplar for the new model —
+   **nothing has to be re-confirmed**. Once the new model covers the library
+   it is made active; the old model's rows and index are dropped when no
+   longer wanted. A change of the *detector* produces new `face` rows; core
+   carries `contact_id`/`confirmed`/`pinned` over to the new face with the
+   best bbox overlap (IoU ≥ 0.5) on the same image, the rest go to
+   clustering.
 
 ## To validate in code before accepting
 
@@ -68,5 +86,7 @@ lives — must be fixed so the worker stays context-free.
 - `face_match.rs` shrinks to the decision rule over SQL results; the
   in-memory exemplar scan disappears.
 - Matching quality depends on confirmed exemplars; clustering makes building
-  them cheap.
+  them cheap, and they survive model changes.
+- Storage grows with every kept model (≈ 1 KB per face per 512-dim
+  `halfvec` model); dropping a retired model is a single delete + index drop.
 - Requires `pgvector` (ADR 0019).
