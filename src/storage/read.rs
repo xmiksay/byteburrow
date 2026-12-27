@@ -1,0 +1,187 @@
+//! Backend-independent read API (ADR 0016, issue #90): `stat` + ranged byte
+//! stream. The file-byte responses — raw downloads, the browsable index,
+//! public share links and DAV GET — go through these two calls and never
+//! touch a local filesystem path. Not covered yet, and so further obligations
+//! of a non-local backend (S3, #97): `read_file` (CalDAV/CardDAV REPORT),
+//! `stat_entry` (PROPFIND) and `list_directory_fs` (DAV REPORT, and every
+//! listing via [`Storage::list_visible`]).
+//!
+//! The local backend keeps its rules here: paths resolve canonically inside
+//! the storage root (a symlink leaving it is refused), and only regular files
+//! are streamed — a FIFO, socket or device node is `NotFound`, never opened.
+
+use super::{DirectoryEntry, Storage, determine_content_type, is_temp_name};
+use crate::entity::entry::EntryType;
+use bytes::Bytes;
+use chrono::{DateTime, Utc};
+use futures_util::Stream;
+use std::io;
+use std::ops::Range;
+use std::pin::Pin;
+use tokio::io::{AsyncReadExt, AsyncSeekExt};
+
+/// A stream of file bytes; never buffers the whole file.
+pub type ByteStream = Pin<Box<dyn Stream<Item = io::Result<Bytes>> + Send>>;
+
+/// What a reader needs to know about one path before streaming it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ObjectStat {
+    /// `File`, `Directory`, or `Symlink` (any other non-regular file).
+    pub kind: EntryType,
+    pub size: u64,
+    pub modified_at: DateTime<Utc>,
+    /// Strong validator derived from size + mtime in µs ([`etag`]).
+    pub etag: String,
+    /// Detected MIME type (by extension, else magic bytes); empty for
+    /// anything but a regular file.
+    pub content_type: &'static str,
+}
+
+impl ObjectStat {
+    pub fn is_file(&self) -> bool {
+        self.kind == EntryType::File
+    }
+
+    pub fn is_dir(&self) -> bool {
+        self.kind == EntryType::Directory
+    }
+}
+
+/// Entity tag of a file version: size + mtime in microseconds, quoted. Strong
+/// (it backs `If-Range`), so whole seconds would be too coarse: a same-size
+/// rewrite within one second would keep the tag. Microseconds is the DB
+/// row's mtime precision (both truncate), so a DAV PUT can report the tag a
+/// later GET returns.
+pub fn etag(size: u64, modified_at: DateTime<Utc>) -> String {
+    let mtime = u64::try_from(modified_at.timestamp_micros()).unwrap_or(0);
+    format!("\"{size:x}-{mtime:x}\"")
+}
+
+/// Bytes read from a file without a known extension to sniff its type.
+const SNIFF_LEN: u64 = 1024;
+
+impl Storage {
+    /// Kind, size, mtime, ETag and content type of `path`. `NotFound` when it
+    /// does not exist; `PermissionDenied` when it resolves outside the root.
+    pub async fn stat(&self, path: &str) -> io::Result<ObjectStat> {
+        let (full_path, stat) = self.resolve_entry(path).await?;
+        let content_type = if stat.entry_type == EntryType::File {
+            match determine_content_type(&full_path, &[]) {
+                "application/octet-stream" => {
+                    let head = self.read_file_prefix(path, SNIFF_LEN).await?;
+                    determine_content_type(&full_path, &head)
+                }
+                known => known,
+            }
+        } else {
+            ""
+        };
+        Ok(ObjectStat {
+            kind: stat.entry_type,
+            size: stat.size,
+            modified_at: stat.modified_at,
+            etag: etag(stat.size, stat.modified_at),
+            content_type,
+        })
+    }
+
+    /// Stream `range` (byte offsets, end exclusive) of the regular file at
+    /// `path`. `UnexpectedEof` when the file as opened is shorter than
+    /// `range.end` (it shrank since the caller's `stat`), so a response
+    /// planned from that stat is never cut short mid-body.
+    pub async fn read_range(&self, path: &str, range: Range<u64>) -> io::Result<ByteStream> {
+        let full_path = self.resolve_safe_path(path).await?;
+        // Checked before opening: opening a FIFO blocks until a writer comes.
+        if !tokio::fs::metadata(&full_path).await?.is_file() {
+            return Err(io::Error::new(
+                io::ErrorKind::NotFound,
+                "not a regular file",
+            ));
+        }
+        let mut file = tokio::fs::File::open(&full_path).await?;
+        if file.metadata().await?.len() < range.end {
+            return Err(io::Error::new(
+                io::ErrorKind::UnexpectedEof,
+                "file changed since stat",
+            ));
+        }
+        file.seek(io::SeekFrom::Start(range.start)).await?;
+        let len = range.end.saturating_sub(range.start);
+        // 64 KiB chunks: the default 4 KiB means many small reads and frames
+        // for every large download.
+        Ok(Box::pin(tokio_util::io::ReaderStream::with_capacity(
+            file.take(len),
+            64 * 1024,
+        )))
+    }
+
+    /// The kind of `path` (following symlinks inside the root) without
+    /// sniffing its content: the cheap check before a listing.
+    pub async fn kind(&self, path: &str) -> io::Result<EntryType> {
+        Ok(self.resolve_entry(path).await?.1.entry_type)
+    }
+
+    /// The listing a reader is shown: [`Self::list_directory_fs`] without
+    /// in-progress upload temp files, with each symlink reported as its
+    /// target's kind, size and times — and dropped when it is broken or
+    /// resolves outside `within` (a storage path: `""` for the storage root,
+    /// else a share's root). A share-bounded listing (`within` not empty:
+    /// token holders, share-only recipients) also hides names matching the
+    /// storage's ignore patterns; owners and storage-wide users see them
+    /// (`.git` for a DAV sync client).
+    pub async fn list_visible(&self, path: &str, within: &str) -> io::Result<Vec<DirectoryEntry>> {
+        let share_bounded = !within.is_empty();
+        let patterns = crate::ignore::parse_patterns(&self.model.ignore_patterns);
+        let bound = self.resolve_safe_path(within).await?;
+        let mut visible = Vec::new();
+        for mut e in self.list_directory_fs(path).await? {
+            let name = e.path.rsplit('/').next().unwrap_or_default();
+            if is_temp_name(name) || (share_bounded && crate::ignore::is_ignored(name, &patterns)) {
+                continue;
+            }
+            if e.entry_type == EntryType::Symlink {
+                let Ok((full, target)) = self.resolve_entry(&e.path).await else {
+                    continue;
+                };
+                if !full.starts_with(&bound) || target.entry_type == EntryType::Symlink {
+                    continue;
+                }
+                e.entry_type = target.entry_type;
+                e.size = i64::try_from(target.size).unwrap_or(i64::MAX);
+                e.modified_at = target.modified_at;
+                e.created_at = target.created_at.unwrap_or(target.modified_at);
+            }
+            visible.push(e);
+        }
+        Ok(visible)
+    }
+
+    /// Whether storage path `path` resolves, following symlinks, inside
+    /// storage path `root`. A path not created yet is judged by its deepest
+    /// existing ancestor. Confines a share token to its subtree even when a
+    /// symlink inside the share points elsewhere in the storage.
+    pub async fn resolves_within(&self, root: &str, path: &str) -> io::Result<bool> {
+        let bound = self.resolve_safe_path(root).await?;
+        let mut probe = path.trim_matches('/');
+        loop {
+            match self.resolve_safe_path(probe).await {
+                Ok(full) => return Ok(full.starts_with(&bound)),
+                Err(e) if e.kind() == io::ErrorKind::PermissionDenied => return Ok(false),
+                Err(e)
+                    if !probe.is_empty()
+                        && matches!(
+                            e.kind(),
+                            io::ErrorKind::NotFound | io::ErrorKind::NotADirectory
+                        ) =>
+                {
+                    probe = probe.rsplit_once('/').map_or("", |(parent, _)| parent);
+                }
+                Err(e) => return Err(e),
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+#[path = "read_tests.rs"]
+mod tests;

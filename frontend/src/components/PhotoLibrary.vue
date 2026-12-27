@@ -5,6 +5,7 @@ import { Camera, ChevronLeft, ChevronRight, Calendar, MapPin, X, Image as ImageI
 import { photoService } from '../services/photo'
 import type { Photo } from '../types'
 import { getBasename } from '../utils/file'
+import { rawUrl, thumbnailUrl } from '../utils/url'
 import Thumb from './Thumb.vue'
 
 
@@ -88,13 +89,11 @@ const fetchPhotos = async () => {
   }
 }
 
-const thumbnailUrl = (photo: Photo, size: string = 'small') => {
-  return `/api/storage/thumbnail/${photo.hash}/${size}`
-}
+const photoThumbnailUrl = (photo: Photo, size: string = 'small') => thumbnailUrl(photo.hash, size)
 
 const originalUrl = (photo: Photo) => {
   if (!photo.storage_id || !photo.path) return null
-  return `/api/storage/${photo.storage_id}/show/${photo.path}`
+  return rawUrl(photo.storage_id, photo.path)
 }
 
 const prevYear = () => {
@@ -386,7 +385,7 @@ onUnmounted(() => {
           >
             <!-- The placeholder shows when the thumbnail 404s (no thumbnail generated yet) -->
             <Thumb
-              :src="thumbnailUrl(photo)"
+              :src="photoThumbnailUrl(photo)"
               :alt="photo.path ? getBasename(photo.path) : photo.hash"
               loading="lazy"
             >
@@ -422,7 +421,7 @@ onUnmounted(() => {
         <div v-else class="lightbox-thumb">
           <Thumb
             :key="lightboxPhoto.hash"
-            :src="thumbnailUrl(lightboxPhoto, 'large')"
+            :src="photoThumbnailUrl(lightboxPhoto, 'large')"
             :alt="lightboxPhoto.hash"
           >
             <template #fallback><ImageIcon :size="96" class="photo-placeholder" /></template>

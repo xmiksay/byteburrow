@@ -23,7 +23,7 @@ import {
 import Login from './components/Login.vue'
 import ChangePasswordDialog from './components/ChangePasswordDialog.vue'
 import { useAuth } from './composables/useAuth'
-import { api } from './utils/api'
+import { systemService } from './services/system'
 import { storageService } from './services/storage'
 
 const router = useRouter()
@@ -88,10 +88,7 @@ const isNavActive = (name: string) => currentRouteName.value === name
 
 const fetchHealth = async () => {
   try {
-    const [health, version] = await Promise.all([
-      api.get<any>('/api/health'),
-      api.get<any>('/api/version')
-    ])
+    const [health, version] = await Promise.all([systemService.health(), systemService.version()])
     healthInfo.value = { ...health, ...version }
   } catch (err) {
     console.error('Failed to fetch health info:', err)

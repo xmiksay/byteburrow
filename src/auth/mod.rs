@@ -230,8 +230,10 @@ pub struct Auth {
 
 impl Auth {
     /// Keyed hash (HMAC-SHA256 under the token subkey derived from
-    /// `BYTEBURROW__SECRET_KEY`) of a high-entropy token — session and share
-    /// tokens are stored and looked up by this value, never in plaintext.
+    /// `BYTEBURROW__SECRET_KEY`) of a high-entropy credential — session
+    /// tokens and app passwords are stored and looked up by this value, never
+    /// in plaintext. (Share tokens are share identifiers, stored plain —
+    /// ADR 0016.)
     /// Not for passwords — see [`Auth::hash_password`].
     pub fn hash_token(token: &str) -> String {
         crate::config::Config::get().secret_key.hash_token(token)

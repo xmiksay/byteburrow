@@ -39,7 +39,6 @@ marked.use(markedHighlight({
 const props = defineProps<{
   storage: Storage
   entry: DirectoryEntry
-  shareId?: number | string  // If provided, use share-based access
   readOnly?: boolean  // Force read-only mode (e.g., share without write permission)
 }>()
 
@@ -96,12 +95,7 @@ const fetchContent = async () => {
   try {
     loading.value = true
     error.value = null
-    let text: string
-    if (props.shareId !== undefined) {
-      text = await storageService.getShareFileContent(props.shareId, props.entry.path)
-    } else {
-      text = await storageService.getFileContent(props.storage.id, props.entry.path)
-    }
+    const text = await storageService.getFileContent(props.storage.id, props.entry.path)
     content.value = text
     originalContent.value = text
     // Default to preview mode for all text files if they have content
@@ -118,11 +112,7 @@ const handleSave = async () => {
   try {
     saving.value = true
     error.value = null
-    if (props.shareId !== undefined) {
-      await storageService.updateShareFileContent(props.shareId, props.entry.path, content.value)
-    } else {
-      await storageService.updateFileContent(props.storage.id, props.entry.path, content.value)
-    }
+    await storageService.updateFileContent(props.storage.id, props.entry.path, content.value)
     originalContent.value = content.value
   } catch (err: any) {
     error.value = 'Failed to save file: ' + err.message

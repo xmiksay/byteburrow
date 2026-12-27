@@ -241,8 +241,8 @@ mod rematch_tests {
     /// mid-assert.
     static SEQUENTIAL: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
-    /// Every test isolates itself with a unique model identity + contact id +
-    /// hash prefix, because `rematch_unconfirmed_faces` operates on the whole
+    /// Every test isolates itself with a unique model identity + hash prefix
+    /// (contact ids come from the DB), because `rematch_unconfirmed_faces` operates on the whole
     /// `face_reference` table (like the production job would).
     fn uniq() -> i32 {
         std::time::SystemTime::now()
@@ -251,15 +251,17 @@ mod rematch_tests {
             .as_nanos() as i32
     }
 
-    async fn make_contact(db: &DatabaseConnection, id: i32, name: &str) {
+    /// A contact with a DB-assigned id (never collides across tests or runs).
+    async fn make_contact(db: &DatabaseConnection, name: &str) -> i32 {
         contact::ActiveModel {
-            id: Set(id),
             name: Set(name.to_string()),
             created_at: Set(Utc::now().with_timezone(&FixedOffset::east_opt(0).unwrap())),
+            ..Default::default()
         }
         .insert(db)
         .await
-        .expect("insert contact");
+        .expect("insert contact")
+        .id
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -342,8 +344,7 @@ mod rematch_tests {
             let db = test_db().await;
             let n = uniq();
             let model = format!("rematch-assign-{n}");
-            let contact_id = 710000 + (n % 100000);
-            make_contact(db, contact_id, "Rematch Assign").await;
+            let contact_id = make_contact(db, "Rematch Assign").await;
             let hash = format!("rematch-assign-{n}").into_bytes();
 
             // Confirmed exemplar: unit vector along axis 0.
@@ -399,10 +400,8 @@ mod rematch_tests {
             let db = test_db().await;
             let n = uniq();
             let model = format!("rematch-pinned-{n}");
-            let alice = 720000 + (n % 100000);
-            let bob = alice + 1;
-            make_contact(db, alice, "Pinned Alice").await;
-            make_contact(db, bob, "Pinned Bob").await;
+            let alice = make_contact(db, "Pinned Alice").await;
+            let bob = make_contact(db, "Pinned Bob").await;
             let hash = format!("rematch-pinned-{n}").into_bytes();
 
             // Alice's confirmed exemplar.
@@ -439,8 +438,7 @@ mod rematch_tests {
             let db = test_db().await;
             let n = uniq();
             let model = format!("rematch-clear-{n}");
-            let alice = 730000 + (n % 100000);
-            make_contact(db, alice, "Clear Alice").await;
+            let alice = make_contact(db, "Clear Alice").await;
             let hash = format!("rematch-clear-{n}").into_bytes();
 
             // Exemplar: axis 0. Query: far away (below threshold).
@@ -478,8 +476,7 @@ mod rematch_tests {
             let n = uniq();
             let pool_model = format!("rematch-skip-pool-{n}");
             let other_model = format!("rematch-skip-other-{n}");
-            let alice = 740000 + (n % 100000);
-            make_contact(db, alice, "Skip Alice").await;
+            let alice = make_contact(db, "Skip Alice").await;
             let hash = format!("rematch-skip-{n}").into_bytes();
 
             // Pool exemplar in pool_model.

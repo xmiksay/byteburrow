@@ -129,22 +129,7 @@ pub async fn share_dir(
     can_write: bool,
 ) -> i32 {
     let now = Utc::now().naive_utc();
-    let e = entry::ActiveModel {
-        storage_id: Set(stor.id),
-        user_id: Set(stor.default_user),
-        group_id: Set(stor.default_group),
-        parent_id: Set(None),
-        path: Set(path.to_string()),
-        entry_type: Set(EntryType::Directory),
-        notify: Set(false),
-        size: Set(0),
-        modified_at: Set(now),
-        created_at: Set(now),
-        ..Default::default()
-    }
-    .insert(db)
-    .await
-    .expect("insert entry");
+    let e = dir_entry(db, stor, path).await;
     shared::ActiveModel {
         path_id: Set(e.id),
         owner_id: Set(stor.default_user),
@@ -160,6 +145,85 @@ pub async fn share_dir(
     .await
     .expect("insert share")
     .id
+}
+
+/// The entry row at `path` (a directory), created if missing.
+pub async fn dir_entry(db: &DatabaseConnection, stor: &storage::Model, path: &str) -> entry::Model {
+    if let Some(e) = entry::Entity::find()
+        .filter(entry::Column::StorageId.eq(stor.id))
+        .filter(entry::Column::Path.eq(path))
+        .one(db)
+        .await
+        .expect("find entry")
+    {
+        return e;
+    }
+    let now = Utc::now().naive_utc();
+    entry::ActiveModel {
+        storage_id: Set(stor.id),
+        user_id: Set(stor.default_user),
+        group_id: Set(stor.default_group),
+        parent_id: Set(None),
+        path: Set(path.to_string()),
+        entry_type: Set(EntryType::Directory),
+        notify: Set(false),
+        size: Set(0),
+        modified_at: Set(now),
+        created_at: Set(now),
+        ..Default::default()
+    }
+    .insert(db)
+    .await
+    .expect("insert entry")
+}
+
+/// A public link on the directory `path`; returns the plaintext token.
+pub async fn public_share(
+    db: &DatabaseConnection,
+    stor: &storage::Model,
+    path: &str,
+    can_write: bool,
+) -> String {
+    let e = dir_entry(db, stor, path).await;
+    let token = format!("tok{}", uniq()).replace('_', "");
+    shared::ActiveModel {
+        path_id: Set(e.id),
+        owner_id: Set(stor.default_user),
+        token: Set(Some(token.clone())),
+        can_write: Set(can_write),
+        user_ids: Set(vec![]),
+        group_ids: Set(vec![]),
+        expires_at: Set(None),
+        created_at: Set(Utc::now().naive_utc()),
+        ..Default::default()
+    }
+    .insert(db)
+    .await
+    .expect("insert public share");
+    token
+}
+
+/// A Basic header with a fresh app password of `user` (ADR 0014).
+pub async fn app_password_basic(db: &DatabaseConnection, user: &user::Model) -> String {
+    use secrecy::ExposeSecret;
+    let (_, token) = byteburrow::auth::app_password::create(db, user.id, "test".into())
+        .await
+        .expect("create app password");
+    basic(&user.username, token.expose_secret())
+}
+
+/// A `session_token` cookie header value for `user` (the web session).
+pub async fn session_cookie(db: &DatabaseConnection, user: &user::Model) -> String {
+    let token = Auth::new(user.clone())
+        .create_token(db, None, None)
+        .await
+        .expect("create token");
+    format!("session_token={token}")
+}
+
+/// Every route of the server (incl. `/api` nesting, `/s/`, DAV).
+pub fn full_app(db: &DatabaseConnection) -> Router {
+    byteburrow::web::routes().with_state(make_state(db.clone()))
 }
 
 /// `AppState` with a dangling job channel — none of these routes enqueue

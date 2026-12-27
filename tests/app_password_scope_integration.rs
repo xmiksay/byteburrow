@@ -190,8 +190,8 @@ fn app_password_cannot_manage_shares() {
         let req = serde_json::json!({
             "can_write": false, "public_link": true, "user_ids": [], "group_ids": [],
         });
-        let create_uri = format!("/api/storage/{}/share/docs", stor.id);
-        let share_uri = format!("/api/storage/share/{share_id}");
+        let create_uri = format!("/api/storage/{}/shares?path=docs", stor.id);
+        let share_uri = format!("/api/shares/{share_id}");
         for cred in [format!("Bearer {token}"), basic(&u.username, &token)] {
             let (status, _) = call(
                 db,

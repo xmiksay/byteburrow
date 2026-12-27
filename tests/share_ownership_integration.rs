@@ -16,7 +16,7 @@ use byteburrow::config::Config;
 use byteburrow::entity::entry::EntryType;
 use byteburrow::entity::{entry, group, group_user, shared, storage, user};
 use byteburrow::migration::Migrator;
-use byteburrow::web::{ApiError, AppState, require_entry_owner, storage as storage_web};
+use byteburrow::web::{ApiError, AppState, require_entry_owner};
 use minijinja::Environment;
 use sea_orm::{ActiveModelTrait, DatabaseConnection, Set};
 use sea_orm_migration::MigratorTrait;
@@ -283,11 +283,11 @@ fn list_and_create_share_reject_non_owner_and_allow_owner() {
         let owner_token = bearer_token(&db, owner).await;
         let stranger_token = bearer_token(&db, stranger).await;
 
-        let app = storage_web::router().with_state(make_app_state(db.clone()));
+        let app = byteburrow::web::routes().with_state(make_app_state(db.clone()));
 
         // Stranger cannot list shares on an entry they don't own.
         let req = Request::builder()
-            .uri(format!("/{}/share/{entry_path}", stor.id))
+            .uri(format!("/api/storage/{}/shares?path={entry_path}", stor.id))
             .header("Authorization", format!("Bearer {stranger_token}"))
             .body(Body::empty())
             .unwrap();
@@ -296,7 +296,7 @@ fn list_and_create_share_reject_non_owner_and_allow_owner() {
 
         // Stranger cannot create a share on an entry they don't own.
         let req = Request::builder()
-            .uri(format!("/{}/share/{entry_path}", stor.id))
+            .uri(format!("/api/storage/{}/shares?path={entry_path}", stor.id))
             .method("POST")
             .header("Authorization", format!("Bearer {stranger_token}"))
             .header("Content-Type", "application/json")
@@ -316,7 +316,7 @@ fn list_and_create_share_reject_non_owner_and_allow_owner() {
 
         // The owner can list (empty) and create a share.
         let req = Request::builder()
-            .uri(format!("/{}/share/{entry_path}", stor.id))
+            .uri(format!("/api/storage/{}/shares?path={entry_path}", stor.id))
             .header("Authorization", format!("Bearer {owner_token}"))
             .body(Body::empty())
             .unwrap();
@@ -324,7 +324,7 @@ fn list_and_create_share_reject_non_owner_and_allow_owner() {
         assert_eq!(res.status(), StatusCode::OK);
 
         let req = Request::builder()
-            .uri(format!("/{}/share/{entry_path}", stor.id))
+            .uri(format!("/api/storage/{}/shares?path={entry_path}", stor.id))
             .method("POST")
             .header("Authorization", format!("Bearer {owner_token}"))
             .header("Content-Type", "application/json")
@@ -346,7 +346,7 @@ fn list_and_create_share_reject_non_owner_and_allow_owner() {
 
 #[test]
 fn my_shares_are_keyed_on_creator_not_entry_ownership() {
-    // Issue #32 / G1: `GET /share` ("my shares") lists shares by their explicit
+    // Issue #32 / G1: `GET /api/shares` ("my shares") lists shares by their explicit
     // `owner_id` (creator). A share created by the entry owner shows up in the
     // owner's list; a group member who *can manage* the entry but did not create
     // the share must not see it in their own "my shares".
@@ -375,11 +375,11 @@ fn my_shares_are_keyed_on_creator_not_entry_ownership() {
         let owner_token = bearer_token(&db, owner).await;
         let member_token = bearer_token(&db, member).await;
 
-        let app = storage_web::router().with_state(make_app_state(db.clone()));
+        let app = byteburrow::web::routes().with_state(make_app_state(db.clone()));
 
         // Owner creates the share; the response records them as the owner.
         let req = Request::builder()
-            .uri(format!("/{}/share/{entry_path}", stor.id))
+            .uri(format!("/api/storage/{}/shares?path={entry_path}", stor.id))
             .method("POST")
             .header("Authorization", format!("Bearer {owner_token}"))
             .header("Content-Type", "application/json")
@@ -403,7 +403,7 @@ fn my_shares_are_keyed_on_creator_not_entry_ownership() {
 
         // Owner's "my shares" includes it.
         let req = Request::builder()
-            .uri("/share")
+            .uri("/api/shares")
             .header("Authorization", format!("Bearer {owner_token}"))
             .body(Body::empty())
             .unwrap();
@@ -421,7 +421,7 @@ fn my_shares_are_keyed_on_creator_not_entry_ownership() {
         // The group member can manage the entry but did not create the share,
         // so it must not appear in *their* my-shares.
         let req = Request::builder()
-            .uri("/share")
+            .uri("/api/shares")
             .header("Authorization", format!("Bearer {member_token}"))
             .body(Body::empty())
             .unwrap();
@@ -467,7 +467,7 @@ fn update_and_delete_share_reject_non_owner_and_allow_owner() {
         let owner_token = bearer_token(&db, owner).await;
         let stranger_token = bearer_token(&db, stranger).await;
 
-        let app = storage_web::router().with_state(make_app_state(db.clone()));
+        let app = byteburrow::web::routes().with_state(make_app_state(db.clone()));
 
         let update_body = || {
             Body::from(
@@ -484,7 +484,7 @@ fn update_and_delete_share_reject_non_owner_and_allow_owner() {
 
         // Stranger cannot update or delete a share on an entry they don't own.
         let req = Request::builder()
-            .uri(format!("/share/{}", share.id))
+            .uri(format!("/api/shares/{}", share.id))
             .method("PUT")
             .header("Authorization", format!("Bearer {stranger_token}"))
             .header("Content-Type", "application/json")
@@ -494,7 +494,7 @@ fn update_and_delete_share_reject_non_owner_and_allow_owner() {
         assert_eq!(res.status(), StatusCode::FORBIDDEN);
 
         let req = Request::builder()
-            .uri(format!("/share/{}", share.id))
+            .uri(format!("/api/shares/{}", share.id))
             .method("DELETE")
             .header("Authorization", format!("Bearer {stranger_token}"))
             .body(Body::empty())
@@ -504,7 +504,7 @@ fn update_and_delete_share_reject_non_owner_and_allow_owner() {
 
         // The owner can update and then delete the share.
         let req = Request::builder()
-            .uri(format!("/share/{}", share.id))
+            .uri(format!("/api/shares/{}", share.id))
             .method("PUT")
             .header("Authorization", format!("Bearer {owner_token}"))
             .header("Content-Type", "application/json")
@@ -514,7 +514,7 @@ fn update_and_delete_share_reject_non_owner_and_allow_owner() {
         assert_eq!(res.status(), StatusCode::OK, "{}", body_string(res).await);
 
         let req = Request::builder()
-            .uri(format!("/share/{}", share.id))
+            .uri(format!("/api/shares/{}", share.id))
             .method("DELETE")
             .header("Authorization", format!("Bearer {owner_token}"))
             .body(Body::empty())

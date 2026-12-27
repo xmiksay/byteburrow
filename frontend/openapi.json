@@ -1098,6 +1098,819 @@
         ]
       }
     },
+    "/api/share": {
+      "get": {
+        "tags": [
+          "share"
+        ],
+        "summary": "Info about the caller's share token\nGET /api/share (header `X-Share-Token`)",
+        "operationId": "share_info_handler",
+        "parameters": [
+          {
+            "name": "X-Share-Token",
+            "in": "header",
+            "description": "Public share token",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Share info",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ShareInfoResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Share not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "410": {
+            "description": "Share expired",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/share/entries": {
+      "get": {
+        "tags": [
+          "share"
+        ],
+        "summary": "List a directory\nGET /api/storage/{id}/entries?path= (or /api/share/entries?path=)",
+        "operationId": "share_list_entries_handler",
+        "parameters": [
+          {
+            "name": "X-Share-Token",
+            "in": "header",
+            "description": "Public share token",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "path",
+            "in": "query",
+            "description": "Path relative to the storage root (share root for a token holder).",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Directory listing",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DirectoryListingResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Not a directory or invalid path",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Access denied",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "share"
+        ],
+        "summary": "Create a file or directory\nPOST /api/storage/{id}/entries (or /api/share/entries)",
+        "operationId": "share_create_entry_handler",
+        "parameters": [
+          {
+            "name": "X-Share-Token",
+            "in": "header",
+            "description": "Public share token",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateEntryRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Entry created",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MessageResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Unsupported entry type or invalid path",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Write access denied",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "tags": [
+          "share"
+        ],
+        "summary": "Remove a file or directory\nDELETE /api/storage/{id}/entries?path= (or /api/share/entries?path=)",
+        "operationId": "share_remove_entry_handler",
+        "parameters": [
+          {
+            "name": "X-Share-Token",
+            "in": "header",
+            "description": "Public share token",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "path",
+            "in": "query",
+            "description": "Path relative to the storage root (share root for a token holder).",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Entry removed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MessageResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Write access denied",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      },
+      "patch": {
+        "tags": [
+          "share"
+        ],
+        "summary": "Rename (move) a file or directory\nPATCH /api/storage/{id}/entries?path=old (or /api/share/entries?path=old)",
+        "operationId": "share_rename_entry_handler",
+        "parameters": [
+          {
+            "name": "X-Share-Token",
+            "in": "header",
+            "description": "Public share token",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "path",
+            "in": "query",
+            "description": "Path relative to the storage root (share root for a token holder).",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RenameEntryRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Entry renamed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MessageResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Write access denied",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/share/raw": {
+      "get": {
+        "tags": [
+          "share"
+        ],
+        "summary": "File bytes (Range, ETag, `?download=1` → attachment)\nGET /api/storage/{id}/raw/{*path} (or /api/share/raw[/{*path}])",
+        "operationId": "share_root_get_raw_handler",
+        "parameters": [
+          {
+            "name": "X-Share-Token",
+            "in": "header",
+            "description": "Public share token",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "download",
+            "in": "query",
+            "description": "`1`/`true`: `Content-Disposition: attachment` instead of `inline`.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "File content (detected Content-Type)"
+          },
+          "206": {
+            "description": "Partial content (Range)"
+          },
+          "304": {
+            "description": "Not modified (If-None-Match)"
+          },
+          "404": {
+            "description": "File not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "416": {
+            "description": "Range not satisfiable"
+          }
+        }
+      },
+      "put": {
+        "tags": [
+          "share"
+        ],
+        "summary": "Upload file bytes (streamed, hashed while writing)\nPUT /api/storage/{id}/raw/{*path} (or /api/share/raw/{*path})",
+        "operationId": "share_root_put_raw_handler",
+        "parameters": [
+          {
+            "name": "X-Share-Token",
+            "in": "header",
+            "description": "Public share token",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/octet-stream": {
+              "schema": {
+                "type": "array",
+                "items": {
+                  "type": "integer",
+                  "format": "int32",
+                  "minimum": 0
+                }
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "File written",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MessageResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Write access denied",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "Body too large",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/share/raw/{path}": {
+      "get": {
+        "tags": [
+          "share"
+        ],
+        "summary": "File bytes (Range, ETag, `?download=1` → attachment)\nGET /api/storage/{id}/raw/{*path} (or /api/share/raw[/{*path}])",
+        "operationId": "share_get_raw_handler",
+        "parameters": [
+          {
+            "name": "X-Share-Token",
+            "in": "header",
+            "description": "Public share token",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "path",
+            "in": "path",
+            "description": "File path; every segment percent-encoded",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "download",
+            "in": "query",
+            "description": "`1`/`true`: `Content-Disposition: attachment` instead of `inline`.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "File content (detected Content-Type)"
+          },
+          "206": {
+            "description": "Partial content (Range)"
+          },
+          "304": {
+            "description": "Not modified (If-None-Match)"
+          },
+          "404": {
+            "description": "File not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "416": {
+            "description": "Range not satisfiable"
+          }
+        }
+      },
+      "put": {
+        "tags": [
+          "share"
+        ],
+        "summary": "Upload file bytes (streamed, hashed while writing)\nPUT /api/storage/{id}/raw/{*path} (or /api/share/raw/{*path})",
+        "operationId": "share_put_raw_handler",
+        "parameters": [
+          {
+            "name": "X-Share-Token",
+            "in": "header",
+            "description": "Public share token",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "path",
+            "in": "path",
+            "description": "File path; every segment percent-encoded",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/octet-stream": {
+              "schema": {
+                "type": "array",
+                "items": {
+                  "type": "integer",
+                  "format": "int32",
+                  "minimum": 0
+                }
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "File written",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MessageResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Write access denied",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "Body too large",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/shares": {
+      "get": {
+        "tags": [
+          "share"
+        ],
+        "summary": "List the shares the caller created\nGET /api/shares",
+        "operationId": "list_my_shares_handler",
+        "responses": {
+          "200": {
+            "description": "The caller's shares",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/ShareResponse"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ]
+      }
+    },
+    "/api/shares/with-me": {
+      "get": {
+        "tags": [
+          "share"
+        ],
+        "summary": "List the shares granted to the caller (directly or via a group)\nGET /api/shares/with-me",
+        "operationId": "list_shares_with_me_handler",
+        "responses": {
+          "200": {
+            "description": "Shares granted to the caller",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/ShareResponse"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ]
+      }
+    },
+    "/api/shares/{share_id}": {
+      "get": {
+        "tags": [
+          "share"
+        ],
+        "summary": "Get one share (the entry's owner)\nGET /api/shares/{share_id}",
+        "operationId": "get_share_handler",
+        "parameters": [
+          {
+            "name": "share_id",
+            "in": "path",
+            "description": "Share ID",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int32"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The share",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ShareResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Not the entry's owner",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Share not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ]
+      },
+      "put": {
+        "tags": [
+          "share"
+        ],
+        "summary": "Update a share\nPUT /api/shares/{share_id}",
+        "operationId": "update_share_handler",
+        "parameters": [
+          {
+            "name": "share_id",
+            "in": "path",
+            "description": "Share ID",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int32"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ShareEntryRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Share updated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ShareResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "expires_in_days over 36500",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Not the entry's owner, or an app password",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Share not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ]
+      },
+      "delete": {
+        "tags": [
+          "share"
+        ],
+        "summary": "Delete a share\nDELETE /api/shares/{share_id}",
+        "operationId": "delete_share_handler",
+        "parameters": [
+          {
+            "name": "share_id",
+            "in": "path",
+            "description": "Share ID",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int32"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Share deleted",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MessageResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Not the entry's owner, or an app password",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Share not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ]
+      }
+    },
     "/api/storage": {
       "get": {
         "tags": [
@@ -1267,619 +2080,6 @@
             "bearer": []
           }
         ]
-      }
-    },
-    "/api/storage/share": {
-      "get": {
-        "tags": [
-          "share"
-        ],
-        "summary": "List all shares owned by the current user\nGET /api/storage/share",
-        "operationId": "list_all_user_shares_handler",
-        "responses": {
-          "200": {
-            "description": "List of user's shares",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "type": "array",
-                  "items": {
-                    "$ref": "#/components/schemas/ShareResponse"
-                  }
-                }
-              }
-            }
-          }
-        },
-        "security": [
-          {
-            "bearer": []
-          }
-        ]
-      }
-    },
-    "/api/storage/share/with-me": {
-      "get": {
-        "tags": [
-          "share"
-        ],
-        "summary": "List shares shared with the current user\nGET /api/storage/share/with-me",
-        "operationId": "list_shares_with_me_handler",
-        "responses": {
-          "200": {
-            "description": "List of shares shared with user",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "type": "array",
-                  "items": {
-                    "$ref": "#/components/schemas/ShareResponse"
-                  }
-                }
-              }
-            }
-          }
-        },
-        "security": [
-          {
-            "bearer": []
-          }
-        ]
-      }
-    },
-    "/api/storage/share/{share_id}": {
-      "get": {
-        "tags": [
-          "share"
-        ],
-        "summary": "Get share info\nGET /api/storage/share/{share_id}",
-        "operationId": "get_share_info_handler",
-        "parameters": [
-          {
-            "name": "share_id",
-            "in": "path",
-            "description": "Share ID or token",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          }
-        ],
-        "responses": {
-          "200": {
-            "description": "Share info",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ShareInfoResponse"
-                }
-              }
-            }
-          },
-          "404": {
-            "description": "Share not found",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            }
-          }
-        }
-      },
-      "put": {
-        "tags": [
-          "share"
-        ],
-        "summary": "Update a share\nPUT /api/storage/share/{share_id}",
-        "operationId": "update_share_handler",
-        "parameters": [
-          {
-            "name": "share_id",
-            "in": "path",
-            "description": "Share ID",
-            "required": true,
-            "schema": {
-              "type": "integer",
-              "format": "int32"
-            }
-          }
-        ],
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/ShareEntryRequest"
-              }
-            }
-          },
-          "required": true
-        },
-        "responses": {
-          "200": {
-            "description": "Share updated",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ShareResponse"
-                }
-              }
-            }
-          },
-          "403": {
-            "description": "Not allowed with an app password",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            }
-          },
-          "404": {
-            "description": "Share not found",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            }
-          }
-        },
-        "security": [
-          {
-            "bearer": []
-          }
-        ]
-      },
-      "delete": {
-        "tags": [
-          "share"
-        ],
-        "summary": "Delete a share\nDELETE /api/storage/share/{share_id}",
-        "operationId": "delete_share_handler",
-        "parameters": [
-          {
-            "name": "share_id",
-            "in": "path",
-            "description": "Share ID",
-            "required": true,
-            "schema": {
-              "type": "integer",
-              "format": "int32"
-            }
-          }
-        ],
-        "responses": {
-          "200": {
-            "description": "Share deleted"
-          },
-          "403": {
-            "description": "Not allowed with an app password",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            }
-          }
-        },
-        "security": [
-          {
-            "bearer": []
-          }
-        ]
-      }
-    },
-    "/api/storage/share/{share_id}/create/{path}": {
-      "post": {
-        "tags": [
-          "share"
-        ],
-        "summary": "Create file or folder via share\nPOST /api/storage/share/{share_id}/create/{*path}",
-        "operationId": "share_create_handler",
-        "parameters": [
-          {
-            "name": "share_id",
-            "in": "path",
-            "description": "Share ID or token",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          },
-          {
-            "name": "path",
-            "in": "path",
-            "description": "Entry path",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          }
-        ],
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/CreateEntryRequest"
-              }
-            }
-          },
-          "required": true
-        },
-        "responses": {
-          "200": {
-            "description": "Entry created"
-          },
-          "403": {
-            "description": "Write access denied",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            }
-          }
-        }
-      }
-    },
-    "/api/storage/share/{share_id}/list": {
-      "get": {
-        "tags": [
-          "share"
-        ],
-        "summary": "List share root directory\nGET /api/storage/share/{share_id}/list",
-        "operationId": "share_list_root_handler",
-        "parameters": [
-          {
-            "name": "share_id",
-            "in": "path",
-            "description": "Share ID or token",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          }
-        ],
-        "responses": {
-          "200": {
-            "description": "Directory listing"
-          },
-          "404": {
-            "description": "Share not found",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            }
-          }
-        }
-      }
-    },
-    "/api/storage/share/{share_id}/list/{path}": {
-      "get": {
-        "tags": [
-          "share"
-        ],
-        "summary": "List share subdirectory\nGET /api/storage/share/{share_id}/list/{*path}",
-        "operationId": "share_list_handler",
-        "parameters": [
-          {
-            "name": "share_id",
-            "in": "path",
-            "description": "Share ID or token",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          },
-          {
-            "name": "path",
-            "in": "path",
-            "description": "Subdirectory path",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          }
-        ],
-        "responses": {
-          "200": {
-            "description": "Directory listing"
-          },
-          "404": {
-            "description": "Share not found",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            }
-          }
-        }
-      }
-    },
-    "/api/storage/share/{share_id}/remove/{path}": {
-      "delete": {
-        "tags": [
-          "share"
-        ],
-        "summary": "Delete file or folder via share\nDELETE /api/storage/share/{share_id}/remove/{*path}",
-        "operationId": "share_remove_handler",
-        "parameters": [
-          {
-            "name": "share_id",
-            "in": "path",
-            "description": "Share ID or token",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          },
-          {
-            "name": "path",
-            "in": "path",
-            "description": "Entry path",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          }
-        ],
-        "responses": {
-          "200": {
-            "description": "Entry removed"
-          },
-          "403": {
-            "description": "Write access denied",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            }
-          }
-        }
-      }
-    },
-    "/api/storage/share/{share_id}/rename/{path}": {
-      "post": {
-        "tags": [
-          "share"
-        ],
-        "summary": "Rename file or folder via share\nPOST /api/storage/share/{share_id}/rename/{*path}",
-        "operationId": "share_rename_handler",
-        "parameters": [
-          {
-            "name": "share_id",
-            "in": "path",
-            "description": "Share ID or token",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          },
-          {
-            "name": "path",
-            "in": "path",
-            "description": "Current entry path",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          }
-        ],
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/RenameEntryRequest"
-              }
-            }
-          },
-          "required": true
-        },
-        "responses": {
-          "200": {
-            "description": "Entry renamed"
-          },
-          "403": {
-            "description": "Write access denied",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            }
-          }
-        }
-      }
-    },
-    "/api/storage/share/{share_id}/show/{path}": {
-      "get": {
-        "tags": [
-          "share"
-        ],
-        "summary": "Get file content via share\nGET /api/storage/share/{share_id}/show/{*path}",
-        "operationId": "share_show_handler",
-        "parameters": [
-          {
-            "name": "share_id",
-            "in": "path",
-            "description": "Share ID or token",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          },
-          {
-            "name": "path",
-            "in": "path",
-            "description": "File path",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          }
-        ],
-        "responses": {
-          "200": {
-            "description": "File content"
-          },
-          "404": {
-            "description": "File not found",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            }
-          }
-        }
-      }
-    },
-    "/api/storage/share/{share_id}/tags/{path}": {
-      "put": {
-        "tags": [
-          "share"
-        ],
-        "summary": "Set the tags on a file or directory via share\nPUT /api/storage/share/{share_id}/tags/{*path}",
-        "operationId": "share_update_entry_tags_handler",
-        "parameters": [
-          {
-            "name": "share_id",
-            "in": "path",
-            "description": "Share ID or token",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          },
-          {
-            "name": "path",
-            "in": "path",
-            "description": "Entry path",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          }
-        ],
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/UpdateEntryTagsRequest"
-              }
-            }
-          },
-          "required": true
-        },
-        "responses": {
-          "200": {
-            "description": "Tags updated"
-          },
-          "403": {
-            "description": "Write access denied",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            }
-          },
-          "404": {
-            "description": "Entry not found",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            }
-          },
-          "409": {
-            "description": "Entry has not been hashed yet",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            }
-          }
-        }
-      }
-    },
-    "/api/storage/share/{share_id}/update/{path}": {
-      "put": {
-        "tags": [
-          "share"
-        ],
-        "summary": "Update file content via share\nPUT /api/storage/share/{share_id}/update/{*path}",
-        "operationId": "share_update_handler",
-        "parameters": [
-          {
-            "name": "share_id",
-            "in": "path",
-            "description": "Share ID or token",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          },
-          {
-            "name": "path",
-            "in": "path",
-            "description": "File path",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          }
-        ],
-        "requestBody": {
-          "content": {
-            "application/octet-stream": {
-              "schema": {
-                "type": "array",
-                "items": {
-                  "type": "integer",
-                  "format": "int32",
-                  "minimum": 0
-                }
-              }
-            }
-          },
-          "required": true
-        },
-        "responses": {
-          "200": {
-            "description": "File updated"
-          },
-          "403": {
-            "description": "Write access denied",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            }
-          }
-        }
       }
     },
     "/api/storage/thumbnail/{hash}/{size}": {
@@ -2143,122 +2343,13 @@
         ]
       }
     },
-    "/api/storage/{id}/create/{path}": {
-      "post": {
-        "tags": [
-          "entry"
-        ],
-        "summary": "Create a new file or directory entry\nPOST /api/storage/{id}/create/{*path}",
-        "operationId": "create_entry_handler",
-        "parameters": [
-          {
-            "name": "id",
-            "in": "path",
-            "description": "Storage ID",
-            "required": true,
-            "schema": {
-              "type": "integer",
-              "format": "int32"
-            }
-          },
-          {
-            "name": "path",
-            "in": "path",
-            "description": "Entry path",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          }
-        ],
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/CreateEntryRequest"
-              }
-            }
-          },
-          "required": true
-        },
-        "responses": {
-          "200": {
-            "description": "Entry created"
-          },
-          "400": {
-            "description": "Unsupported entry type",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            }
-          }
-        },
-        "security": [
-          {
-            "bearer": []
-          }
-        ]
-      }
-    },
-    "/api/storage/{id}/hash/{path}": {
-      "post": {
-        "tags": [
-          "thumbnail"
-        ],
-        "summary": "Trigger file processing job\nPOST /api/storage/{id}/hash/{*path}?mode=auto|force|hash_only",
-        "operationId": "trigger_hash_handler",
-        "parameters": [
-          {
-            "name": "id",
-            "in": "path",
-            "description": "Storage ID",
-            "required": true,
-            "schema": {
-              "type": "integer",
-              "format": "int32"
-            }
-          },
-          {
-            "name": "path",
-            "in": "path",
-            "description": "File path",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          },
-          {
-            "name": "mode",
-            "in": "query",
-            "description": "Processing mode: auto (default), force, hash_only",
-            "required": false,
-            "schema": {
-              "type": "string"
-            }
-          }
-        ],
-        "responses": {
-          "200": {
-            "description": "Processing job queued"
-          }
-        },
-        "security": [
-          {
-            "bearer": []
-          }
-        ]
-      }
-    },
-    "/api/storage/{id}/list/{path}": {
+    "/api/storage/{id}/entries": {
       "get": {
         "tags": [
           "entry"
         ],
-        "summary": "List directory contents (JSON)\nGET /api/storage/{id}/list/{*path}",
-        "operationId": "list_directory_handler",
+        "summary": "List a directory\nGET /api/storage/{id}/entries?path= (or /api/share/entries?path=)",
+        "operationId": "list_entries_handler",
         "parameters": [
           {
             "name": "id",
@@ -2272,9 +2363,9 @@
           },
           {
             "name": "path",
-            "in": "path",
-            "description": "Directory path",
-            "required": true,
+            "in": "query",
+            "description": "Path relative to the storage root (share root for a token holder).",
+            "required": false,
             "schema": {
               "type": "string"
             }
@@ -2291,8 +2382,28 @@
               }
             }
           },
+          "400": {
+            "description": "Not a directory or invalid path",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Access denied",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
           "404": {
-            "description": "Storage not found",
+            "description": "Not found",
             "content": {
               "application/json": {
                 "schema": {
@@ -2307,15 +2418,13 @@
             "bearer": []
           }
         ]
-      }
-    },
-    "/api/storage/{id}/raw/{path}": {
-      "get": {
+      },
+      "post": {
         "tags": [
-          "file"
+          "entry"
         ],
-        "summary": "Download file as octet-stream\nGET /api/storage/{id}/raw/{*path}",
-        "operationId": "download_file_handler",
+        "summary": "Create a file or directory\nPOST /api/storage/{id}/entries (or /api/share/entries)",
+        "operationId": "create_entry_handler",
         "parameters": [
           {
             "name": "id",
@@ -2326,26 +2435,41 @@
               "type": "integer",
               "format": "int32"
             }
-          },
-          {
-            "name": "path",
-            "in": "path",
-            "description": "File path",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
           }
         ],
-        "responses": {
-          "200": {
-            "description": "File download",
-            "content": {
-              "application/octet-stream": {}
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateEntryRequest"
+              }
             }
           },
-          "404": {
-            "description": "File not found",
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Entry created",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MessageResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Unsupported entry type or invalid path",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Write access denied",
             "content": {
               "application/json": {
                 "schema": {
@@ -2360,14 +2484,12 @@
             "bearer": []
           }
         ]
-      }
-    },
-    "/api/storage/{id}/remove/{path}": {
+      },
       "delete": {
         "tags": [
           "entry"
         ],
-        "summary": "Remove a file or directory\nDELETE /api/storage/{id}/remove/{*path}",
+        "summary": "Remove a file or directory\nDELETE /api/storage/{id}/entries?path= (or /api/share/entries?path=)",
         "operationId": "remove_entry_handler",
         "parameters": [
           {
@@ -2382,9 +2504,9 @@
           },
           {
             "name": "path",
-            "in": "path",
-            "description": "Entry path",
-            "required": true,
+            "in": "query",
+            "description": "Path relative to the storage root (share root for a token holder).",
+            "required": false,
             "schema": {
               "type": "string"
             }
@@ -2392,10 +2514,27 @@
         ],
         "responses": {
           "200": {
-            "description": "Entry removed"
+            "description": "Entry removed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MessageResponse"
+                }
+              }
+            }
           },
-          "500": {
-            "description": "Error removing entry",
+          "403": {
+            "description": "Write access denied",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not found",
             "content": {
               "application/json": {
                 "schema": {
@@ -2410,14 +2549,12 @@
             "bearer": []
           }
         ]
-      }
-    },
-    "/api/storage/{id}/rename/{path}": {
-      "post": {
+      },
+      "patch": {
         "tags": [
           "entry"
         ],
-        "summary": "Rename a file or directory\nPOST /api/storage/{id}/rename/{*path}",
+        "summary": "Rename (move) a file or directory\nPATCH /api/storage/{id}/entries?path=old (or /api/share/entries?path=old)",
         "operationId": "rename_entry_handler",
         "parameters": [
           {
@@ -2432,9 +2569,9 @@
           },
           {
             "name": "path",
-            "in": "path",
-            "description": "Current entry path",
-            "required": true,
+            "in": "query",
+            "description": "Path relative to the storage root (share root for a token holder).",
+            "required": false,
             "schema": {
               "type": "string"
             }
@@ -2452,10 +2589,318 @@
         },
         "responses": {
           "200": {
-            "description": "Entry renamed"
+            "description": "Entry renamed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MessageResponse"
+                }
+              }
+            }
           },
-          "500": {
-            "description": "Error renaming entry",
+          "403": {
+            "description": "Write access denied",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ]
+      }
+    },
+    "/api/storage/{id}/entries/tags": {
+      "put": {
+        "tags": [
+          "entry"
+        ],
+        "summary": "Set the tags on a file or directory\nPUT /api/storage/{id}/entries/tags?path= (logged-in callers only)",
+        "operationId": "update_entry_tags_handler",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Storage ID",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int32"
+            }
+          },
+          {
+            "name": "path",
+            "in": "query",
+            "description": "Path relative to the storage root (share root for a token holder).",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UpdateEntryTagsRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Tags updated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MessageResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Write access denied, or a share token",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Entry not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Entry has not been hashed yet",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ]
+      }
+    },
+    "/api/storage/{id}/hash": {
+      "post": {
+        "tags": [
+          "thumbnail"
+        ],
+        "summary": "Trigger file processing (admin)\nPOST /api/storage/{id}/hash?path=&mode=auto|force|hash_only",
+        "operationId": "trigger_hash_handler",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Storage ID",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int32"
+            }
+          },
+          {
+            "name": "path",
+            "in": "query",
+            "description": "File path relative to the storage root.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "mode",
+            "in": "query",
+            "description": "Processing mode: \"auto\" (default), \"force\", or \"hash_only\"",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Processing job queued",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MessageResponse"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ]
+      }
+    },
+    "/api/storage/{id}/raw/{path}": {
+      "get": {
+        "tags": [
+          "file"
+        ],
+        "summary": "File bytes (Range, ETag, `?download=1` → attachment)\nGET /api/storage/{id}/raw/{*path} (or /api/share/raw[/{*path}])",
+        "operationId": "get_raw_handler",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Storage ID",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int32"
+            }
+          },
+          {
+            "name": "path",
+            "in": "path",
+            "description": "File path; every segment percent-encoded",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "download",
+            "in": "query",
+            "description": "`1`/`true`: `Content-Disposition: attachment` instead of `inline`.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "File content (detected Content-Type)"
+          },
+          "206": {
+            "description": "Partial content (Range)"
+          },
+          "304": {
+            "description": "Not modified (If-None-Match)"
+          },
+          "404": {
+            "description": "File not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "416": {
+            "description": "Range not satisfiable"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ]
+      },
+      "put": {
+        "tags": [
+          "file"
+        ],
+        "summary": "Upload file bytes (streamed, hashed while writing)\nPUT /api/storage/{id}/raw/{*path} (or /api/share/raw/{*path})",
+        "operationId": "put_raw_handler",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Storage ID",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int32"
+            }
+          },
+          {
+            "name": "path",
+            "in": "path",
+            "description": "File path; every segment percent-encoded",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/octet-stream": {
+              "schema": {
+                "type": "array",
+                "items": {
+                  "type": "integer",
+                  "format": "int32",
+                  "minimum": 0
+                }
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "File written",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MessageResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Write access denied",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "Body too large",
             "content": {
               "application/json": {
                 "schema": {
@@ -2541,13 +2986,13 @@
         ]
       }
     },
-    "/api/storage/{id}/share/{path}": {
+    "/api/storage/{id}/shares": {
       "get": {
         "tags": [
           "share"
         ],
-        "summary": "List shares for an entry\nGET /api/storage/{id}/share/{*path}",
-        "operationId": "list_shares_handler",
+        "summary": "List the shares of an entry\nGET /api/storage/{id}/shares?path=",
+        "operationId": "list_entry_shares_handler",
         "parameters": [
           {
             "name": "id",
@@ -2561,9 +3006,9 @@
           },
           {
             "name": "path",
-            "in": "path",
-            "description": "Entry path",
-            "required": true,
+            "in": "query",
+            "description": "Path relative to the storage root (share root for a token holder).",
+            "required": false,
             "schema": {
               "type": "string"
             }
@@ -2571,7 +3016,7 @@
         ],
         "responses": {
           "200": {
-            "description": "List of shares",
+            "description": "Shares of the entry",
             "content": {
               "application/json": {
                 "schema": {
@@ -2594,8 +3039,8 @@
         "tags": [
           "share"
         ],
-        "summary": "Create a share for an entry\nPOST /api/storage/{id}/share/{*path}",
-        "operationId": "share_entry_handler",
+        "summary": "Share an entry\nPOST /api/storage/{id}/shares?path=",
+        "operationId": "create_share_handler",
         "parameters": [
           {
             "name": "id",
@@ -2609,9 +3054,9 @@
           },
           {
             "name": "path",
-            "in": "path",
-            "description": "Entry path",
-            "required": true,
+            "in": "query",
+            "description": "Path relative to the storage root (share root for a token holder).",
+            "required": false,
             "schema": {
               "type": "string"
             }
@@ -2638,8 +3083,18 @@
               }
             }
           },
+          "400": {
+            "description": "expires_in_days over 36500",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
           "403": {
-            "description": "Not allowed with an app password",
+            "description": "Not the entry's owner, or an app password",
             "content": {
               "application/json": {
                 "schema": {
@@ -2650,191 +3105,6 @@
           },
           "404": {
             "description": "Path not found",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            }
-          }
-        },
-        "security": [
-          {
-            "bearer": []
-          }
-        ]
-      }
-    },
-    "/api/storage/{id}/show/{path}": {
-      "get": {
-        "tags": [
-          "file"
-        ],
-        "summary": "Get file content with detected content type\nGET /api/storage/{id}/show/{*path}",
-        "operationId": "get_file_content_handler",
-        "parameters": [
-          {
-            "name": "id",
-            "in": "path",
-            "description": "Storage ID",
-            "required": true,
-            "schema": {
-              "type": "integer",
-              "format": "int32"
-            }
-          },
-          {
-            "name": "path",
-            "in": "path",
-            "description": "File path",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          }
-        ],
-        "responses": {
-          "200": {
-            "description": "File content"
-          },
-          "404": {
-            "description": "File not found",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            }
-          }
-        },
-        "security": [
-          {
-            "bearer": []
-          }
-        ]
-      }
-    },
-    "/api/storage/{id}/tags/{path}": {
-      "put": {
-        "tags": [
-          "entry"
-        ],
-        "summary": "Set the tags on a file or directory\nPUT /api/storage/{id}/tags/{*path}",
-        "operationId": "update_entry_tags_handler",
-        "parameters": [
-          {
-            "name": "id",
-            "in": "path",
-            "description": "Storage ID",
-            "required": true,
-            "schema": {
-              "type": "integer",
-              "format": "int32"
-            }
-          },
-          {
-            "name": "path",
-            "in": "path",
-            "description": "Entry path",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          }
-        ],
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/UpdateEntryTagsRequest"
-              }
-            }
-          },
-          "required": true
-        },
-        "responses": {
-          "200": {
-            "description": "Tags updated"
-          },
-          "404": {
-            "description": "Entry not found",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            }
-          },
-          "409": {
-            "description": "Entry has not been hashed yet",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            }
-          }
-        },
-        "security": [
-          {
-            "bearer": []
-          }
-        ]
-      }
-    },
-    "/api/storage/{id}/update/{path}": {
-      "put": {
-        "tags": [
-          "file"
-        ],
-        "summary": "Update file content\nPUT /api/storage/{id}/update/{*path}",
-        "operationId": "update_file_content_handler",
-        "parameters": [
-          {
-            "name": "id",
-            "in": "path",
-            "description": "Storage ID",
-            "required": true,
-            "schema": {
-              "type": "integer",
-              "format": "int32"
-            }
-          },
-          {
-            "name": "path",
-            "in": "path",
-            "description": "File path",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          }
-        ],
-        "requestBody": {
-          "content": {
-            "application/octet-stream": {
-              "schema": {
-                "type": "array",
-                "items": {
-                  "type": "integer",
-                  "format": "int32",
-                  "minimum": 0
-                }
-              }
-            }
-          },
-          "required": true
-        },
-        "responses": {
-          "200": {
-            "description": "File updated"
-          },
-          "404": {
-            "description": "Storage not found",
             "content": {
               "application/json": {
                 "schema": {
@@ -3947,6 +4217,7 @@
         "type": "object",
         "description": "Create entry request",
         "required": [
+          "path",
           "entry_type"
         ],
         "properties": {
@@ -3954,7 +4225,11 @@
             "$ref": "#/components/schemas/EntryType"
           },
           "notify": {
-            "type": "boolean"
+            "type": "boolean",
+            "description": "Watch the new directory with inotify (logged-in callers only)."
+          },
+          "path": {
+            "type": "string"
           }
         }
       },
@@ -4101,9 +4376,6 @@
       "DirectoryEntry": {
         "type": "object",
         "required": [
-          "storage_id",
-          "user_id",
-          "group_id",
           "path",
           "entry_type",
           "notify",
@@ -4120,7 +4392,10 @@
             "$ref": "#/components/schemas/EntryType"
           },
           "group_id": {
-            "type": "integer",
+            "type": [
+              "integer",
+              "null"
+            ],
             "format": "int32"
           },
           "hash": {
@@ -4163,20 +4438,26 @@
             "format": "int64"
           },
           "storage_id": {
-            "type": "integer",
-            "format": "int32"
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "description": "`None` (with `user_id`, `group_id`, `id`, `parent_id`) only in a\nshare-token holder's view, which must not reveal them."
           },
           "user_id": {
-            "type": "integer",
+            "type": [
+              "integer",
+              "null"
+            ],
             "format": "int32"
           }
         }
       },
       "DirectoryListingResponse": {
         "type": "object",
-        "description": "Directory listing response: the entries under a storage path.",
+        "description": "Directory listing response: the entries under a path.",
         "required": [
-          "storage_id",
           "path",
           "entries"
         ],
@@ -4189,11 +4470,15 @@
           },
           "path": {
             "type": "string",
-            "description": "Normalized (slash-trimmed) directory path within the storage."
+            "description": "Normalized (slash-trimmed) directory path, in the caller's view."
           },
           "storage_id": {
-            "type": "integer",
-            "format": "int32"
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "description": "The storage; `null` for a share-token holder, who never learns it\n(nor the entries' ids or owners)."
           }
         }
       },
@@ -4965,12 +5250,12 @@
       },
       "RenameEntryRequest": {
         "type": "object",
-        "description": "Rename entry request",
+        "description": "Rename (move) entry request: the new path.",
         "required": [
-          "new_path"
+          "path"
         ],
         "properties": {
-          "new_path": {
+          "path": {
             "type": "string"
           }
         }
@@ -4997,7 +5282,7 @@
       },
       "ShareEntryRequest": {
         "type": "object",
-        "description": "Share entry request\n\nThe same body is used for create (`POST`) and update (`PUT`); both apply\nthe fields with replace semantics — the request fully describes the share.",
+        "description": "Share entry request\n\nThe same body is used for create (`POST`) and update (`PUT`); both apply\nthe fields with replace semantics — except an absent expiry on update.",
         "required": [
           "can_write",
           "public_link",
@@ -5014,7 +5299,8 @@
               "null"
             ],
             "format": "int64",
-            "description": "Days until the share expires, counted from now.\n\nOne expiry contract shared by create and update (issue #9 / B8): a\npositive value sets `expires_at = now + days`; `0`, `null`, or an\nabsent field means the share never expires. Create and update treat\nthis value identically.",
+            "description": "Days until the share expires, counted from now: a positive value sets\n`expires_at = now + days`, `0` means never (issue #9 / B8). `null` or\nabsent means never on create and *keeps the current expiry* on update.",
+            "maximum": 36500,
             "minimum": 0
           },
           "group_ids": {
@@ -5038,21 +5324,18 @@
       },
       "ShareInfoResponse": {
         "type": "object",
-        "description": "Public metadata about a single share (no secret token is ever included).",
+        "description": "What a share-token holder may know about its share: never the share's\nstorage path, id or storage.",
         "required": [
-          "id",
-          "can_write",
-          "path",
           "name",
           "entry_type",
-          "storage_id"
+          "can_write"
         ],
         "properties": {
           "can_write": {
             "type": "boolean"
           },
           "entry_type": {
-            "type": "string",
+            "$ref": "#/components/schemas/EntryType",
             "description": "`File` or `Directory`."
           },
           "expires_at": {
@@ -5062,30 +5345,20 @@
             ],
             "format": "date-time"
           },
-          "id": {
-            "type": "integer",
-            "format": "int32"
-          },
           "name": {
             "type": "string",
             "description": "Basename of the shared entry."
-          },
-          "path": {
-            "type": "string"
-          },
-          "storage_id": {
-            "type": "integer",
-            "format": "int32"
           }
         }
       },
       "ShareResponse": {
         "type": "object",
-        "description": "Share response\n\n`shared.token` stores a hash of the public-link token (issue #10), not the\nplaintext, so it can no longer be read back from the database. `token` is\ntherefore only ever populated with the plaintext immediately after it is\ngenerated (on creation, or on regeneration via update) — callers must\ncapture it then, as it cannot be recovered later. `has_public_link`\nreflects whether a public link exists at all, independent of whether the\nplaintext is known in this response.",
+        "description": "Share response\n\n`token` is the public-link token (`/s/{token}/`): a share identifier, not\na secret (ADR 0016), returned to the entry's owner on every read so the\nlink can be copied at any time — but not to an app password (ADR 0014);\nrecipients (`with-me`) get only `has_public_link`. `storage_id` + `path` locate the shared entry:\nrecipients browse it with the `/api/storage/{storage_id}/…` routes.",
         "required": [
           "id",
           "storage_id",
           "path",
+          "entry_type",
           "owner_id",
           "has_public_link",
           "can_write",
@@ -5100,6 +5373,10 @@
           "created_at": {
             "type": "string",
             "format": "date-time"
+          },
+          "entry_type": {
+            "$ref": "#/components/schemas/EntryType",
+            "description": "`File` or `Directory`."
           },
           "expires_at": {
             "type": [
@@ -5444,7 +5721,7 @@
     },
     {
       "name": "file",
-      "description": "File content operations"
+      "description": "File content (raw bytes)"
     },
     {
       "name": "entry",

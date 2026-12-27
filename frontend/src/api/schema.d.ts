@@ -295,6 +295,174 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/share": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Info about the caller's share token
+         *     GET /api/share (header `X-Share-Token`)
+         */
+        get: operations["share_info_handler"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/share/entries": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List a directory
+         *     GET /api/storage/{id}/entries?path= (or /api/share/entries?path=)
+         */
+        get: operations["share_list_entries_handler"];
+        put?: never;
+        /**
+         * Create a file or directory
+         *     POST /api/storage/{id}/entries (or /api/share/entries)
+         */
+        post: operations["share_create_entry_handler"];
+        /**
+         * Remove a file or directory
+         *     DELETE /api/storage/{id}/entries?path= (or /api/share/entries?path=)
+         */
+        delete: operations["share_remove_entry_handler"];
+        options?: never;
+        head?: never;
+        /**
+         * Rename (move) a file or directory
+         *     PATCH /api/storage/{id}/entries?path=old (or /api/share/entries?path=old)
+         */
+        patch: operations["share_rename_entry_handler"];
+        trace?: never;
+    };
+    "/api/share/raw": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * File bytes (Range, ETag, `?download=1` → attachment)
+         *     GET /api/storage/{id}/raw/{*path} (or /api/share/raw[/{*path}])
+         */
+        get: operations["share_root_get_raw_handler"];
+        /**
+         * Upload file bytes (streamed, hashed while writing)
+         *     PUT /api/storage/{id}/raw/{*path} (or /api/share/raw/{*path})
+         */
+        put: operations["share_root_put_raw_handler"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/share/raw/{path}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * File bytes (Range, ETag, `?download=1` → attachment)
+         *     GET /api/storage/{id}/raw/{*path} (or /api/share/raw[/{*path}])
+         */
+        get: operations["share_get_raw_handler"];
+        /**
+         * Upload file bytes (streamed, hashed while writing)
+         *     PUT /api/storage/{id}/raw/{*path} (or /api/share/raw/{*path})
+         */
+        put: operations["share_put_raw_handler"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/shares": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List the shares the caller created
+         *     GET /api/shares
+         */
+        get: operations["list_my_shares_handler"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/shares/with-me": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List the shares granted to the caller (directly or via a group)
+         *     GET /api/shares/with-me
+         */
+        get: operations["list_shares_with_me_handler"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/shares/{share_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get one share (the entry's owner)
+         *     GET /api/shares/{share_id}
+         */
+        get: operations["get_share_handler"];
+        /**
+         * Update a share
+         *     PUT /api/shares/{share_id}
+         */
+        put: operations["update_share_handler"];
+        post?: never;
+        /**
+         * Delete a share
+         *     DELETE /api/shares/{share_id}
+         */
+        delete: operations["delete_share_handler"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/storage": {
         parameters: {
             query?: never;
@@ -333,234 +501,6 @@ export interface paths {
          */
         get: operations["get_meta_handler"];
         put?: never;
-        post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/storage/share": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        /**
-         * List all shares owned by the current user
-         *     GET /api/storage/share
-         */
-        get: operations["list_all_user_shares_handler"];
-        put?: never;
-        post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/storage/share/with-me": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        /**
-         * List shares shared with the current user
-         *     GET /api/storage/share/with-me
-         */
-        get: operations["list_shares_with_me_handler"];
-        put?: never;
-        post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/storage/share/{share_id}": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        /**
-         * Get share info
-         *     GET /api/storage/share/{share_id}
-         */
-        get: operations["get_share_info_handler"];
-        /**
-         * Update a share
-         *     PUT /api/storage/share/{share_id}
-         */
-        put: operations["update_share_handler"];
-        post?: never;
-        /**
-         * Delete a share
-         *     DELETE /api/storage/share/{share_id}
-         */
-        delete: operations["delete_share_handler"];
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/storage/share/{share_id}/create/{path}": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get?: never;
-        put?: never;
-        /**
-         * Create file or folder via share
-         *     POST /api/storage/share/{share_id}/create/{*path}
-         */
-        post: operations["share_create_handler"];
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/storage/share/{share_id}/list": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        /**
-         * List share root directory
-         *     GET /api/storage/share/{share_id}/list
-         */
-        get: operations["share_list_root_handler"];
-        put?: never;
-        post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/storage/share/{share_id}/list/{path}": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        /**
-         * List share subdirectory
-         *     GET /api/storage/share/{share_id}/list/{*path}
-         */
-        get: operations["share_list_handler"];
-        put?: never;
-        post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/storage/share/{share_id}/remove/{path}": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get?: never;
-        put?: never;
-        post?: never;
-        /**
-         * Delete file or folder via share
-         *     DELETE /api/storage/share/{share_id}/remove/{*path}
-         */
-        delete: operations["share_remove_handler"];
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/storage/share/{share_id}/rename/{path}": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get?: never;
-        put?: never;
-        /**
-         * Rename file or folder via share
-         *     POST /api/storage/share/{share_id}/rename/{*path}
-         */
-        post: operations["share_rename_handler"];
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/storage/share/{share_id}/show/{path}": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        /**
-         * Get file content via share
-         *     GET /api/storage/share/{share_id}/show/{*path}
-         */
-        get: operations["share_show_handler"];
-        put?: never;
-        post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/storage/share/{share_id}/tags/{path}": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get?: never;
-        /**
-         * Set the tags on a file or directory via share
-         *     PUT /api/storage/share/{share_id}/tags/{*path}
-         */
-        put: operations["share_update_entry_tags_handler"];
-        post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/storage/share/{share_id}/update/{path}": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get?: never;
-        /**
-         * Update file content via share
-         *     PUT /api/storage/share/{share_id}/update/{*path}
-         */
-        put: operations["share_update_handler"];
         post?: never;
         delete?: never;
         options?: never;
@@ -617,27 +557,59 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/api/storage/{id}/create/{path}": {
+    "/api/storage/{id}/entries": {
         parameters: {
             query?: never;
             header?: never;
             path?: never;
             cookie?: never;
         };
-        get?: never;
+        /**
+         * List a directory
+         *     GET /api/storage/{id}/entries?path= (or /api/share/entries?path=)
+         */
+        get: operations["list_entries_handler"];
         put?: never;
         /**
-         * Create a new file or directory entry
-         *     POST /api/storage/{id}/create/{*path}
+         * Create a file or directory
+         *     POST /api/storage/{id}/entries (or /api/share/entries)
          */
         post: operations["create_entry_handler"];
+        /**
+         * Remove a file or directory
+         *     DELETE /api/storage/{id}/entries?path= (or /api/share/entries?path=)
+         */
+        delete: operations["remove_entry_handler"];
+        options?: never;
+        head?: never;
+        /**
+         * Rename (move) a file or directory
+         *     PATCH /api/storage/{id}/entries?path=old (or /api/share/entries?path=old)
+         */
+        patch: operations["rename_entry_handler"];
+        trace?: never;
+    };
+    "/api/storage/{id}/entries/tags": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /**
+         * Set the tags on a file or directory
+         *     PUT /api/storage/{id}/entries/tags?path= (logged-in callers only)
+         */
+        put: operations["update_entry_tags_handler"];
+        post?: never;
         delete?: never;
         options?: never;
         head?: never;
         patch?: never;
         trace?: never;
     };
-    "/api/storage/{id}/hash/{path}": {
+    "/api/storage/{id}/hash": {
         parameters: {
             query?: never;
             header?: never;
@@ -647,30 +619,10 @@ export interface paths {
         get?: never;
         put?: never;
         /**
-         * Trigger file processing job
-         *     POST /api/storage/{id}/hash/{*path}?mode=auto|force|hash_only
+         * Trigger file processing (admin)
+         *     POST /api/storage/{id}/hash?path=&mode=auto|force|hash_only
          */
         post: operations["trigger_hash_handler"];
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/storage/{id}/list/{path}": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        /**
-         * List directory contents (JSON)
-         *     GET /api/storage/{id}/list/{*path}
-         */
-        get: operations["list_directory_handler"];
-        put?: never;
-        post?: never;
         delete?: never;
         options?: never;
         head?: never;
@@ -685,52 +637,16 @@ export interface paths {
             cookie?: never;
         };
         /**
-         * Download file as octet-stream
-         *     GET /api/storage/{id}/raw/{*path}
+         * File bytes (Range, ETag, `?download=1` → attachment)
+         *     GET /api/storage/{id}/raw/{*path} (or /api/share/raw[/{*path}])
          */
-        get: operations["download_file_handler"];
-        put?: never;
-        post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/storage/{id}/remove/{path}": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get?: never;
-        put?: never;
-        post?: never;
+        get: operations["get_raw_handler"];
         /**
-         * Remove a file or directory
-         *     DELETE /api/storage/{id}/remove/{*path}
+         * Upload file bytes (streamed, hashed while writing)
+         *     PUT /api/storage/{id}/raw/{*path} (or /api/share/raw/{*path})
          */
-        delete: operations["remove_entry_handler"];
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/storage/{id}/rename/{path}": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get?: never;
-        put?: never;
-        /**
-         * Rename a file or directory
-         *     POST /api/storage/{id}/rename/{*path}
-         */
-        post: operations["rename_entry_handler"];
+        put: operations["put_raw_handler"];
+        post?: never;
         delete?: never;
         options?: never;
         head?: never;
@@ -769,7 +685,7 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/api/storage/{id}/share/{path}": {
+    "/api/storage/{id}/shares": {
         parameters: {
             query?: never;
             header?: never;
@@ -777,76 +693,16 @@ export interface paths {
             cookie?: never;
         };
         /**
-         * List shares for an entry
-         *     GET /api/storage/{id}/share/{*path}
+         * List the shares of an entry
+         *     GET /api/storage/{id}/shares?path=
          */
-        get: operations["list_shares_handler"];
+        get: operations["list_entry_shares_handler"];
         put?: never;
         /**
-         * Create a share for an entry
-         *     POST /api/storage/{id}/share/{*path}
+         * Share an entry
+         *     POST /api/storage/{id}/shares?path=
          */
-        post: operations["share_entry_handler"];
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/storage/{id}/show/{path}": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        /**
-         * Get file content with detected content type
-         *     GET /api/storage/{id}/show/{*path}
-         */
-        get: operations["get_file_content_handler"];
-        put?: never;
-        post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/storage/{id}/tags/{path}": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get?: never;
-        /**
-         * Set the tags on a file or directory
-         *     PUT /api/storage/{id}/tags/{*path}
-         */
-        put: operations["update_entry_tags_handler"];
-        post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/storage/{id}/update/{path}": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get?: never;
-        /**
-         * Update file content
-         *     PUT /api/storage/{id}/update/{*path}
-         */
-        put: operations["update_file_content_handler"];
-        post?: never;
+        post: operations["create_share_handler"];
         delete?: never;
         options?: never;
         head?: never;
@@ -1148,7 +1004,9 @@ export interface components {
         /** @description Create entry request */
         CreateEntryRequest: {
             entry_type: components["schemas"]["EntryType"];
+            /** @description Watch the new directory with inotify (logged-in callers only). */
             notify?: boolean;
+            path: string;
         };
         /** @description Create group request */
         CreateGroupRequest: {
@@ -1196,7 +1054,7 @@ export interface components {
             created_at: string;
             entry_type: components["schemas"]["EntryType"];
             /** Format: int32 */
-            group_id: number;
+            group_id?: number | null;
             hash?: number[] | null;
             /** Format: int32 */
             id?: number | null;
@@ -1208,18 +1066,26 @@ export interface components {
             path: string;
             /** Format: int64 */
             size: number;
+            /**
+             * Format: int32
+             * @description `None` (with `user_id`, `group_id`, `id`, `parent_id`) only in a
+             *     share-token holder's view, which must not reveal them.
+             */
+            storage_id?: number | null;
             /** Format: int32 */
-            storage_id: number;
-            /** Format: int32 */
-            user_id: number;
+            user_id?: number | null;
         };
-        /** @description Directory listing response: the entries under a storage path. */
+        /** @description Directory listing response: the entries under a path. */
         DirectoryListingResponse: {
             entries: components["schemas"]["DirectoryEntry"][];
-            /** @description Normalized (slash-trimmed) directory path within the storage. */
+            /** @description Normalized (slash-trimmed) directory path, in the caller's view. */
             path: string;
-            /** Format: int32 */
-            storage_id: number;
+            /**
+             * Format: int32
+             * @description The storage; `null` for a share-token holder, who never learns it
+             *     (nor the entries' ids or owners).
+             */
+            storage_id?: number | null;
         };
         /**
          * @description Entry type enum - File, Directory, or Symlink
@@ -1574,9 +1440,9 @@ export interface components {
             /** Format: int32 */
             storage_id?: number | null;
         };
-        /** @description Rename entry request */
+        /** @description Rename (move) entry request: the new path. */
         RenameEntryRequest: {
-            new_path: string;
+            path: string;
         };
         /** @description Scan summary returned by `POST /api/storage/{id}/scan`. */
         ScanResponse: {
@@ -1589,54 +1455,49 @@ export interface components {
          * @description Share entry request
          *
          *     The same body is used for create (`POST`) and update (`PUT`); both apply
-         *     the fields with replace semantics — the request fully describes the share.
+         *     the fields with replace semantics — except an absent expiry on update.
          */
         ShareEntryRequest: {
             can_write: boolean;
             /**
              * Format: int64
-             * @description Days until the share expires, counted from now.
-             *
-             *     One expiry contract shared by create and update (issue #9 / B8): a
-             *     positive value sets `expires_at = now + days`; `0`, `null`, or an
-             *     absent field means the share never expires. Create and update treat
-             *     this value identically.
+             * @description Days until the share expires, counted from now: a positive value sets
+             *     `expires_at = now + days`, `0` means never (issue #9 / B8). `null` or
+             *     absent means never on create and *keeps the current expiry* on update.
              */
             expires_in_days?: number | null;
             group_ids: number[];
             public_link: boolean;
             user_ids: number[];
         };
-        /** @description Public metadata about a single share (no secret token is ever included). */
+        /**
+         * @description What a share-token holder may know about its share: never the share's
+         *     storage path, id or storage.
+         */
         ShareInfoResponse: {
             can_write: boolean;
             /** @description `File` or `Directory`. */
-            entry_type: string;
+            entry_type: components["schemas"]["EntryType"];
             /** Format: date-time */
             expires_at?: string | null;
-            /** Format: int32 */
-            id: number;
             /** @description Basename of the shared entry. */
             name: string;
-            path: string;
-            /** Format: int32 */
-            storage_id: number;
         };
         /**
          * @description Share response
          *
-         *     `shared.token` stores a hash of the public-link token (issue #10), not the
-         *     plaintext, so it can no longer be read back from the database. `token` is
-         *     therefore only ever populated with the plaintext immediately after it is
-         *     generated (on creation, or on regeneration via update) — callers must
-         *     capture it then, as it cannot be recovered later. `has_public_link`
-         *     reflects whether a public link exists at all, independent of whether the
-         *     plaintext is known in this response.
+         *     `token` is the public-link token (`/s/{token}/`): a share identifier, not
+         *     a secret (ADR 0016), returned to the entry's owner on every read so the
+         *     link can be copied at any time — but not to an app password (ADR 0014);
+         *     recipients (`with-me`) get only `has_public_link`. `storage_id` + `path` locate the shared entry:
+         *     recipients browse it with the `/api/storage/{storage_id}/…` routes.
          */
         ShareResponse: {
             can_write: boolean;
             /** Format: date-time */
             created_at: string;
+            /** @description `File` or `Directory`. */
+            entry_type: components["schemas"]["EntryType"];
             /** Format: date-time */
             expires_at?: string | null;
             group_ids: number[];
@@ -2466,6 +2327,617 @@ export interface operations {
             };
         };
     };
+    share_info_handler: {
+        parameters: {
+            query?: never;
+            header: {
+                /** @description Public share token */
+                "X-Share-Token": string;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Share info */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ShareInfoResponse"];
+                };
+            };
+            /** @description Share not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Share expired */
+            410: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
+    share_list_entries_handler: {
+        parameters: {
+            query?: {
+                /** @description Path relative to the storage root (share root for a token holder). */
+                path?: string;
+            };
+            header: {
+                /** @description Public share token */
+                "X-Share-Token": string;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Directory listing */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DirectoryListingResponse"];
+                };
+            };
+            /** @description Not a directory or invalid path */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Access denied */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
+    share_create_entry_handler: {
+        parameters: {
+            query?: never;
+            header: {
+                /** @description Public share token */
+                "X-Share-Token": string;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CreateEntryRequest"];
+            };
+        };
+        responses: {
+            /** @description Entry created */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MessageResponse"];
+                };
+            };
+            /** @description Unsupported entry type or invalid path */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Write access denied */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
+    share_remove_entry_handler: {
+        parameters: {
+            query?: {
+                /** @description Path relative to the storage root (share root for a token holder). */
+                path?: string;
+            };
+            header: {
+                /** @description Public share token */
+                "X-Share-Token": string;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Entry removed */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MessageResponse"];
+                };
+            };
+            /** @description Write access denied */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
+    share_rename_entry_handler: {
+        parameters: {
+            query?: {
+                /** @description Path relative to the storage root (share root for a token holder). */
+                path?: string;
+            };
+            header: {
+                /** @description Public share token */
+                "X-Share-Token": string;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["RenameEntryRequest"];
+            };
+        };
+        responses: {
+            /** @description Entry renamed */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MessageResponse"];
+                };
+            };
+            /** @description Write access denied */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
+    share_root_get_raw_handler: {
+        parameters: {
+            query?: {
+                /** @description `1`/`true`: `Content-Disposition: attachment` instead of `inline`. */
+                download?: string;
+            };
+            header: {
+                /** @description Public share token */
+                "X-Share-Token": string;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description File content (detected Content-Type) */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Partial content (Range) */
+            206: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Not modified (If-None-Match) */
+            304: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description File not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Range not satisfiable */
+            416: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    share_root_put_raw_handler: {
+        parameters: {
+            query?: never;
+            header: {
+                /** @description Public share token */
+                "X-Share-Token": string;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/octet-stream": number[];
+            };
+        };
+        responses: {
+            /** @description File written */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MessageResponse"];
+                };
+            };
+            /** @description Write access denied */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Body too large */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
+    share_get_raw_handler: {
+        parameters: {
+            query?: {
+                /** @description `1`/`true`: `Content-Disposition: attachment` instead of `inline`. */
+                download?: string;
+            };
+            header: {
+                /** @description Public share token */
+                "X-Share-Token": string;
+            };
+            path: {
+                /** @description File path; every segment percent-encoded */
+                path: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description File content (detected Content-Type) */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Partial content (Range) */
+            206: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Not modified (If-None-Match) */
+            304: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description File not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Range not satisfiable */
+            416: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    share_put_raw_handler: {
+        parameters: {
+            query?: never;
+            header: {
+                /** @description Public share token */
+                "X-Share-Token": string;
+            };
+            path: {
+                /** @description File path; every segment percent-encoded */
+                path: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/octet-stream": number[];
+            };
+        };
+        responses: {
+            /** @description File written */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MessageResponse"];
+                };
+            };
+            /** @description Write access denied */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Body too large */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
+    list_my_shares_handler: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The caller's shares */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ShareResponse"][];
+                };
+            };
+        };
+    };
+    list_shares_with_me_handler: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Shares granted to the caller */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ShareResponse"][];
+                };
+            };
+        };
+    };
+    get_share_handler: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Share ID */
+                share_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The share */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ShareResponse"];
+                };
+            };
+            /** @description Not the entry's owner */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Share not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
+    update_share_handler: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Share ID */
+                share_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ShareEntryRequest"];
+            };
+        };
+        responses: {
+            /** @description Share updated */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ShareResponse"];
+                };
+            };
+            /** @description expires_in_days over 36500 */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Not the entry's owner, or an app password */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Share not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
+    delete_share_handler: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Share ID */
+                share_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Share deleted */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MessageResponse"];
+                };
+            };
+            /** @description Not the entry's owner, or an app password */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Share not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
     list_storages_handler: {
         parameters: {
             query?: {
@@ -2574,441 +3046,6 @@ export interface operations {
             };
             /** @description Meta not found */
             404: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ErrorResponse"];
-                };
-            };
-        };
-    };
-    list_all_user_shares_handler: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description List of user's shares */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ShareResponse"][];
-                };
-            };
-        };
-    };
-    list_shares_with_me_handler: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description List of shares shared with user */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ShareResponse"][];
-                };
-            };
-        };
-    };
-    get_share_info_handler: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                /** @description Share ID or token */
-                share_id: string;
-            };
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Share info */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ShareInfoResponse"];
-                };
-            };
-            /** @description Share not found */
-            404: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ErrorResponse"];
-                };
-            };
-        };
-    };
-    update_share_handler: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                /** @description Share ID */
-                share_id: number;
-            };
-            cookie?: never;
-        };
-        requestBody: {
-            content: {
-                "application/json": components["schemas"]["ShareEntryRequest"];
-            };
-        };
-        responses: {
-            /** @description Share updated */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ShareResponse"];
-                };
-            };
-            /** @description Not allowed with an app password */
-            403: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ErrorResponse"];
-                };
-            };
-            /** @description Share not found */
-            404: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ErrorResponse"];
-                };
-            };
-        };
-    };
-    delete_share_handler: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                /** @description Share ID */
-                share_id: number;
-            };
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Share deleted */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content?: never;
-            };
-            /** @description Not allowed with an app password */
-            403: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ErrorResponse"];
-                };
-            };
-        };
-    };
-    share_create_handler: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                /** @description Share ID or token */
-                share_id: string;
-                /** @description Entry path */
-                path: string;
-            };
-            cookie?: never;
-        };
-        requestBody: {
-            content: {
-                "application/json": components["schemas"]["CreateEntryRequest"];
-            };
-        };
-        responses: {
-            /** @description Entry created */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content?: never;
-            };
-            /** @description Write access denied */
-            403: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ErrorResponse"];
-                };
-            };
-        };
-    };
-    share_list_root_handler: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                /** @description Share ID or token */
-                share_id: string;
-            };
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Directory listing */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content?: never;
-            };
-            /** @description Share not found */
-            404: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ErrorResponse"];
-                };
-            };
-        };
-    };
-    share_list_handler: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                /** @description Share ID or token */
-                share_id: string;
-                /** @description Subdirectory path */
-                path: string;
-            };
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Directory listing */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content?: never;
-            };
-            /** @description Share not found */
-            404: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ErrorResponse"];
-                };
-            };
-        };
-    };
-    share_remove_handler: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                /** @description Share ID or token */
-                share_id: string;
-                /** @description Entry path */
-                path: string;
-            };
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Entry removed */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content?: never;
-            };
-            /** @description Write access denied */
-            403: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ErrorResponse"];
-                };
-            };
-        };
-    };
-    share_rename_handler: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                /** @description Share ID or token */
-                share_id: string;
-                /** @description Current entry path */
-                path: string;
-            };
-            cookie?: never;
-        };
-        requestBody: {
-            content: {
-                "application/json": components["schemas"]["RenameEntryRequest"];
-            };
-        };
-        responses: {
-            /** @description Entry renamed */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content?: never;
-            };
-            /** @description Write access denied */
-            403: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ErrorResponse"];
-                };
-            };
-        };
-    };
-    share_show_handler: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                /** @description Share ID or token */
-                share_id: string;
-                /** @description File path */
-                path: string;
-            };
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description File content */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content?: never;
-            };
-            /** @description File not found */
-            404: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ErrorResponse"];
-                };
-            };
-        };
-    };
-    share_update_entry_tags_handler: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                /** @description Share ID or token */
-                share_id: string;
-                /** @description Entry path */
-                path: string;
-            };
-            cookie?: never;
-        };
-        requestBody: {
-            content: {
-                "application/json": components["schemas"]["UpdateEntryTagsRequest"];
-            };
-        };
-        responses: {
-            /** @description Tags updated */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content?: never;
-            };
-            /** @description Write access denied */
-            403: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ErrorResponse"];
-                };
-            };
-            /** @description Entry not found */
-            404: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ErrorResponse"];
-                };
-            };
-            /** @description Entry has not been hashed yet */
-            409: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ErrorResponse"];
-                };
-            };
-        };
-    };
-    share_update_handler: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                /** @description Share ID or token */
-                share_id: string;
-                /** @description File path */
-                path: string;
-            };
-            cookie?: never;
-        };
-        requestBody: {
-            content: {
-                "application/octet-stream": number[];
-            };
-        };
-        responses: {
-            /** @description File updated */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content?: never;
-            };
-            /** @description Write access denied */
-            403: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -3218,77 +3255,16 @@ export interface operations {
             };
         };
     };
-    create_entry_handler: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                /** @description Storage ID */
-                id: number;
-                /** @description Entry path */
-                path: string;
-            };
-            cookie?: never;
-        };
-        requestBody: {
-            content: {
-                "application/json": components["schemas"]["CreateEntryRequest"];
-            };
-        };
-        responses: {
-            /** @description Entry created */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content?: never;
-            };
-            /** @description Unsupported entry type */
-            400: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ErrorResponse"];
-                };
-            };
-        };
-    };
-    trigger_hash_handler: {
+    list_entries_handler: {
         parameters: {
             query?: {
-                /** @description Processing mode: auto (default), force, hash_only */
-                mode?: string;
+                /** @description Path relative to the storage root (share root for a token holder). */
+                path?: string;
             };
             header?: never;
             path: {
                 /** @description Storage ID */
                 id: number;
-                /** @description File path */
-                path: string;
-            };
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Processing job queued */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content?: never;
-            };
-        };
-    };
-    list_directory_handler: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                /** @description Storage ID */
-                id: number;
-                /** @description Directory path */
-                path: string;
             };
             cookie?: never;
         };
@@ -3303,7 +3279,25 @@ export interface operations {
                     "application/json": components["schemas"]["DirectoryListingResponse"];
                 };
             };
-            /** @description Storage not found */
+            /** @description Not a directory or invalid path */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Access denied */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Not found */
             404: {
                 headers: {
                     [name: string]: unknown;
@@ -3314,31 +3308,42 @@ export interface operations {
             };
         };
     };
-    download_file_handler: {
+    create_entry_handler: {
         parameters: {
             query?: never;
             header?: never;
             path: {
                 /** @description Storage ID */
                 id: number;
-                /** @description File path */
-                path: string;
             };
             cookie?: never;
         };
-        requestBody?: never;
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CreateEntryRequest"];
+            };
+        };
         responses: {
-            /** @description File download */
+            /** @description Entry created */
             200: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/octet-stream": unknown;
+                    "application/json": components["schemas"]["MessageResponse"];
                 };
             };
-            /** @description File not found */
-            404: {
+            /** @description Unsupported entry type or invalid path */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Write access denied */
+            403: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -3350,13 +3355,14 @@ export interface operations {
     };
     remove_entry_handler: {
         parameters: {
-            query?: never;
+            query?: {
+                /** @description Path relative to the storage root (share root for a token holder). */
+                path?: string;
+            };
             header?: never;
             path: {
                 /** @description Storage ID */
                 id: number;
-                /** @description Entry path */
-                path: string;
             };
             cookie?: never;
         };
@@ -3367,10 +3373,21 @@ export interface operations {
                 headers: {
                     [name: string]: unknown;
                 };
-                content?: never;
+                content: {
+                    "application/json": components["schemas"]["MessageResponse"];
+                };
             };
-            /** @description Error removing entry */
-            500: {
+            /** @description Write access denied */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Not found */
+            404: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -3382,13 +3399,14 @@ export interface operations {
     };
     rename_entry_handler: {
         parameters: {
-            query?: never;
+            query?: {
+                /** @description Path relative to the storage root (share root for a token holder). */
+                path?: string;
+            };
             header?: never;
             path: {
                 /** @description Storage ID */
                 id: number;
-                /** @description Current entry path */
-                path: string;
             };
             cookie?: never;
         };
@@ -3403,10 +3421,209 @@ export interface operations {
                 headers: {
                     [name: string]: unknown;
                 };
+                content: {
+                    "application/json": components["schemas"]["MessageResponse"];
+                };
+            };
+            /** @description Write access denied */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
+    update_entry_tags_handler: {
+        parameters: {
+            query?: {
+                /** @description Path relative to the storage root (share root for a token holder). */
+                path?: string;
+            };
+            header?: never;
+            path: {
+                /** @description Storage ID */
+                id: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["UpdateEntryTagsRequest"];
+            };
+        };
+        responses: {
+            /** @description Tags updated */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MessageResponse"];
+                };
+            };
+            /** @description Write access denied, or a share token */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Entry not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Entry has not been hashed yet */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
+    trigger_hash_handler: {
+        parameters: {
+            query?: {
+                /** @description File path relative to the storage root. */
+                path?: string;
+                /** @description Processing mode: "auto" (default), "force", or "hash_only" */
+                mode?: string;
+            };
+            header?: never;
+            path: {
+                /** @description Storage ID */
+                id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Processing job queued */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MessageResponse"];
+                };
+            };
+        };
+    };
+    get_raw_handler: {
+        parameters: {
+            query?: {
+                /** @description `1`/`true`: `Content-Disposition: attachment` instead of `inline`. */
+                download?: string;
+            };
+            header?: never;
+            path: {
+                /** @description Storage ID */
+                id: number;
+                /** @description File path; every segment percent-encoded */
+                path: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description File content (detected Content-Type) */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
                 content?: never;
             };
-            /** @description Error renaming entry */
-            500: {
+            /** @description Partial content (Range) */
+            206: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Not modified (If-None-Match) */
+            304: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description File not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Range not satisfiable */
+            416: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    put_raw_handler: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Storage ID */
+                id: number;
+                /** @description File path; every segment percent-encoded */
+                path: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/octet-stream": number[];
+            };
+        };
+        responses: {
+            /** @description File written */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MessageResponse"];
+                };
+            };
+            /** @description Write access denied */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Body too large */
+            413: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -3466,21 +3683,22 @@ export interface operations {
             };
         };
     };
-    list_shares_handler: {
+    list_entry_shares_handler: {
         parameters: {
-            query?: never;
+            query?: {
+                /** @description Path relative to the storage root (share root for a token holder). */
+                path?: string;
+            };
             header?: never;
             path: {
                 /** @description Storage ID */
                 id: number;
-                /** @description Entry path */
-                path: string;
             };
             cookie?: never;
         };
         requestBody?: never;
         responses: {
-            /** @description List of shares */
+            /** @description Shares of the entry */
             200: {
                 headers: {
                     [name: string]: unknown;
@@ -3491,15 +3709,16 @@ export interface operations {
             };
         };
     };
-    share_entry_handler: {
+    create_share_handler: {
         parameters: {
-            query?: never;
+            query?: {
+                /** @description Path relative to the storage root (share root for a token holder). */
+                path?: string;
+            };
             header?: never;
             path: {
                 /** @description Storage ID */
                 id: number;
-                /** @description Entry path */
-                path: string;
             };
             cookie?: never;
         };
@@ -3518,7 +3737,16 @@ export interface operations {
                     "application/json": components["schemas"]["ShareResponse"];
                 };
             };
-            /** @description Not allowed with an app password */
+            /** @description expires_in_days over 36500 */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Not the entry's owner, or an app password */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -3528,119 +3756,6 @@ export interface operations {
                 };
             };
             /** @description Path not found */
-            404: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ErrorResponse"];
-                };
-            };
-        };
-    };
-    get_file_content_handler: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                /** @description Storage ID */
-                id: number;
-                /** @description File path */
-                path: string;
-            };
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description File content */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content?: never;
-            };
-            /** @description File not found */
-            404: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ErrorResponse"];
-                };
-            };
-        };
-    };
-    update_entry_tags_handler: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                /** @description Storage ID */
-                id: number;
-                /** @description Entry path */
-                path: string;
-            };
-            cookie?: never;
-        };
-        requestBody: {
-            content: {
-                "application/json": components["schemas"]["UpdateEntryTagsRequest"];
-            };
-        };
-        responses: {
-            /** @description Tags updated */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content?: never;
-            };
-            /** @description Entry not found */
-            404: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ErrorResponse"];
-                };
-            };
-            /** @description Entry has not been hashed yet */
-            409: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ErrorResponse"];
-                };
-            };
-        };
-    };
-    update_file_content_handler: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                /** @description Storage ID */
-                id: number;
-                /** @description File path */
-                path: string;
-            };
-            cookie?: never;
-        };
-        requestBody: {
-            content: {
-                "application/octet-stream": number[];
-            };
-        };
-        responses: {
-            /** @description File updated */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content?: never;
-            };
-            /** @description Storage not found */
             404: {
                 headers: {
                     [name: string]: unknown;

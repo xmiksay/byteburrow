@@ -11,6 +11,7 @@ import {
   ArrowRight
 } from '@lucide/vue'
 import { storageService } from '../services/storage'
+import { publicShareUrl } from '../utils/url'
 import type { Shared } from '../types'
 import GlobalShareEditDialog from './GlobalShareEditDialog.vue'
 
@@ -74,7 +75,7 @@ const handleUpdated = () => {
 }
 
 const copyPublicLink = async (token: string) => {
-  const url = `${window.location.origin}/shared/${token}`
+  const url = publicShareUrl(token)
   try {
     await navigator.clipboard.writeText(url)
     // Ideally use a toast notification here
@@ -157,14 +158,6 @@ onMounted(fetchShares)
               <ArrowRight :size="18" />
             </button>
             <button v-if="share.token" class="btn-icon" @click="copyPublicLink(share.token)" title="Copy Public Link">
-              <LinkIcon :size="18" />
-            </button>
-            <button
-              v-else-if="share.has_public_link"
-              class="btn-icon"
-              disabled
-              title="Edit share to get a new copyable link"
-            >
               <LinkIcon :size="18" />
             </button>
             <button class="btn-icon" @click="openEditDialog(share)" title="Edit Share">

@@ -13,6 +13,7 @@ mod content_type;
 mod copy;
 mod gc;
 mod hash;
+mod read;
 mod reconcile;
 mod rename;
 mod rows;
@@ -21,6 +22,7 @@ pub mod thumbnail;
 mod write;
 pub use content_type::determine_content_type;
 pub use gc::purge_storage;
+pub use read::{ByteStream, ObjectStat, etag};
 pub use reconcile::{Reconciled, ScanSummary};
 pub use temp::{TMP_PREFIX, is_temp_name};
 pub use write::WriteError;
@@ -52,9 +54,11 @@ impl EntryStat {
 #[derive(Debug, Serialize, Deserialize, Clone, utoipa::ToSchema)]
 pub struct DirectoryEntry {
     pub id: Option<i32>,
-    pub storage_id: i32,
-    pub user_id: i32,
-    pub group_id: i32,
+    /// `None` (with `user_id`, `group_id`, `id`, `parent_id`) only in a
+    /// share-token holder's view, which must not reveal them.
+    pub storage_id: Option<i32>,
+    pub user_id: Option<i32>,
+    pub group_id: Option<i32>,
     pub parent_id: Option<i32>,
     pub path: String,
     pub hash: Option<Vec<u8>>,
@@ -69,9 +73,9 @@ impl From<entry::Model> for DirectoryEntry {
     fn from(model: entry::Model) -> Self {
         Self {
             id: Some(model.id),
-            storage_id: model.storage_id,
-            user_id: model.user_id,
-            group_id: model.group_id,
+            storage_id: Some(model.storage_id),
+            user_id: Some(model.user_id),
+            group_id: Some(model.group_id),
             parent_id: model.parent_id,
             path: model.path,
             hash: model.hash,
@@ -102,31 +106,25 @@ impl Storage {
     }
 
     /// List directory contents from the filesystem for a given subpath within
-    /// the storage.
+    /// the storage. Child paths are `<sub_path>/<name>` — the requested path,
+    /// also when it leads through a symlinked directory, never its target.
     #[instrument]
     pub async fn list_directory_fs(&self, sub_path: &str) -> io::Result<Vec<DirectoryEntry>> {
-        let base_path = PathBuf::from(&self.model.path);
-        // Canonicalize the root once for safe relative-path computation below.
-        let canon_root = tokio::fs::canonicalize(&base_path)
-            .await
-            .unwrap_or_else(|_| base_path.clone());
         // Resolve the requested directory safely (rejects traversal).
         let full_path = self.resolve_safe_path(sub_path).await?;
+        let dir = sub_path.trim_matches('/');
 
         let mut read_dir = fs::read_dir(&full_path).await?;
         let mut entries = Vec::new();
 
         while let Some(entry) = read_dir.next_entry().await? {
-            let path = entry.path();
             let metadata = entry.metadata().await?;
-
-            // Get relative path as string
-            let relative_path = path
-                .strip_prefix(&canon_root)
-                .or_else(|_| path.strip_prefix(&base_path))
-                .map_err(io::Error::other)?
-                .to_string_lossy()
-                .into_owned();
+            let name = entry.file_name().to_string_lossy().into_owned();
+            let relative_path = if dir.is_empty() {
+                name
+            } else {
+                format!("{dir}/{name}")
+            };
 
             // No mtime on this platform/fs: epoch, not a failed listing.
             let modified_at = metadata
@@ -144,16 +142,19 @@ impl Storage {
 
             entries.push(DirectoryEntry {
                 id: None,
-                storage_id: self.model.id,
-                user_id: self.model.default_user,
-                group_id: self.model.default_group,
+                storage_id: Some(self.model.id),
+                user_id: Some(self.model.default_user),
+                group_id: Some(self.model.default_group),
                 parent_id: None, // Will be resolved during discovery/sync
                 path: relative_path,
                 hash: None, // Will be calculated if needed
                 entry_type,
                 notify: false,
                 size: i64::try_from(metadata.len()).unwrap_or(i64::MAX),
-                created_at: modified_at,
+                created_at: metadata
+                    .created()
+                    .map(chrono::DateTime::<chrono::Utc>::from)
+                    .unwrap_or(modified_at),
                 modified_at,
             });
         }
@@ -205,14 +206,16 @@ impl Storage {
         Ok(entries.into_iter().map(DirectoryEntry::from).collect())
     }
 
-    /// List directory contents by merging filesystem and database state
+    /// [`Self::list_visible`] (bounded by storage path `within`) merged with
+    /// the entries' DB rows (ids, hash, owner).
     pub async fn list_directory(
         &self,
         db: &sea_orm::DatabaseConnection,
         sub_path: &str,
+        within: &str,
     ) -> Result<Vec<DirectoryEntry>, sea_orm::DbErr> {
         let fs_entries = self
-            .list_directory_fs(sub_path)
+            .list_visible(sub_path, within)
             .await
             .map_err(|e| sea_orm::DbErr::Custom(format!("Filesystem error: {}", e)))?;
 
@@ -722,7 +725,7 @@ mod tests {
                 .expect("ensure file_a");
 
             let entries = storage
-                .list_directory(db, "")
+                .list_directory(db, "", "")
                 .await
                 .expect("list_directory");
 

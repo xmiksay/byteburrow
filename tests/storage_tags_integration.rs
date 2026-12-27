@@ -1,5 +1,5 @@
 //! Integration tests for the entry tag-update endpoints (issue #12):
-//! `PUT /api/storage/:id/tags/*path` and `PUT /api/storage/share/:share_id/tags/*path`.
+//! `PUT /api/storage/{id}/entries/tags?path=` for owners and share recipients.
 //! Before this change these routes didn't exist server-side, so the frontend
 //! calls silently fell through to the SPA fallback.
 //!
@@ -15,7 +15,7 @@ use byteburrow::config::Config;
 use byteburrow::entity::entry::EntryType;
 use byteburrow::entity::{entry, meta, shared, storage, user};
 use byteburrow::migration::Migrator;
-use byteburrow::web::{AppState, storage as storage_web};
+use byteburrow::web::AppState;
 use minijinja::Environment;
 use sea_orm::{ActiveModelTrait, DatabaseConnection, EntityTrait, Set};
 use sea_orm_migration::MigratorTrait;
@@ -89,11 +89,20 @@ async fn make_group(db: &DatabaseConnection) -> byteburrow::entity::group::Model
     .expect("insert group")
 }
 
+/// A fresh storage root on disk: access through a share is checked to
+/// resolve inside the share root, so the shared directory must exist.
+fn storage_root() -> std::path::PathBuf {
+    let root =
+        std::env::temp_dir().join(format!("byteburrow_tags_{}_{}", std::process::id(), uniq()));
+    std::fs::create_dir_all(&root).expect("create storage root");
+    root
+}
+
 async fn make_storage(db: &DatabaseConnection, owner: i32, default_group: i32) -> storage::Model {
     storage::ActiveModel {
         name: Set(format!("st_storage_{}", uniq())),
         description: Set(None),
-        path: Set("/tmp".to_string()),
+        path: Set(storage_root().to_string_lossy().into_owned()),
         default_user: Set(owner),
         default_group: Set(default_group),
         ignore_patterns: Set(String::new()),
@@ -167,10 +176,13 @@ fn owner_can_update_tags_on_a_hashed_entry() {
         let ent = make_entry(&db, stor.id, owner.id, grp.id, Some(hash.clone())).await;
 
         let owner_token = bearer_token(&db, owner).await;
-        let app = storage_web::router().with_state(make_app_state(db.clone()));
+        let app = byteburrow::web::routes().with_state(make_app_state(db.clone()));
 
         let req = Request::builder()
-            .uri(format!("/{}/tags/{}", stor.id, ent.path))
+            .uri(format!(
+                "/api/storage/{}/entries/tags?path={}",
+                stor.id, ent.path
+            ))
             .method("PUT")
             .header("Authorization", format!("Bearer {owner_token}"))
             .header("Content-Type", "application/json")
@@ -211,10 +223,13 @@ fn updating_tags_preserves_existing_keywords_and_custom() {
         .expect("seed meta");
 
         let owner_token = bearer_token(&db, owner).await;
-        let app = storage_web::router().with_state(make_app_state(db.clone()));
+        let app = byteburrow::web::routes().with_state(make_app_state(db.clone()));
 
         let req = Request::builder()
-            .uri(format!("/{}/tags/{}", stor.id, ent.path))
+            .uri(format!(
+                "/api/storage/{}/entries/tags?path={}",
+                stor.id, ent.path
+            ))
             .method("PUT")
             .header("Authorization", format!("Bearer {owner_token}"))
             .header("Content-Type", "application/json")
@@ -244,10 +259,13 @@ fn updating_tags_on_an_unhashed_entry_is_rejected() {
         let ent = make_entry(&db, stor.id, owner.id, grp.id, None).await;
 
         let owner_token = bearer_token(&db, owner).await;
-        let app = storage_web::router().with_state(make_app_state(db.clone()));
+        let app = byteburrow::web::routes().with_state(make_app_state(db.clone()));
 
         let req = Request::builder()
-            .uri(format!("/{}/tags/{}", stor.id, ent.path))
+            .uri(format!(
+                "/api/storage/{}/entries/tags?path={}",
+                stor.id, ent.path
+            ))
             .method("PUT")
             .header("Authorization", format!("Bearer {owner_token}"))
             .header("Content-Type", "application/json")
@@ -275,10 +293,13 @@ fn non_owner_without_access_cannot_update_tags() {
         let ent = make_entry(&db, stor.id, owner.id, grp.id, Some(hash)).await;
 
         let stranger_token = bearer_token(&db, stranger).await;
-        let app = storage_web::router().with_state(make_app_state(db.clone()));
+        let app = byteburrow::web::routes().with_state(make_app_state(db.clone()));
 
         let req = Request::builder()
-            .uri(format!("/{}/tags/{}", stor.id, ent.path))
+            .uri(format!(
+                "/api/storage/{}/entries/tags?path={}",
+                stor.id, ent.path
+            ))
             .method("PUT")
             .header("Authorization", format!("Bearer {stranger_token}"))
             .header("Content-Type", "application/json")
@@ -308,6 +329,8 @@ fn writable_share_can_update_tags_but_read_only_share_cannot() {
 
         let now = chrono::Utc::now().naive_utc();
         let dir_path = format!("st_dir_{}", uniq());
+        std::fs::create_dir_all(std::path::Path::new(&stor.path).join(&dir_path))
+            .expect("create shared directory");
         let dir = entry::ActiveModel {
             storage_id: Set(stor.id),
             user_id: Set(owner.id),
@@ -345,7 +368,7 @@ fn writable_share_can_update_tags_but_read_only_share_cannot() {
         .await
         .expect("insert file");
 
-        let ro_share = shared::ActiveModel {
+        shared::ActiveModel {
             path_id: Set(dir.id),
             owner_id: Set(owner.id),
             token: Set(None),
@@ -361,10 +384,13 @@ fn writable_share_can_update_tags_but_read_only_share_cannot() {
         .expect("insert read-only share");
 
         let recipient_token = bearer_token(&db, recipient).await;
-        let app = storage_web::router().with_state(make_app_state(db.clone()));
+        let app = byteburrow::web::routes().with_state(make_app_state(db.clone()));
 
         let req = Request::builder()
-            .uri(format!("/share/{}/tags/file.txt", ro_share.id))
+            .uri(format!(
+                "/api/storage/{}/entries/tags?path={dir_path}/file.txt",
+                stor.id
+            ))
             .method("PUT")
             .header("Authorization", format!("Bearer {recipient_token}"))
             .header("Content-Type", "application/json")
@@ -378,7 +404,7 @@ fn writable_share_can_update_tags_but_read_only_share_cannot() {
             body_string(res).await
         );
 
-        let rw_share = shared::ActiveModel {
+        shared::ActiveModel {
             path_id: Set(dir.id),
             owner_id: Set(owner.id),
             token: Set(None),
@@ -394,7 +420,10 @@ fn writable_share_can_update_tags_but_read_only_share_cannot() {
         .expect("insert writable share");
 
         let req = Request::builder()
-            .uri(format!("/share/{}/tags/file.txt", rw_share.id))
+            .uri(format!(
+                "/api/storage/{}/entries/tags?path={dir_path}/file.txt",
+                stor.id
+            ))
             .method("PUT")
             .header("Authorization", format!("Bearer {recipient_token}"))
             .header("Content-Type", "application/json")

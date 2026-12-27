@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ref, onMounted } from 'vue'
+import { ref, computed, onMounted } from 'vue'
 import { 
   X, 
   Share2, 
@@ -12,6 +12,8 @@ import {
   Users as GroupsIcon
 } from '@lucide/vue'
 import { storageService } from '../services/storage'
+import { publicShareUrl } from '../utils/url'
+import { currentExpiry, expiresInDaysPayload, isInvalidExpiry } from '../utils/shareExpiry'
 import type { Storage, DirectoryEntry, Shared } from '../types'
 import UserSelect from './UserSelect.vue'
 import GroupSelect from './GroupSelect.vue'
@@ -30,13 +32,19 @@ const shares = ref<Shared[]>([])
 const loading = ref(true)
 const submitting = ref(false)
 const canWrite = ref(false)
-const expiresInDays = ref(7)
+// `null` on edit: untouched, the share keeps its current expiry.
+const expiresInDays = ref<number | string | null>(7)
 const selectedUserIds = ref<number[]>([])
 const selectedGroupIds = ref<number[]>([])
 const isPublicLink = ref(false)
 const editingShareId = ref<number | null>(null)
 const allUsers = ref<User[]>([])
 const allGroups = ref<Group[]>([])
+// The expiry of the share being edited, shown next to the field.
+const editingExpiry = computed(() => {
+  const share = shares.value.find(s => s.id === editingShareId.value)
+  return share ? currentExpiry(share.expires_at) : null
+})
 
 const fetchShares = async () => {
   try {
@@ -56,8 +64,7 @@ const loadShareForEditing = (share: Shared) => {
   selectedUserIds.value = share.user_ids || []
   selectedGroupIds.value = share.group_ids || []
   canWrite.value = share.can_write
-  // Reset expiration to 0 (default) when loading for editing as we don't store "original duration"
-  expiresInDays.value = 0 
+  expiresInDays.value = null
 }
 
 const resetEditor = () => {
@@ -74,7 +81,7 @@ const handleShareOrUpdate = async () => {
     submitting.value = true
     const payload = {
       can_write: canWrite.value,
-      expires_in_days: expiresInDays.value > 0 ? expiresInDays.value : undefined,
+      expires_in_days: expiresInDaysPayload(expiresInDays.value),
       public_link: isPublicLink.value,
       user_ids: selectedUserIds.value,
       group_ids: selectedGroupIds.value
@@ -82,6 +89,8 @@ const handleShareOrUpdate = async () => {
 
     if (editingShareId.value) {
       await storageService.updateShare(editingShareId.value, payload)
+      // Applied: a second save must not extend the expiry again.
+      expiresInDays.value = null
     } else {
       await storageService.shareEntry(props.storage.id, props.entry.path, payload)
     }
@@ -126,10 +135,7 @@ const copyToClipboard = (text: string) => {
   alert('Link copied to clipboard!')
 }
 
-const getPublicLink = (token: string) => {
-  const base = window.location.origin
-  return `${base}/api/storage/share/${token}/list`
-}
+const getPublicLink = (token: string) => publicShareUrl(token)
 
 const getShareTargetNames = (share: Shared) => {
   const names: string[] = []
@@ -224,20 +230,27 @@ onMounted(async () => {
           <div class="setting-row">
             <div class="setting-info">
               <label>Expiration (days)</label>
-              <span>Set 0 for never</span>
+              <span>{{ editingShareId ? 'Empty keeps the current expiry; 0 for never' : 'Empty or 0 for never' }}</span>
+              <span v-if="editingExpiry" :class="{ 'expiry-expired': editingExpiry.expired }">
+                Current: {{ editingExpiry.text }}{{ editingExpiry.expired ? ' (expired)' : '' }}
+              </span>
+              <span v-if="isInvalidExpiry(expiresInDays)" class="expiry-expired">
+                Enter 0 or a positive number of days (at most 36500)
+              </span>
             </div>
             <input 
               type="number" 
               v-model="expiresInDays" 
               class="number-input" 
               min="0"
+              :placeholder="editingShareId ? 'keep' : ''"
             />
           </div>
 
           <button 
             class="btn-primary share-btn" 
             @click="handleShareOrUpdate" 
-            :disabled="submitting || (!isPublicLink && selectedUserIds.length === 0 && selectedGroupIds.length === 0)"
+            :disabled="submitting || isInvalidExpiry(expiresInDays) || (!isPublicLink && selectedUserIds.length === 0 && selectedGroupIds.length === 0)"
           >
             <Share2 :size="18" />
             <span>{{ submitting ? (editingShareId ? 'Updating...' : 'Sharing...') : (editingShareId ? 'Update share' : 'Share now') }}</span>
@@ -285,8 +298,8 @@ onMounted(async () => {
                       <Lock :size="12" />
                       {{ share.can_write ? 'Read/Write' : 'Read-only' }}
                     </span>
-                    <span v-if="share.has_public_link && !share.token" class="meta-item public-link-hint">
-                      Public link active — edit and re-enable to get a fresh copyable link
+                    <span v-if="share.token" class="meta-item public-link-url">
+                      {{ getPublicLink(share.token) }}
                     </span>
                   </div>
                 </div>
@@ -335,6 +348,8 @@ onMounted(async () => {
 </template>
 
 <style scoped>
+.expiry-expired { color: var(--danger-color) !important; }
+
 .modal-overlay {
   position: fixed;
   inset: 0;
@@ -585,10 +600,11 @@ input:checked + .slider:before {
   gap: 4px;
 }
 
-.public-link-hint {
+.public-link-url {
   color: var(--text-secondary);
-  font-style: italic;
   flex-basis: 100%;
+  overflow-wrap: anywhere;
+  user-select: all;
 }
 
 .share-actions {

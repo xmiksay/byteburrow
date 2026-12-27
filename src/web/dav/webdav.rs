@@ -10,21 +10,21 @@ use axum::{
     http::{HeaderMap, HeaderName, HeaderValue, Method, StatusCode, header},
     response::{IntoResponse, Response},
 };
-use chrono::{DateTime, Utc};
 use std::sync::Arc;
-use std::time::SystemTime;
 
 use crate::auth::Auth;
-use crate::entity::entry::EntryType;
-use crate::storage::{Storage, WriteError, determine_content_type};
+use crate::storage::{Storage, WriteError, etag};
+use crate::web::content::stat_response;
+use crate::web::index::{dav_listing, encode_path};
+use crate::web::storage::storage_lookup_err;
 use crate::web::{
     ApiError, AppState, bad_request, conflict, internal, not_found_msg,
-    require_storage_path_access, require_storage_path_write_access,
+    require_storage_path_access, require_storage_path_write_access, storage_path_access,
 };
 
 use super::util::{
-    DavProp, DavResponse, LockManager, PropFind, check_lock_for_write, delete_lock_async,
-    if_header_tokens, multistatus, parse_timeout, persist_lock,
+    DavResponse, LockManager, check_lock_for_write, delete_lock_async, if_header_tokens,
+    multistatus, parse_timeout, persist_lock,
 };
 
 /// Largest request body buffered in memory — the XML of PROPFIND, REPORT,
@@ -96,10 +96,7 @@ async fn dispatch_inner(
 ) -> Result<Response, ApiError> {
     let storage = Storage::find_by_id(&state.db, storage_id)
         .await
-        .map_err(|e| match e {
-            sea_orm::DbErr::RecordNotFound(_) => not_found_msg("Storage not found"),
-            other => internal(other.to_string()),
-        })?;
+        .map_err(|e| storage_lookup_err(e, storage_id))?;
 
     // Normalize: leading slash stripped, trailing slash kept as a "is
     // collection" hint. Empty path = storage root (a collection).
@@ -119,15 +116,26 @@ async fn dispatch_inner(
     // string form rather than `Method` variants.
     match method.as_str() {
         "OPTIONS" => Ok(options_response()),
-        "GET" => get_handler(&auth, state, &storage, path, trailing_slash).await,
-        "HEAD" => head_handler(&auth, state, &storage, path, trailing_slash).await,
+        "GET" | "HEAD" => {
+            get_handler(
+                &auth,
+                state,
+                &storage,
+                path,
+                trailing_slash,
+                &method,
+                &headers,
+            )
+            .await
+        }
         "DELETE" => delete_handler(&auth, state, &storage, path, &headers).await,
         "MKCOL" => mkcol_handler(&auth, state, &storage, path, &headers).await,
         "MKCALENDAR" => super::caldav::mkcalendar(&auth, state, &storage, path).await,
         "COPY" => copy_move_handler(&auth, state, &storage, path, &headers, false).await,
         "MOVE" => copy_move_handler(&auth, state, &storage, path, &headers, true).await,
         "PROPFIND" => {
-            propfind_handler(&auth, state, &storage, path, trailing_slash, &headers, body).await
+            super::propfind::propfind(&auth, state, &storage, path, trailing_slash, &headers, body)
+                .await
         }
         "PROPPATCH" => proppatch_handler(&auth, state, &storage, path, body).await,
         "LOCK" => lock_handler(&auth, state, &storage, path, trailing_slash, &headers, body).await,
@@ -169,11 +177,13 @@ async fn get_handler(
     storage: &Storage,
     path: &str,
     trailing_slash: bool,
+    method: &Method,
+    headers: &HeaderMap,
 ) -> Result<Response, ApiError> {
-    require_storage_path_access(auth, &storage.model, path, &state.db).await?;
+    let access = storage_path_access(auth, &storage.model, path, false, &state.db).await?;
 
     let stat = storage
-        .stat_entry(path)
+        .stat(path)
         .await
         .map_err(|e| map_io_to_api(e, path))?;
 
@@ -184,111 +194,18 @@ async fn get_handler(
         if !trailing_slash && !path.is_empty() {
             return redirect_to_collection(storage.model.id, path);
         }
-        return Ok(directory_listing(storage, path).await);
+        return dav_listing(state, storage, path, access.within()).await;
     }
 
-    serve_file(storage, path, &stat).await
-}
-
-async fn head_handler(
-    auth: &Auth,
-    state: &Arc<AppState>,
-    storage: &Storage,
-    path: &str,
-    trailing_slash: bool,
-) -> Result<Response, ApiError> {
-    // HEAD shares authorization and content-type logic with GET; we just drop
-    // the body. Reusing `get_handler` then emptying the body keeps them in
-    // sync.
-    let mut resp = get_handler(auth, state, storage, path, trailing_slash).await?;
-    if resp.status() == StatusCode::OK {
-        *resp.body_mut() = Body::empty();
-    }
-    Ok(resp)
-}
-
-/// Stream a file's bytes (GET) via `tower_http`'s `ServeFile` (range
-/// requests, streamed from disk), overriding Content-Type with our own
-/// detector and adding an ETag.
-async fn serve_file(
-    storage: &Storage,
-    path: &str,
-    stat: &crate::storage::EntryStat,
-) -> Result<Response, ApiError> {
-    use tower::Service;
-
-    let etag = weak_etag(stat.size, stat.modified_at);
-
-    use tower_http::services::ServeFile;
-
-    let full_path = storage
-        .resolve_safe_path(path)
-        .await
-        .map_err(|e| map_io_to_api(e, path))?;
-    let content_type = determine_content_type(&full_path, &[]);
-
-    let mut service = ServeFile::new(full_path);
-    let req = Request::builder()
-        .method(Method::GET)
-        .uri("/")
-        .body(Body::empty())
-        .map_err(|e| internal(e.to_string()))?;
-    let mut resp = Service::<Request<Body>>::call(&mut service, req)
-        .await
-        .map_err(|e| internal(format!("ServeFile failed: {e:?}")))?
-        .into_response();
-
-    let headers = resp.headers_mut();
-    headers.insert(header::CONTENT_TYPE, header_value(content_type)?);
-    headers.insert(header::ETAG, header_value(&etag)?);
-    headers.insert(header::ACCEPT_RANGES, HeaderValue::from_static("bytes"));
-
-    Ok(resp)
-}
-
-/// Build a minimal `text/html` directory listing for a storage path. This is
-/// what a browser sees when GETting a collection directly over `/dav/...`.
-async fn directory_listing(storage: &Storage, path: &str) -> Response {
-    let entries = storage.list_directory_fs(path).await.unwrap_or_default();
-    let mut html = String::from("<!DOCTYPE html><html><head><meta charset=\"utf-8\"><title>");
-    html.push_str(&escape_html(path));
-    html.push_str("</title></head><body><h1>");
-    html.push_str(&escape_html(if path.is_empty() { "/" } else { path }));
-    html.push_str("</h1><ul>");
-    if !path.is_empty() {
-        html.push_str("<li><a href=\"../\">../</a></li>");
-    }
-    for e in entries {
-        let name = e.path.rsplit('/').next().unwrap_or(&e.path).to_string();
-        let slash = if matches!(e.entry_type, EntryType::Directory) {
-            "/"
-        } else {
-            ""
-        };
-        // The `href` is an attribute context: percent-encode the name (so it
-        // is a valid URL and contains no `"` to break the attribute), then the
-        // slash is a literal path separator. The link text is element content,
-        // so it only needs HTML-escaping.
-        let href_name = encode_path_segment(&name);
-        let text_name = escape_html(&name);
-        html.push_str(&format!(
-            "<li><a href=\"{href_name}{slash}\">{text_name}{slash}</a></li>",
-        ));
-    }
-    html.push_str("</ul></body></html>");
-
-    let mut headers = HeaderMap::new();
-    headers.insert(
-        header::CONTENT_TYPE,
-        HeaderValue::from_static("text/html; charset=utf-8"),
-    );
-    (StatusCode::OK, headers, html).into_response()
+    // The shared read API response (Range, ETag, conditional GET; HEAD
+    // carries no body).
+    stat_response(storage, path, &stat, method, headers, false).await
 }
 
 fn redirect_to_collection(storage_id: i32, path: &str) -> Result<Response, ApiError> {
     // The path is user-controlled: percent-encode it so it is always a valid
     // header value (and a valid URL).
-    let loc = format!("/dav/storage/{storage_id}/{}/", encode_path_segment(path));
+    let loc = format!("/dav/storage/{storage_id}/{}/", encode_path(path));
     let mut headers = HeaderMap::new();
     headers.insert(header::LOCATION, header_value(&loc)?);
     Ok((StatusCode::MOVED_PERMANENTLY, headers, Body::empty()).into_response())
@@ -335,7 +252,7 @@ async fn put_handler(
         )
         .await
         .map_err(|e| map_write_err(e, path))?;
-    let etag = weak_etag(row.size as u64, row.modified_at.and_utc());
+    let etag = etag(row.size as u64, row.modified_at.and_utc());
 
     let mut headers = HeaderMap::new();
     headers.insert(header::ETAG, header_value(&etag)?);
@@ -469,209 +386,20 @@ async fn copy_move_handler(
     Ok(status.into_response())
 }
 
-// ---------------------------------------------------------------------------
-// PROPFIND
-// ---------------------------------------------------------------------------
-
-async fn propfind_handler(
-    auth: &Auth,
-    state: &Arc<AppState>,
-    storage: &Storage,
-    path: &str,
-    trailing_slash: bool,
-    headers: &HeaderMap,
-    body: &Bytes,
-) -> Result<Response, ApiError> {
-    require_storage_path_access(auth, &storage.model, path, &state.db).await?;
-
-    let depth = parse_depth(headers);
-    let pf = PropFind::parse(body);
-
-    let stat = storage
-        .stat_entry(path)
-        .await
-        .map_err(|e| map_io_to_api(e, path))?;
-
-    let mut responses = Vec::new();
-
-    responses.push(build_response(
-        storage,
-        path,
-        &stat,
-        trailing_slash || stat.is_dir(),
-        &pf,
-    ));
-
-    // Depth: 1 → immediate children; infinity → whole subtree; 0 → self only.
-    if depth != 0 && stat.is_dir() {
-        let entries = storage
-            .list_directory_fs(path)
-            .await
-            .map_err(|e| internal(e.to_string()))?;
-        for e in entries {
-            let child_path = &e.path;
-            if let Ok(child_stat) = storage.stat_entry(child_path).await {
-                responses.push(build_response(
-                    storage,
-                    child_path,
-                    &child_stat,
-                    matches!(e.entry_type, EntryType::Directory),
-                    &pf,
-                ));
-                if depth == 255 && child_stat.is_dir() {
-                    let mut stack = vec![child_path.clone()];
-                    while let Some(d) = stack.pop() {
-                        let sub = storage
-                            .list_directory_fs(&d)
-                            .await
-                            .map_err(|e| internal(e.to_string()))?;
-                        for s in sub {
-                            if let Ok(sm) = storage.stat_entry(&s.path).await {
-                                responses.push(build_response(
-                                    storage,
-                                    &s.path,
-                                    &sm,
-                                    matches!(s.entry_type, EntryType::Directory),
-                                    &pf,
-                                ));
-                                if sm.is_dir() {
-                                    stack.push(s.path);
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        }
-    }
-
-    let (_, hdrs, xml) = multistatus(&responses);
-    Ok((StatusCode::MULTI_STATUS, hdrs, xml).into_response())
-}
-
-fn parse_depth(headers: &HeaderMap) -> u8 {
+pub(super) fn parse_depth(headers: &HeaderMap) -> u8 {
     headers
         .get(&H_DEPTH)
         .and_then(|v| v.to_str().ok())
         .map(|s| match s.trim() {
             "0" => 0,
             "1" => 1,
-            "infinity" => 255,
+            s if s.eq_ignore_ascii_case("infinity") => 255,
             _ => 1,
         })
         .unwrap_or(1)
-    // RFC 4918 §9.1 actually says the default Depth for PROPFIND is infinity,
-    // but many clients omit it and a huge-tree PROPFIND would OOM us. We
-    // default to 1; clients wanting infinity must ask explicitly.
-}
-
-/// Build a single `<response>` element for a resource.
-fn build_response(
-    storage: &Storage,
-    path: &str,
-    stat: &crate::storage::EntryStat,
-    is_collection: bool,
-    pf: &PropFind,
-) -> DavResponse {
-    let href = format!(
-        "/dav/storage/{}/{}{}",
-        storage.model.id,
-        path,
-        if is_collection { "/" } else { "" }
-    );
-
-    let mut props = Vec::new();
-
-    if pf.wants("resourcetype") {
-        let rt = if is_collection {
-            "<D:collection/>".to_string()
-        } else {
-            String::new()
-        };
-        props.push(DavProp::raw("resourcetype", rt));
-    }
-    if pf.wants("displayname") {
-        let name = path.rsplit('/').next().unwrap_or("").to_string();
-        props.push(DavProp::text("displayname", name));
-    }
-    if pf.wants("getcontentlength") {
-        props.push(DavProp::text("getcontentlength", stat.size.to_string()));
-    }
-    if pf.wants("getcontenttype") && !is_collection {
-        // Extension-based lookup on the file name (final path segment).
-        let ct = determine_content_type(std::path::Path::new(path), &[]);
-        props.push(DavProp::text("getcontenttype", ct));
-    }
-    if pf.wants("getlastmodified") {
-        let s = stat
-            .modified_at
-            .format("%a, %d %b %Y %H:%M:%S GMT")
-            .to_string();
-        props.push(DavProp::text("getlastmodified", s));
-    }
-    if pf.wants("creationdate") {
-        // `metadata.created()` when the platform has it.
-        let s = stat
-            .created_at
-            .map(|dt| dt.format("%Y-%m-%dT%H:%M:%SZ").to_string())
-            .unwrap_or_default();
-        props.push(DavProp::text("creationdate", s));
-    }
-    if pf.wants("getetag") {
-        props.push(DavProp::text(
-            "getetag",
-            weak_etag(stat.size, stat.modified_at),
-        ));
-    }
-    if pf.wants("supportedlock") {
-        props.push(DavProp::raw(
-            "supportedlock",
-            "<D:lockentry><D:lockscope><D:exclusive/></D:lockscope>\
-             <D:locktype><D:write/></D:locktype></D:lockentry>"
-                .to_string(),
-        ));
-    }
-    if pf.wants("lockdiscovery") {
-        if let Some(lock) = LockManager::active(storage.model.id, path) {
-            let expires_secs = lock
-                .expires
-                .duration_since(SystemTime::now())
-                .map(|d| d.as_secs())
-                .unwrap_or(0);
-            let xml = format!(
-                "<D:activelock>\
-                 <D:locktype><D:write/></D:locktype>\
-                 <D:lockscope><D:exclusive/></D:lockscope>\
-                 <D:depth>{}</D:depth>\
-                 <D:owner>{}</D:owner>\
-                 <D:timeout>Second-{}</D:timeout>\
-                 <D:locktoken><D:href>{}</D:href></D:locktoken>\
-                 <D:lockroot><D:href>{}</D:href></D:lockroot>\
-                 </D:activelock>",
-                if lock.depth == 255 { "infinity" } else { "0" },
-                escape_html(&lock.owner),
-                expires_secs,
-                escape_html(&lock.token),
-                escape_html(&href),
-            );
-            props.push(DavProp::raw("lockdiscovery", xml));
-        } else {
-            props.push(DavProp::raw("lockdiscovery", String::new()));
-        }
-    }
-
-    DavResponse {
-        href,
-        props,
-        status: None,
-    }
-}
-
-/// A weak validator ETag from size + mtime — cheap, no hash job needed on
-/// every PROPFIND. Format: `W/"<hex-size>-<secs>"` (mtime from `EntryStat`).
-fn weak_etag(size: u64, modified_at: DateTime<Utc>) -> String {
-    let mtime = modified_at.timestamp().try_into().unwrap_or(0u64);
-    format!("W/\"{size:x}-{mtime:x}\"")
+    // RFC 4918 §9.1 makes infinity the PROPFIND default, but a whole subtree
+    // would be buffered in memory: an absent Depth means 1, and PROPFIND
+    // refuses an explicit infinity (`propfind-finite-depth`).
 }
 
 // ---------------------------------------------------------------------------
@@ -854,7 +582,7 @@ fn enforce_lock_for_write(
     }
 }
 
-fn map_io_to_api(e: std::io::Error, path: &str) -> ApiError {
+pub(super) fn map_io_to_api(e: std::io::Error, path: &str) -> ApiError {
     match e.kind() {
         std::io::ErrorKind::NotFound => not_found_msg(format!("Resource not found: {path}")),
         std::io::ErrorKind::PermissionDenied => internal(format!("Permission denied: {path}")),
@@ -883,41 +611,11 @@ pub(super) fn map_write_err(e: WriteError, path: &str) -> ApiError {
 /// break out of the attribute and allow attribute-injection / XSS. Keep this
 /// in sync with [`super::util::push_escaped`] (which also escapes quotes when
 /// `is_attr` is set, though there that flag is always-on for hrefs).
-fn escape_html(s: &str) -> String {
+pub(super) fn escape_html(s: &str) -> String {
     s.replace('&', "&amp;")
         .replace('<', "&lt;")
         .replace('>', "&gt;")
         .replace('"', "&quot;")
-}
-
-/// Percent-encode a single path segment for use inside an `href="…"` attribute.
-///
-/// Filenames may contain spaces, `#`, `?`, `"`, and other characters that are
-/// either invalid in a URL or would break out of the attribute; we encode
-/// everything except the unreserved set plus `/` (so a directory name with a
-/// literal slash — impossible on POSIX, but harmless — round-trips). The result
-/// still contains only ASCII, so it is safe to interpolate into an HTML
-/// attribute without further escaping.
-fn encode_path_segment(s: &str) -> String {
-    use percent_encoding::{AsciiSet, CONTROLS, utf8_percent_encode};
-
-    // Reserved + delimiters that have meaning in a URL path. We keep `/` so a
-    // segment containing a slash round-trips; everything else that's special
-    // in a URL or HTML attribute gets percent-encoded.
-    const SEGMENT: &AsciiSet = &CONTROLS
-        .add(b' ')
-        .add(b'"')
-        .add(b'#')
-        .add(b'%')
-        .add(b'<')
-        .add(b'>')
-        .add(b'?')
-        .add(b'`')
-        .add(b'{')
-        .add(b'|')
-        .add(b'}');
-
-    utf8_percent_encode(s, SEGMENT).to_string()
 }
 
 #[cfg(test)]
@@ -932,64 +630,5 @@ mod tests {
         assert_eq!(escape_html("<>&\""), "&lt;&gt;&amp;&quot;");
         // & is escaped first, so a literal &quot; survives intact.
         assert_eq!(escape_html("&"), "&amp;");
-    }
-
-    #[test]
-    fn encode_path_segment_handles_dangerous_chars() {
-        // A quote must be percent-encoded so the attribute can't be broken,
-        // even though we also HTML-escape it elsewhere.
-        assert_eq!(encode_path_segment(r#"a"b"#), "a%22b");
-        // Spaces, fragments, and queries are encoded so the URL stays valid.
-        assert_eq!(encode_path_segment("a b"), "a%20b");
-        assert_eq!(encode_path_segment("a#b"), "a%23b");
-        assert_eq!(encode_path_segment("a?b"), "a%3Fb");
-        // Unreserved characters pass through untouched.
-        assert_eq!(encode_path_segment("plain.txt"), "plain.txt");
-        assert_eq!(encode_path_segment("café.md"), "caf%C3%A9.md");
-    }
-
-    /// Render just the `<li>` line for one entry, mirroring `directory_listing`.
-    fn render_li(name: &str, is_dir: bool) -> String {
-        let slash = if is_dir { "/" } else { "" };
-        let href_name = encode_path_segment(name);
-        let text_name = escape_html(name);
-        format!("<li><a href=\"{href_name}{slash}\">{text_name}{slash}</a></li>")
-    }
-
-    #[test]
-    fn directory_li_escapes_attribute_breakout() {
-        // The original bug: a filename with a `"` broke out of the href
-        // attribute. Both the href (percent-encoded) and the text
-        // (HTML-escaped) must now be inert.
-        let li = render_li(r#"evil".txt"#, false);
-        // The href must contain no raw double-quote between its opening and
-        // closing quote — i.e. the quote must be percent-encoded as %22.
-        assert!(
-            li.contains("href=\"evil%22.txt\""),
-            "quote must be percent-encoded in href: {li}"
-        );
-        // And the link text must have the quote HTML-escaped.
-        assert!(li.contains(">evil&quot;.txt<"));
-        // No raw `"` may appear anywhere except as the attribute delimiters.
-        assert_eq!(
-            li.matches('"').count(),
-            2,
-            "only the two href attribute delimiters may be raw quotes: {li}"
-        );
-    }
-
-    #[test]
-    fn directory_li_keeps_url_valid_for_spaces() {
-        // A space in a filename must not produce a raw space in the href.
-        let li = render_li("my file.txt", false);
-        assert!(li.contains("href=\"my%20file.txt\""));
-        assert!(li.contains(">my file.txt<"));
-    }
-
-    #[test]
-    fn directory_li_for_directory_has_trailing_slash() {
-        let li = render_li("subdir", true);
-        assert!(li.contains("href=\"subdir/\""));
-        assert!(li.contains(">subdir/</a>"));
     }
 }

@@ -44,8 +44,10 @@ backwards compatibility is required.
   (held as keyed primitives, redacted `Debug`); the raw master key is not
   retained after derivation.
 - **Token hashing** (`Auth::hash_token`, formerly `hash_string`) is
-  HMAC-SHA256 under the token subkey, hex-encoded, for session tokens and
-  public-link share tokens. Deterministic, so lookup-by-hash still works.
+  HMAC-SHA256 under the token subkey, hex-encoded, for session tokens (and
+  app passwords, ADR 0014). Deterministic, so lookup-by-hash still works.
+  *Amended by ADR 0016:* public-link share tokens are share identifiers
+  (capability links), not secrets, and are stored plain.
 - **Passwords**: `verify_password` accepts Argon2id PHC strings only; the
   legacy SHA-256 branch and rehash-on-login are deleted.
 - **At-rest encryption** of `storage.remote_password` with
@@ -76,8 +78,7 @@ backwards compatibility is required.
 - A DB dump alone no longer yields usable Nextcloud credentials or lets an
   attacker verify token guesses offline; both now also need the key.
 - **Key rotation is disruptive by design**: a new key invalidates every
-  session and share token (users log in again, public links must be
-  regenerated) and makes stored app passwords undecryptable (they must be
+  session token and app password (users log in again) and makes stored app passwords undecryptable (they must be
   re-entered). There is no multi-key / re-encryption support; the `v1:`
   prefix leaves room for one if ever needed.
 - Losing the key loses the stored app passwords — back it up with the

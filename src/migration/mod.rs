@@ -26,6 +26,7 @@ mod m20220101_000024_storage_backend;
 mod m20220101_000025_app_password;
 mod m20220101_000026_drop_storage_backend;
 mod m20220101_000027_single_write_path;
+mod m20220101_000028_share_token_plain;
 
 pub struct Migrator;
 
@@ -59,6 +60,7 @@ impl MigratorTrait for Migrator {
             Box::new(m20220101_000025_app_password::Migration),
             Box::new(m20220101_000026_drop_storage_backend::Migration),
             Box::new(m20220101_000027_single_write_path::Migration),
+            Box::new(m20220101_000028_share_token_plain::Migration),
         ]
     }
 }

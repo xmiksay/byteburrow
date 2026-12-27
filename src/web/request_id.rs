@@ -5,6 +5,8 @@
 //! request's tracing span. Errors logged while handling the request — e.g. the
 //! detail behind a generic 500 body ([`crate::web::INTERNAL_BODY`]) — therefore
 //! carry the same id the client sees, so a report can be matched to the log.
+//! A public share token in the path (`/s/{token}/…`) is logged as is: it
+//! identifies the share, it is not a secret (ADR 0016).
 
 use axum::{
     Router,

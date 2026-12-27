@@ -1,26 +1,31 @@
-//! Integration tests for the H16 share-lookup rate limiter middleware.
+//! Integration tests for the H16 share-token lookup throttle
+//! (`rate_limit::share_token_lookup`).
 //!
-//! Mounts the real `share_rate_limit` middleware over a trivial handler and
-//! drives it with `oneshot` requests, proving the middleware:
-//!  - lets under-limit traffic through to the handler (200),
-//!  - starts returning 429 once the per-IP budget is exhausted,
-//!  - stamps a `Retry-After` header on the 429, and
-//!  - keys independently by client IP.
+//! Mounts handlers that run the real throttle around stand-in lookups and
+//! drives them over HTTP, proving that:
+//!  - only failed lookups count, so a valid link is never throttled — not
+//!    even with more requests in flight than the miss budget;
+//!  - once an IP is over its budget of misses, every token request from it
+//!    gets 429 with `Retry-After`, keyed per IP;
+//!  - a request cancelled mid-lookup (client gone) leaves no trace.
 //!
-//! No database is required: the limiter runs before the handler, so a handler
-//! that always succeeds is enough to observe the throttle decision. Because the
-//! limiter is a process-global `OnceLock`, these tests use a throwaway `ip` per
-//! run to avoid cross-test interference with whatever quota state earlier tests
-//! in the binary may have left behind.
+//! No database is required: `/hit` stands for a resolved token, `/miss` for an
+//! unknown one, `/pending` for a lookup that never finishes. Because the
+//! limiter is a process-global `OnceLock`, each test uses IPs of its own.
 
 use axum::Router;
 use axum::body::Body;
-use axum::http::{Request, StatusCode, header};
-use axum::middleware::from_fn;
+use axum::extract::ConnectInfo;
+use axum::http::{HeaderMap, Request, StatusCode, header};
+use axum::response::{IntoResponse, Response};
 use axum::routing::get;
+use axum::{Extension, extract::Path};
 use byteburrow::config::Config;
-use byteburrow::web::rate_limit::share_rate_limit;
+use byteburrow::web::rate_limit::share_token_lookup;
+use byteburrow::web::{ApiError, not_found_msg};
+use std::net::SocketAddr;
 use std::sync::{Arc, Once};
+use std::time::Duration;
 use tower::ServiceExt;
 
 static CONFIG_INIT: Once = Once::new();
@@ -43,76 +48,136 @@ fn ensure_config() {
     });
 }
 
-/// A router that mounts only the share rate-limit middleware over a handler
-/// that always succeeds. Exercises the real `from_fn` wiring end-to-end
-/// without a database or real share handlers.
-fn test_router() -> Router {
-    Router::new()
-        .route("/share/{id}", get(|| async { "ok" }))
-        .layer(from_fn(share_rate_limit))
+/// The stand-in lookup each route runs inside the throttle.
+async fn lookup(kind: &str) -> Result<(), ApiError> {
+    match kind {
+        // Still looking the token up while the others arrive.
+        "hit" => {
+            tokio::time::sleep(Duration::from_millis(200)).await;
+            Ok(())
+        }
+        "miss" => Err(not_found_msg("Share not found")),
+        _ => std::future::pending().await,
+    }
 }
 
-/// Build a request whose `ConnectInfo` extension carries the given client IP,
-/// matching how `axum::serve(... into_make_service_with_connect_info)` injects
-/// it in production. The middleware resolves the IP from this extension (since
-/// `trust_forwarded_headers` is false in the stub config).
-fn request_from(ip: &str) -> Request<Body> {
+async fn handler(
+    Path(kind): Path<String>,
+    connect_info: Option<Extension<ConnectInfo<SocketAddr>>>,
+    headers: HeaderMap,
+) -> Response {
+    let ci = connect_info.map(|Extension(c)| c.0);
+    match share_token_lookup(&headers, ci, lookup(&kind)).await {
+        Ok(()) => "ok".into_response(),
+        Err(response) => response,
+    }
+}
+
+fn test_router() -> Router {
+    Router::new().route("/{kind}", get(handler))
+}
+
+/// A request to `uri` whose `ConnectInfo` extension carries the given client
+/// IP, matching how `axum::serve(... into_make_service_with_connect_info)`
+/// injects it in production (`trust_forwarded_headers` is false here).
+fn request_from(ip: &str, uri: &str) -> Request<Body> {
     let addr: std::net::SocketAddr = format!("{ip}:0").parse().unwrap();
     Request::builder()
-        .uri("/share/abc")
+        .uri(uri)
         .extension(axum::extract::ConnectInfo(addr))
         .body(Body::empty())
         .unwrap()
 }
 
-#[tokio::test]
-async fn under_limit_traffic_reaches_handler() {
-    ensure_config();
-    let app = test_router();
-    // The first request for a fresh IP must reach the handler (200).
-    let resp = app.clone().oneshot(request_from("10.0.0.1")).await.unwrap();
-    assert_eq!(resp.status(), StatusCode::OK);
+async fn status(app: &Router, ip: &str, uri: &str) -> StatusCode {
+    app.clone()
+        .oneshot(request_from(ip, uri))
+        .await
+        .unwrap()
+        .status()
 }
 
 #[tokio::test]
-async fn over_limit_returns_429_with_retry_after() {
+async fn valid_links_are_never_throttled_however_many_are_in_flight() {
+    ensure_config();
+    let app = test_router();
+    // More lookups in flight at once than the miss budget (60): a video
+    // player seeking, `wget -r` over a folder.
+    let calls = (0..80).map(|_| status(&app, "10.0.0.1", "/hit"));
+    let statuses = futures_util::future::join_all(calls).await;
+    assert!(
+        statuses.iter().all(|s| *s == StatusCode::OK),
+        "{statuses:?}"
+    );
+    assert_eq!(status(&app, "10.0.0.1", "/hit").await, StatusCode::OK);
+}
+
+#[tokio::test]
+async fn over_limit_misses_return_429_with_retry_after() {
     ensure_config();
     let app = test_router();
 
-    // Fire many requests from one IP. The first SHARE_MAX (60) succeed; every
-    // subsequent one must be throttled with 429 + Retry-After.
+    // The first SHARE_MAX (60) misses pass through; then every request from
+    // that IP — even one for a valid token — is throttled with 429.
     for _ in 0..60 {
-        let resp = app.clone().oneshot(request_from("10.0.0.2")).await.unwrap();
         assert_eq!(
-            resp.status(),
-            StatusCode::OK,
-            "under-limit request should pass"
+            status(&app, "10.0.0.2", "/miss").await,
+            StatusCode::NOT_FOUND
         );
     }
-    let blocked = app.oneshot(request_from("10.0.0.2")).await.unwrap();
-    assert_eq!(blocked.status(), StatusCode::TOO_MANY_REQUESTS);
-    let retry_after = blocked
-        .headers()
-        .get(header::RETRY_AFTER)
-        .expect("429 must carry a Retry-After header");
-    // The configured window is 60 s, so Retry-After advertises 60.
-    assert_eq!(retry_after.to_str().unwrap(), "60");
+    for uri in ["/miss", "/hit"] {
+        let blocked = app
+            .clone()
+            .oneshot(request_from("10.0.0.2", uri))
+            .await
+            .unwrap();
+        assert_eq!(blocked.status(), StatusCode::TOO_MANY_REQUESTS, "{uri}");
+        let retry_after = blocked
+            .headers()
+            .get(header::RETRY_AFTER)
+            .expect("429 must carry a Retry-After header");
+        // The configured window is 60 s, so Retry-After advertises 60.
+        assert_eq!(retry_after.to_str().unwrap(), "60");
+    }
 }
 
 #[tokio::test]
 async fn limits_are_keyed_per_ip() {
     ensure_config();
     let app = test_router();
-
-    // Exhaust the budget for one IP.
     for _ in 0..60 {
-        let _ = app.clone().oneshot(request_from("10.0.0.3")).await.unwrap();
+        status(&app, "10.0.0.3", "/miss").await;
     }
-    // That IP is now throttled.
-    let blocked = app.clone().oneshot(request_from("10.0.0.3")).await.unwrap();
-    assert_eq!(blocked.status(), StatusCode::TOO_MANY_REQUESTS);
+    assert_eq!(
+        status(&app, "10.0.0.3", "/hit").await,
+        StatusCode::TOO_MANY_REQUESTS
+    );
+    // A *different* IP still has its own, untouched budget.
+    assert_eq!(status(&app, "10.0.0.4", "/hit").await, StatusCode::OK);
+}
 
-    // A *different* IP still has its own, untouched budget → reaches the handler.
-    let other = app.oneshot(request_from("10.0.0.4")).await.unwrap();
-    assert_eq!(other.status(), StatusCode::OK);
+#[tokio::test]
+async fn a_cancelled_request_leaves_no_trace() {
+    ensure_config();
+    let app = test_router();
+    // The client disconnects while the lookup is still running.
+    for _ in 0..100 {
+        let call = status(&app, "10.0.0.5", "/pending");
+        assert!(
+            tokio::time::timeout(Duration::from_millis(5), call)
+                .await
+                .is_err()
+        );
+    }
+    // Nothing was counted or held: the whole miss budget is still there.
+    for _ in 0..60 {
+        assert_eq!(
+            status(&app, "10.0.0.5", "/miss").await,
+            StatusCode::NOT_FOUND
+        );
+    }
+    assert_eq!(
+        status(&app, "10.0.0.5", "/miss").await,
+        StatusCode::TOO_MANY_REQUESTS
+    );
 }

@@ -1,15 +1,8 @@
 import { ref, computed } from 'vue'
+import { client, unwrap } from '../utils/api'
+import type { components } from '../api'
 
-export interface User {
-  id: number
-  username: string
-  name: string
-  admin: boolean
-}
-
-export interface LoginResponse {
-  expires_in_days: number
-}
+export type User = components['schemas']['MeResponse']
 
 const user = ref<User | null>(null)
 const isLoading = ref(false)
@@ -23,19 +16,7 @@ export function useAuth() {
       isLoading.value = true
       error.value = null
 
-      const response = await fetch('/api/user/login', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-        },
-        credentials: 'same-origin',
-        body: JSON.stringify({ username, password }),
-      })
-
-      if (!response.ok) {
-        const errorData = await response.json().catch(() => ({ error: 'Login failed' }))
-        throw new Error(errorData.error || 'Login failed')
-      }
+      await unwrap(client.POST('/api/user/login', { body: { username, password } }))
 
       // Fetch user info after successful login
       return await fetchUserInfo()
@@ -50,16 +31,12 @@ export function useAuth() {
 
   const fetchUserInfo = async (): Promise<boolean> => {
     try {
-      const response = await fetch('/api/user/me', {
-        credentials: 'same-origin',
-      })
-
-      if (!response.ok) {
+      const { data, response } = await client.GET('/api/user/me')
+      if (!response.ok || !data) {
         // 401 is the expected "not logged in" case; don't log it as an error
         return false
       }
-
-      user.value = await response.json()
+      user.value = data
       return true
     } catch (err: any) {
       console.error('Failed to fetch user info:', err)
@@ -69,10 +46,7 @@ export function useAuth() {
 
   const logout = async () => {
     try {
-      await fetch('/api/user/logout', {
-        method: 'POST',
-        credentials: 'same-origin',
-      })
+      await client.POST('/api/user/logout')
     } catch (err) {
       console.error('Failed to revoke session:', err)
     } finally {

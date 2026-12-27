@@ -1,8 +1,6 @@
 import { describe, it, expect, beforeEach, vi, afterEach } from 'vitest'
 import { useAuth } from './useAuth'
-
-const jsonResponse = (body: unknown, ok = true, status = 200): Response =>
-  ({ ok, status, json: () => Promise.resolve(body) }) as Response
+import { jsonResponse } from '../utils/fetchMock'
 
 describe('useAuth', () => {
   beforeEach(async () => {

@@ -9,6 +9,7 @@ import {
 } from '@lucide/vue'
 import { storageService } from '../services/storage'
 import type { Shared } from '../types'
+import { currentExpiry, expiresInDaysPayload, isInvalidExpiry } from '../utils/shareExpiry'
 import UserSelect from './UserSelect.vue'
 import GroupSelect from './GroupSelect.vue'
 
@@ -20,23 +21,27 @@ const emit = defineEmits(['close', 'updated'])
 
 const submitting = ref(false)
 const canWrite = ref(props.share.can_write)
-const expiresInDays = ref(0) // Default to no change in expiration or set 0
+// `null`: untouched, the share keeps its current expiry.
+const expiresInDays = ref<number | string | null>(null)
 const selectedUserIds = ref<number[]>([...(props.share.user_ids || [])])
 const selectedGroupIds = ref<number[]>([...(props.share.group_ids || [])])
 const isPublicLink = ref(props.share.has_public_link)
+const expiry = currentExpiry(props.share.expires_at)
 
 const handleUpdate = async () => {
   try {
     submitting.value = true
     const payload = {
       can_write: canWrite.value,
-      expires_in_days: expiresInDays.value > 0 ? expiresInDays.value : undefined,
+      expires_in_days: expiresInDaysPayload(expiresInDays.value),
       public_link: isPublicLink.value,
       user_ids: selectedUserIds.value,
       group_ids: selectedGroupIds.value
     }
 
     await storageService.updateShare(props.share.id, payload)
+    // Applied: a second save must not extend the expiry again.
+    expiresInDays.value = null
     emit('updated')
     emit('close')
   } catch (err: any) {
@@ -101,20 +106,27 @@ const handleUpdate = async () => {
           <div class="setting-row">
             <div class="setting-info">
               <label>Expiration (days)</label>
-              <span>Set 0 for never</span>
+              <span>Empty keeps the current expiry; 0 for never</span>
+              <span :class="{ 'expiry-expired': expiry.expired }">
+                Current: {{ expiry.text }}{{ expiry.expired ? ' (expired)' : '' }}
+              </span>
+              <span v-if="isInvalidExpiry(expiresInDays)" class="expiry-expired">
+                Enter 0 or a positive number of days (at most 36500)
+              </span>
             </div>
             <input 
               type="number" 
               v-model="expiresInDays" 
               class="number-input" 
               min="0"
+              placeholder="keep"
             />
           </div>
 
           <button 
             class="btn-primary share-btn" 
             @click="handleUpdate" 
-            :disabled="submitting || (!isPublicLink && selectedUserIds.length === 0 && selectedGroupIds.length === 0)"
+            :disabled="submitting || isInvalidExpiry(expiresInDays) || (!isPublicLink && selectedUserIds.length === 0 && selectedGroupIds.length === 0)"
           >
             <Share2 :size="18" />
             <span>{{ submitting ? 'Updating...' : 'Update share' }}</span>
@@ -126,6 +138,8 @@ const handleUpdate = async () => {
 </template>
 
 <style scoped>
+.expiry-expired { color: var(--danger-color) !important; }
+
 .modal-overlay {
   position: fixed;
   inset: 0;

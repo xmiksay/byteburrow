@@ -1,20 +1,22 @@
-import { api } from '../utils/api'
+import { client, unwrap } from '../utils/api'
 import type { Photo } from '../types'
 
 export const photoService = {
-    async listAll(): Promise<Photo[]> {
-        return api.get<Photo[]>('/api/photo')
-    },
+  listAll(): Promise<Photo[]> {
+    return unwrap(client.GET('/api/photo'))
+  },
 
-    async listByYear(year: number): Promise<Photo[]> {
-        return api.get<Photo[]>(`/api/photo/list/${year}`)
-    },
+  listByYear(year: number): Promise<Photo[]> {
+    return unwrap(client.GET('/api/photo/list/{year}', { params: { path: { year } } }))
+  },
 
-    async listByMonth(year: number, month: number): Promise<Photo[]> {
-        return api.get<Photo[]>(`/api/photo/list/${year}/${month}`)
-    },
+  listByMonth(year: number, month: number): Promise<Photo[]> {
+    return unwrap(client.GET('/api/photo/list/{year}/{month}', { params: { path: { year, month } } }))
+  },
 
-    async listByDay(year: number, month: number, day: number): Promise<Photo[]> {
-        return api.get<Photo[]>(`/api/photo/list/${year}/${month}/${day}`)
-    }
+  listByDay(year: number, month: number, day: number): Promise<Photo[]> {
+    return unwrap(
+      client.GET('/api/photo/list/{year}/{month}/{day}', { params: { path: { year, month, day } } }),
+    )
+  },
 }

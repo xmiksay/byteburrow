@@ -1,11 +1,19 @@
 pub mod app_password;
+pub mod content;
 pub mod dav;
+pub mod entries;
 pub mod face;
 pub mod group;
+pub mod index;
 pub mod photo;
 pub mod rate_limit;
 pub mod request_id;
 pub mod safe_path;
+pub mod scope;
+pub mod share_by_id;
+pub mod share_public;
+pub mod share_token;
+pub mod shares;
 pub mod storage;
 pub mod tag;
 pub mod user;
@@ -13,7 +21,6 @@ pub mod ws;
 
 use crate::auth::Auth;
 use crate::config::Config;
-use crate::storage::format_size;
 use axum::{
     Json, Router,
     extract::State,
@@ -22,10 +29,12 @@ use axum::{
     response::IntoResponse,
     routing::get,
 };
+pub use index::build_jinja;
 use minijinja::Environment;
 use rust_embed::Embed;
 use sea_orm::{ConnectionTrait, DatabaseConnection, Statement};
 use serde::{Deserialize, Serialize};
+use share_token::ShareTokenPaths;
 use std::sync::Arc;
 use utoipa::{
     Modify, OpenApi,
@@ -588,8 +597,10 @@ fn is_owner(storage: &crate::entity::storage::Model, user_id: i32) -> bool {
     storage.default_user == user_id
 }
 
-/// There is a share in this storage whose `user_ids` contains the user or
-/// whose `group_ids` intersects `groups`.
+/// There is an unexpired share in this storage whose `user_ids` contains the
+/// user or whose `group_ids` intersects `groups`. One `EXISTS`-style query
+/// joining each share to its entry, so no list of the storage's entry ids
+/// is bound (that overflowed Postgres' 65535 bind parameters).
 async fn has_share_for_storage(
     db: &DatabaseConnection,
     storage_id: i32,
@@ -597,39 +608,50 @@ async fn has_share_for_storage(
     groups: &[i32],
 ) -> Result<bool, ApiError> {
     use crate::entity::{entry, shared};
-    use sea_orm::{ColumnTrait, EntityTrait, QueryFilter};
+    use sea_orm::sea_query::{Condition, Expr};
+    use sea_orm::{ColumnTrait, EntityTrait, JoinType, QueryFilter, QuerySelect, RelationTrait};
 
-    // Any entry id in this storage (shares reference entries by id via path_id).
-    let entry_ids: Vec<i32> = entry::Entity::find()
+    let now = chrono::Utc::now().naive_utc();
+    let found = shared::Entity::find()
+        .join(JoinType::InnerJoin, shared::Relation::Path.def())
         .filter(entry::Column::StorageId.eq(storage_id))
-        .all(db)
-        .await?
-        .into_iter()
-        .map(|e| e.id)
-        .collect();
-
-    if entry_ids.is_empty() {
-        return Ok(false);
-    }
-
-    // Load all shares targeting entries in this storage, then check
-    // user/group membership in Rust (the user_ids/group_ids are Postgres
-    // array columns; materializing them is simplest and correct).
-    let shares = shared::Entity::find()
-        .filter(shared::Column::PathId.is_in(entry_ids))
-        .all(db)
+        .filter(
+            Condition::any()
+                .add(shared::Column::ExpiresAt.is_null())
+                .add(shared::Column::ExpiresAt.gt(now)),
+        )
+        .filter(
+            Condition::any()
+                .add(Expr::cust_with_expr("$1 = ANY(shared.user_ids)", user_id))
+                .add(Expr::cust_with_expr(
+                    "shared.group_ids && $1",
+                    groups.to_vec(),
+                )),
+        )
+        .one(db)
         .await?;
+    Ok(found.is_some())
+}
 
-    for share in shares {
-        if share.user_ids.contains(&user_id) {
-            return Ok(true);
-        }
-        if share.group_ids.iter().any(|g| groups.contains(g)) {
-            return Ok(true);
+/// How a caller reaches a storage path.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PathAccess {
+    /// Admin, storage owner or default-group member: the whole storage.
+    Storage,
+    /// Only through the share rooted at this storage path; the path also
+    /// resolves (following symlinks) inside it.
+    Share(String),
+}
+
+impl PathAccess {
+    /// The storage path a listing must stay within: a symlink resolving
+    /// outside it is not shown.
+    pub fn within(&self) -> &str {
+        match self {
+            Self::Storage => "",
+            Self::Share(root) => root,
         }
     }
-
-    Ok(false)
 }
 
 /// Authorization check for accessing a specific path within a storage
@@ -642,7 +664,9 @@ pub async fn require_storage_path_access(
     path: &str,
     db: &DatabaseConnection,
 ) -> Result<(), ApiError> {
-    require_storage_path_access_impl(auth, storage, path, false, db).await
+    storage_path_access(auth, storage, path, false, db)
+        .await
+        .map(drop)
 }
 
 /// Authorization check for mutating a specific path within a storage
@@ -654,37 +678,49 @@ pub async fn require_storage_path_write_access(
     path: &str,
     db: &DatabaseConnection,
 ) -> Result<(), ApiError> {
-    require_storage_path_access_impl(auth, storage, path, true, db).await
+    storage_path_access(auth, storage, path, true, db)
+        .await
+        .map(drop)
 }
 
-async fn require_storage_path_access_impl(
+/// Authorize `path` for reading (or writing, `require_write`) and say how
+/// the caller reaches it. Access that comes only from a share is confined
+/// like a share token's (ADR 0016): the path must *resolve* inside the share
+/// root, so a symlink in the share does not widen it.
+pub async fn storage_path_access(
     auth: &Auth,
     storage: &crate::entity::storage::Model,
     path: &str,
     require_write: bool,
     db: &DatabaseConnection,
-) -> Result<(), ApiError> {
+) -> Result<PathAccess, ApiError> {
     // Defense in depth: the routers already reject these at the boundary
     // (`safe_path::reject_unsafe_paths`); body-borne paths land here too.
     safe_path::validate(path)?;
     // Admins can access everything.
     if auth.user.admin {
-        return Ok(());
+        return Ok(PathAccess::Storage);
     }
     let user_id = auth.user.id;
 
     // Direct ownership and default-group membership grant full read/write
     // access to the whole storage, regardless of shares.
     if is_owner(storage, user_id) {
-        return Ok(());
+        return Ok(PathAccess::Storage);
     }
     let groups = user_group_ids(db, user_id).await?;
     if groups.contains(&storage.default_group) {
-        return Ok(());
+        return Ok(PathAccess::Storage);
     }
 
-    if has_share_for_path(db, storage.id, path, user_id, &groups, require_write).await? {
-        return Ok(());
+    let roots = share_roots_for_path(db, storage.id, path, user_id, &groups, require_write).await?;
+    let wrapper = crate::storage::Storage::new(storage.clone());
+    for root in roots {
+        match wrapper.resolves_within(&root, path).await {
+            Ok(true) => return Ok(PathAccess::Share(root)),
+            Ok(false) => {}
+            Err(e) => return Err(content::read_err(e)),
+        }
     }
 
     Err(forbidden("Access denied to this path"))
@@ -706,54 +742,49 @@ fn path_prefixes(path: &str) -> Vec<String> {
     prefixes
 }
 
-/// There is a share, on an entry that is `path` itself or an ancestor
-/// directory of `path`, whose `user_ids` contains the user or whose
-/// `group_ids` intersects `groups`. When `require_write` is set, only
+/// Storage paths (outermost first) of the unexpired shares on `path` itself
+/// or an ancestor directory of `path` whose `user_ids` contains the user or
+/// whose `group_ids` intersects `groups`. When `require_write` is set, only
 /// shares with `can_write` count.
-async fn has_share_for_path(
+async fn share_roots_for_path(
     db: &DatabaseConnection,
     storage_id: i32,
     path: &str,
     user_id: i32,
     groups: &[i32],
     require_write: bool,
-) -> Result<bool, ApiError> {
+) -> Result<Vec<String>, ApiError> {
     use crate::entity::{entry, shared};
     use sea_orm::{ColumnTrait, EntityTrait, QueryFilter};
 
     // Entries in this storage whose path is an ancestor of (or equal to)
     // the requested path — i.e. the requested path lies within their subtree.
-    let entry_ids: Vec<i32> = entry::Entity::find()
+    let entries = entry::Entity::find()
         .filter(entry::Column::StorageId.eq(storage_id))
         .filter(entry::Column::Path.is_in(path_prefixes(path)))
         .all(db)
-        .await?
-        .into_iter()
-        .map(|e| e.id)
-        .collect();
-
-    if entry_ids.is_empty() {
-        return Ok(false);
+        .await?;
+    if entries.is_empty() {
+        return Ok(vec![]);
     }
 
     let shares = shared::Entity::find()
-        .filter(shared::Column::PathId.is_in(entry_ids))
+        .filter(shared::Column::PathId.is_in(entries.iter().map(|e| e.id)))
         .all(db)
         .await?;
 
-    for share in shares {
-        if require_write && !share.can_write {
-            continue;
-        }
-        if share.user_ids.contains(&user_id) {
-            return Ok(true);
-        }
-        if share.group_ids.iter().any(|g| groups.contains(g)) {
-            return Ok(true);
-        }
-    }
-
-    Ok(false)
+    let now = chrono::Utc::now().naive_utc();
+    let mut roots: Vec<String> = shares
+        .iter()
+        .filter(|s| !s.is_expired(now))
+        .filter(|s| !require_write || s.can_write)
+        .filter(|s| s.user_ids.contains(&user_id) || s.group_ids.iter().any(|g| groups.contains(g)))
+        .filter_map(|s| entries.iter().find(|e| e.id == s.path_id))
+        .map(|e| e.path.trim_matches('/').to_string())
+        .collect();
+    roots.sort_by_key(String::len);
+    roots.dedup();
+    Ok(roots)
 }
 
 /// Authorization check for managing shares (list/create/update/delete) on an entry.
@@ -839,32 +870,23 @@ pub struct AppState {
         storage::update_storage_handler,
         storage::delete_storage_handler,
         storage::scan_storage_handler,
-        // File content endpoints
-        storage::get_file_content_handler,
-        storage::download_file_handler,
-        storage::update_file_content_handler,
-        // Entry management endpoints
-        storage::create_entry_handler,
-        storage::rename_entry_handler,
-        storage::update_entry_tags_handler,
-        storage::remove_entry_handler,
-        storage::list_directory_handler,
+        // Entry + file content endpoints (also under /api/share with X-Share-Token)
+        entries::list_entries_handler,
+        entries::create_entry_handler,
+        entries::rename_entry_handler,
+        entries::remove_entry_handler,
+        entries::update_entry_tags_handler,
+        entries::get_raw_handler,
+        entries::put_raw_handler,
         // Share endpoints
-        storage::list_shares_handler,
-        storage::list_all_user_shares_handler,
-        storage::list_shares_with_me_handler,
-        storage::share_entry_handler,
-        storage::delete_share_handler,
-        storage::update_share_handler,
-        storage::get_share_info_handler,
-        storage::share_list_root_handler,
-        storage::share_list_handler,
-        storage::share_show_handler,
-        storage::share_update_handler,
-        storage::share_create_handler,
-        storage::share_rename_handler,
-        storage::share_remove_handler,
-        storage::share_update_entry_tags_handler,
+        shares::list_entry_shares_handler,
+        shares::create_share_handler,
+        shares::list_my_shares_handler,
+        shares::list_shares_with_me_handler,
+        share_by_id::get_share_handler,
+        share_by_id::update_share_handler,
+        share_by_id::delete_share_handler,
+        share_token::share_info_handler,
         // Thumbnail endpoints
         storage::thumbnail_handler,
         storage::trigger_hash_handler,
@@ -913,17 +935,17 @@ pub struct AppState {
             storage::ScanResponse,
             storage::CreateStorageRequest,
             storage::UpdateStorageRequest,
-            storage::CreateEntryRequest,
-            storage::RenameEntryRequest,
-            storage::UpdateEntryTagsRequest,
-            storage::ShareEntryRequest,
-            storage::ShareResponse,
+            entries::CreateEntryRequest,
+            entries::RenameEntryRequest,
+            entries::UpdateEntryTagsRequest,
+            shares::ShareEntryRequest,
+            shares::ShareResponse,
             crate::entity::entry::EntryType,
             crate::storage::DirectoryEntry,
             photo::PhotoResponse,
             storage::MetaResponse,
-            storage::DirectoryListingResponse,
-            storage::ShareInfoResponse,
+            entries::DirectoryListingResponse,
+            share_token::ShareInfoResponse,
             face::ContactResponse,
             face::FaceRefResponse,
             face::CreateContactRequest,
@@ -934,13 +956,13 @@ pub struct AppState {
         )
     ),
     nest((path = "/api/user/me", api = app_password::AppPasswordApi)),
-    modifiers(&SecurityAddon),
+    modifiers(&SecurityAddon, &ShareTokenPaths),
     tags(
         (name = "user", description = "User management endpoints"),
         (name = "group", description = "Group management endpoints"),
         (name = "tag", description = "Tag management endpoints"),
         (name = "storage", description = "Storage CRUD endpoints"),
-        (name = "file", description = "File content operations"),
+        (name = "file", description = "File content (raw bytes)"),
         (name = "entry", description = "Entry management (create, rename, remove, list)"),
         (name = "share", description = "Sharing operations"),
         (name = "thumbnail", description = "Thumbnail and hash operations"),
@@ -1204,9 +1226,15 @@ fn apply_security_headers(
         header::CONTENT_SECURITY_POLICY,
         header::STRICT_TRANSPORT_SECURITY,
     ] {
-        if let Some(value) = security_header_value(&name, base_url) {
-            // `insert` overwrites any prior value so we always own the
-            // security posture, even if an inner handler set one.
+        let Some(value) = security_header_value(&name, base_url) else {
+            continue;
+        };
+        // `insert` overwrites any prior value so we always own the security
+        // posture. A CSP is appended instead: every policy is enforced, so an
+        // inner one (the read API's `sandbox`) can only tighten the baseline.
+        if name == header::CONTENT_SECURITY_POLICY {
+            headers.append(name, HeaderValue::from_static(value));
+        } else {
             headers.insert(name, HeaderValue::from_static(value));
         }
     }
@@ -1224,28 +1252,6 @@ pub async fn security_headers(
     let base_url = Config::get().base_url.clone();
     let response = next.run(request).await;
     apply_security_headers(response, &base_url)
-}
-
-/// The HTML template environment (`directory_index.html` + its filters).
-pub fn build_jinja() -> anyhow::Result<Environment<'static>> {
-    use anyhow::Context;
-
-    let mut jinja = Environment::new();
-    jinja
-        .add_template(
-            "directory_index.html",
-            include_str!("../../templates/directory_index.html"),
-        )
-        .context("compile directory_index template")?;
-    jinja.add_filter("format_size", |bytes: i64| format_size(bytes));
-    jinja.add_filter("basename", |path: String| {
-        path.trim_end_matches('/')
-            .split('/')
-            .next_back()
-            .unwrap_or(&path)
-            .to_string()
-    });
-    Ok(jinja)
 }
 
 pub async fn run(
@@ -1296,15 +1302,21 @@ pub fn routes() -> Router<Arc<AppState>> {
         .nest("/user", user::router().merge(app_password::router()))
         .nest("/group", group::router())
         .nest("/storage", storage::router())
+        .nest("/shares", shares::router())
+        .nest("/share", share_token::router())
         .nest("/tag", tag::router())
         .nest("/photo", photo::router())
-        .nest("/face", face::router());
+        .nest("/face", face::router())
+        // An unknown `/api/…` route is a JSON 404, never the SPA's index.html.
+        .fallback(|| async { not_found_msg("No such API route") });
 
     Router::new()
         .nest("/api", api_router)
         // DAV gateway mounts at /dav (not under /api) — WebDAV/CalDAV/CardDAV
         // clients expect a clean path root.
         .merge(dav::router())
+        // Public share links: the plain HTML index or file bytes (ADR 0016).
+        .merge(share_public::router())
         .merge(SwaggerUi::new("/api/docs/").url("/api/docs/openapi.json", ApiDoc::openapi()))
         .fallback(get(frontend_handler))
 }
@@ -1333,9 +1345,14 @@ fn build_cors_layer(config: &Config) -> tower_http::cors::CorsLayer {
             Method::POST,
             Method::PUT,
             Method::DELETE,
+            Method::PATCH,
             Method::OPTIONS,
         ])
-        .allow_headers([header::AUTHORIZATION, header::CONTENT_TYPE])
+        .allow_headers([
+            header::AUTHORIZATION,
+            header::CONTENT_TYPE,
+            header::HeaderName::from_static(scope::SHARE_TOKEN_HEADER),
+        ])
         .allow_credentials(true)
 }
 
@@ -1709,17 +1726,25 @@ mod tests {
     #[test]
     fn apply_security_headers_overwrites_inner_values() {
         // A handler may have set its own (weaker) value; the middleware owns
-        // the posture and must overwrite rather than append.
+        // the posture and must overwrite rather than append (except CSP).
         let mut resp = (StatusCode::OK, "ok").into_response();
         resp.headers_mut().insert(
             header::X_CONTENT_TYPE_OPTIONS,
             HeaderValue::from_static("weak"),
+        );
+        resp.headers_mut().insert(
+            header::CONTENT_SECURITY_POLICY,
+            HeaderValue::from_static("sandbox"),
         );
         let resp = apply_security_headers(resp, "http://localhost:3000");
         assert_eq!(
             resp.headers().get(header::X_CONTENT_TYPE_OPTIONS).unwrap(),
             "nosniff"
         );
+        // An inner CSP is kept: the baseline is appended, both enforced.
+        let csp = resp.headers().get_all(header::CONTENT_SECURITY_POLICY);
+        assert_eq!(csp.iter().count(), 2);
+        assert_eq!(csp.iter().next().unwrap(), "sandbox");
         // HSTS absent under http, present under https.
         assert!(
             resp.headers()

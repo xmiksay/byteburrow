@@ -133,11 +133,10 @@ async fn create_test_storage(
     .expect("insert test storage")
 }
 
-/// Build a minimal `AppState` with a no-op job sender (the DAV handlers
-/// don't enqueue jobs).
+/// Build a minimal `AppState` (with the index template a collection GET
+/// renders).
 fn make_state(db: DatabaseConnection) -> Arc<AppState> {
-    use minijinja::Environment;
-    let jinja = Environment::new();
+    let jinja = byteburrow::web::build_jinja().expect("compile templates");
     Arc::new(AppState {
         db,
         config: Config::get().as_ref().clone(),

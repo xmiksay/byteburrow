@@ -4,10 +4,10 @@
 //!
 //! - **Login** (`POST /api/user/login`): credential stuffing. Default 10
 //!   attempts / 60 s / IP.
-//! - **Share lookup** (`/api/storage/share/{id-or-token}/…`): public share
-//!   tokens are unauthenticated, so they are guessable in principle. Default
-//!   60 requests / 60 s / IP — generous enough for legitimate browsing of a
-//!   shared album, tight enough to kill token enumeration.
+//! - **Share-token lookups** (`/api/share/…` with `X-Share-Token`, public
+//!   links `/s/{token}/…`; ADR 0016): only failed lookups (unknown or expired
+//!   token) count, 60 / 60 s / IP; a valid link is never throttled
+//!   ([`share_token_lookup`]).
 //!
 //! # Implementation
 //!
@@ -64,19 +64,12 @@ impl RateLimiter {
         }
     }
 
-    /// Record an attempt for `key` and return `true` if it is allowed (i.e. the
-    /// key is under its limit for the current window) or `false` if it must be
-    /// rejected with 429.
-    ///
-    /// The attempt is counted even when it tips the key over the limit, so a
-    /// flood of requests keeps the window "hot" and stays blocked until it
-    /// elapses — an attacker cannot burn their quota and then immediately retry.
-    ///
-    /// Expired entries (windows older than `window`) are pruned on every call so
-    /// the map cannot grow without bound from one-off clients.
+    /// Record an attempt for `key`: `true` if it is allowed, `false` if it
+    /// must be rejected with 429. The attempt is counted even then, so a
+    /// flood keeps the window "hot" until it elapses. Expired windows are
+    /// pruned on every call.
     pub fn check(&self, key: &str) -> bool {
         let now = Instant::now();
-        let max = self.max_requests;
         let window = self.window;
 
         let mut map = match self.inner.lock() {
@@ -84,8 +77,7 @@ impl RateLimiter {
             // A poisoned mutex means a previous caller panicked mid-check; we'd
             // rather fail open (allow the request) than wedge the endpoint.
             Err(guard) => {
-                let mut map = guard.into_inner();
-                prune(&mut map, now, window);
+                prune(&mut guard.into_inner(), now, window);
                 return true;
             }
         };
@@ -106,7 +98,7 @@ impl RateLimiter {
         }
 
         state.count += 1;
-        state.count <= max
+        state.count <= self.max_requests
     }
 
     /// Whether `key` has already reached its limit in the current window,
@@ -142,7 +134,7 @@ fn prune(map: &mut HashMap<String, WindowState>, now: Instant, window: Duration)
 
 /// 10 login attempts per 60 s per IP.
 const LOGIN_MAX: u32 = 10;
-/// 60 share lookups per 60 s per IP.
+/// 60 failed share-token lookups per 60 s per IP.
 const SHARE_MAX: u32 = 60;
 const WINDOW: Duration = Duration::from_secs(60);
 
@@ -165,13 +157,13 @@ pub fn auth_failure_limiter() -> &'static RateLimiter {
     AUTH_FAILURE.get_or_init(|| RateLimiter::new(AUTH_FAILURE_MAX, WINDOW))
 }
 
-/// The share-lookup (token-enumeration) limiter.
+/// The share-token enumeration limiter; only failed lookups count.
 pub fn share_limiter() -> &'static RateLimiter {
     SHARE.get_or_init(|| RateLimiter::new(SHARE_MAX, WINDOW))
 }
 
 // ---------------------------------------------------------------------------
-// Axum middleware — share-lookup throttle (H16)
+// Share-token lookup throttle (H16)
 // ---------------------------------------------------------------------------
 
 /// Resolve the client IP from a request, using the same rules as the login
@@ -188,36 +180,56 @@ fn client_ip(
         .unwrap_or_else(|| "unknown".to_string())
 }
 
-/// `from_fn` middleware: throttle `/share/` lookups per client IP to blunt
-/// share-token enumeration (H16). Applied only to the share-access route group,
-/// so authenticated share-management routes (`/share`, `/share/with-me`,
-/// `/{id}/share/…`) and all other storage routes are unaffected.
-pub async fn share_rate_limit(
-    request: axum::extract::Request,
-    next: axum::middleware::Next,
-) -> axum::response::Response {
+/// Look a share token up (`lookup`) for the client at `headers` /
+/// `connect_info`, throttling token guessing per IP (H16). Only the lookup is
+/// limited, never the handler that follows it:
+///
+/// - an IP already over its miss budget gets 429 before the lookup runs;
+/// - a miss (404 unknown, 410 expired — not a database error, which is the
+///   server's fault) is recorded synchronously before it is returned;
+/// - a hit records and holds nothing, so Kodi, `wget -r` or a seeking video
+///   player over a valid link is never throttled, however many requests it
+///   has in flight, and a cancelled request leaves no trace.
+///
+/// Concurrent misses from one IP may all pass the budget check before the
+/// first is recorded. That is accepted: a token has 122 random bits, so the
+/// limit bounds database load from guessing, not the odds of a guess.
+pub async fn share_token_lookup<T>(
+    headers: &axum::http::HeaderMap,
+    connect_info: Option<std::net::SocketAddr>,
+    lookup: impl Future<Output = Result<T, crate::web::ApiError>>,
+) -> Result<T, axum::response::Response> {
+    limit_misses(share_limiter(), &client_ip(headers, connect_info), lookup).await
+}
+
+/// [`share_token_lookup`] against any limiter and key.
+async fn limit_misses<T>(
+    limiter: &RateLimiter,
+    key: &str,
+    lookup: impl Future<Output = Result<T, crate::web::ApiError>>,
+) -> Result<T, axum::response::Response> {
     use axum::http::{StatusCode, header};
     use axum::response::IntoResponse;
 
-    let connect_info = request
-        .extensions()
-        .get::<axum::extract::ConnectInfo<std::net::SocketAddr>>()
-        .map(|ci| ci.0);
-    let ip = client_ip(request.headers(), connect_info);
-
-    if share_limiter().check(&ip) {
-        next.run(request).await
-    } else {
-        let retry_after = share_limiter().window().as_secs();
-        (
+    if limiter.is_limited(key) {
+        let retry_after = header::HeaderValue::from(limiter.window().as_secs());
+        let body = axum::Json(crate::web::ErrorResponse {
+            error: "Too many requests".to_string(),
+        });
+        return Err((
             StatusCode::TOO_MANY_REQUESTS,
-            [(header::RETRY_AFTER, header::HeaderValue::from(retry_after))],
-            axum::Json(crate::web::ErrorResponse {
-                error: "Too many requests".to_string(),
-            }),
+            [(header::RETRY_AFTER, retry_after)],
+            body,
         )
-            .into_response()
+            .into_response());
     }
+    lookup.await.map_err(|e| {
+        let response = e.into_response();
+        if matches!(response.status(), StatusCode::NOT_FOUND | StatusCode::GONE) {
+            limiter.check(key);
+        }
+        response
+    })
 }
 
 #[cfg(test)]
@@ -311,6 +323,54 @@ mod tests {
         let limiter = RateLimiter::new(1, Duration::from_millis(0));
         limiter.check("k");
         assert!(!limiter.is_limited("k"));
+    }
+
+    fn miss() -> Result<(), crate::web::ApiError> {
+        Err(crate::web::not_found_msg("Share not found"))
+    }
+
+    #[tokio::test]
+    async fn only_unknown_or_expired_tokens_count_as_misses() {
+        use crate::web::ApiError;
+        let limiter = RateLimiter::new(1, Duration::from_secs(60));
+        let db_down = || ApiError::Db(sea_orm::DbErr::Custom("down".into()));
+        for _ in 0..3 {
+            let r = limit_misses(&limiter, "k", async { Ok::<_, ApiError>(()) }).await;
+            assert!(r.is_ok(), "a hit records nothing");
+            let r = limit_misses(&limiter, "k", async { Err::<(), _>(db_down()) }).await;
+            assert_eq!(r.unwrap_err().status(), 500, "a DB error is no miss");
+        }
+        assert!(!limiter.is_limited("k"));
+        let gone = limit_misses(&limiter, "k", async {
+            Err::<(), _>(ApiError::Gone { msg: "x".into() })
+        });
+        assert_eq!(gone.await.unwrap_err().status(), 410);
+        // Over the budget: 429 before the lookup runs, for a valid token too.
+        let r = limit_misses(&limiter, "k", async { Ok::<_, ApiError>(()) }).await;
+        assert_eq!(r.unwrap_err().status(), 429);
+        assert_eq!(
+            limit_misses(&limiter, "other", async { miss() })
+                .await
+                .unwrap_err()
+                .status(),
+            404
+        );
+    }
+
+    #[tokio::test]
+    async fn a_cancelled_lookup_leaves_no_trace() {
+        let limiter = RateLimiter::new(1, Duration::from_secs(60));
+        let pending = limit_misses(&limiter, "k", std::future::pending::<Result<(), _>>());
+        let cancelled = tokio::time::timeout(Duration::from_millis(10), pending).await;
+        assert!(cancelled.is_err(), "still looking up when dropped");
+        assert!(limiter.inner.lock().unwrap().is_empty());
+        assert_eq!(
+            limit_misses(&limiter, "k", async { miss() })
+                .await
+                .unwrap_err()
+                .status(),
+            404
+        );
     }
 
     #[test]

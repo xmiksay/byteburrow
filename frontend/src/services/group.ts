@@ -1,20 +1,22 @@
-import { api } from '../utils/api'
-import type { Group, CreateGroupRequest, UpdateGroupRequest } from '../types'
+import { client, getAllPages, unwrap } from '../utils/api'
+import type { CreateGroupRequest, Group, UpdateGroupRequest } from '../types'
 
 export const groupService = {
-    async getGroups(): Promise<Group[]> {
-        return api.getAll<Group>('/api/group')
-    },
+  getGroups(): Promise<Group[]> {
+    return getAllPages((page, per_page) =>
+      unwrap(client.GET('/api/group', { params: { query: { page, per_page } } })),
+    )
+  },
 
-    async createGroup(data: CreateGroupRequest): Promise<Group> {
-        return api.post<Group>('/api/group', data)
-    },
+  createGroup(body: CreateGroupRequest): Promise<Group> {
+    return unwrap(client.POST('/api/group', { body }))
+  },
 
-    async updateGroup(id: number, data: UpdateGroupRequest): Promise<Group> {
-        return api.put<Group>(`/api/group/${id}`, data)
-    },
+  updateGroup(id: number, body: UpdateGroupRequest): Promise<Group> {
+    return unwrap(client.PUT('/api/group/{id}', { params: { path: { id } }, body }))
+  },
 
-    async deleteGroup(id: number): Promise<{ message: string }> {
-        return api.delete<{ message: string }>(`/api/group/${id}`)
-    }
+  async deleteGroup(id: number): Promise<void> {
+    await unwrap(client.DELETE('/api/group/{id}', { params: { path: { id } } }))
+  },
 }

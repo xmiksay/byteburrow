@@ -1,4 +1,5 @@
 import type { DirectoryEntry } from '../types'
+import { thumbnailUrl } from './url'
 
 /**
  * Format file size in human-readable format
@@ -81,7 +82,7 @@ export const isMediaFile = (path: string): boolean => {
 export const getThumbnailUrl = (entry: DirectoryEntry, size: 'small' | 'large' | 'mini'): string | null => {
     if (!entry.hash || entry.hash.length === 0) return null
     const hex = Array.from(entry.hash).map(b => b.toString(16).padStart(2, '0')).join('')
-    return `/api/storage/thumbnail/${hex}/${size}`
+    return thumbnailUrl(hex, size)
 }
 
 /**

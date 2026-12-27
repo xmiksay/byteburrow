@@ -14,7 +14,9 @@ use byteburrow::entity::{entry, meta, shared, task};
 use byteburrow::job::queue;
 use byteburrow::storage::{Storage, purge_storage};
 use byteburrow::web::AppState;
-use common::{bearer, make_state, make_storage, make_user, runtime, send, share_dir, test_db};
+use common::{
+    bearer, make_state, make_storage, make_user, public_share, runtime, send, share_dir, test_db,
+};
 use sea_orm::{ActiveModelTrait, ColumnTrait, DatabaseConnection, EntityTrait, QueryFilter, Set};
 
 async fn row(db: &DatabaseConnection, storage_id: i32, path: &str) -> Option<entry::Model> {
@@ -39,8 +41,9 @@ fn dav(method: &str, storage_id: i32, from: &str, to: &str, auth: &str) -> Reque
         .unwrap()
 }
 
-/// DAV MOVE/COPY `a/b` → `a` (Overwrite: T by default) and a share rename
-/// to `""` (the share root itself) are refused; nothing is deleted.
+/// DAV MOVE/COPY `a/b` → `a` (Overwrite: T by default), a recipient's
+/// rename of `s/sub` onto the shared `s` and a token holder's rename to `""`
+/// (the share root itself) are refused; nothing is deleted.
 #[test]
 fn move_or_copy_onto_an_ancestor_is_refused_without_deleting() {
     runtime().block_on(async {
@@ -65,14 +68,24 @@ fn move_or_copy_onto_an_ancestor_is_refused_without_deleting() {
         let share_id = share_dir(db, &stor, "s", &recipient, true).await;
         storage.put_bytes(db, "s/sub/g.txt", b"keep").await.unwrap();
         let req = Request::builder()
-            .method("POST")
-            .uri(format!("/api/storage/share/{share_id}/rename/sub"))
+            .method("PATCH")
+            .uri(format!("/api/storage/{}/entries?path=s/sub", stor.id))
             .header("Authorization", bearer(db, &recipient).await)
             .header("Content-Type", "application/json")
-            .body(Body::from(r#"{"new_path":""}"#))
+            .body(Body::from(r#"{"path":"s"}"#))
+            .unwrap();
+        let (status, _, body) = send(app.clone(), req).await;
+        assert!(status.is_client_error(), "{status} {body}");
+        let token = public_share(db, &stor, "s", true).await;
+        let req = Request::builder()
+            .method("PATCH")
+            .uri("/api/share/entries?path=sub")
+            .header("x-share-token", &token)
+            .header("Content-Type", "application/json")
+            .body(Body::from(r#"{"path":""}"#))
             .unwrap();
         let (status, _, body) = send(app, req).await;
-        assert!(status.is_client_error(), "{status} {body}");
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
         assert!(root.join("s/sub/g.txt").exists());
         assert!(
             shared::Entity::find_by_id(share_id)
@@ -101,11 +114,11 @@ fn plain_rename_never_replaces_an_existing_destination() {
         let app = byteburrow::web::routes().with_state(make_state(db.clone()));
 
         let req = Request::builder()
-            .method("POST")
-            .uri(format!("/api/storage/{}/rename/src", stor.id))
+            .method("PATCH")
+            .uri(format!("/api/storage/{}/entries?path=src", stor.id))
             .header("Authorization", &auth)
             .header("Content-Type", "application/json")
-            .body(Body::from(r#"{"new_path":"dst"}"#))
+            .body(Body::from(r#"{"path":"dst"}"#))
             .unwrap();
         let (status, _, body) = send(app.clone(), req).await;
         assert_eq!(status, StatusCode::CONFLICT, "{body}");
@@ -181,10 +194,7 @@ fn uploads_over_the_cap_are_refused() {
         let app = byteburrow::web::routes().with_state(state);
         let auth = bearer(db, &owner).await;
         for (uri, body) in [
-            (
-                format!("/api/storage/{}/update/big.bin", stor.id),
-                "123456789",
-            ),
+            (format!("/api/storage/{}/raw/big.bin", stor.id), "123456789"),
             (format!("/dav/storage/{}/big.bin", stor.id), "123456789"),
         ] {
             let req = Request::builder()
@@ -198,7 +208,7 @@ fn uploads_over_the_cap_are_refused() {
         }
         let req = Request::builder()
             .method("PUT")
-            .uri(format!("/api/storage/{}/update/ok.bin", stor.id))
+            .uri(format!("/api/storage/{}/raw/ok.bin", stor.id))
             .header("Authorization", &auth)
             .body(Body::from("12345678"))
             .unwrap();

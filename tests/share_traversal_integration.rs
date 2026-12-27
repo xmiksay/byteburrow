@@ -1,11 +1,10 @@
 //! Regression test for issue #5 (A2): unauthenticated path traversal via the
-//! public share index endpoint (`share_index_impl` /
-//! `GET /share/:share_id/index/*path`).
+//! public share link (`GET /s/{token}/{*path}`, ADR 0016).
 //!
-//! Unlike `share_show_handler`, `share_index_impl` used to build the full
-//! filesystem path with the unsafe, non-canonicalizing `get_full_path` and
-//! never rejected `..` segments, so anyone holding a public share token could
-//! read arbitrary files outside the shared directory without authenticating.
+//! The share index used to build the full filesystem path with the unsafe,
+//! non-canonicalizing `get_full_path` and never rejected `..` segments, so
+//! anyone holding a public share token could read arbitrary files outside
+//! the shared directory without authenticating.
 //!
 //! Shares the process-lifetime runtime/DB setup pattern with
 //! `auth_integration.rs` / `storage_access_integration.rs`.
@@ -19,7 +18,7 @@ use byteburrow::config::Config;
 use byteburrow::entity::entry::EntryType;
 use byteburrow::entity::{entry, group, shared, storage, user};
 use byteburrow::migration::Migrator;
-use byteburrow::web::{AppState, storage as storage_web};
+use byteburrow::web::AppState;
 use chrono::Utc;
 use minijinja::Environment;
 use sea_orm::{ActiveModelTrait, DatabaseConnection, Set};
@@ -155,14 +154,12 @@ async fn setup_share(db: &DatabaseConnection) -> (String, std::path::PathBuf) {
     .await
     .expect("insert entry");
 
-    let token = format!("share-token-{}", uniq());
+    let token = format!("share-token-{}", uuid::Uuid::new_v4().as_simple());
     shared::ActiveModel {
         path_id: Set(entry_model.id),
         owner_id: Set(owner.id),
-        // `shared.token` stores a hash of the plaintext (issue #10) — insert
-        // it the same way `share_entry_handler` does, so a request using the
-        // plaintext `token` returned from this fixture resolves correctly.
-        token: Set(Some(Auth::hash_token(&token))),
+        // Stored plain: the token identifies the share (ADR 0016).
+        token: Set(Some(token.clone())),
         can_write: Set(false),
         user_ids: Set(vec![]),
         group_ids: Set(vec![]),
@@ -189,10 +186,10 @@ fn share_index_serves_legitimate_file_within_share() {
     runtime().block_on(async {
         let db = test_db().await.clone();
         let (token, _test_dir) = setup_share(&db).await;
-        let app = storage_web::router().with_state(make_app_state(db));
+        let app = byteburrow::web::routes().with_state(make_app_state(db));
 
         let req = Request::builder()
-            .uri(format!("/share/{token}/index/public.txt"))
+            .uri(format!("/s/{token}/public.txt"))
             .body(Body::empty())
             .unwrap();
         let res = app.oneshot(req).await.unwrap();
@@ -207,12 +204,12 @@ fn share_index_rejects_unauthenticated_path_traversal() {
     runtime().block_on(async {
         let db = test_db().await.clone();
         let (token, _test_dir) = setup_share(&db).await;
-        let app = storage_web::router().with_state(make_app_state(db));
+        let app = byteburrow::web::routes().with_state(make_app_state(db));
 
         // No Authorization header at all: the share is reached purely via
         // its public token, matching the unauthenticated attacker scenario.
         let req = Request::builder()
-            .uri(format!("/share/{token}/index/../../secret.txt"))
+            .uri(format!("/s/{token}/../../secret.txt"))
             .body(Body::empty())
             .unwrap();
         let res = app.oneshot(req).await.unwrap();

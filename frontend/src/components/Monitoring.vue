@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { ref, onMounted } from 'vue'
-import { api } from '../utils/api'
+import { systemService } from '../services/system'
 
 const healthInfo = ref<any>(null)
 const loading = ref(true)
@@ -8,10 +8,7 @@ const loading = ref(true)
 const fetchHealth = async () => {
   try {
     loading.value = true
-    const [health, version] = await Promise.all([
-      api.get<any>('/api/health'),
-      api.get<any>('/api/version')
-    ])
+    const [health, version] = await Promise.all([systemService.health(), systemService.version()])
     healthInfo.value = { ...health, ...version }
   } catch (err) {
     console.error('Failed to fetch health info:', err)

@@ -18,13 +18,13 @@ import Thumb from './Thumb.vue'
 import type { Storage, DirectoryEntry, Tag } from '../types'
 import { isVideo as isVideoFile, isAudio as isAudioFile, isImage as isImageFile, getBasename, getThumbnailUrl } from '../utils/file'
 import { onMounted } from 'vue'
+import { rawUrl } from '../utils/url'
 
 const { user } = useAuth()
 
 const props = defineProps<{
   storage: Storage
   entry: DirectoryEntry
-  shareId?: number | string
 }>()
 
 const emit = defineEmits(['close'])
@@ -33,12 +33,7 @@ const isVideo = computed(() => isVideoFile(props.entry.path))
 const isAudio = computed(() => isAudioFile(props.entry.path))
 const isImg = computed(() => isImageFile(props.entry.path))
 
-const mediaUrl = computed(() => {
-  if (props.shareId !== undefined) {
-    return `/api/storage/share/${props.shareId}/show/${props.entry.path}`
-  }
-  return `/api/storage/${props.storage.id}/show/${props.entry.path}`
-})
+const mediaUrl = computed(() => rawUrl(props.storage.id, props.entry.path))
 
 const isFullscreen = ref(false)
 const showMeta = ref(false)

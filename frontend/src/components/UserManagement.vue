@@ -1,35 +1,9 @@
 <script setup lang="ts">
 import { ref, onMounted } from 'vue'
 import { Users, SquarePen, Trash, X, Save, UserPlus, Key } from '@lucide/vue'
-import { api } from '../utils/api'
+import { userService } from '../services/user'
+import type { User as UserResponse, CreateUserRequest, UpdateUserRequest } from '../types'
 import ChangePasswordDialog from './ChangePasswordDialog.vue'
-
-export interface UserResponse {
-  id: number
-  name: string
-  description?: string
-  username: string
-  enabled: boolean
-  admin: boolean
-}
-
-interface CreateUserRequest {
-  name: string
-  description?: string
-  username: string
-  password: string
-  enabled?: boolean
-  admin?: boolean
-}
-
-interface UpdateUserRequest {
-  name?: string
-  description?: string
-  username?: string
-  password?: string
-  enabled?: boolean
-  admin?: boolean
-}
 
 const users = ref<UserResponse[]>([])
 const loading = ref(true)
@@ -61,7 +35,7 @@ const fetchUsers = async () => {
   try {
     loading.value = true
     error.value = null
-    users.value = await api.getAll<UserResponse>('/api/user')
+    users.value = await userService.getUsers()
   } catch (err: any) {
     error.value = err.message
   } finally {
@@ -141,7 +115,7 @@ const handleSubmit = async () => {
       if (formData.value.description) {
         payload.description = formData.value.description
       }
-      await api.post<UserResponse>('/api/user', payload)
+      await userService.createUser(payload)
     } else {
       const payload: UpdateUserRequest = {
         name: formData.value.name,
@@ -155,7 +129,7 @@ const handleSubmit = async () => {
       if (formData.value.password) {
         payload.password = formData.value.password
       }
-      await api.put<UserResponse>(`/api/user/${editingUserId.value}`, payload)
+      await userService.updateUser(editingUserId.value!, payload)
     }
 
     await fetchUsers()
@@ -174,7 +148,7 @@ const deleteUser = async (userId: number, username: string) => {
 
   try {
     error.value = null
-    await api.delete(`/api/user/${userId}`)
+    await userService.deleteUser(userId)
     await fetchUsers()
   } catch (err: any) {
     error.value = err.message

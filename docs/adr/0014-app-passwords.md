@@ -63,12 +63,15 @@ the one you lost") — no scopes, no expiry policies, no admin console.
    answers 403 on the app-password endpoints themselves, on `POST
    /api/user/:id/password` and — via `require_admin` — on every admin
    endpoint (user/group/storage administration), and on creating, updating
-   and deleting shares (`POST /api/storage/:id/share/*path`, `PUT`/`DELETE
-   /api/storage/share/:id`) — a share, public link included, outlives the
+   and deleting shares (`POST /api/storage/{id}/shares?path=`, `PUT`/`DELETE
+   /api/shares/{id}` since ADR 0016) — a share, public link included, outlives the
    credential that made it. Otherwise a stolen device
    token could mint a fresh app password, reset the account password or
    create a new admin or a public link, and revoking the stolen token would no longer cut the
    thief off. Managing credentials needs a login session (account password).
+   Nor does an app password read a public-link token: the share reads
+   (`GET /api/shares`, `/api/shares/{id}`, `/api/storage/{id}/shares`)
+   return `token: null` to it (ADR 0016) — the session-only UI gets the link.
    Account passwords starting with `bbapp_` are rejected (400) on create,
    update and change: Basic auth would route them to the app-password lookup.
 
