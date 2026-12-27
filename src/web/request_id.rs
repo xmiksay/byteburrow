@@ -5,9 +5,8 @@
 //! request's tracing span. Errors logged while handling the request — e.g. the
 //! detail behind a generic 500 body ([`crate::web::INTERNAL_BODY`]) — therefore
 //! carry the same id the client sees, so a report can be matched to the log.
-//!
-//! The span records the path with a public share token redacted
-//! (`/s/{token}/…`, ADR 0016); the `X-Share-Token` header is never recorded.
+//! A public share token in the path (`/s/{token}/…`) is logged as is: it
+//! identifies the share, it is not a secret (ADR 0016).
 
 use axum::{
     Router,
@@ -35,20 +34,9 @@ fn make_span<B>(request: &Request<B>) -> tracing::Span {
     tracing::info_span!(
         "request",
         method = %request.method(),
-        uri = %redact_path(request.uri().path()),
+        uri = %request.uri().path(),
         request_id = %request_id(request),
     )
-}
-
-/// `path` with the token of a public share link (`/s/{token}/…`) replaced.
-pub fn redact_path(path: &str) -> std::borrow::Cow<'_, str> {
-    match path.strip_prefix("/s/") {
-        Some(rest) => {
-            let tail = rest.find('/').map_or("", |i| &rest[i..]);
-            format!("/s/[redacted]{tail}").into()
-        }
-        None => path.into(),
-    }
 }
 
 fn request_id<B>(request: &Request<B>) -> &str {
@@ -73,17 +61,5 @@ mod tests {
         assert_eq!(request_id(&req), "abc");
         let req = Request::builder().body(Body::empty()).expect("request");
         assert_eq!(request_id(&req), "-");
-    }
-
-    #[test]
-    fn share_tokens_are_redacted_from_paths() {
-        assert_eq!(redact_path("/s/abc123"), "/s/[redacted]");
-        assert_eq!(redact_path("/s/abc123/"), "/s/[redacted]/");
-        assert_eq!(redact_path("/s/abc123/a/b.txt"), "/s/[redacted]/a/b.txt");
-        assert_eq!(
-            redact_path("/api/storage/1/raw/s/x"),
-            "/api/storage/1/raw/s/x"
-        );
-        assert_eq!(redact_path("/sx/abc"), "/sx/abc");
     }
 }

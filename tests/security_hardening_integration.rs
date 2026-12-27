@@ -1,5 +1,5 @@
 //! Integration tests for the A7 security-hardening bundle (issue #10):
-//! - share tokens are hashed at rest, not stored/echoed as plaintext
+//! - share tokens are stored plain and returned to the owner (ADR 0016)
 //! - `GET /api/storage/thumbnail/:hash/:size` requires auth + hash access
 //! - `GET /api/ws` requires auth
 //!
@@ -155,11 +155,10 @@ async fn body_string(res: axum::response::Response) -> String {
     String::from_utf8_lossy(&bytes).into_owned()
 }
 
-/// Creating a public-link share must (a) return the plaintext token exactly
-/// once in the create response, and (b) never persist that plaintext to the
-/// database — only its hash.
+/// Creating a public-link share returns its token and stores it plain: the
+/// token identifies the share, it is not a secret (ADR 0016).
 #[test]
-fn creating_a_public_share_returns_plaintext_but_persists_only_a_hash() {
+fn creating_a_public_share_stores_the_token_plain() {
     runtime().block_on(async {
         let db = test_db().await.clone();
         let owner = make_user(&db, "owner", false).await;
@@ -192,44 +191,39 @@ fn creating_a_public_share_returns_plaintext_but_persists_only_a_hash() {
 
         let body: serde_json::Value = serde_json::from_str(&body_string(res).await).unwrap();
         assert_eq!(body["has_public_link"], serde_json::json!(true));
-        let plaintext = body["token"]
+        let token = body["token"]
             .as_str()
-            .expect("create response must include the plaintext token")
-            .to_string();
-
-        // The DB row must not contain the plaintext — only its hash.
+            .expect("token in the create response");
         let share_id = body["id"].as_i64().unwrap() as i32;
         let stored = shared::Entity::find_by_id(share_id)
             .one(&db)
             .await
             .unwrap()
             .expect("share row must exist");
-        let stored_token = stored.token.expect("token column must be set");
-        assert_ne!(
-            stored_token, plaintext,
-            "share token must not be stored in plaintext"
-        );
-        assert_eq!(stored_token, Auth::hash_token(&plaintext));
+        assert_eq!(stored.token.as_deref(), Some(token));
     });
 }
 
-/// Listing shares must never expose the plaintext or the stored hash —
-/// callers only learn whether a public link exists via `has_public_link`.
+/// The entry's owner reads the public link back from every share listing
+/// and from `GET /api/shares/{id}`; a recipient (`with-me`) learns only that
+/// a link exists.
 #[test]
-fn listing_shares_never_echoes_the_token() {
+fn owners_read_the_link_back_recipients_do_not() {
     runtime().block_on(async {
         let db = test_db().await.clone();
         let owner = make_user(&db, "owner", false).await;
+        let recipient = make_user(&db, "recipient", false).await;
         let grp = make_group(&db).await;
         let stor = make_storage(&db, owner.id, grp.id).await;
         let ent = make_entry(&db, stor.id, owner.id, grp.id, None).await;
+        let token = format!("tok{}", uuid::Uuid::new_v4().as_simple());
 
-        shared::ActiveModel {
+        let share = shared::ActiveModel {
             path_id: Set(ent.id),
             owner_id: Set(owner.id),
-            token: Set(Some(Auth::hash_token("some-plaintext-token"))),
+            token: Set(Some(token.clone())),
             can_write: Set(false),
-            user_ids: Set(vec![]),
+            user_ids: Set(vec![recipient.id]),
             group_ids: Set(vec![]),
             expires_at: Set(None),
             created_at: Set(chrono::Utc::now().naive_utc()),
@@ -240,30 +234,53 @@ fn listing_shares_never_echoes_the_token() {
         .expect("insert share");
 
         let owner_token = bearer_token(&db, owner).await;
+        let recipient_token = bearer_token(&db, recipient).await;
         let app = byteburrow::web::routes().with_state(make_app_state(db.clone()));
+        let get = |uri: String, bearer: String| {
+            let app = app.clone();
+            async move {
+                let req = Request::builder()
+                    .uri(uri)
+                    .header("Authorization", format!("Bearer {bearer}"))
+                    .body(Body::empty())
+                    .unwrap();
+                let res = app.oneshot(req).await.unwrap();
+                assert_eq!(res.status(), StatusCode::OK);
+                serde_json::from_str::<serde_json::Value>(&body_string(res).await).unwrap()
+            }
+        };
 
-        let req = Request::builder()
-            .uri(format!("/api/storage/{}/shares?path={}", stor.id, ent.path))
-            .header("Authorization", format!("Bearer {owner_token}"))
-            .body(Body::empty())
-            .unwrap();
-        let res = app.oneshot(req).await.unwrap();
-        assert_eq!(res.status(), StatusCode::OK);
+        let listed = get(
+            format!("/api/storage/{}/shares?path={}", stor.id, ent.path),
+            owner_token.clone(),
+        )
+        .await;
+        assert_eq!(listed[0]["token"], serde_json::json!(token));
+        let mine = get("/api/shares".into(), owner_token.clone()).await;
+        let mine = mine
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|s| s["id"] == serde_json::json!(share.id))
+            .expect("own share listed");
+        assert_eq!(mine["token"], serde_json::json!(token));
+        let one = get(format!("/api/shares/{}", share.id), owner_token).await;
+        assert_eq!(one["token"], serde_json::json!(token));
 
-        let body: serde_json::Value = serde_json::from_str(&body_string(res).await).unwrap();
-        let shares = body.as_array().expect("list response is an array");
-        assert_eq!(shares.len(), 1);
-        assert_eq!(shares[0]["has_public_link"], serde_json::json!(true));
-        assert!(
-            shares[0]["token"].is_null(),
-            "list response must not include the token/hash, got {:?}",
-            shares[0]["token"]
-        );
+        let with_me = get("/api/shares/with-me".into(), recipient_token).await;
+        let with_me = with_me
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|s| s["id"] == serde_json::json!(share.id))
+            .expect("share granted to the recipient");
+        assert_eq!(with_me["has_public_link"], serde_json::json!(true));
+        assert!(with_me["token"].is_null(), "{with_me}");
     });
 }
 
-/// A public-link share created through the handler must remain reachable via
-/// its plaintext token end-to-end (the hash-based lookup must round-trip).
+/// A public-link share created through the handler is reachable via its
+/// token end-to-end; a guessed token is not.
 #[test]
 fn public_share_is_reachable_via_its_plaintext_token() {
     runtime().block_on(async {

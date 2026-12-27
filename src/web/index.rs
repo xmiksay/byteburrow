@@ -115,7 +115,7 @@ pub async fn browse(
     method: &Method,
     headers: &HeaderMap,
 ) -> Result<Response, ApiError> {
-    let path = scope.read(client, &state.db).await?;
+    let (path, within) = scope.read_bounded(client, &state.db).await?;
     let stat = scope.storage.stat(&path).await.map_err(read_err)?;
     match stat.kind {
         EntryType::Directory if !uri_path.ends_with('/') => {
@@ -124,7 +124,7 @@ pub async fn browse(
         EntryType::Directory => {
             let entries = scope
                 .storage
-                .list_visible(&path, scope.root())
+                .list_visible(&path, &within)
                 .await
                 .map_err(read_err)?;
             let client = scope.client_path(&path);
@@ -205,8 +205,9 @@ pub async fn dav_listing(
     state: &AppState,
     storage: &Storage,
     path: &str,
+    within: &str,
 ) -> Result<Response, ApiError> {
-    let entries = storage.list_visible(path, "").await.map_err(read_err)?;
+    let entries = storage.list_visible(path, within).await.map_err(read_err)?;
     let title = format!("Index of {}/{path}", storage.model.name);
     render_listing(&state.jinja, &title, !path.is_empty(), &entries)
 }

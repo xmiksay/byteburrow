@@ -60,11 +60,11 @@ pub struct ShareEntryRequest {
 
 /// Share response
 ///
-/// `shared.token` stores a hash of the public-link token (issue #10), so
-/// `token` carries the plaintext only right after it is generated (create, or
-/// regeneration via update); `has_public_link` says whether a link exists.
-/// `storage_id` + `path` locate the shared entry: recipients browse it with
-/// the `/api/storage/{storage_id}/…` routes.
+/// `token` is the public-link token (`/s/{token}/`): a share identifier, not
+/// a secret (ADR 0016), returned to the entry's owner on every read so the
+/// link can be copied at any time; recipients (`with-me`) get only
+/// `has_public_link`. `storage_id` + `path` locate the shared entry:
+/// recipients browse it with the `/api/storage/{storage_id}/…` routes.
 #[derive(Debug, serde::Serialize, utoipa::ToSchema)]
 pub struct ShareResponse {
     pub id: i32,
@@ -91,7 +91,7 @@ impl ShareResponse {
             entry_type: e.entry_type,
             owner_id: m.owner_id,
             has_public_link: m.token.is_some(),
-            token: None,
+            token: m.token,
             can_write: m.can_write,
             user_ids: m.user_ids,
             group_ids: m.group_ids,
@@ -109,12 +109,10 @@ pub(crate) fn resolve_share_expiry(expires_in_days: Option<u64>) -> Option<chron
         .map(|days| chrono::Utc::now().naive_utc() + chrono::Duration::days(days as i64))
 }
 
-/// A fresh public-link token: plaintext (UUIDv4, 122 bits) for the caller now
-/// and its hash for `shared.token` (issue #10).
-pub(crate) fn generate_share_token() -> (String, String) {
-    let plaintext = uuid::Uuid::new_v4().as_simple().to_string();
-    let hash = Auth::hash_token(&plaintext);
-    (plaintext, hash)
+/// A fresh public-link token (UUIDv4, 122 random bits — unguessable, so a
+/// link reaches only whom it was handed to; stored plain, ADR 0016).
+pub(crate) fn generate_share_token() -> String {
+    uuid::Uuid::new_v4().as_simple().to_string()
 }
 
 async fn entry_at(
@@ -214,16 +212,10 @@ pub(crate) async fn create_share_handler(
     };
     require_entry_owner(&auth, &row, &state.db).await?;
 
-    let (plaintext, token_hash) = if payload.public_link {
-        let (plaintext, hash) = generate_share_token();
-        (Some(plaintext), Some(hash))
-    } else {
-        (None, None)
-    };
     let created = shared::ActiveModel {
         path_id: Set(row.id),
         owner_id: Set(auth.user.id),
-        token: Set(token_hash),
+        token: Set(payload.public_link.then(generate_share_token)),
         can_write: Set(payload.can_write),
         user_ids: Set(payload.user_ids),
         group_ids: Set(payload.group_ids),
@@ -234,9 +226,7 @@ pub(crate) async fn create_share_handler(
     .insert(&state.db)
     .await?;
 
-    let mut response = ShareResponse::from_model(created, row);
-    response.token = plaintext;
-    Ok(Json(response))
+    Ok(Json(ShareResponse::from_model(created, row)))
 }
 
 /// List the shares the caller created
@@ -296,6 +286,8 @@ pub(crate) async fn list_shares_with_me_handler(
         rows.into_iter()
             .filter(|(s, _)| s.expires_at.is_none_or(|t| t > now))
             .filter_map(|(s, e)| e.map(|e| ShareResponse::from_model(s, e)))
+            // A recipient learns that a public link exists, not the link.
+            .map(|r| ShareResponse { token: None, ..r })
             .collect(),
     ))
 }

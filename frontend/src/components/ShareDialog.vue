@@ -283,8 +283,8 @@ onMounted(async () => {
                       <Lock :size="12" />
                       {{ share.can_write ? 'Read/Write' : 'Read-only' }}
                     </span>
-                    <span v-if="share.has_public_link && !share.token" class="meta-item public-link-hint">
-                      Public link active — edit and re-enable to get a fresh copyable link
+                    <span v-if="share.token" class="meta-item public-link-url">
+                      {{ getPublicLink(share.token) }}
                     </span>
                   </div>
                 </div>
@@ -583,10 +583,11 @@ input:checked + .slider:before {
   gap: 4px;
 }
 
-.public-link-hint {
+.public-link-url {
   color: var(--text-secondary);
-  font-style: italic;
   flex-basis: 100%;
+  overflow-wrap: anywhere;
+  user-select: all;
 }
 
 .share-actions {

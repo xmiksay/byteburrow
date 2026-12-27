@@ -6,7 +6,8 @@
 //! It handles a single `Range` (206 / 416), `ETag` + `If-None-Match` (304),
 //! `If-Range`, `Last-Modified`, `Content-Type`, `Content-Length` and
 //! `Content-Disposition` (inline, or attachment for `?download=1`) with a
-//! safely encoded file name. The body is streamed, never buffered.
+//! safely encoded file name, and `Cache-Control: private, no-cache`. The
+//! body is streamed, never buffered.
 
 use crate::storage::{ObjectStat, Storage};
 use crate::web::{ApiError, bad_request, conflict, internal, not_found_msg};
@@ -67,6 +68,14 @@ pub async fn stat_response(
     out.insert(header::ETAG, value(&stat.etag)?);
     out.insert(header::LAST_MODIFIED, value(&http_date(stat))?);
     out.insert(header::ACCEPT_RANGES, HeaderValue::from_static("bytes"));
+    // Access-controlled content: no shared cache may keep it, and a browser
+    // revalidates (cheap via ETag/304) so a revoked share or a changed file
+    // is never served from cache. Public links (`/s/`) override this with
+    // `no-cache`.
+    out.insert(
+        header::CACHE_CONTROL,
+        HeaderValue::from_static("private, no-cache"),
+    );
 
     if if_none_match(headers, &stat.etag) {
         return Ok((StatusCode::NOT_MODIFIED, out).into_response());

@@ -239,7 +239,7 @@ pub(crate) async fn remove_entry_handler(
 }
 
 /// Set the tags on a file or directory
-/// PUT /api/storage/{id}/entries/tags?path= (or /api/share/entries/tags?path=)
+/// PUT /api/storage/{id}/entries/tags?path= (logged-in callers only)
 #[utoipa::path(
     put,
     path = "/api/storage/{id}/entries/tags",
@@ -248,7 +248,7 @@ pub(crate) async fn remove_entry_handler(
     request_body = UpdateEntryTagsRequest,
     responses(
         (status = 200, description = "Tags updated", body = MessageResponse),
-        (status = 403, description = "Write access denied", body = ErrorResponse),
+        (status = 403, description = "Write access denied, or a share token", body = ErrorResponse),
         (status = 404, description = "Entry not found", body = ErrorResponse),
         (status = 409, description = "Entry has not been hashed yet", body = ErrorResponse),
     ),
@@ -261,6 +261,11 @@ pub(crate) async fn update_entry_tags_handler(
     State(state): State<Arc<AppState>>,
     Json(payload): Json<UpdateEntryTagsRequest>,
 ) -> Result<Json<MessageResponse>, ApiError> {
+    // Tags live on the per-hash `meta` row, shared by every copy of the
+    // content anywhere: an anonymous token holder must not change them.
+    if scope.auth().is_none() {
+        return Err(forbidden("Tags cannot be changed through a share link"));
+    }
     let path = scope.write(&q.path, &state.db).await?;
     let row = entry::Entity::find()
         .filter(entry::Column::StorageId.eq(scope.storage.model.id))

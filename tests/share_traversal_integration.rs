@@ -154,14 +154,12 @@ async fn setup_share(db: &DatabaseConnection) -> (String, std::path::PathBuf) {
     .await
     .expect("insert entry");
 
-    let token = format!("share-token-{}", uniq());
+    let token = format!("share-token-{}", uuid::Uuid::new_v4().as_simple());
     shared::ActiveModel {
         path_id: Set(entry_model.id),
         owner_id: Set(owner.id),
-        // `shared.token` stores a hash of the plaintext (issue #10) — insert
-        // it the same way `share_entry_handler` does, so a request using the
-        // plaintext `token` returned from this fixture resolves correctly.
-        token: Set(Some(Auth::hash_token(&token))),
+        // Stored plain: the token identifies the share (ADR 0016).
+        token: Set(Some(token.clone())),
         can_write: Set(false),
         user_ids: Set(vec![]),
         group_ids: Set(vec![]),

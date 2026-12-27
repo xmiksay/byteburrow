@@ -8,8 +8,9 @@
 //! [`Scope::write`], which validate them (`safe_path`, ADR 0005), map them to
 //! a storage path and authorize them. For a token holder client paths are
 //! share-relative, and [`Scope::client_path`] maps storage paths back, so the
-//! share's location in the storage is never revealed; a token path must also
-//! *resolve* inside the share root (a symlink in it does not widen the share).
+//! share's location in the storage is never revealed. A path reached only
+//! through a share — token or recipient — must also *resolve* inside the
+//! share root (a symlink in it does not widen the share).
 
 use crate::auth::Auth;
 use crate::entity::entry::{self, EntryType};
@@ -18,8 +19,8 @@ use crate::storage::{DirectoryEntry, Storage};
 use crate::web::content::read_err;
 use crate::web::rate_limit::token_miss;
 use crate::web::{
-    ApiError, AppState, bad_request, forbidden, not_found_msg, require_storage_path_access,
-    require_storage_path_write_access, safe_path, unauthorized_msg,
+    ApiError, AppState, bad_request, forbidden, not_found_msg, require_storage_path_write_access,
+    safe_path, storage_path_access, unauthorized_msg,
 };
 use axum::extract::{FromRequestParts, RawPathParams};
 use axum::http::request::Parts;
@@ -28,7 +29,7 @@ use sea_orm::{ColumnTrait, DatabaseConnection, EntityTrait, QueryFilter};
 use std::sync::Arc;
 
 /// Header carrying a public share token on `/api/share/…` (never a cookie, so
-/// there is no CSRF surface; never logged).
+/// there is no CSRF surface).
 pub const SHARE_TOKEN_HEADER: &str = "x-share-token";
 
 fn share_root_err() -> ApiError {
@@ -77,11 +78,12 @@ impl Scope {
         })
     }
 
-    /// Scope of a public share token (hashed at rest, issue #10). 404 for an
-    /// unknown token, 410 once the share has expired.
+    /// Scope of a public share token (a share identifier stored plain, not a
+    /// secret — ADR 0016). 404 for an unknown token, 410 once the share has
+    /// expired.
     pub async fn for_token(token: &str, db: &DatabaseConnection) -> Result<Self, ApiError> {
         let share = shared::Entity::find()
-            .filter(shared::Column::Token.eq(Auth::hash_token(token)))
+            .filter(shared::Column::Token.eq(token))
             .one(db)
             .await?
             .ok_or_else(|| not_found_msg("Share not found"))?;
@@ -174,14 +176,6 @@ impl Scope {
         }
     }
 
-    /// Storage path of the scope's root: empty, or the share's root.
-    pub fn root(&self) -> &str {
-        match &self.kind {
-            Kind::User(_) => "",
-            Kind::Token { root, .. } => root,
-        }
-    }
-
     /// Refuse a token path that a symlink resolves outside the share root.
     async fn confine(&self, path: &str) -> Result<(), ApiError> {
         let Kind::Token { root, .. } = &self.kind else {
@@ -196,12 +190,29 @@ impl Scope {
 
     /// Authorize reading `client` and return its storage path.
     pub async fn read(&self, client: &str, db: &DatabaseConnection) -> Result<String, ApiError> {
+        Ok(self.read_bounded(client, db).await?.0)
+    }
+
+    /// [`Self::read`], plus the storage path a listing of it must stay
+    /// within: the share root when access comes only from a share (token or
+    /// recipient), else the storage root.
+    pub async fn read_bounded(
+        &self,
+        client: &str,
+        db: &DatabaseConnection,
+    ) -> Result<(String, String), ApiError> {
         let path = self.storage_path(client)?;
-        if let Kind::User(auth) = &self.kind {
-            require_storage_path_access(auth, &self.storage.model, &path, db).await?;
-        }
-        self.confine(&path).await?;
-        Ok(path)
+        let within = match &self.kind {
+            Kind::User(auth) => storage_path_access(auth, &self.storage.model, &path, false, db)
+                .await?
+                .within()
+                .to_string(),
+            Kind::Token { root, .. } => {
+                self.confine(&path).await?;
+                root.clone()
+            }
+        };
+        Ok((path, within))
     }
 
     /// Authorize writing `client` and return its storage path.

@@ -189,7 +189,7 @@ pub async fn public_share(
     shared::ActiveModel {
         path_id: Set(e.id),
         owner_id: Set(stor.default_user),
-        token: Set(Some(Auth::hash_token(&token))),
+        token: Set(Some(token.clone())),
         can_write: Set(can_write),
         user_ids: Set(vec![]),
         group_ids: Set(vec![]),

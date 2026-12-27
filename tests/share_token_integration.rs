@@ -323,3 +323,26 @@ fn recipients_cannot_remove_or_move_the_share_root() {
         assert!(!root.join("shared").exists());
     });
 }
+
+/// Tags live on the per-hash `meta` row, global to every copy of the
+/// content: a token holder — even of a writable share — cannot set them.
+#[test]
+fn token_holders_cannot_change_tags() {
+    runtime().block_on(async {
+        let f = fixture().await;
+        let tags = serde_json::json!({"tags": [1]});
+        let (s, body) = f
+            .call(
+                &f.rw,
+                Method::PUT,
+                "/api/share/entries/tags?path=sub/a.txt",
+                Some(tags),
+            )
+            .await;
+        assert!(
+            matches!(s, StatusCode::NOT_FOUND | StatusCode::METHOD_NOT_ALLOWED),
+            "{s}: {body}"
+        );
+        assert!(!body.contains("Tags updated"), "{body}");
+    });
+}

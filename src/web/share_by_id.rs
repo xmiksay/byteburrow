@@ -88,25 +88,20 @@ pub(crate) async fn update_share_handler(
 ) -> Result<Json<ShareResponse>, ApiError> {
     require_session(&auth)?;
     let (share, row) = owned_share(&auth, share_id, &state.db).await?;
-    let (plaintext, token_hash) = match (payload.public_link, share.token.clone()) {
-        (false, _) => (None, None),
-        (true, None) => {
-            let (plaintext, hash) = generate_share_token();
-            (Some(plaintext), Some(hash))
-        }
-        // Keep the hash: the previously issued link must keep working.
-        (true, existing) => (None, existing),
+    // Keep an existing token: the previously issued link must keep working.
+    let token = match (payload.public_link, share.token.clone()) {
+        (false, _) => None,
+        (true, None) => Some(generate_share_token()),
+        (true, existing) => existing,
     };
     let mut active: shared::ActiveModel = share.into();
-    active.token = Set(token_hash);
+    active.token = Set(token);
     active.can_write = Set(payload.can_write);
     active.user_ids = Set(payload.user_ids);
     active.group_ids = Set(payload.group_ids);
     active.expires_at = Set(resolve_share_expiry(payload.expires_in_days));
     let updated = save_or_err(active, &state.db).await?;
-    let mut response = ShareResponse::from_model(updated, row);
-    response.token = plaintext;
-    Ok(Json(response))
+    Ok(Json(ShareResponse::from_model(updated, row)))
 }
 
 /// Delete a share

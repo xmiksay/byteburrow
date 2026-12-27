@@ -150,6 +150,8 @@ fn raw_route_implements_range_etag_and_download() {
         assert_eq!(h[header::CONTENT_LENGTH], "10");
         assert_eq!(h[header::ACCEPT_RANGES], "bytes");
         assert!(h.contains_key(header::LAST_MODIFIED));
+        // Access-controlled bytes: never in a shared cache, revalidated.
+        assert_eq!(h[header::CACHE_CONTROL], "private, no-cache");
         assert_eq!(
             h[header::CONTENT_DISPOSITION],
             "inline; filename=\"a #?% b.txt\"; filename*=UTF-8''a%20#%3F%25%20b.txt"
@@ -166,6 +168,7 @@ fn raw_route_implements_range_etag_and_download() {
             .await;
         assert_eq!((s, body.as_str()), (StatusCode::NOT_MODIFIED, ""));
         assert_eq!(h[header::ETAG], etag.as_str());
+        assert_eq!(h[header::CACHE_CONTROL], "private, no-cache");
 
         let (s, h, body) = f
             .call(

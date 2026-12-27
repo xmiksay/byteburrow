@@ -30,6 +30,7 @@ fn dav_get_honours_range_etag_and_head() {
         let (s, h, body) = send(full_app(&db), req(Method::GET, None)).await;
         assert_eq!((s, body.as_str()), (StatusCode::OK, "hello"));
         assert_eq!(h[header::ACCEPT_RANGES], "bytes");
+        assert_eq!(h[header::CACHE_CONTROL], "private, no-cache");
         let etag = h[header::ETAG].to_str().expect("etag").to_string();
 
         let range = Some((header::RANGE, "bytes=1-2".to_string()));
@@ -41,6 +42,7 @@ fn dav_get_honours_range_etag_and_head() {
         let (s, h, body) = send(full_app(&db), req(Method::GET, cond)).await;
         assert_eq!(s, StatusCode::NOT_MODIFIED);
         assert!(body.is_empty());
+        assert_eq!(h[header::CACHE_CONTROL], "private, no-cache");
         assert_eq!(h[header::ETAG], etag.as_str());
 
         let (s, h, body) = send(full_app(&db), req(Method::HEAD, None)).await;

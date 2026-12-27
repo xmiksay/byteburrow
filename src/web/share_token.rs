@@ -1,6 +1,6 @@
 //! The share-token JSON API `/api/share/…` (ADR 0016 decision 3): the token
-//! rides in the `X-Share-Token` header (no cookie → no CSRF surface; never
-//! logged). The routes reuse the `/api/storage/{id}/…` handlers of
+//! rides in the `X-Share-Token` header (no cookie → no CSRF surface). The
+//! routes reuse the `/api/storage/{id}/…` handlers of
 //! `entries.rs` — `Scope` confines them to the share's subtree and keeps
 //! paths share-relative, so the share's storage path is never revealed.
 //! No UI uses this yet; the public SPA view follows in #107.
@@ -8,11 +8,7 @@
 use crate::entity::entry;
 use crate::web::scope::Scope;
 use crate::web::{ApiError, AppState, ErrorResponse, entries, forbidden, rate_limit, safe_path};
-use axum::{
-    Json, Router,
-    middleware::from_fn,
-    routing::{get, put},
-};
+use axum::{Json, Router, middleware::from_fn, routing::get};
 use std::sync::Arc;
 use tracing::instrument;
 
@@ -29,7 +25,6 @@ pub fn router() -> Router<Arc<AppState>> {
                 .patch(entries::rename_entry_handler)
                 .delete(entries::remove_entry_handler),
         )
-        .route("/entries/tags", put(entries::update_entry_tags_handler))
         // `/raw` alone is the share root itself (a shared file).
         .route(
             "/raw",
@@ -91,13 +86,8 @@ impl utoipa::Modify for ShareTokenPaths {
         use utoipa::openapi::path::{ParameterBuilder, ParameterIn};
         use utoipa::openapi::{ObjectBuilder, RefOr, Required, Type};
 
-        const DERIVED: [(&str, &str, &[&str]); 4] = [
+        const DERIVED: [(&str, &str, &[&str]); 3] = [
             ("/api/storage/{id}/entries", "/api/share/entries", &["id"]),
-            (
-                "/api/storage/{id}/entries/tags",
-                "/api/share/entries/tags",
-                &["id"],
-            ),
             (
                 "/api/storage/{id}/raw/{path}",
                 "/api/share/raw/{path}",

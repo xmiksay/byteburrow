@@ -8,7 +8,6 @@ mod common;
 
 use axum::body::Body;
 use axum::http::{Method, Request, StatusCode, header};
-use byteburrow::auth::Auth;
 use byteburrow::entity::entry::{self, EntryType};
 use byteburrow::entity::{shared, storage};
 use chrono::Utc;
@@ -43,7 +42,7 @@ async fn file_share(
     shared::ActiveModel {
         path_id: Set(e.id),
         owner_id: Set(stor.default_user),
-        token: Set(Some(Auth::hash_token(&token))),
+        token: Set(Some(token.clone())),
         can_write: Set(can_write),
         user_ids: Set(vec![]),
         group_ids: Set(vec![]),

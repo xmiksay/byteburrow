@@ -20,7 +20,7 @@ use crate::web::content::stat_response;
 use crate::web::index::dav_listing;
 use crate::web::{
     ApiError, AppState, bad_request, conflict, internal, not_found_msg,
-    require_storage_path_access, require_storage_path_write_access,
+    require_storage_path_access, require_storage_path_write_access, storage_path_access,
 };
 
 use super::util::{
@@ -183,7 +183,7 @@ async fn get_handler(
     method: &Method,
     headers: &HeaderMap,
 ) -> Result<Response, ApiError> {
-    require_storage_path_access(auth, &storage.model, path, &state.db).await?;
+    let access = storage_path_access(auth, &storage.model, path, false, &state.db).await?;
 
     let stat = storage
         .stat(path)
@@ -197,7 +197,7 @@ async fn get_handler(
         if !trailing_slash && !path.is_empty() {
             return redirect_to_collection(storage.model.id, path);
         }
-        return dav_listing(state, storage, path).await;
+        return dav_listing(state, storage, path, access.within()).await;
     }
 
     // The shared read API response (Range, ETag, conditional GET; HEAD

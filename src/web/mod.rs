@@ -641,6 +641,27 @@ async fn has_share_for_storage(
     Ok(false)
 }
 
+/// How a caller reaches a storage path.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PathAccess {
+    /// Admin, storage owner or default-group member: the whole storage.
+    Storage,
+    /// Only through the share rooted at this storage path; the path also
+    /// resolves (following symlinks) inside it.
+    Share(String),
+}
+
+impl PathAccess {
+    /// The storage path a listing must stay within: a symlink resolving
+    /// outside it is not shown.
+    pub fn within(&self) -> &str {
+        match self {
+            Self::Storage => "",
+            Self::Share(root) => root,
+        }
+    }
+}
+
 /// Authorization check for accessing a specific path within a storage
 /// (read: browsing/downloading). Unlike [`require_storage_access`], a
 /// share only grants access to the shared entry's own subtree, not the
@@ -651,7 +672,9 @@ pub async fn require_storage_path_access(
     path: &str,
     db: &DatabaseConnection,
 ) -> Result<(), ApiError> {
-    require_storage_path_access_impl(auth, storage, path, false, db).await
+    storage_path_access(auth, storage, path, false, db)
+        .await
+        .map(drop)
 }
 
 /// Authorization check for mutating a specific path within a storage
@@ -663,37 +686,49 @@ pub async fn require_storage_path_write_access(
     path: &str,
     db: &DatabaseConnection,
 ) -> Result<(), ApiError> {
-    require_storage_path_access_impl(auth, storage, path, true, db).await
+    storage_path_access(auth, storage, path, true, db)
+        .await
+        .map(drop)
 }
 
-async fn require_storage_path_access_impl(
+/// Authorize `path` for reading (or writing, `require_write`) and say how
+/// the caller reaches it. Access that comes only from a share is confined
+/// like a share token's (ADR 0016): the path must *resolve* inside the share
+/// root, so a symlink in the share does not widen it.
+pub async fn storage_path_access(
     auth: &Auth,
     storage: &crate::entity::storage::Model,
     path: &str,
     require_write: bool,
     db: &DatabaseConnection,
-) -> Result<(), ApiError> {
+) -> Result<PathAccess, ApiError> {
     // Defense in depth: the routers already reject these at the boundary
     // (`safe_path::reject_unsafe_paths`); body-borne paths land here too.
     safe_path::validate(path)?;
     // Admins can access everything.
     if auth.user.admin {
-        return Ok(());
+        return Ok(PathAccess::Storage);
     }
     let user_id = auth.user.id;
 
     // Direct ownership and default-group membership grant full read/write
     // access to the whole storage, regardless of shares.
     if is_owner(storage, user_id) {
-        return Ok(());
+        return Ok(PathAccess::Storage);
     }
     let groups = user_group_ids(db, user_id).await?;
     if groups.contains(&storage.default_group) {
-        return Ok(());
+        return Ok(PathAccess::Storage);
     }
 
-    if has_share_for_path(db, storage.id, path, user_id, &groups, require_write).await? {
-        return Ok(());
+    let roots = share_roots_for_path(db, storage.id, path, user_id, &groups, require_write).await?;
+    let wrapper = crate::storage::Storage::new(storage.clone());
+    for root in roots {
+        match wrapper.resolves_within(&root, path).await {
+            Ok(true) => return Ok(PathAccess::Share(root)),
+            Ok(false) => {}
+            Err(e) => return Err(content::read_err(e)),
+        }
     }
 
     Err(forbidden("Access denied to this path"))
@@ -715,54 +750,47 @@ fn path_prefixes(path: &str) -> Vec<String> {
     prefixes
 }
 
-/// There is a share, on an entry that is `path` itself or an ancestor
-/// directory of `path`, whose `user_ids` contains the user or whose
+/// Storage paths (outermost first) of the shares on `path` itself or an
+/// ancestor directory of `path` whose `user_ids` contains the user or whose
 /// `group_ids` intersects `groups`. When `require_write` is set, only
 /// shares with `can_write` count.
-async fn has_share_for_path(
+async fn share_roots_for_path(
     db: &DatabaseConnection,
     storage_id: i32,
     path: &str,
     user_id: i32,
     groups: &[i32],
     require_write: bool,
-) -> Result<bool, ApiError> {
+) -> Result<Vec<String>, ApiError> {
     use crate::entity::{entry, shared};
     use sea_orm::{ColumnTrait, EntityTrait, QueryFilter};
 
     // Entries in this storage whose path is an ancestor of (or equal to)
     // the requested path — i.e. the requested path lies within their subtree.
-    let entry_ids: Vec<i32> = entry::Entity::find()
+    let entries = entry::Entity::find()
         .filter(entry::Column::StorageId.eq(storage_id))
         .filter(entry::Column::Path.is_in(path_prefixes(path)))
         .all(db)
-        .await?
-        .into_iter()
-        .map(|e| e.id)
-        .collect();
-
-    if entry_ids.is_empty() {
-        return Ok(false);
+        .await?;
+    if entries.is_empty() {
+        return Ok(vec![]);
     }
 
     let shares = shared::Entity::find()
-        .filter(shared::Column::PathId.is_in(entry_ids))
+        .filter(shared::Column::PathId.is_in(entries.iter().map(|e| e.id)))
         .all(db)
         .await?;
 
-    for share in shares {
-        if require_write && !share.can_write {
-            continue;
-        }
-        if share.user_ids.contains(&user_id) {
-            return Ok(true);
-        }
-        if share.group_ids.iter().any(|g| groups.contains(g)) {
-            return Ok(true);
-        }
-    }
-
-    Ok(false)
+    let mut roots: Vec<String> = shares
+        .iter()
+        .filter(|s| !require_write || s.can_write)
+        .filter(|s| s.user_ids.contains(&user_id) || s.group_ids.iter().any(|g| groups.contains(g)))
+        .filter_map(|s| entries.iter().find(|e| e.id == s.path_id))
+        .map(|e| e.path.trim_matches('/').to_string())
+        .collect();
+    roots.sort_by_key(String::len);
+    roots.dedup();
+    Ok(roots)
 }
 
 /// Authorization check for managing shares (list/create/update/delete) on an entry.

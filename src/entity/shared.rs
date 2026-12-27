@@ -10,6 +10,9 @@ pub struct Model {
     /// User who created this share (issue #32 / G1). Authoritative record of
     /// "my shares" ownership, independent of the backing entry's ownership.
     pub owner_id: i32,
+    /// Public-link token: identifies the share (a capability link), stored
+    /// plain so the owner can read the link back (ADR 0016).
+    #[sea_orm(unique)]
     pub token: Option<String>,
     pub can_write: bool,
     pub user_ids: Vec<i32>,

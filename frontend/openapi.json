@@ -1409,87 +1409,6 @@
         }
       }
     },
-    "/api/share/entries/tags": {
-      "put": {
-        "tags": [
-          "share"
-        ],
-        "summary": "Set the tags on a file or directory\nPUT /api/storage/{id}/entries/tags?path= (or /api/share/entries/tags?path=)",
-        "operationId": "share_update_entry_tags_handler",
-        "parameters": [
-          {
-            "name": "X-Share-Token",
-            "in": "header",
-            "description": "Public share token",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          },
-          {
-            "name": "path",
-            "in": "query",
-            "description": "Path relative to the storage root (share root for a token holder).",
-            "required": false,
-            "schema": {
-              "type": "string"
-            }
-          }
-        ],
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/UpdateEntryTagsRequest"
-              }
-            }
-          },
-          "required": true
-        },
-        "responses": {
-          "200": {
-            "description": "Tags updated",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/MessageResponse"
-                }
-              }
-            }
-          },
-          "403": {
-            "description": "Write access denied",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            }
-          },
-          "404": {
-            "description": "Entry not found",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            }
-          },
-          "409": {
-            "description": "Entry has not been hashed yet",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            }
-          }
-        }
-      }
-    },
     "/api/share/raw": {
       "get": {
         "tags": [
@@ -2702,7 +2621,7 @@
         "tags": [
           "entry"
         ],
-        "summary": "Set the tags on a file or directory\nPUT /api/storage/{id}/entries/tags?path= (or /api/share/entries/tags?path=)",
+        "summary": "Set the tags on a file or directory\nPUT /api/storage/{id}/entries/tags?path= (logged-in callers only)",
         "operationId": "update_entry_tags_handler",
         "parameters": [
           {
@@ -2747,7 +2666,7 @@
             }
           },
           "403": {
-            "description": "Write access denied",
+            "description": "Write access denied, or a share token",
             "content": {
               "application/json": {
                 "schema": {
@@ -5413,7 +5332,7 @@
       },
       "ShareResponse": {
         "type": "object",
-        "description": "Share response\n\n`shared.token` stores a hash of the public-link token (issue #10), so\n`token` carries the plaintext only right after it is generated (create, or\nregeneration via update); `has_public_link` says whether a link exists.\n`storage_id` + `path` locate the shared entry: recipients browse it with\nthe `/api/storage/{storage_id}/…` routes.",
+        "description": "Share response\n\n`token` is the public-link token (`/s/{token}/`): a share identifier, not\na secret (ADR 0016), returned to the entry's owner on every read so the\nlink can be copied at any time; recipients (`with-me`) get only\n`has_public_link`. `storage_id` + `path` locate the shared entry:\nrecipients browse it with the `/api/storage/{storage_id}/…` routes.",
         "required": [
           "id",
           "storage_id",

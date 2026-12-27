@@ -160,14 +160,6 @@ onMounted(fetchShares)
             <button v-if="share.token" class="btn-icon" @click="copyPublicLink(share.token)" title="Copy Public Link">
               <LinkIcon :size="18" />
             </button>
-            <button
-              v-else-if="share.has_public_link"
-              class="btn-icon"
-              disabled
-              title="Edit share to get a new copyable link"
-            >
-              <LinkIcon :size="18" />
-            </button>
             <button class="btn-icon" @click="openEditDialog(share)" title="Edit Share">
               <Share2 :size="18" />
             </button>

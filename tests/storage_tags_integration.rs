@@ -89,11 +89,20 @@ async fn make_group(db: &DatabaseConnection) -> byteburrow::entity::group::Model
     .expect("insert group")
 }
 
+/// A fresh storage root on disk: access through a share is checked to
+/// resolve inside the share root, so the shared directory must exist.
+fn storage_root() -> std::path::PathBuf {
+    let root =
+        std::env::temp_dir().join(format!("byteburrow_tags_{}_{}", std::process::id(), uniq()));
+    std::fs::create_dir_all(&root).expect("create storage root");
+    root
+}
+
 async fn make_storage(db: &DatabaseConnection, owner: i32, default_group: i32) -> storage::Model {
     storage::ActiveModel {
         name: Set(format!("st_storage_{}", uniq())),
         description: Set(None),
-        path: Set("/tmp".to_string()),
+        path: Set(storage_root().to_string_lossy().into_owned()),
         default_user: Set(owner),
         default_group: Set(default_group),
         ignore_patterns: Set(String::new()),
@@ -320,6 +329,8 @@ fn writable_share_can_update_tags_but_read_only_share_cannot() {
 
         let now = chrono::Utc::now().naive_utc();
         let dir_path = format!("st_dir_{}", uniq());
+        std::fs::create_dir_all(std::path::Path::new(&stor.path).join(&dir_path))
+            .expect("create shared directory");
         let dir = entry::ActiveModel {
             storage_id: Set(stor.id),
             user_id: Set(owner.id),

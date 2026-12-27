@@ -1,8 +1,10 @@
 //! Backend-independent read API (ADR 0016, issue #90): `stat` + ranged byte
-//! stream. Every content read the web layer serves — raw downloads, the
-//! browsable index, public share links, DAV GET — goes through these two
-//! calls, so a non-local backend (S3, #97) only has to implement them; no
-//! handler touches a local filesystem path.
+//! stream. The file-byte responses — raw downloads, the browsable index,
+//! public share links and DAV GET — go through these two calls and never
+//! touch a local filesystem path. Not covered yet, and so further obligations
+//! of a non-local backend (S3, #97): `read_file` (CalDAV/CardDAV REPORT),
+//! `stat_entry` (PROPFIND) and `list_directory_fs` (PROPFIND, DAV REPORT and
+//! the index listing via [`Storage::list_visible`]).
 //!
 //! The local backend keeps its rules here: paths resolve canonically inside
 //! the storage root (a symlink leaving it is refused), and only regular files

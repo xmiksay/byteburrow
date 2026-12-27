@@ -347,26 +347,6 @@ export interface paths {
         patch: operations["share_rename_entry_handler"];
         trace?: never;
     };
-    "/api/share/entries/tags": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get?: never;
-        /**
-         * Set the tags on a file or directory
-         *     PUT /api/storage/{id}/entries/tags?path= (or /api/share/entries/tags?path=)
-         */
-        put: operations["share_update_entry_tags_handler"];
-        post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
     "/api/share/raw": {
         parameters: {
             query?: never;
@@ -619,7 +599,7 @@ export interface paths {
         get?: never;
         /**
          * Set the tags on a file or directory
-         *     PUT /api/storage/{id}/entries/tags?path= (or /api/share/entries/tags?path=)
+         *     PUT /api/storage/{id}/entries/tags?path= (logged-in callers only)
          */
         put: operations["update_entry_tags_handler"];
         post?: never;
@@ -1506,11 +1486,11 @@ export interface components {
         /**
          * @description Share response
          *
-         *     `shared.token` stores a hash of the public-link token (issue #10), so
-         *     `token` carries the plaintext only right after it is generated (create, or
-         *     regeneration via update); `has_public_link` says whether a link exists.
-         *     `storage_id` + `path` locate the shared entry: recipients browse it with
-         *     the `/api/storage/{storage_id}/…` routes.
+         *     `token` is the public-link token (`/s/{token}/`): a share identifier, not
+         *     a secret (ADR 0016), returned to the entry's owner on every read so the
+         *     link can be copied at any time; recipients (`with-me`) get only
+         *     `has_public_link`. `storage_id` + `path` locate the shared entry:
+         *     recipients browse it with the `/api/storage/{storage_id}/…` routes.
          */
         ShareResponse: {
             can_write: boolean;
@@ -2578,63 +2558,6 @@ export interface operations {
             };
         };
     };
-    share_update_entry_tags_handler: {
-        parameters: {
-            query?: {
-                /** @description Path relative to the storage root (share root for a token holder). */
-                path?: string;
-            };
-            header: {
-                /** @description Public share token */
-                "X-Share-Token": string;
-            };
-            path?: never;
-            cookie?: never;
-        };
-        requestBody: {
-            content: {
-                "application/json": components["schemas"]["UpdateEntryTagsRequest"];
-            };
-        };
-        responses: {
-            /** @description Tags updated */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["MessageResponse"];
-                };
-            };
-            /** @description Write access denied */
-            403: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ErrorResponse"];
-                };
-            };
-            /** @description Entry not found */
-            404: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ErrorResponse"];
-                };
-            };
-            /** @description Entry has not been hashed yet */
-            409: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ErrorResponse"];
-                };
-            };
-        };
-    };
     share_root_get_raw_handler: {
         parameters: {
             query?: {
@@ -3541,7 +3464,7 @@ export interface operations {
                     "application/json": components["schemas"]["MessageResponse"];
                 };
             };
-            /** @description Write access denied */
+            /** @description Write access denied, or a share token */
             403: {
                 headers: {
                     [name: string]: unknown;
