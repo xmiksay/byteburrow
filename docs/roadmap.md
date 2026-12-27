@@ -53,12 +53,16 @@ implements it lands with the tests it names.
    builder; public links `/s/{token}/` are the plain HTML index sharing
    `/base.css` with the SPA; the frontend uses `openapi-fetch` and one URL
    helper. ADR 0016 is Validated.
-5. #91 **Module split**: files over 400 lines (`web/storage.rs`, `web/mod.rs`, …).
-6. #92 **Omnia slimming**: one Tokio runtime, small DB pool (ADR 0012), release
+5. #109 **Photos and faces confined to shares**: a share recipient sees only
+   photos/faces under an unexpired share root, not the whole storage.
+6. #108 **Merge binaries**: one integration test binary; one server binary with
+   subcommands (`serve`, `migrate`, `user`, …) instead of three.
+7. #91 **Module split**: files over 400 lines (`web/storage.rs`, `web/mod.rs`, …).
+8. #92 **Omnia slimming**: one Tokio runtime, small DB pool (ADR 0012), release
    profile, static musl build checked in CI.
    #105 **Release binaries on tag**: static x86_64 musl + armv7 musleabihf via
    `cross`, tarballs + SHA-256.
-7. #93 **Squash migrations** into one baseline (fresh deployment).
+9. #93 **Squash migrations** into one baseline (fresh deployment).
 
 ## Phase 3 — extend
 
@@ -78,7 +82,7 @@ implements it lands with the tests it names.
 - #103 Storage option `follow_external_symlinks` (off by default; read and write through symlinks that leave the storage root).
 - #107 SPA view of public shares on its own URL, on the `/api/share/…` JSON API (`/s/{token}/` stays the plain HTML index).
 
-## Minor follow-ups (any time) — #100
+## Minor follow-ups (any time) — #100, #110
 
 - Validate a client-supplied `x-request-id` (length/charset).
 - `Auth::hash_password` in `web/user.rs` runs Argon2 on async threads — move to `spawn_blocking`.
