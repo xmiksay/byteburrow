@@ -1454,6 +1454,16 @@
               }
             }
           },
+          "403": {
+            "description": "Not allowed with an app password",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
           "404": {
             "description": "Share not found",
             "content": {
@@ -1492,6 +1502,16 @@
         "responses": {
           "200": {
             "description": "Share deleted"
+          },
+          "403": {
+            "description": "Not allowed with an app password",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
           }
         },
         "security": [
@@ -2661,6 +2681,16 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ShareResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Not allowed with an app password",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
                 }
               }
             }

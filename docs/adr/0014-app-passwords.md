@@ -1,7 +1,7 @@
 # 0014. App passwords
 
 Status: Validated
-Validated by: branch feat/app-passwords — `src/auth/app_password_tests.rs` (token is `bbapp_` + 32 random bytes base64url without padding and unique; prefix detection; `last_used_at` written once per 60 s interval; failures counted per IP and username and turned into 429 once a bucket is full while a valid token still passes; wrong username and disabled owner rejected), `src/entity/app_password.rs` (`Debug` redacts the hash), `src/web/app_password.rs` unit tests (name validation; the create DTO serializes the token but its `Debug` does not), `tests/app_password_integration.rs` (over HTTP: create/list/revoke, list never contains the token, another user's id → 404 also for an admin, WebDAV PROPFIND with Basic username + app password, Bearer app password, revoked → 401 at once, disabled user → 401, wrong username + valid token → 401, a `bbapp_`-prefixed account password never falls back to Argon2), `tests/app_password_scope_integration.rs` (over the full `web::routes()` router: `/api/user/me/app-passwords` reachable at its real path; with a Basic or Bearer app password, creating/listing/revoking app passwords and changing the account password are 403, an admin's app password gets 403 on admin endpoints; an app password in the `session_token` cookie is 401; a new account password starting with `bbapp_` is 400), `src/web/app_password.rs` unit tests (`require_session`, `validate_account_password`), `frontend/src/services/appPassword.test.ts`
+Validated by: branch feat/app-passwords — `src/auth/app_password_tests.rs` (token is `bbapp_` + 32 random bytes base64url without padding and unique; prefix detection; `last_used_at` written once per 60 s interval; failures counted per IP and username and turned into 429 once a bucket is full while a valid token still passes; Basic and Bearer failures through `authenticate_header` fill the global buckets that `basic::authenticate` consults; wrong username and disabled owner rejected), `src/entity/app_password.rs` (`Debug` redacts the hash), `src/web/app_password.rs` unit tests (name validation; the create DTO serializes the token but its `Debug` does not), `tests/app_password_integration.rs` (over HTTP: create/list/revoke, list never contains the token, another user's id → 404 also for an admin, WebDAV PROPFIND with Basic username + app password, Bearer app password, revoked → 401 at once, disabled user → 401, wrong username + valid token → 401, a `bbapp_`-prefixed account password never falls back to Argon2), `tests/app_password_scope_integration.rs` (over the full `web::routes()` router: `/api/user/me/app-passwords` reachable at its real path; with a Basic or Bearer app password, creating/listing/revoking app passwords, changing the account password and creating/updating/deleting shares are 403, deleting a user cascades to their app passwords, an admin's app password gets 403 on admin endpoints; an app password in the `session_token` cookie is 401; a new account password starting with `bbapp_` is 400), `src/web/app_password.rs` unit tests (`require_session`, `validate_account_password`), `frontend/src/services/appPassword.test.ts`
 Date: 2026-12-27
 
 ## Context
@@ -28,7 +28,8 @@ the one you lost") — no scopes, no expiry policies, no admin console.
    `GET /api/user/me/app-passwords` (`Page<…>`), `DELETE
    /api/user/me/app-passwords/:id` (404 for an id that is not the caller's).
    No scopes: an app password grants the account's *data* access (files,
-   DAV, the regular API) — but not credential or admin management, see 6.
+   DAV, the regular API) — but not credential, share or admin management,
+   see 6.
 4. **Authentication** (`src/auth/app_password.rs`, called from the `Auth`
    extractor):
    - *Basic:* a password starting with `bbapp_` is resolved by one indexed
@@ -57,13 +58,16 @@ the one you lost") — no scopes, no expiry policies, no admin console.
 5. **Frontend:** an *App Passwords* page (user menu) lists, creates and
    revokes them; the new token is shown once with a copy button and a
    warning that it will not be shown again.
-6. **No credential management through an app password.** The `Auth`
+6. **No credential or share management through an app password.** The `Auth`
    extractor marks such a caller `via_app_password`; `require_session`
    answers 403 on the app-password endpoints themselves, on `POST
    /api/user/:id/password` and — via `require_admin` — on every admin
-   endpoint (user/group/storage administration). Otherwise a stolen device
+   endpoint (user/group/storage administration), and on creating, updating
+   and deleting shares (`POST /api/storage/:id/share/*path`, `PUT`/`DELETE
+   /api/storage/share/:id`) — a share, public link included, outlives the
+   credential that made it. Otherwise a stolen device
    token could mint a fresh app password, reset the account password or
-   create a new admin, and revoking the stolen token would no longer cut the
+   create a new admin or a public link, and revoking the stolen token would no longer cut the
    thief off. Managing credentials needs a login session (account password).
    Account passwords starting with `bbapp_` are rejected (400) on create,
    update and change: Basic auth would route them to the app-password lookup.

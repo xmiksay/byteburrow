@@ -1,16 +1,17 @@
 //! ADR 0014 — what an app password may *not* do, over the full router
 //! (`web::routes()`, i.e. the real `/api` nesting): manage app passwords,
-//! change the account password, or reach admin endpoints. A stolen device
-//! token must stay revocable, so it can never mint or reset a credential.
+//! change the account password, manage shares, or reach admin endpoints. A
+//! stolen device token must stay revocable, so it can never mint or reset a
+//! credential, nor a share link that would outlive its revocation.
 
 mod common;
 
 use axum::body::Body;
 use axum::http::{header, Method, Request, StatusCode};
-use byteburrow::entity::user;
+use byteburrow::entity::{app_password, shared, user};
 use byteburrow::web;
 use common::*;
-use sea_orm::{ActiveModelTrait, DatabaseConnection, Set};
+use sea_orm::{ActiveModelTrait, ColumnTrait, DatabaseConnection, EntityTrait, QueryFilter, Set};
 
 async fn call(
     db: &DatabaseConnection,
@@ -175,5 +176,69 @@ fn account_password_must_not_look_like_an_app_password() {
         .await;
         assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
         assert!(body.contains("bbapp_"));
+    });
+}
+
+#[test]
+fn app_password_cannot_manage_shares() {
+    runtime().block_on(async {
+        let db = test_db().await;
+        let (u, session, token) = setup(db, "aps_share", false).await;
+        let (stor, root) = make_storage(db, &u).await;
+        std::fs::create_dir_all(root.join("docs")).expect("mkdir");
+        let share_id = share_dir(db, &stor, "existing", &u, false).await;
+        let req = serde_json::json!({
+            "can_write": false, "public_link": true, "user_ids": [], "group_ids": [],
+        });
+        let create_uri = format!("/api/storage/{}/share/docs", stor.id);
+        let share_uri = format!("/api/storage/share/{share_id}");
+        for cred in [format!("Bearer {token}"), basic(&u.username, &token)] {
+            let (status, _) = call(
+                db,
+                Method::POST,
+                &create_uri,
+                auth(&cred),
+                Some(req.clone()),
+            )
+            .await;
+            assert_eq!(status, StatusCode::FORBIDDEN, "create via {cred}");
+            let (status, _) =
+                call(db, Method::PUT, &share_uri, auth(&cred), Some(req.clone())).await;
+            assert_eq!(status, StatusCode::FORBIDDEN, "update via {cred}");
+            let (status, _) = call(db, Method::DELETE, &share_uri, auth(&cred), None).await;
+            assert_eq!(status, StatusCode::FORBIDDEN, "delete via {cred}");
+        }
+        let existing = shared::Entity::find_by_id(share_id)
+            .one(db)
+            .await
+            .expect("query")
+            .expect("share untouched");
+        assert!(existing.token.is_none(), "no public link minted");
+
+        // The account session may share the same entry.
+        let (status, body) = call(db, Method::POST, &create_uri, auth(&session), Some(req)).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        std::fs::remove_dir_all(&root).ok();
+    });
+}
+
+#[test]
+fn deleting_a_user_cascades_to_their_app_passwords() {
+    runtime().block_on(async {
+        let db = test_db().await;
+        let (_, admin_session, _) = setup(db, "aps_cascade_admin", true).await;
+        let (victim, _, _) = setup(db, "aps_cascade", false).await;
+        let owned = app_password::Column::UserId.eq(victim.id);
+        let rows = app_password::Entity::find()
+            .filter(owned.clone())
+            .all(db)
+            .await;
+        assert_eq!(rows.expect("query").len(), 1);
+
+        let uri = format!("/api/user/{}", victim.id);
+        let (status, body) = call(db, Method::DELETE, &uri, auth(&admin_session), None).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let rows = app_password::Entity::find().filter(owned).all(db).await;
+        assert!(rows.expect("query").is_empty(), "app passwords cascade");
     });
 }
