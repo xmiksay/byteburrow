@@ -393,13 +393,13 @@ pub(super) fn parse_depth(headers: &HeaderMap) -> u8 {
         .map(|s| match s.trim() {
             "0" => 0,
             "1" => 1,
-            "infinity" => 255,
+            s if s.eq_ignore_ascii_case("infinity") => 255,
             _ => 1,
         })
         .unwrap_or(1)
-    // RFC 4918 §9.1 actually says the default Depth for PROPFIND is infinity,
-    // but many clients omit it and a huge-tree PROPFIND would OOM us. We
-    // default to 1; clients wanting infinity must ask explicitly.
+    // RFC 4918 §9.1 makes infinity the PROPFIND default, but a whole subtree
+    // would be buffered in memory: an absent Depth means 1, and PROPFIND
+    // refuses an explicit infinity (`propfind-finite-depth`).
 }
 
 // ---------------------------------------------------------------------------

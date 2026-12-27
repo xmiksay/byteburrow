@@ -106,31 +106,25 @@ impl Storage {
     }
 
     /// List directory contents from the filesystem for a given subpath within
-    /// the storage.
+    /// the storage. Child paths are `<sub_path>/<name>` — the requested path,
+    /// also when it leads through a symlinked directory, never its target.
     #[instrument]
     pub async fn list_directory_fs(&self, sub_path: &str) -> io::Result<Vec<DirectoryEntry>> {
-        let base_path = PathBuf::from(&self.model.path);
-        // Canonicalize the root once for safe relative-path computation below.
-        let canon_root = tokio::fs::canonicalize(&base_path)
-            .await
-            .unwrap_or_else(|_| base_path.clone());
         // Resolve the requested directory safely (rejects traversal).
         let full_path = self.resolve_safe_path(sub_path).await?;
+        let dir = sub_path.trim_matches('/');
 
         let mut read_dir = fs::read_dir(&full_path).await?;
         let mut entries = Vec::new();
 
         while let Some(entry) = read_dir.next_entry().await? {
-            let path = entry.path();
             let metadata = entry.metadata().await?;
-
-            // Get relative path as string
-            let relative_path = path
-                .strip_prefix(&canon_root)
-                .or_else(|_| path.strip_prefix(&base_path))
-                .map_err(io::Error::other)?
-                .to_string_lossy()
-                .into_owned();
+            let name = entry.file_name().to_string_lossy().into_owned();
+            let relative_path = if dir.is_empty() {
+                name
+            } else {
+                format!("{dir}/{name}")
+            };
 
             // No mtime on this platform/fs: epoch, not a failed listing.
             let modified_at = metadata
@@ -157,7 +151,10 @@ impl Storage {
                 entry_type,
                 notify: false,
                 size: i64::try_from(metadata.len()).unwrap_or(i64::MAX),
-                created_at: modified_at,
+                created_at: metadata
+                    .created()
+                    .map(chrono::DateTime::<chrono::Utc>::from)
+                    .unwrap_or(modified_at),
                 modified_at,
             });
         }

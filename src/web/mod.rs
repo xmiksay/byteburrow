@@ -598,7 +598,9 @@ fn is_owner(storage: &crate::entity::storage::Model, user_id: i32) -> bool {
 }
 
 /// There is an unexpired share in this storage whose `user_ids` contains the
-/// user or whose `group_ids` intersects `groups`.
+/// user or whose `group_ids` intersects `groups`. One `EXISTS`-style query
+/// joining each share to its entry, so no list of the storage's entry ids
+/// is bound (that overflowed Postgres' 65535 bind parameters).
 async fn has_share_for_storage(
     db: &DatabaseConnection,
     storage_id: i32,
@@ -606,40 +608,29 @@ async fn has_share_for_storage(
     groups: &[i32],
 ) -> Result<bool, ApiError> {
     use crate::entity::{entry, shared};
-    use sea_orm::{ColumnTrait, EntityTrait, QueryFilter};
-
-    // Any entry id in this storage (shares reference entries by id via path_id).
-    let entry_ids: Vec<i32> = entry::Entity::find()
-        .filter(entry::Column::StorageId.eq(storage_id))
-        .all(db)
-        .await?
-        .into_iter()
-        .map(|e| e.id)
-        .collect();
-
-    if entry_ids.is_empty() {
-        return Ok(false);
-    }
-
-    // Load all shares targeting entries in this storage, then check
-    // user/group membership in Rust (the user_ids/group_ids are Postgres
-    // array columns; materializing them is simplest and correct).
-    let shares = shared::Entity::find()
-        .filter(shared::Column::PathId.is_in(entry_ids))
-        .all(db)
-        .await?;
+    use sea_orm::sea_query::{Condition, Expr};
+    use sea_orm::{ColumnTrait, EntityTrait, JoinType, QueryFilter, QuerySelect, RelationTrait};
 
     let now = chrono::Utc::now().naive_utc();
-    for share in shares.iter().filter(|s| !s.is_expired(now)) {
-        if share.user_ids.contains(&user_id) {
-            return Ok(true);
-        }
-        if share.group_ids.iter().any(|g| groups.contains(g)) {
-            return Ok(true);
-        }
-    }
-
-    Ok(false)
+    let found = shared::Entity::find()
+        .join(JoinType::InnerJoin, shared::Relation::Path.def())
+        .filter(entry::Column::StorageId.eq(storage_id))
+        .filter(
+            Condition::any()
+                .add(shared::Column::ExpiresAt.is_null())
+                .add(shared::Column::ExpiresAt.gt(now)),
+        )
+        .filter(
+            Condition::any()
+                .add(Expr::cust_with_expr("$1 = ANY(shared.user_ids)", user_id))
+                .add(Expr::cust_with_expr(
+                    "shared.group_ids && $1",
+                    groups.to_vec(),
+                )),
+        )
+        .one(db)
+        .await?;
+    Ok(found.is_some())
 }
 
 /// How a caller reaches a storage path.

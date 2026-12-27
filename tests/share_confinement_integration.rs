@@ -1,7 +1,7 @@
 //! Share confinement beyond the basics of `share_recipient_symlink_integration.rs`
 //! (ADR 0016): an expired share grants nothing; PROPFIND and the JSON listing
-//! stay inside the share (no escaping symlink, temp file or ignored name; a
-//! `loop -> .` never hangs a walk); a *relative* symlink, a group-based share,
+//! stay inside the share (no escaping symlink, temp file or ignored name;
+//! `Depth: infinity` is refused, so a `loop -> .` cannot hang a walk); a *relative* symlink, a group-based share,
 //! REST rename, DAV MOVE/COPY `Destination` and MKCOL through a symlink are
 //! all confined — while storage owners and default-group members are not.
 
@@ -191,28 +191,22 @@ fn an_expired_share_grants_its_recipient_nothing() {
 }
 
 #[test]
-fn recipient_propfind_stays_inside_the_share_and_terminates() {
+fn recipient_propfind_stays_inside_the_share() {
     runtime().block_on(async {
         let f = fixture().await;
-        for depth in ["1", "infinity"] {
-            let (s, xml) = f.propfind(&f.recipient_dav, "album", depth).await;
-            assert_eq!(s, StatusCode::MULTI_STATUS, "{depth}");
-            assert!(xml.contains("album/ok.txt"), "{depth}: {xml}");
-            assert!(xml.contains("album/loop/"), "{depth}: {xml}");
-            for hidden in [
-                "secret",
-                "album/rel",
-                ".git",
-                ".byteburrow-upload",
-                "loop/ok.txt",
-            ] {
-                assert!(!xml.contains(hidden), "{depth} {hidden}: {xml}");
-            }
-            assert_eq!(
-                xml.contains("album/sub/inner.txt"),
-                depth == "infinity",
-                "{xml}"
-            );
+        let (s, xml) = f.propfind(&f.recipient_dav, "album", "1").await;
+        assert_eq!(s, StatusCode::MULTI_STATUS);
+        assert!(xml.contains("album/ok.txt"), "{xml}");
+        assert!(xml.contains("album/loop/"), "{xml}");
+        for hidden in [
+            "secret",
+            "album/rel",
+            ".git",
+            ".byteburrow-upload",
+            "loop/ok.txt",
+            "album/sub/inner.txt",
+        ] {
+            assert!(!xml.contains(hidden), "{hidden}: {xml}");
         }
         // The escaping link itself is refused, not just hidden.
         let (s, _) = f.propfind(&f.recipient_dav, "album/rel", "1").await;
@@ -221,16 +215,20 @@ fn recipient_propfind_stays_inside_the_share_and_terminates() {
 }
 
 #[test]
-fn owner_propfind_infinity_terminates_with_a_loop_present() {
+fn owner_propfind_lists_a_loop_and_refuses_infinity() {
     runtime().block_on(async {
         let f = fixture().await;
-        let (s, xml) = f.propfind(&f.owner, "", "infinity").await;
+        // Depth 1 lists the links (inside the storage) and the ignored name.
+        let (s, xml) = f.propfind(&f.owner, "album", "1").await;
         assert_eq!(s, StatusCode::MULTI_STATUS);
-        assert!(xml.contains("private/secret.txt"), "{xml}");
-        // Links are listed (inside the storage) but never descended into.
-        assert!(xml.contains("album/rel/"), "{xml}");
-        assert!(!xml.contains("album/rel/secret.txt"), "{xml}");
+        for listed in ["album/rel/", "album/loop/", "album/.git/"] {
+            assert!(xml.contains(listed), "{listed}: {xml}");
+        }
         assert!(!xml.contains("album/loop/ok.txt"), "{xml}");
+        // No subtree walk at all: a `loop -> .` cannot hang one.
+        let (s, xml) = f.propfind(&f.owner, "", "infinity").await;
+        assert_eq!(s, StatusCode::FORBIDDEN);
+        assert!(xml.contains("<D:propfind-finite-depth/>"), "{xml}");
     });
 }
 
@@ -264,6 +262,7 @@ fn json_listing_is_bounded_for_recipients_and_token_holders() {
             .call("GET", &uri, &[(header::AUTHORIZATION, &f.owner)], "")
             .await;
         assert!(names(&body).contains(&"album/rel".to_string()), "{body}");
+        assert!(names(&body).contains(&"album/.git".to_string()), "{body}");
     });
 }
 

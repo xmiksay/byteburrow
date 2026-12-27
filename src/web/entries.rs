@@ -110,13 +110,7 @@ pub(crate) async fn list_entries_handler(
     State(state): State<Arc<AppState>>,
 ) -> Result<Json<DirectoryListingResponse>, ApiError> {
     let (path, within) = scope.read_bounded(&q.path, &state.db).await?;
-    if !scope
-        .storage
-        .stat_entry(&path)
-        .await
-        .map_err(read_err)?
-        .is_dir()
-    {
+    if scope.storage.kind(&path).await.map_err(read_err)? != EntryType::Directory {
         return Err(bad_request("Not a directory"));
     }
     let entries = scope

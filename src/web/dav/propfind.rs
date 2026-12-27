@@ -1,28 +1,35 @@
 //! WebDAV PROPFIND (RFC 4918 §9.1). The listing is confined like every
 //! other read (ADR 0016): the request path is authorized with
-//! [`storage_path_access`], and children come from
-//! [`Storage::list_visible_links`] bounded by its `within` — upload temp files
-//! and ignored names hidden, a symlink reported as its target and dropped when
-//! broken or resolving outside the share (or storage) root. A `Depth:
-//! infinity` walk never descends into a symlink, so `loop -> .` ends.
+//! [`storage_path_access`], and children come from [`Storage::list_visible`]
+//! bounded by its `within` — upload temp files hidden (and ignored names for
+//! share-bounded callers), a symlink reported as its target and dropped when
+//! broken or resolving outside the share (or storage) root. `Depth:
+//! infinity` is refused for everyone (403 `propfind-finite-depth`): the
+//! whole subtree would be buffered in memory.
 
 use axum::{
     body::Bytes,
-    http::{HeaderMap, StatusCode},
+    http::{HeaderMap, StatusCode, header},
     response::{IntoResponse, Response},
 };
 use std::sync::Arc;
 use std::time::SystemTime;
 
 use crate::auth::Auth;
+use crate::entity::entry::EntryType;
 use crate::storage::{EntryStat, Storage, determine_content_type, etag};
+use crate::web::index::encode_path;
 use crate::web::{ApiError, AppState, internal, storage_path_access};
 
 use super::util::{DavProp, DavResponse, LockManager, PropFind, multistatus};
 use super::webdav::{escape_html, map_io_to_api, parse_depth};
 
+/// RFC 4918 §9.1: the precondition a refused `Depth: infinity` names.
+const FINITE_DEPTH: &str = "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n\
+<D:error xmlns:D=\"DAV:\"><D:propfind-finite-depth/></D:error>";
+
 /// `PROPFIND` on `path`: the resource itself, plus its children for `Depth:
-/// 1` or its whole subtree for `Depth: infinity`.
+/// 1` (also when the header is absent). `Depth: infinity` gets 403.
 pub(super) async fn propfind(
     auth: &Auth,
     state: &Arc<AppState>,
@@ -34,6 +41,10 @@ pub(super) async fn propfind(
 ) -> Result<Response, ApiError> {
     let access = storage_path_access(auth, &storage.model, path, false, &state.db).await?;
     let depth = parse_depth(headers);
+    if depth == 255 {
+        let xml = [(header::CONTENT_TYPE, "application/xml; charset=utf-8")];
+        return Ok((StatusCode::FORBIDDEN, xml, FINITE_DEPTH).into_response());
+    }
     let pf = PropFind::parse(body);
 
     let stat = storage
@@ -48,29 +59,20 @@ pub(super) async fn propfind(
         &pf,
     )];
 
-    // Depth: 0 → self only; 1 → immediate children; infinity → whole subtree.
-    let mut pending = if depth != 0 && stat.is_dir() {
-        vec![path.to_string()]
-    } else {
-        vec![]
-    };
-    while let Some(dir) = pending.pop() {
+    if depth == 1 && stat.is_dir() {
         let children = storage
-            .list_visible_links(&dir, access.within())
+            .list_visible(path, access.within())
             .await
             .map_err(|e| internal(e.to_string()))?;
-        for (child, via_link) in children {
-            let is_dir = child.entry_type == crate::entity::entry::EntryType::Directory;
+        for child in children {
             let stat = EntryStat {
                 entry_type: child.entry_type,
                 size: u64::try_from(child.size).unwrap_or(0),
                 modified_at: child.modified_at,
                 created_at: Some(child.created_at),
             };
+            let is_dir = child.entry_type == EntryType::Directory;
             responses.push(build_response(storage, &child.path, &stat, is_dir, &pf));
-            if depth == 255 && is_dir && !via_link {
-                pending.push(child.path);
-            }
         }
     }
 
@@ -86,10 +88,12 @@ fn build_response(
     is_collection: bool,
     pf: &PropFind,
 ) -> DavResponse {
+    // Percent-encoded: a name with `#`, `?`, `%` or a space must survive as
+    // one URL path (multistatus then XML-escapes it).
     let href = format!(
         "/dav/storage/{}/{}{}",
         storage.model.id,
-        path,
+        encode_path(path.trim_matches('/')),
         if is_collection { "/" } else { "" }
     );
 
@@ -123,11 +127,13 @@ fn build_response(
         props.push(DavProp::text("getlastmodified", s));
     }
     if pf.wants("creationdate") {
-        // `metadata.created()` when the platform has it.
+        // `metadata.created()` when the platform has it, else the mtime —
+        // the same fallback a listed child gets, so Depth 0 and 1 agree.
         let s = stat
             .created_at
-            .map(|dt| dt.format("%Y-%m-%dT%H:%M:%SZ").to_string())
-            .unwrap_or_default();
+            .unwrap_or(stat.modified_at)
+            .format("%Y-%m-%dT%H:%M:%SZ")
+            .to_string();
         props.push(DavProp::text("creationdate", s));
     }
     if pf.wants("getetag") {
