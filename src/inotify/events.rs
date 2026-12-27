@@ -31,6 +31,10 @@ pub enum Action {
 pub struct EventQueue {
     from: HashMap<usize, (PathBuf, Instant)>,
     to: HashMap<usize, (PathBuf, Instant)>,
+    /// Rename sources without a tracker (a watched directory itself moved,
+    /// `MOVE_SELF`): removed only after the pair window, so the paired
+    /// rename of its parent's watch moves the rows first.
+    moved_self: HashMap<PathBuf, Instant>,
     dirty: HashMap<PathBuf, Instant>,
 }
 
@@ -58,7 +62,12 @@ impl EventQueue {
                     }
                     Vec::new()
                 }
-                None => event.paths.iter().cloned().map(Action::Remove).collect(),
+                None => {
+                    for p in &event.paths {
+                        self.moved_self.insert(p.clone(), now);
+                    }
+                    Vec::new()
+                }
             },
             EventKind::Modify(ModifyKind::Name(RenameMode::To)) if tracker.is_some() => {
                 if let (Some(t), Some(p)) = (tracker, event.paths.first()) {
@@ -101,6 +110,13 @@ impl EventQueue {
             }
             !done
         });
+        self.moved_self.retain(|p, at| {
+            let done = expired(at, PAIR_WINDOW);
+            if done {
+                removes.push(p.clone());
+            }
+            !done
+        });
         self.to.retain(|_, (p, at)| {
             let done = expired(at, PAIR_WINDOW);
             if done {
@@ -116,6 +132,7 @@ impl EventQueue {
             !done
         });
         removes.sort();
+        removes.dedup();
         changes.sort();
         changes.dedup();
         removes
@@ -182,6 +199,22 @@ mod tests {
                 Action::Remove("/s/out".into()),
                 Action::Changed("/s/in".into())
             ]
+        );
+    }
+
+    #[test]
+    fn moved_watch_root_is_removed_only_after_the_pair_window() {
+        let mut q = EventQueue::default();
+        let t0 = Instant::now();
+        // MOVE_SELF of a watched subdirectory: no tracker.
+        assert!(
+            q.push(&ev(name(RenameMode::From), &["/s/sub"], None), t0)
+                .is_empty()
+        );
+        assert!(q.due(t0 + Duration::from_millis(100)).is_empty());
+        assert_eq!(
+            q.due(t0 + PAIR_WINDOW),
+            vec![Action::Remove("/s/sub".into())]
         );
     }
 

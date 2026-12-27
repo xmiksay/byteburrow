@@ -129,8 +129,11 @@ impl Storage {
 
     /// Make sure every ancestor directory of `path` has a row; returns the
     /// id of `path`'s parent (`None` for a top-level path). Existing rows are
-    /// left untouched. Top-down order keeps lock acquisition consistent
-    /// across concurrent writers.
+    /// not written, only `FOR KEY SHARE`-locked (a concurrent delete or
+    /// rename of an ancestor waits for this transaction; other writers in the
+    /// same directory do not). Every write path takes these locks top-down
+    /// *before* locking its target row, so lock order is consistent and
+    /// concurrent writers cannot deadlock.
     pub(crate) async fn ensure_ancestors<C: ConnectionTrait>(
         &self,
         db: &C,
@@ -150,13 +153,12 @@ impl Storage {
                 .await
                 .map(|s| s.modified_at.naive_utc())
                 .unwrap_or_else(|_| Utc::now().naive_utc());
-            let row = entry::Model::find_by_statement(Statement::from_sql_and_values(
+            db.execute_raw(Statement::from_sql_and_values(
                 DbBackend::Postgres,
                 "INSERT INTO entry (storage_id, user_id, group_id, parent_id, path, \
                      entry_type, notify, size, modified_at, created_at) \
                  VALUES ($1, $2, $3, $4, $5, 'directory', false, 0, $6, $7) \
-                 ON CONFLICT (storage_id, path) DO UPDATE SET path = EXCLUDED.path \
-                 RETURNING *",
+                 ON CONFLICT (storage_id, path) DO NOTHING",
                 [
                     self.model.id.into(),
                     self.model.default_user.into(),
@@ -167,9 +169,15 @@ impl Storage {
                     Utc::now().naive_utc().into(),
                 ],
             ))
+            .await?;
+            let row = entry::Model::find_by_statement(Statement::from_sql_and_values(
+                DbBackend::Postgres,
+                "SELECT * FROM entry WHERE storage_id = $1 AND path = $2 FOR KEY SHARE",
+                [self.model.id.into(), dir.into()],
+            ))
             .one(db)
             .await?
-            .ok_or_else(|| DbErr::RecordNotInserted)?;
+            .ok_or_else(|| DbErr::RecordNotFound(format!("ancestor {dir} vanished")))?;
             parent_id = Some(row.id);
         }
         Ok(parent_id)
@@ -248,6 +256,7 @@ pub(crate) async fn gc_hashes<C: ConnectionTrait>(
     hashes.dedup();
     let mut orphans = Vec::new();
     for hash in hashes {
+        crate::job::queue::lock_hash(db, &hash).await?;
         let referenced = entry::Entity::find()
             .filter(entry::Column::Hash.eq(hash.clone()))
             .one(db)

@@ -32,12 +32,12 @@ impl Storage {
         let dst_exists = self.stat_entry(to).await.is_ok();
 
         let txn = db.begin().await?;
+        let top_parent = self.ensure_ancestors(&txn, to).await?;
         let mut stale = Vec::new();
         if dst_exists {
             stale = self.delete_rows(&txn, to).await?;
             remove_fs(&dst_full).await?;
         }
-        let top_parent = self.ensure_ancestors(&txn, to).await?;
         let pairs = copy_tree(&src_full, &dst_full, from, to).await?;
         let mut ids: HashMap<String, i32> = HashMap::new();
         for (src_rel, dst_rel) in pairs {

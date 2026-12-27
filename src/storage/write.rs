@@ -170,8 +170,8 @@ impl Storage {
     ) -> Result<entry::Model, WriteError> {
         let stat = super::entry_stat(&fs::metadata(tmp).await?);
         let txn = db.begin().await?;
-        let old = row_for_update(&txn, self.model.id, rel).await?;
         let parent_id = self.ensure_ancestors(&txn, rel).await?;
+        let old = row_for_update(&txn, self.model.id, rel).await?;
         let stale: Vec<Vec<u8>> = old
             .and_then(|o| o.hash)
             .filter(|h| *h != hash)
@@ -218,8 +218,8 @@ impl Storage {
             )));
         }
         let txn = db.begin().await?;
-        let old = row_for_update(&txn, self.model.id, rel).await?;
         let parent_id = self.ensure_ancestors(&txn, rel).await?;
+        let old = row_for_update(&txn, self.model.id, rel).await?;
         let stale: Vec<Vec<u8>> = old.and_then(|o| o.hash).into_iter().collect();
         let row = self
             .upsert_row(
@@ -280,6 +280,8 @@ impl Storage {
         let dst_stat = self.stat_entry(to).await.ok();
 
         let txn = db.begin().await?;
+        let parent_id = self.ensure_ancestors(&txn, to).await?;
+        let row = row_for_update(&txn, self.model.id, from).await?;
         let mut stale = Vec::new();
         if let Some(dst) = dst_stat {
             stale = self.delete_rows(&txn, to).await?;
@@ -289,8 +291,6 @@ impl Storage {
                 remove_fs(&dst_full).await?;
             }
         }
-        let parent_id = self.ensure_ancestors(&txn, to).await?;
-        let row = row_for_update(&txn, self.model.id, from).await?;
         fs::rename(&src_full, &dst_full).await?;
         let rehash = match row {
             Some(row) => {

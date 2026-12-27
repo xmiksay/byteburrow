@@ -174,6 +174,15 @@ unusual ones; every embedding carries `model_id`/`model_version`/`dim`, and
 the local and remote embedding backends must share bit-identical
 preprocessing (documented in `services/face-embed/README.md`).
 
+**Step done in #89 (2026-12):** decisions 2 and 6 are implemented in core:
+the `task` table (`hash, kind, params, params_key, status, lease_until,
+attempts, next_attempt_at, last_error`, unique `(hash, kind, params_key)` per
+decision 9) replaces the in-memory channel; core's own runner claims with
+`FOR UPDATE SKIP LOCKED` + lease, expired leases return to the queue, failures
+back off exponentially, an attempts cap leaves the task `failed`; the face
+re-match is a queued task (`POST /api/face/rematch` → 202). The worker API
+(decision 3) and worker credentials (decision 7) come with #94.
+
 ## To validate in the prototype before accepting
 
 - Streaming a large original from core to the worker keeps Omnia memory

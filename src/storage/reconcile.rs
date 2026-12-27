@@ -9,11 +9,21 @@ use std::io;
 
 use sea_orm::{ColumnTrait, DatabaseConnection, EntityTrait, QueryFilter, TransactionTrait};
 
+use super::EntryStat;
 use super::Storage;
-use super::rows::{NewRow, gc_hashes, norm, remove_thumbnails, row_for_update, same_stat};
+use super::rows::{
+    NewRow, find_row, gc_hashes, norm, remove_thumbnails, row_for_update, same_stat,
+};
 use super::write::{WriteError, is_temp_name};
 use crate::entity::entry::{self, EntryType};
 use crate::job::queue;
+
+/// Whether a row already describes the path on disk: any non-file whose
+/// kind matches, or a hashed file with the same size and mtime.
+fn unchanged(row: &entry::Model, stat: &EntryStat) -> bool {
+    row.entry_type == stat.entry_type
+        && (stat.entry_type != EntryType::File || (row.hash.is_some() && same_stat(row, stat)))
+}
 
 /// What [`Storage::reconcile_path`] found.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -54,14 +64,21 @@ impl Storage {
             Err(e) => return Err(e.into()),
         };
 
+        // Fast path without locks or writes: an unchanged path (the common
+        // case of a re-scan) costs one SELECT and a `stat`.
+        if let Some(row) = find_row(db, self.model.id, rel).await?
+            && unchanged(&row, &stat)
+        {
+            return Ok((Reconciled::Unchanged, Some(row)));
+        }
+
         let txn = db.begin().await?;
+        let parent_id = self.ensure_ancestors(&txn, rel).await?;
         let existing = row_for_update(&txn, self.model.id, rel).await?;
         let mut stale = Vec::new();
         let (outcome, row) = match existing {
             Some(row) if row.entry_type == stat.entry_type => {
-                if stat.entry_type != EntryType::File
-                    || (row.hash.is_some() && same_stat(&row, &stat))
-                {
+                if unchanged(&row, &stat) {
                     (Reconciled::Unchanged, row)
                 } else {
                     queue::enqueue_rehash(&txn, row.id).await?;
@@ -73,7 +90,6 @@ impl Storage {
                     // Replaced by a different kind of entry.
                     stale = self.delete_rows(&txn, rel).await?;
                 }
-                let parent_id = self.ensure_ancestors(&txn, rel).await?;
                 let row = self.insert_untracked(&txn, rel, parent_id).await?;
                 (Reconciled::Created, row)
             }
@@ -137,11 +153,11 @@ impl Storage {
         );
 
         let txn = db.begin().await?;
+        let parent_id = self.ensure_ancestors(&txn, to).await?;
         let row = row_for_update(&txn, self.model.id, from).await?;
         match row {
             Some(row) if source_gone && row.entry_type == dst.entry_type => {
                 let stale = self.delete_rows(&txn, to).await?;
-                let parent_id = self.ensure_ancestors(&txn, to).await?;
                 self.move_rows(&txn, row.id, from, to, parent_id).await?;
                 if row.is_file() && !same_stat(&row, &dst) {
                     queue::enqueue_rehash(&txn, row.id).await?;
@@ -245,7 +261,7 @@ impl Storage {
         query = if dir.is_empty() {
             query.filter(entry::Column::ParentId.is_null())
         } else {
-            match super::rows::find_row(db, self.model.id, dir).await? {
+            match find_row(db, self.model.id, dir).await? {
                 Some(row) => query.filter(entry::Column::ParentId.eq(row.id)),
                 None => return Ok(()),
             }

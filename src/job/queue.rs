@@ -114,9 +114,26 @@ pub async fn enqueue_rehash<C: ConnectionTrait>(db: &C, entry_id: i32) -> Result
     .await
 }
 
-/// Queue the per-content processing for `hash` unless it already ran.
+/// Queue the per-content processing for `hash` unless it already ran. Call
+/// it in the transaction that makes an entry reference `hash`: the hash lock
+/// orders it against a concurrent garbage collection of the same content.
 pub async fn enqueue_content<C: ConnectionTrait>(db: &C, hash: &[u8]) -> Result<(), DbErr> {
+    lock_hash(db, hash).await?;
     enqueue(db, hash, KIND_METADATA, json!({}), "", OnExisting::Keep).await
+}
+
+/// Transaction-scoped advisory lock on one content hash. Garbage collection
+/// takes it before deciding a hash is unreferenced, a writer before
+/// enqueueing the hash's processing — so a GC never deletes the completion
+/// record of content a concurrent upload is just adding.
+pub async fn lock_hash<C: ConnectionTrait>(db: &C, hash: &[u8]) -> Result<(), DbErr> {
+    db.execute_raw(Statement::from_sql_and_values(
+        DbBackend::Postgres,
+        "SELECT pg_advisory_xact_lock(hashtextextended(encode($1, 'hex'), 0))",
+        [hash.to_vec().into()],
+    ))
+    .await?;
+    Ok(())
 }
 
 /// Queue a face re-match, optionally scoped to one embedding model.

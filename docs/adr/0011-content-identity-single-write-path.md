@@ -1,7 +1,25 @@
 # 0011. Content identity by hash; single transactional write path
 
-Status: Proposed
-Validated by: —
+Status: Validated
+Validated by: #89 — `tests/write_path_integration.rs`
+(`concurrent_writes_on_one_path_leave_one_row`: 16 parallel uploads, reconciles
+and mkdirs on one path → one row; `directory_rename_keeps_shares_and_flags_on_children`
+(REST) and `dav_move_keeps_the_share`: rows keep their ids, shares and the
+notify flag survive a directory rename; `uploads_are_streamed_and_hashed_while_writing`:
+a 6 MiB streamed body passes REST update and DAV PUT — beyond axum's 2 MiB
+buffered limit and the DAV 4 MiB XML buffer — and is stored with its hash and no
+re-hash task; `gc_removes_per_hash_data_only_with_the_last_reference`: copies carry
+the hash, `meta`/`photo`/tasks go only with the last reference, by removal or
+overwrite), `tests/task_queue_integration.rs` (`failed_task_is_retried_after_backoff`,
+`expired_lease_is_reclaimed_once_and_attempts_are_capped`,
+`unchanged_rescan_does_not_read_the_file`: an unreadable but unchanged file
+re-scans with nothing queued), `tests/inotify_integration.rs`
+(`external_changes_are_reconciled_and_renames_keep_ids`: real inotify — file and
+directory renames paired, ids and the share kept; new file tracked after the
+debounce; delete forgotten), `tests/storage_hash_integration.rs`, and the unit
+tests of `src/inotify/events.rs` (rename pairing, unpaired fallback, debounce,
+`MOVE_SELF` delay), `src/storage/rows.rs` (`LIKE` escaping, mtime tolerance),
+`src/storage/write.rs` (streamed hashing) and `src/job/queue.rs` (backoff)
 Date: 2026-12-27
 
 ## Context
@@ -55,8 +73,28 @@ recorded as a decision, and the code does not hold it together:
 
 - Concurrency test: N parallel writes/jobs on one path → one row.
 - Rename of a directory with shares keeps share/flags on the children.
-- Upload of a file larger than RAM on the router keeps RSS flat.
+- Upload of a file larger than RAM on the router keeps RSS flat. (Validated
+  structurally: the body is a stream written chunk by chunk, never collected;
+  an RSS measurement on the Omnia is left to #92.)
 - Failure in processing → retried; unchanged re-scan → no read of the file.
+
+## Implementation notes (#89)
+
+- `src/storage/write.rs` / `copy.rs` hold the write methods, `rows.rs` the
+  row primitives (upserts, subtree move/delete, GC), `reconcile.rs` the
+  inotify/scan side, `hash.rs` the `hash` task; the queue is
+  `src/job/queue.rs` (ADR 0010).
+- Lock order: every write locks the ancestor rows top-down (`FOR KEY SHARE`,
+  not written when present) before its target row, so concurrent writers
+  cannot deadlock; the filesystem operation runs inside the transaction just
+  before commit.
+- A hash of content written by ByteBurrow is known at commit; only files
+  changed outside it (inotify with a 1.5 s write debounce, scan by size +
+  mtime) get a `hash` task, keyed by entry id so it survives renames.
+- GC and writers serialize per hash on a transaction-scoped advisory lock
+  (`queue::lock_hash`): a collection never deletes the completion record of
+  content a concurrent upload is adding — the upload's task is re-inserted
+  after the collection commits.
 
 ## Consequences
 

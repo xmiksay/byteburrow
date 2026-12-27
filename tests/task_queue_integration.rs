@@ -1,0 +1,221 @@
+//! The durable task queue (ADR 0010 decision 2, ADR 0011 "To validate"): a
+//! failed task is retried after a backoff, an expired lease returns the task
+//! to the queue exactly once, the attempts cap leaves a task `failed`, and an
+//! unchanged re-scan neither reads the file nor queues work.
+
+mod common;
+
+use std::os::unix::fs::PermissionsExt;
+
+use axum::body::Body;
+use axum::http::{Request, StatusCode};
+use byteburrow::entity::task;
+use byteburrow::job::queue;
+use byteburrow::storage::Storage;
+use common::{bearer, make_state, make_storage, make_user, runtime, send, test_db, uniq};
+use sea_orm::{
+    ColumnTrait, ConnectionTrait, DatabaseConnection, EntityTrait, QueryFilter, Statement,
+};
+
+async fn find_task(db: &DatabaseConnection, kind: &str, key: &str) -> Option<task::Model> {
+    task::Entity::find()
+        .filter(task::Column::Kind.eq(kind))
+        .filter(task::Column::ParamsKey.eq(key))
+        .one(db)
+        .await
+        .expect("query task")
+}
+
+fn chmod(path: &std::path::Path, mode: u32) {
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).expect("chmod");
+}
+
+/// A `hash` task that fails transiently (file unreadable) is scheduled for a
+/// retry with backoff; once due again and the cause is gone, it completes.
+#[test]
+fn failed_task_is_retried_after_backoff() {
+    runtime().block_on(async {
+        let db = test_db().await;
+        let owner = make_user(db, "retry", "pw").await;
+        let (stor, root) = make_storage(db, &owner).await;
+        let storage = Storage::new(stor.clone());
+        std::fs::write(root.join("locked.bin"), b"secret bytes").unwrap();
+        chmod(&root.join("locked.bin"), 0o000);
+
+        let row = storage.ensure_entry(db, "locked.bin").await.expect("track");
+        let key = row.id.to_string();
+        // Wait until some runner (this test or a concurrent one) tried it.
+        let failed = loop {
+            byteburrow::job::run_until_idle(db).await.unwrap();
+            let t = find_task(db, queue::KIND_HASH, &key).await.expect("task");
+            if t.attempts >= 1 && t.status == "pending" {
+                break t;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        };
+        assert!(failed.last_error.is_some(), "error recorded: {failed:?}");
+        assert!(
+            failed.next_attempt_at > chrono::Utc::now() + chrono::Duration::seconds(20),
+            "retry scheduled with backoff: {failed:?}"
+        );
+
+        // The cause goes away and the backoff elapses.
+        chmod(&root.join("locked.bin"), 0o644);
+        db.execute_raw(Statement::from_sql_and_values(
+            sea_orm::DbBackend::Postgres,
+            "UPDATE task SET next_attempt_at = now() WHERE id = $1",
+            [failed.id.into()],
+        ))
+        .await
+        .unwrap();
+        let done = common::run_task(db, &[], queue::KIND_HASH, &key).await;
+        assert_eq!(done.status, "done", "{done:?}");
+        assert_eq!(done.attempts, 2);
+        let hashed = storage.ensure_entry(db, "locked.bin").await.unwrap();
+        assert!(hashed.hash.is_some());
+        std::fs::remove_dir_all(root).ok();
+    });
+}
+
+/// An expired lease puts the task back exactly once; the stale holder can
+/// no longer complete it; the attempts cap leaves it `failed`.
+#[test]
+fn expired_lease_is_reclaimed_once_and_attempts_are_capped() {
+    runtime().block_on(async {
+        let db = test_db().await;
+        // A kind no runner executes, so only this test claims it.
+        let kind = format!("test-lease-{}", uniq());
+        let kinds = [kind.as_str()];
+        queue::enqueue(
+            db,
+            b"lease",
+            &kind,
+            serde_json::json!({}),
+            "",
+            queue::OnExisting::Keep,
+        )
+        .await
+        .unwrap();
+
+        let first = queue::claim(db, &kinds, 10).await.unwrap();
+        assert_eq!(first.len(), 1);
+        assert!(
+            queue::claim(db, &kinds, 10).await.unwrap().is_empty(),
+            "leased"
+        );
+
+        let expire = |id: i64| async move {
+            db.execute_raw(Statement::from_sql_and_values(
+                sea_orm::DbBackend::Postgres,
+                "UPDATE task SET lease_until = now() - interval '1 second' WHERE id = $1",
+                [id.into()],
+            ))
+            .await
+            .unwrap();
+        };
+        expire(first[0].id).await;
+        let second = queue::claim(db, &kinds, 10).await.unwrap();
+        assert_eq!(second.len(), 1, "expired lease returns to the queue");
+        assert_eq!(second[0].attempts, 2);
+        assert!(
+            queue::claim(db, &kinds, 10).await.unwrap().is_empty(),
+            "exactly once"
+        );
+
+        // The first holder lost its lease: its completion is ignored.
+        queue::complete(db, &first[0]).await.unwrap();
+        let t = find_task(db, &kind, "").await.unwrap();
+        assert_eq!(t.status, "leased");
+
+        // Retryable failures until the cap → failed for good.
+        let mut current = second[0].clone();
+        loop {
+            queue::fail(db, &current, "boom", true).await.unwrap();
+            let t = find_task(db, &kind, "").await.unwrap();
+            if t.status == "failed" {
+                assert_eq!(t.attempts, queue::MAX_ATTEMPTS);
+                break;
+            }
+            assert_eq!(t.status, "pending");
+            db.execute_raw(Statement::from_sql_and_values(
+                sea_orm::DbBackend::Postgres,
+                "UPDATE task SET next_attempt_at = now() WHERE id = $1",
+                [t.id.into()],
+            ))
+            .await
+            .unwrap();
+            current = queue::claim(db, &kinds, 1).await.unwrap().remove(0);
+        }
+        assert!(queue::claim(db, &kinds, 10).await.unwrap().is_empty());
+
+        // A non-retryable failure is final at once.
+        let kind2 = format!("test-final-{}", uniq());
+        queue::enqueue(
+            db,
+            b"x",
+            &kind2,
+            serde_json::json!({}),
+            "",
+            queue::OnExisting::Keep,
+        )
+        .await
+        .unwrap();
+        let t = queue::claim(db, &[kind2.as_str()], 1)
+            .await
+            .unwrap()
+            .remove(0);
+        queue::fail(db, &t, "bad input", false).await.unwrap();
+        assert_eq!(find_task(db, &kind2, "").await.unwrap().status, "failed");
+    });
+}
+
+/// Once processed, an unchanged file is never read again by a re-scan: the
+/// file is made unreadable and the scan still reports nothing to do.
+#[test]
+fn unchanged_rescan_does_not_read_the_file() {
+    runtime().block_on(async {
+        let db = test_db().await;
+        let owner = make_user(db, "rescan", "pw").await;
+        let (stor, root) = make_storage(db, &owner).await;
+        let storage = Storage::new(stor.clone());
+        let content = format!("scan me {}", uniq());
+        let row = storage
+            .put_bytes(db, "keep/file.txt", content.as_bytes())
+            .await
+            .unwrap();
+        let hash = row.hash.clone().unwrap();
+        let processed = common::run_task(db, &hash, queue::KIND_METADATA, "").await;
+        assert_eq!(processed.status, "done");
+
+        chmod(&root.join("keep/file.txt"), 0o000);
+        assert!(
+            std::fs::read(root.join("keep/file.txt")).is_err(),
+            "precondition: reading the file fails"
+        );
+
+        let app = byteburrow::web::routes().with_state(make_state(db.clone()));
+        let req = Request::builder()
+            .method("POST")
+            .uri(format!("/api/storage/{}/scan", stor.id))
+            .header("Authorization", bearer(db, &owner).await)
+            .body(Body::empty())
+            .unwrap();
+        let (status, _, body) = send(app, req).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let summary: serde_json::Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(summary["created"], 0, "{summary}");
+        assert_eq!(summary["queued"], 0, "{summary}");
+
+        assert!(
+            find_task(db, queue::KIND_HASH, &row.id.to_string())
+                .await
+                .is_none(),
+            "no re-hash queued"
+        );
+        let after = common::run_task(db, &hash, queue::KIND_METADATA, "").await;
+        assert_eq!(after.id, processed.id);
+        assert_eq!(after.attempts, processed.attempts, "not processed again");
+        chmod(&root.join("keep/file.txt"), 0o644);
+        std::fs::remove_dir_all(root).ok();
+    });
+}

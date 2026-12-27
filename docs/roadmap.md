@@ -14,6 +14,8 @@ implements it lands with the tests it names.
 - Basic-auth hardening (ADR 0013) and app passwords (ADR 0014).
 - ADR consolidation; toolchain pin and dependency upgrade (Rust 1.101, edition 2024, axum 0.8, SeaORM 2).
 - Phase 2 step 1 (#87): Nextcloud storage backend removed.
+- Phase 2 step 2 (#88): FFI plugins, ML and thumbnail generation removed from core.
+- Phase 2 step 3 (#89): single transactional write path + durable task queue (ADR 0011 Validated).
 
 ## Phase 1 — design (docs only)
 
@@ -32,11 +34,15 @@ implements it lands with the tests it names.
    with the worker (phase 3). ADR 0010 decision 5.~~ Done — thumbnail
    generation (and the `image` crate) left core too; stored thumbnails are
    still served. The face-embed service moved to `services/face-embed/`.
-   The `entry.skip_plugins` column now gates EXIF extraction; renamed or
-   dropped with #89/#93.
-3. #89 **Single transactional write path + durable task queue** (ADR 0011,
+   The `entry.skip_plugins` column was dropped in #89.
+3. ~~#89 **Single transactional write path + durable task queue** (ADR 0011,
    ADR 0010 decisions 1–2): unique `(storage_id, path)`, `Storage` write
-   methods own `entry` rows, hash while writing, `task(hash, kind)`.
+   methods own `entry` rows, hash while writing, `task(hash, kind)`.~~ Done —
+   every door (REST incl. shares, DAV, inotify, scan) uses `Storage::put` /
+   `mkdir` / `rename` / `copy` / `remove`; uploads stream and hash while
+   writing; the in-memory job channel is replaced by the `task` table with
+   leases, backoff and per-`(hash, kind, params key)` completion; inotify
+   pairs renames; GC of unreferenced content. ADR 0011 is Validated.
 4. #90 **Storage API + shares as an auth scope** (ADR 0016), including the
    download-button, unencoded-URL, public-link and token-in-logs bugs.
 5. #91 **Module split**: files over 400 lines (`web/storage.rs`, `web/mod.rs`, …).
