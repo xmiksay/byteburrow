@@ -1,0 +1,328 @@
+//! Shares as an auth scope (ADR 0016 decision 3): one extractor resolves
+//! either *(principal, storage id)* — `/api/storage/{id}/…` — or
+//! *(share token → share root, storage, permission)* — `/api/share/…` with
+//! the token in the `X-Share-Token` header — so one handler per operation
+//! serves owners, share recipients and token holders.
+//!
+//! Handlers only ever pass *client* paths through [`Scope::read`] /
+//! [`Scope::write`], which validate them (`safe_path`, ADR 0005), map them to
+//! a storage path and authorize them. For a token holder client paths are
+//! share-relative, and [`Scope::client_path`] maps storage paths back, so the
+//! share's location in the storage is never revealed.
+
+use crate::auth::Auth;
+use crate::entity::entry::{self, EntryType};
+use crate::entity::shared;
+use crate::storage::Storage;
+use crate::web::{
+    ApiError, AppState, bad_request, forbidden, not_found_msg, require_storage_path_access,
+    require_storage_path_write_access, safe_path, unauthorized_msg,
+};
+use axum::extract::{FromRequestParts, RawPathParams};
+use axum::http::request::Parts;
+use axum::response::{IntoResponse, Response};
+use sea_orm::{ColumnTrait, DatabaseConnection, EntityTrait, QueryFilter};
+use std::sync::Arc;
+
+/// Header carrying a public share token on `/api/share/…` (never a cookie, so
+/// there is no CSRF surface; never logged).
+pub const SHARE_TOKEN_HEADER: &str = "x-share-token";
+
+/// Who is asking, and over which part of which storage.
+pub struct Scope {
+    pub storage: Storage,
+    kind: Kind,
+}
+
+enum Kind {
+    /// Logged-in principal: owners, group members, recipients, admins.
+    User(Auth),
+    /// Public-link token: confined to the share's subtree.
+    Token {
+        share: shared::Model,
+        /// Storage path of the shared entry, slash-trimmed.
+        root: String,
+        /// Basename of the shared entry.
+        name: String,
+        /// `File` or `Directory` (from the entry row; no filesystem access).
+        root_type: EntryType,
+    },
+}
+
+impl Scope {
+    /// Scope of a logged-in caller on storage `storage_id`.
+    pub async fn for_user(
+        auth: Auth,
+        storage_id: i32,
+        db: &DatabaseConnection,
+    ) -> Result<Self, ApiError> {
+        let storage = Storage::find_by_id(db, storage_id)
+            .await
+            .map_err(|e| match e {
+                sea_orm::DbErr::RecordNotFound(_) => {
+                    not_found_msg(format!("Storage {storage_id} not found"))
+                }
+                other => ApiError::Db(other),
+            })?;
+        Ok(Self {
+            storage,
+            kind: Kind::User(auth),
+        })
+    }
+
+    /// Scope of a public share token (hashed at rest, issue #10). 404 for an
+    /// unknown token, 410 once the share has expired.
+    pub async fn for_token(token: &str, db: &DatabaseConnection) -> Result<Self, ApiError> {
+        let share = shared::Entity::find()
+            .filter(shared::Column::Token.eq(Auth::hash_token(token)))
+            .one(db)
+            .await?
+            .ok_or_else(|| not_found_msg("Share not found"))?;
+        if let Some(expires_at) = share.expires_at
+            && expires_at < chrono::Utc::now().naive_utc()
+        {
+            return Err(ApiError::Gone {
+                msg: "Share has expired".to_string(),
+            });
+        }
+        let root_entry = entry::Entity::find_by_id(share.path_id)
+            .one(db)
+            .await?
+            .ok_or_else(|| not_found_msg("Share not found"))?;
+        let storage = Storage::find_by_id(db, root_entry.storage_id).await?;
+        let root = root_entry.path.trim_matches('/').to_string();
+        let name = root.rsplit('/').next().unwrap_or_default().to_string();
+        Ok(Self {
+            storage,
+            kind: Kind::Token {
+                share,
+                root,
+                name,
+                root_type: root_entry.entry_type,
+            },
+        })
+    }
+
+    /// The logged-in principal; `None` for a token holder.
+    pub fn auth(&self) -> Option<&Auth> {
+        match &self.kind {
+            Kind::User(auth) => Some(auth),
+            Kind::Token { .. } => None,
+        }
+    }
+
+    /// The share behind a token scope, with the shared entry's type.
+    pub fn share(&self) -> Option<(&shared::Model, EntryType)> {
+        match &self.kind {
+            Kind::User(_) => None,
+            Kind::Token {
+                share, root_type, ..
+            } => Some((share, *root_type)),
+        }
+    }
+
+    /// Human label of the scope's root: the storage name, or the shared
+    /// entry's basename for a token holder.
+    pub fn label(&self) -> &str {
+        match &self.kind {
+            Kind::User(_) => &self.storage.model.name,
+            Kind::Token { name, .. } => name,
+        }
+    }
+
+    /// Validate a client path and map it to a storage path (no authz).
+    fn storage_path(&self, client: &str) -> Result<String, ApiError> {
+        safe_path::validate(client)?;
+        let client = client.trim_matches('/');
+        Ok(match &self.kind {
+            Kind::User(_) => client.to_string(),
+            Kind::Token { root, .. } if root.is_empty() => client.to_string(),
+            Kind::Token { root, .. } if client.is_empty() => root.clone(),
+            Kind::Token { root, .. } => format!("{root}/{client}"),
+        })
+    }
+
+    /// Map a storage path inside the scope back to the client's view.
+    pub fn client_path(&self, storage_path: &str) -> String {
+        let path = storage_path.trim_matches('/');
+        match &self.kind {
+            Kind::Token { root, .. } if !root.is_empty() => path
+                .strip_prefix(root.as_str())
+                .map(|rest| rest.trim_start_matches('/'))
+                .unwrap_or(path)
+                .to_string(),
+            _ => path.to_string(),
+        }
+    }
+
+    /// Authorize reading `client` and return its storage path. A token's
+    /// subtree holds by construction: the path is joined under the root and
+    /// carries no `.`/`..` segment.
+    pub async fn read(&self, client: &str, db: &DatabaseConnection) -> Result<String, ApiError> {
+        let path = self.storage_path(client)?;
+        if let Kind::User(auth) = &self.kind {
+            require_storage_path_access(auth, &self.storage.model, &path, db).await?;
+        }
+        Ok(path)
+    }
+
+    /// Authorize writing `client` and return its storage path.
+    pub async fn write(&self, client: &str, db: &DatabaseConnection) -> Result<String, ApiError> {
+        let path = self.storage_path(client)?;
+        match &self.kind {
+            Kind::User(auth) => {
+                require_storage_path_write_access(auth, &self.storage.model, &path, db).await?;
+            }
+            Kind::Token { share, .. } if !share.can_write => {
+                return Err(forbidden("This share does not allow write access"));
+            }
+            Kind::Token { .. } => {}
+        }
+        Ok(path)
+    }
+
+    /// [`Self::write`] for removing or moving an entry: a token holder may
+    /// not remove or move the share root itself (that would end the share).
+    pub async fn write_entry(
+        &self,
+        client: &str,
+        db: &DatabaseConnection,
+    ) -> Result<String, ApiError> {
+        if matches!(self.kind, Kind::Token { .. }) && client.trim_matches('/').is_empty() {
+            return Err(bad_request("Cannot modify the share root"));
+        }
+        self.write(client, db).await
+    }
+}
+
+/// The `{*path}` wildcard of a raw route, percent-decoded; empty when the
+/// route has none (`/api/share/raw`, the shared file itself).
+pub struct Wildcard(pub String);
+
+impl<S: Send + Sync> FromRequestParts<S> for Wildcard {
+    type Rejection = Response;
+
+    async fn from_request_parts(parts: &mut Parts, state: &S) -> Result<Self, Self::Rejection> {
+        let params = RawPathParams::from_request_parts(parts, state)
+            .await
+            .map_err(IntoResponse::into_response)?;
+        let path = params
+            .iter()
+            .find(|(k, _)| *k == "path")
+            .map(|(_, v)| v.to_string())
+            .unwrap_or_default();
+        Ok(Self(path))
+    }
+}
+
+/// `{id}` in the route → logged-in scope on that storage; otherwise the
+/// `X-Share-Token` header → token scope.
+impl FromRequestParts<Arc<AppState>> for Scope {
+    type Rejection = Response;
+
+    async fn from_request_parts(
+        parts: &mut Parts,
+        state: &Arc<AppState>,
+    ) -> Result<Self, Self::Rejection> {
+        let params = RawPathParams::from_request_parts(parts, state)
+            .await
+            .map_err(IntoResponse::into_response)?;
+        if let Some((_, id)) = params.iter().find(|(k, _)| *k == "id") {
+            let id: i32 = id
+                .parse()
+                .map_err(|_| bad_request("Invalid storage id").into_response())?;
+            let auth = Auth::from_request_parts(parts, state)
+                .await
+                .map_err(IntoResponse::into_response)?;
+            return Self::for_user(auth, id, &state.db)
+                .await
+                .map_err(IntoResponse::into_response);
+        }
+        let token = parts
+            .headers
+            .get(SHARE_TOKEN_HEADER)
+            .and_then(|v| v.to_str().ok())
+            .ok_or_else(|| unauthorized_msg("X-Share-Token header required").into_response())?;
+        Self::for_token(token, &state.db)
+            .await
+            .map_err(IntoResponse::into_response)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::entity::storage;
+
+    fn token_scope(root: &str) -> Scope {
+        let now = chrono::Utc::now().naive_utc();
+        Scope {
+            storage: Storage::new(storage::Model {
+                id: 1,
+                name: "s".into(),
+                description: None,
+                path: "/srv".into(),
+                default_user: 1,
+                default_group: 1,
+                ignore_patterns: String::new(),
+            }),
+            kind: Kind::Token {
+                share: shared::Model {
+                    id: 1,
+                    path_id: 1,
+                    owner_id: 1,
+                    token: None,
+                    can_write: false,
+                    user_ids: vec![],
+                    group_ids: vec![],
+                    expires_at: None,
+                    created_at: now,
+                },
+                root: root.to_string(),
+                name: root.rsplit('/').next().unwrap_or_default().to_string(),
+                root_type: EntryType::Directory,
+            },
+        }
+    }
+
+    #[test]
+    fn token_paths_are_share_relative() {
+        let s = token_scope("photos/2024");
+        assert_eq!(s.storage_path("").expect("root"), "photos/2024");
+        assert_eq!(
+            s.storage_path("/a/b.jpg").expect("p"),
+            "photos/2024/a/b.jpg"
+        );
+        assert_eq!(s.client_path("photos/2024/a/b.jpg"), "a/b.jpg");
+        assert_eq!(s.client_path("photos/2024"), "");
+        assert_eq!(s.label(), "2024");
+        // A whole-storage share has an empty root.
+        let s = token_scope("");
+        assert_eq!(s.storage_path("x").expect("p"), "x");
+        assert_eq!(s.client_path("x"), "x");
+    }
+
+    #[test]
+    fn dot_segments_are_rejected_before_mapping() {
+        let s = token_scope("shared");
+        for p in ["..", "../secret", "a/../../x", "./a", "a\0b"] {
+            assert!(s.storage_path(p).is_err(), "{p:?}");
+        }
+    }
+
+    #[tokio::test]
+    async fn read_only_token_cannot_write_or_touch_its_root() {
+        // No DB access happens on these paths: the decision is made before.
+        let db = sea_orm::DatabaseConnection::default();
+        let s = token_scope("shared");
+        assert!(matches!(
+            s.write("a.txt", &db).await,
+            Err(ApiError::Forbidden { .. })
+        ));
+        assert!(matches!(
+            s.write_entry("", &db).await,
+            Err(ApiError::BadRequest { .. })
+        ));
+        assert_eq!(s.read("a.txt", &db).await.expect("read"), "shared/a.txt");
+    }
+}

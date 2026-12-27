@@ -1,7 +1,6 @@
 <script setup lang="ts">
 import { ref, onMounted } from 'vue'
 import { Database, SquarePen, Trash, X, Save, Plus, Scan } from '@lucide/vue'
-import { api } from '../utils/api'
 import { storageService } from '../services/storage'
 import { userService } from '../services/user'
 import { groupService } from '../services/group'
@@ -173,15 +172,13 @@ const deleteStorage = async (storageId: number, name: string) => {
   }
 }
 
-// POST /api/storage/:id/scan — discover files and queue hashing/metadata extraction
+// POST /api/storage/{id}/scan — discover files and queue hashing/metadata extraction
 // (listings are side-effect free, so discovery is an explicit action now).
 const scanStorage = async (storageId: number) => {
   try {
     scanningId.value = storageId
     error.value = null
-    const summary = await api.post<{ created: number; queued: number }>(
-      `/api/storage/${storageId}/scan`
-    )
+    const summary = await storageService.scanStorage(storageId)
     success.value = `Scan complete: ${summary.created} new entr${summary.created === 1 ? 'y' : 'ies'}, ${summary.queued} file${summary.queued === 1 ? '' : 's'} queued for processing`
     setTimeout(() => (success.value = null), 6000)
   } catch (err: any) {

@@ -1,15 +1,13 @@
 import { describe, it, expect, afterEach, vi } from 'vitest'
 import { appPasswordService } from './appPassword'
-
-const jsonResponse = (body: unknown, ok = true, status = 200): Response =>
-  ({ ok, status, json: () => Promise.resolve(body) }) as Response
+import { fetchCall, jsonResponse } from '../utils/fetchMock'
 
 describe('appPasswordService', () => {
   afterEach(() => {
     vi.restoreAllMocks()
   })
 
-  it('lists every page of the caller\'s app passwords', async () => {
+  it("lists every page of the caller's app passwords", async () => {
     const fetchMock = vi
       .fn()
       .mockResolvedValueOnce(
@@ -35,26 +33,26 @@ describe('appPasswordService', () => {
     const items = await appPasswordService.list()
 
     expect(items.map((i) => i.name)).toEqual(['phone', 'laptop'])
-    expect(fetchMock).toHaveBeenNthCalledWith(
-      1,
-      '/api/user/me/app-passwords?page=1&per_page=200',
-      expect.objectContaining({ method: 'GET' }),
-    )
+    expect(await fetchCall(fetchMock.mock.calls[0])).toMatchObject({
+      url: '/api/user/me/app-passwords?page=1&per_page=200',
+      method: 'GET',
+    })
   })
 
   it('posts a trimmed name and returns the one-time token', async () => {
-    const fetchMock = vi.fn().mockResolvedValue(
-      jsonResponse({ id: 3, name: 'tablet', created_at: 'x', token: 'bbapp_abc' }),
-    )
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValue(jsonResponse({ id: 3, name: 'tablet', created_at: 'x', token: 'bbapp_abc' }))
     vi.stubGlobal('fetch', fetchMock)
 
     const created = await appPasswordService.create('  tablet  ')
 
     expect(created.token).toBe('bbapp_abc')
-    expect(fetchMock).toHaveBeenCalledWith(
-      '/api/user/me/app-passwords',
-      expect.objectContaining({ method: 'POST', body: JSON.stringify({ name: 'tablet' }) }),
-    )
+    expect(await fetchCall(fetchMock.mock.calls[0])).toEqual({
+      url: '/api/user/me/app-passwords',
+      method: 'POST',
+      body: { name: 'tablet' },
+    })
   })
 
   it('revokes by id and surfaces API errors', async () => {
@@ -64,9 +62,9 @@ describe('appPasswordService', () => {
     vi.stubGlobal('fetch', fetchMock)
 
     await expect(appPasswordService.revoke(9)).rejects.toThrow('not found')
-    expect(fetchMock).toHaveBeenCalledWith(
-      '/api/user/me/app-passwords/9',
-      expect.objectContaining({ method: 'DELETE' }),
-    )
+    expect(await fetchCall(fetchMock.mock.calls[0])).toMatchObject({
+      url: '/api/user/me/app-passwords/9',
+      method: 'DELETE',
+    })
   })
 })

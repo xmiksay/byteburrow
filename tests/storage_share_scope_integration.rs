@@ -1,6 +1,6 @@
 //! Regression test for issue #9 (A6): a share on a single nested entry used
 //! to grant access to the *whole* storage via the generic
-//! `/api/storage/:id/...` endpoints (`require_storage_access` only checked
+//! `/api/storage/{id}/...` endpoints (`require_storage_access` only checked
 //! that *some* share existed anywhere in the storage). Access derived from a
 //! share must be scoped to that entry's own subtree, and read-only shares
 //! must not grant write access via these endpoints either.
@@ -200,7 +200,7 @@ fn share_recipient_can_read_within_shared_subtree() {
         let app = storage_web::router().with_state(make_app_state(db));
 
         let req = Request::builder()
-            .uri(format!("/{}/show/shared/inside.txt", stor.id))
+            .uri(format!("/{}/raw/shared/inside.txt", stor.id))
             .header("Authorization", format!("Bearer {token}"))
             .body(Body::empty())
             .unwrap();
@@ -219,7 +219,7 @@ fn share_recipient_cannot_read_outside_shared_subtree() {
         let app = storage_web::router().with_state(make_app_state(db));
 
         let req = Request::builder()
-            .uri(format!("/{}/show/other/outside.txt", stor.id))
+            .uri(format!("/{}/raw/other/outside.txt", stor.id))
             .header("Authorization", format!("Bearer {token}"))
             .body(Body::empty())
             .unwrap();
@@ -238,7 +238,7 @@ fn share_recipient_cannot_list_storage_root() {
 
         // Root listing is not within the shared entry's subtree.
         let req = Request::builder()
-            .uri(format!("/{}/list", stor.id))
+            .uri(format!("/{}/entries", stor.id))
             .header("Authorization", format!("Bearer {token}"))
             .body(Body::empty())
             .unwrap();
@@ -256,7 +256,7 @@ fn share_recipient_can_list_within_shared_subtree() {
         let app = storage_web::router().with_state(make_app_state(db));
 
         let req = Request::builder()
-            .uri(format!("/{}/list/shared", stor.id))
+            .uri(format!("/{}/entries?path=shared", stor.id))
             .header("Authorization", format!("Bearer {token}"))
             .body(Body::empty())
             .unwrap();
@@ -275,11 +275,11 @@ fn read_only_share_cannot_write_within_its_own_subtree() {
 
         let req = Request::builder()
             .method("POST")
-            .uri(format!("/{}/create/shared/new.txt", stor.id))
+            .uri(format!("/{}/entries", stor.id))
             .header("Authorization", format!("Bearer {token}"))
             .header("Content-Type", "application/json")
             .body(Body::from(
-                serde_json::json!({"entry_type": "File"}).to_string(),
+                serde_json::json!({"path": "shared/new.txt", "entry_type": "File"}).to_string(),
             ))
             .unwrap();
         let res = app.oneshot(req).await.unwrap();
@@ -297,11 +297,11 @@ fn writable_share_can_write_within_subtree_but_not_outside() {
 
         let req = Request::builder()
             .method("POST")
-            .uri(format!("/{}/create/shared/new.txt", stor.id))
+            .uri(format!("/{}/entries", stor.id))
             .header("Authorization", format!("Bearer {token}"))
             .header("Content-Type", "application/json")
             .body(Body::from(
-                serde_json::json!({"entry_type": "File"}).to_string(),
+                serde_json::json!({"path": "shared/new.txt", "entry_type": "File"}).to_string(),
             ))
             .unwrap();
         let res = app.clone().oneshot(req).await.unwrap();
@@ -309,11 +309,11 @@ fn writable_share_can_write_within_subtree_but_not_outside() {
 
         let req = Request::builder()
             .method("POST")
-            .uri(format!("/{}/create/other/new.txt", stor.id))
+            .uri(format!("/{}/entries", stor.id))
             .header("Authorization", format!("Bearer {token}"))
             .header("Content-Type", "application/json")
             .body(Body::from(
-                serde_json::json!({"entry_type": "File"}).to_string(),
+                serde_json::json!({"path": "other/new.txt", "entry_type": "File"}).to_string(),
             ))
             .unwrap();
         let res = app.oneshot(req).await.unwrap();
@@ -329,12 +329,12 @@ fn writable_share_cannot_rename_into_a_path_outside_its_subtree() {
         let app = storage_web::router().with_state(make_app_state(db));
 
         let req = Request::builder()
-            .method("POST")
-            .uri(format!("/{}/rename/shared/inside.txt", stor.id))
+            .method("PATCH")
+            .uri(format!("/{}/entries?path=shared/inside.txt", stor.id))
             .header("Authorization", format!("Bearer {token}"))
             .header("Content-Type", "application/json")
             .body(Body::from(
-                serde_json::json!({"new_path": "other/escaped.txt"}).to_string(),
+                serde_json::json!({"path": "other/escaped.txt"}).to_string(),
             ))
             .unwrap();
         let res = app.oneshot(req).await.unwrap();

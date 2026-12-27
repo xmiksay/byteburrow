@@ -124,11 +124,11 @@ fn directory_rename_keeps_shares_and_flags_on_children() {
 
         let app = byteburrow::web::routes().with_state(make_state(db.clone()));
         let req = Request::builder()
-            .method("POST")
-            .uri(format!("/api/storage/{}/rename/album", stor.id))
+            .method("PATCH")
+            .uri(format!("/api/storage/{}/entries?path=album", stor.id))
             .header("Authorization", bearer(db, &owner).await)
             .header("Content-Type", "application/json")
-            .body(Body::from(r#"{"new_path":"trips/album"}"#))
+            .body(Body::from(r#"{"path":"trips/album"}"#))
             .unwrap();
         let (status, _, body) = send(app, req).await;
         assert_eq!(status, StatusCode::OK, "{body}");
@@ -216,7 +216,7 @@ fn uploads_are_streamed_and_hashed_while_writing() {
         for (method, uri, expected) in [
             (
                 "PUT",
-                format!("/api/storage/{}/update/big/rest.bin", stor.id),
+                format!("/api/storage/{}/raw/big/rest.bin", stor.id),
                 StatusCode::OK,
             ),
             (

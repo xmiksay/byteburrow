@@ -11,6 +11,7 @@ import {
   ArrowRight
 } from '@lucide/vue'
 import { storageService } from '../services/storage'
+import { publicShareUrl } from '../utils/url'
 import type { Shared } from '../types'
 import GlobalShareEditDialog from './GlobalShareEditDialog.vue'
 
@@ -74,7 +75,7 @@ const handleUpdated = () => {
 }
 
 const copyPublicLink = async (token: string) => {
-  const url = `${window.location.origin}/shared/${token}`
+  const url = publicShareUrl(token)
   try {
     await navigator.clipboard.writeText(url)
     // Ideally use a toast notification here

@@ -1,11 +1,19 @@
 pub mod app_password;
+pub mod content;
 pub mod dav;
+pub mod entries;
 pub mod face;
 pub mod group;
+pub mod index;
 pub mod photo;
 pub mod rate_limit;
 pub mod request_id;
 pub mod safe_path;
+pub mod scope;
+pub mod share_by_id;
+pub mod share_public;
+pub mod share_token;
+pub mod shares;
 pub mod storage;
 pub mod tag;
 pub mod user;
@@ -13,7 +21,6 @@ pub mod ws;
 
 use crate::auth::Auth;
 use crate::config::Config;
-use crate::storage::format_size;
 use axum::{
     Json, Router,
     extract::State,
@@ -22,10 +29,12 @@ use axum::{
     response::IntoResponse,
     routing::get,
 };
+pub use index::build_jinja;
 use minijinja::Environment;
 use rust_embed::Embed;
 use sea_orm::{ConnectionTrait, DatabaseConnection, Statement};
 use serde::{Deserialize, Serialize};
+use share_token::ShareTokenPaths;
 use std::sync::Arc;
 use utoipa::{
     Modify, OpenApi,
@@ -839,32 +848,23 @@ pub struct AppState {
         storage::update_storage_handler,
         storage::delete_storage_handler,
         storage::scan_storage_handler,
-        // File content endpoints
-        storage::get_file_content_handler,
-        storage::download_file_handler,
-        storage::update_file_content_handler,
-        // Entry management endpoints
-        storage::create_entry_handler,
-        storage::rename_entry_handler,
-        storage::update_entry_tags_handler,
-        storage::remove_entry_handler,
-        storage::list_directory_handler,
+        // Entry + file content endpoints (also under /api/share with X-Share-Token)
+        entries::list_entries_handler,
+        entries::create_entry_handler,
+        entries::rename_entry_handler,
+        entries::remove_entry_handler,
+        entries::update_entry_tags_handler,
+        entries::get_raw_handler,
+        entries::put_raw_handler,
         // Share endpoints
-        storage::list_shares_handler,
-        storage::list_all_user_shares_handler,
-        storage::list_shares_with_me_handler,
-        storage::share_entry_handler,
-        storage::delete_share_handler,
-        storage::update_share_handler,
-        storage::get_share_info_handler,
-        storage::share_list_root_handler,
-        storage::share_list_handler,
-        storage::share_show_handler,
-        storage::share_update_handler,
-        storage::share_create_handler,
-        storage::share_rename_handler,
-        storage::share_remove_handler,
-        storage::share_update_entry_tags_handler,
+        shares::list_entry_shares_handler,
+        shares::create_share_handler,
+        shares::list_my_shares_handler,
+        shares::list_shares_with_me_handler,
+        share_by_id::get_share_handler,
+        share_by_id::update_share_handler,
+        share_by_id::delete_share_handler,
+        share_token::share_info_handler,
         // Thumbnail endpoints
         storage::thumbnail_handler,
         storage::trigger_hash_handler,
@@ -913,17 +913,17 @@ pub struct AppState {
             storage::ScanResponse,
             storage::CreateStorageRequest,
             storage::UpdateStorageRequest,
-            storage::CreateEntryRequest,
-            storage::RenameEntryRequest,
-            storage::UpdateEntryTagsRequest,
-            storage::ShareEntryRequest,
-            storage::ShareResponse,
+            entries::CreateEntryRequest,
+            entries::RenameEntryRequest,
+            entries::UpdateEntryTagsRequest,
+            shares::ShareEntryRequest,
+            shares::ShareResponse,
             crate::entity::entry::EntryType,
             crate::storage::DirectoryEntry,
             photo::PhotoResponse,
             storage::MetaResponse,
-            storage::DirectoryListingResponse,
-            storage::ShareInfoResponse,
+            entries::DirectoryListingResponse,
+            share_token::ShareInfoResponse,
             face::ContactResponse,
             face::FaceRefResponse,
             face::CreateContactRequest,
@@ -934,13 +934,13 @@ pub struct AppState {
         )
     ),
     nest((path = "/api/user/me", api = app_password::AppPasswordApi)),
-    modifiers(&SecurityAddon),
+    modifiers(&SecurityAddon, &ShareTokenPaths),
     tags(
         (name = "user", description = "User management endpoints"),
         (name = "group", description = "Group management endpoints"),
         (name = "tag", description = "Tag management endpoints"),
         (name = "storage", description = "Storage CRUD endpoints"),
-        (name = "file", description = "File content operations"),
+        (name = "file", description = "File content (raw bytes)"),
         (name = "entry", description = "Entry management (create, rename, remove, list)"),
         (name = "share", description = "Sharing operations"),
         (name = "thumbnail", description = "Thumbnail and hash operations"),
@@ -1226,28 +1226,6 @@ pub async fn security_headers(
     apply_security_headers(response, &base_url)
 }
 
-/// The HTML template environment (`directory_index.html` + its filters).
-pub fn build_jinja() -> anyhow::Result<Environment<'static>> {
-    use anyhow::Context;
-
-    let mut jinja = Environment::new();
-    jinja
-        .add_template(
-            "directory_index.html",
-            include_str!("../../templates/directory_index.html"),
-        )
-        .context("compile directory_index template")?;
-    jinja.add_filter("format_size", |bytes: i64| format_size(bytes));
-    jinja.add_filter("basename", |path: String| {
-        path.trim_end_matches('/')
-            .split('/')
-            .next_back()
-            .unwrap_or(&path)
-            .to_string()
-    });
-    Ok(jinja)
-}
-
 pub async fn run(
     config: Config,
     db: DatabaseConnection,
@@ -1296,15 +1274,21 @@ pub fn routes() -> Router<Arc<AppState>> {
         .nest("/user", user::router().merge(app_password::router()))
         .nest("/group", group::router())
         .nest("/storage", storage::router())
+        .nest("/shares", shares::router())
+        .nest("/share", share_token::router())
         .nest("/tag", tag::router())
         .nest("/photo", photo::router())
-        .nest("/face", face::router());
+        .nest("/face", face::router())
+        // An unknown `/api/…` route is a JSON 404, never the SPA's index.html.
+        .fallback(|| async { not_found_msg("No such API route") });
 
     Router::new()
         .nest("/api", api_router)
         // DAV gateway mounts at /dav (not under /api) — WebDAV/CalDAV/CardDAV
         // clients expect a clean path root.
         .merge(dav::router())
+        // Public share links: the plain HTML index or file bytes (ADR 0016).
+        .merge(share_public::router())
         .merge(SwaggerUi::new("/api/docs/").url("/api/docs/openapi.json", ApiDoc::openapi()))
         .fallback(get(frontend_handler))
 }
@@ -1333,9 +1317,14 @@ fn build_cors_layer(config: &Config) -> tower_http::cors::CorsLayer {
             Method::POST,
             Method::PUT,
             Method::DELETE,
+            Method::PATCH,
             Method::OPTIONS,
         ])
-        .allow_headers([header::AUTHORIZATION, header::CONTENT_TYPE])
+        .allow_headers([
+            header::AUTHORIZATION,
+            header::CONTENT_TYPE,
+            header::HeaderName::from_static(scope::SHARE_TOKEN_HEADER),
+        ])
         .allow_credentials(true)
 }
 

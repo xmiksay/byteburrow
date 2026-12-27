@@ -1,20 +1,29 @@
 <!DOCTYPE html>
-<html>
+<html lang="en">
 
 <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="referrer" content="no-referrer">
     <title>{{ title }}</title>
+    <link rel="stylesheet" href="/base.css">
+    <style>
+        .index { max-width: 960px; margin: 0 auto; padding: 1rem; }
+        .index table { width: 100%; border-collapse: collapse; }
+        .index td { padding: 0.25rem 0.5rem; border-bottom: 1px solid var(--border-color); }
+        .index td.num, .index td.date { text-align: right; white-space: nowrap; color: var(--text-secondary); }
+    </style>
 </head>
 
 <body>
-    <h1>{{ title }}</h1>
-    <hr>
-    <pre>
-{% if path != "" %}<a href="../">../</a>
-{% endif %}
-{% for entry in entries %}{% if entry.entry_type == "Directory" %}<a href="{{ entry.path|basename }}/">{{ entry.path|basename }}/</a>
-{% else %}<a href="{{ entry.path|basename }}">{{ entry.path|basename }}</a>                {{ entry.size|format_size }}    {{ entry.modified_at }}
-{% endif %}{% endfor %}</pre>
-    <hr>
+    <main class="index">
+        <h1>{{ title }}</h1>
+        <table>
+{% if show_parent %}            <tr><td><a href="../">../</a></td><td class="num"></td><td class="date"></td></tr>
+{% endif %}{% for e in entries %}{% if e.is_dir %}            <tr><td><a href="{{ e.name|segment }}/">{{ e.name }}/</a></td><td class="num"></td><td class="date">{{ e.modified }}</td></tr>
+{% else %}            <tr><td><a href="{{ e.name|segment }}">{{ e.name }}</a></td><td class="num">{{ e.size|format_size }}</td><td class="date">{{ e.modified }}</td></tr>
+{% endif %}{% endfor %}        </table>
+    </main>
 </body>
 
 </html>

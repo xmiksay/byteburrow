@@ -17,7 +17,7 @@ use byteburrow::config::Config;
 use byteburrow::entity::entry::EntryType;
 use byteburrow::entity::{entry, group, shared, storage, user};
 use byteburrow::migration::Migrator;
-use byteburrow::web::{AppState, storage as storage_web, ws};
+use byteburrow::web::{AppState, ws};
 use sea_orm::{ActiveModelTrait, DatabaseConnection, EntityTrait, Set};
 use sea_orm_migration::MigratorTrait;
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -169,10 +169,10 @@ fn creating_a_public_share_returns_plaintext_but_persists_only_a_hash() {
         let entry_path = ent.path.clone();
         let owner_token = bearer_token(&db, owner).await;
 
-        let app = storage_web::router().with_state(make_app_state(db.clone()));
+        let app = byteburrow::web::routes().with_state(make_app_state(db.clone()));
 
         let req = Request::builder()
-            .uri(format!("/{}/share/{entry_path}", stor.id))
+            .uri(format!("/api/storage/{}/shares?path={entry_path}", stor.id))
             .method("POST")
             .header("Authorization", format!("Bearer {owner_token}"))
             .header("Content-Type", "application/json")
@@ -240,10 +240,10 @@ fn listing_shares_never_echoes_the_token() {
         .expect("insert share");
 
         let owner_token = bearer_token(&db, owner).await;
-        let app = storage_web::router().with_state(make_app_state(db.clone()));
+        let app = byteburrow::web::routes().with_state(make_app_state(db.clone()));
 
         let req = Request::builder()
-            .uri(format!("/{}/share/{}", stor.id, ent.path))
+            .uri(format!("/api/storage/{}/shares?path={}", stor.id, ent.path))
             .header("Authorization", format!("Bearer {owner_token}"))
             .body(Body::empty())
             .unwrap();
@@ -275,10 +275,10 @@ fn public_share_is_reachable_via_its_plaintext_token() {
         let entry_path = ent.path.clone();
         let owner_token = bearer_token(&db, owner).await;
 
-        let app = storage_web::router().with_state(make_app_state(db.clone()));
+        let app = byteburrow::web::routes().with_state(make_app_state(db.clone()));
 
         let req = Request::builder()
-            .uri(format!("/{}/share/{entry_path}", stor.id))
+            .uri(format!("/api/storage/{}/shares?path={entry_path}", stor.id))
             .method("POST")
             .header("Authorization", format!("Bearer {owner_token}"))
             .header("Content-Type", "application/json")
@@ -299,7 +299,8 @@ fn public_share_is_reachable_via_its_plaintext_token() {
 
         // Anonymous request using only the plaintext token must succeed.
         let req = Request::builder()
-            .uri(format!("/share/{plaintext}"))
+            .uri("/api/share")
+            .header("x-share-token", &plaintext)
             .body(Body::empty())
             .unwrap();
         let res = app.clone().oneshot(req).await.unwrap();
@@ -307,7 +308,8 @@ fn public_share_is_reachable_via_its_plaintext_token() {
 
         // A wrong/guessed token must not resolve to the same share.
         let req = Request::builder()
-            .uri("/share/not-the-real-token")
+            .uri("/api/share")
+            .header("x-share-token", "not-the-real-token")
             .body(Body::empty())
             .unwrap();
         let res = app.oneshot(req).await.unwrap();
@@ -333,11 +335,11 @@ fn thumbnail_endpoint_requires_auth_and_hash_access() {
         let owner_token = bearer_token(&db, owner.clone()).await;
         let stranger_token = bearer_token(&db, stranger).await;
 
-        let app = storage_web::router().with_state(make_app_state(db.clone()));
+        let app = byteburrow::web::routes().with_state(make_app_state(db.clone()));
 
         // No credentials at all: must be rejected before any file lookup.
         let req = Request::builder()
-            .uri(format!("/thumbnail/{hash_hex}/small"))
+            .uri(format!("/api/storage/thumbnail/{hash_hex}/small"))
             .body(Body::empty())
             .unwrap();
         let res = app.clone().oneshot(req).await.unwrap();
@@ -345,7 +347,7 @@ fn thumbnail_endpoint_requires_auth_and_hash_access() {
 
         // Authenticated but with no access to any storage holding this hash.
         let req = Request::builder()
-            .uri(format!("/thumbnail/{hash_hex}/small"))
+            .uri(format!("/api/storage/thumbnail/{hash_hex}/small"))
             .header("Authorization", format!("Bearer {stranger_token}"))
             .body(Body::empty())
             .unwrap();
@@ -356,7 +358,7 @@ fn thumbnail_endpoint_requires_auth_and_hash_access() {
         // for this test, so the handler reaches the (expected) 404 for the
         // *file*, proving the auth/access check itself let the request through.
         let req = Request::builder()
-            .uri(format!("/thumbnail/{hash_hex}/small"))
+            .uri(format!("/api/storage/thumbnail/{hash_hex}/small"))
             .header("Authorization", format!("Bearer {owner_token}"))
             .body(Body::empty())
             .unwrap();

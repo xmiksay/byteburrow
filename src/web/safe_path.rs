@@ -1,11 +1,13 @@
 //! Path validation at the request boundary (ADR 0005).
 //!
-//! Every storage-scoped request path — the generic REST routes
-//! (`/api/storage/{id}/...`), the share-by-id and share-token routes, and the
-//! WebDAV/CalDAV/CardDAV gateway including its `Destination` header — is
+//! Every storage-scoped request path — the URL path of the storage routes
+//! (`/api/storage/{id}/...`), the share-token routes (`/api/share/...`,
+//! `/s/{token}/...`) and the WebDAV/CalDAV/CardDAV gateway including its
+//! `Destination` header, plus the `?path=` query of the JSON routes — is
 //! checked here, after percent-decoding, before any extractor or authorization
 //! helper runs. A path with a `.` or `..` segment, a NUL or any other control
-//! character is rejected with 400.
+//! character is rejected with 400. Body-borne paths are validated by
+//! [`crate::web::scope::Scope`] before authorization.
 //!
 //! Why reject instead of normalize: the authorization helpers match a share's
 //! subtree by path prefix (`path_prefixes` in `web/mod.rs`) and do not collapse
@@ -45,8 +47,8 @@ pub fn decode(raw: &str) -> Result<String, ApiError> {
     Ok(decoded.into_owned())
 }
 
-/// `from_fn` middleware: validate the request path and, when present, the
-/// path of the WebDAV `Destination` header. Layered on the storage and DAV
+/// `from_fn` middleware: validate the request path, every `path` query
+/// parameter and, when present, the path of the WebDAV `Destination` header. Layered on the storage and DAV
 /// routers so it runs before the `Auth` extractor and every handler.
 pub async fn reject_unsafe_paths(request: Request, next: Next) -> axum::response::Response {
     if let Err(e) = check_request(&request) {
@@ -57,6 +59,13 @@ pub async fn reject_unsafe_paths(request: Request, next: Next) -> axum::response
 
 fn check_request(request: &Request) -> Result<(), ApiError> {
     decode(request.uri().path())?;
+    if let Some(query) = request.uri().query() {
+        for (key, value) in form_urlencoded::parse(query.as_bytes()) {
+            if key == "path" {
+                validate(&value)?;
+            }
+        }
+    }
     if let Some(dest) = request.headers().get(&DESTINATION) {
         destination_path(dest.as_bytes())?;
     }
@@ -127,6 +136,27 @@ mod tests {
             assert!(decode(p).is_err(), "{p:?} should be rejected");
         }
         assert_eq!(decode("/a%20b/c").expect("valid"), "/a b/c");
+    }
+
+    #[test]
+    fn query_path_is_checked_form_decoded() {
+        let check = |uri: &str| {
+            let req = Request::builder()
+                .uri(uri)
+                .body(axum::body::Body::empty())
+                .expect("req");
+            check_request(&req)
+        };
+        assert!(check("/api/storage/1/entries?path=a%20b/c").is_ok());
+        assert!(check("/api/storage/1/entries?path=a+b&x=..").is_ok());
+        for bad in [
+            "/api/storage/1/entries?path=..",
+            "/api/storage/1/entries?path=shared%2F..%2Fsecret",
+            "/api/storage/1/entries?x=1&path=a/./b",
+            "/api/storage/1/entries?path=a%00",
+        ] {
+            assert!(check(bad).is_err(), "{bad}");
+        }
     }
 
     #[test]

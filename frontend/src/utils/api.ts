@@ -1,81 +1,61 @@
-import type { components, Page } from '../api'
+// Typed JSON client: `openapi-fetch` over the generated `schema.d.ts`, so every
+// JSON URL, parameter and body is checked against the server's OpenAPI spec —
+// components never build JSON URLs by hand. Paths travel in `?path=` (encoded
+// once by the client). URLs with a path in the URL itself (raw bytes, index,
+// public links) come from `utils/url.ts`.
+import createClient from 'openapi-fetch'
+import type { components, Page, paths } from '../api'
 
 /** Error envelope returned by the API (`ErrorResponse` in the OpenAPI spec). */
 export type ApiError = components['schemas']['ErrorResponse']
 
 export type { Page }
 
-export async function apiCall<T>(
-  endpoint: string,
-  options: RequestInit = {}
-): Promise<T> {
-  const headers: Record<string, string> = {
-    'Content-Type': 'application/json',
-    ...(options.headers as Record<string, string>),
-  }
+export const client = createClient<paths>({
+  // Absolute, so `Request` also works outside a browser document (tests).
+  baseUrl: typeof window !== 'undefined' ? window.location.origin : '',
+  credentials: 'same-origin',
+  // Resolved per call, so a stubbed `fetch` (tests) is picked up.
+  fetch: (request: Request) => globalThis.fetch(request),
+})
 
-  const response = await fetch(endpoint, {
-    ...options,
-    headers,
-    credentials: 'same-origin',
-  })
-
-  if (!response.ok) {
-    const errorData: ApiError = await response.json().catch(() => ({
-      error: `Request failed with status ${response.status}`,
-    }))
-    throw new Error(errorData.error)
-  }
-
-  return response.json()
+interface FetchResult<T> {
+  data?: T
+  error?: unknown
+  response: Response
 }
 
-export const api = {
-  get: <T>(endpoint: string) => apiCall<T>(endpoint, { method: 'GET' }),
+/** The response data of an openapi-fetch call, or an `Error` with the API's message. */
+export async function unwrap<T>(call: Promise<FetchResult<T>>): Promise<NonNullable<T>> {
+  const { data, error, response } = await call
+  if (error !== undefined || !response.ok) {
+    const message = (error as Partial<ApiError> | undefined)?.error
+    throw new Error(message || `Request failed with status ${response.status}`)
+  }
+  return data as NonNullable<T>
+}
 
-  post: <T>(endpoint: string, data?: any) =>
-    apiCall<T>(endpoint, {
-      method: 'POST',
-      body: data ? JSON.stringify(data) : undefined,
-    }),
+/**
+ * Walk every page of a paginated list endpoint and return the flattened
+ * items, so callers keep a plain `T[]` view while the API is paginated.
+ */
+export async function getAllPages<T>(
+  fetchPage: (page: number, perPage: number) => Promise<Page<T>>,
+  perPage = 200,
+): Promise<T[]> {
+  const first = await fetchPage(1, perPage)
+  const items = [...first.items]
+  for (let page = 2; page <= first.total_pages; page++) {
+    items.push(...(await fetchPage(page, perPage)).items)
+  }
+  return items
+}
 
-  put: <T>(endpoint: string, data?: any) =>
-    apiCall<T>(endpoint, {
-      method: 'PUT',
-      body: data ? JSON.stringify(data) : undefined,
-    }),
-
-  putRaw: <T>(endpoint: string, data: string) =>
-    apiCall<T>(endpoint, {
-      method: 'PUT',
-      body: data,
-      headers: {
-        'Content-Type': 'text/plain',
-      },
-    }),
-
-  delete: <T>(endpoint: string) =>
-    apiCall<T>(endpoint, { method: 'DELETE' }),
-
-  /** GET a single page of a paginated list endpoint. */
-  getPage: <T>(endpoint: string, page = 1, perPage = 200) => {
-    const sep = endpoint.includes('?') ? '&' : '?'
-    return apiCall<Page<T>>(`${endpoint}${sep}page=${page}&per_page=${perPage}`, {
-      method: 'GET',
-    })
-  },
-
-  /**
-   * GET every page of a paginated list endpoint and return the flattened
-   * items. Lets callers keep a plain `T[]` view while the API is paginated.
-   */
-  getAll: async <T>(endpoint: string, perPage = 200): Promise<T[]> => {
-    const first = await api.getPage<T>(endpoint, 1, perPage)
-    const items = [...first.items]
-    for (let page = 2; page <= first.total_pages; page++) {
-      const next = await api.getPage<T>(endpoint, page, perPage)
-      items.push(...next.items)
-    }
-    return items
-  },
+/** Throw the API's error message for a failed raw (non-JSON) request. */
+export async function ensureOk(response: Response): Promise<Response> {
+  if (!response.ok) {
+    const body: Partial<ApiError> = await response.json().catch(() => ({}))
+    throw new Error(body.error || `Request failed with status ${response.status}`)
+  }
+  return response
 }

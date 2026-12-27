@@ -10,13 +10,14 @@ use axum::{
     http::{HeaderMap, HeaderName, HeaderValue, Method, StatusCode, header},
     response::{IntoResponse, Response},
 };
-use chrono::{DateTime, Utc};
 use std::sync::Arc;
 use std::time::SystemTime;
 
 use crate::auth::Auth;
 use crate::entity::entry::EntryType;
-use crate::storage::{Storage, WriteError, determine_content_type};
+use crate::storage::{Storage, WriteError, determine_content_type, etag};
+use crate::web::content::stat_response;
+use crate::web::index::dav_listing;
 use crate::web::{
     ApiError, AppState, bad_request, conflict, internal, not_found_msg,
     require_storage_path_access, require_storage_path_write_access,
@@ -119,8 +120,18 @@ async fn dispatch_inner(
     // string form rather than `Method` variants.
     match method.as_str() {
         "OPTIONS" => Ok(options_response()),
-        "GET" => get_handler(&auth, state, &storage, path, trailing_slash).await,
-        "HEAD" => head_handler(&auth, state, &storage, path, trailing_slash).await,
+        "GET" | "HEAD" => {
+            get_handler(
+                &auth,
+                state,
+                &storage,
+                path,
+                trailing_slash,
+                &method,
+                &headers,
+            )
+            .await
+        }
         "DELETE" => delete_handler(&auth, state, &storage, path, &headers).await,
         "MKCOL" => mkcol_handler(&auth, state, &storage, path, &headers).await,
         "MKCALENDAR" => super::caldav::mkcalendar(&auth, state, &storage, path).await,
@@ -169,11 +180,13 @@ async fn get_handler(
     storage: &Storage,
     path: &str,
     trailing_slash: bool,
+    method: &Method,
+    headers: &HeaderMap,
 ) -> Result<Response, ApiError> {
     require_storage_path_access(auth, &storage.model, path, &state.db).await?;
 
     let stat = storage
-        .stat_entry(path)
+        .stat(path)
         .await
         .map_err(|e| map_io_to_api(e, path))?;
 
@@ -184,105 +197,12 @@ async fn get_handler(
         if !trailing_slash && !path.is_empty() {
             return redirect_to_collection(storage.model.id, path);
         }
-        return Ok(directory_listing(storage, path).await);
+        return dav_listing(state, storage, path).await;
     }
 
-    serve_file(storage, path, &stat).await
-}
-
-async fn head_handler(
-    auth: &Auth,
-    state: &Arc<AppState>,
-    storage: &Storage,
-    path: &str,
-    trailing_slash: bool,
-) -> Result<Response, ApiError> {
-    // HEAD shares authorization and content-type logic with GET; we just drop
-    // the body. Reusing `get_handler` then emptying the body keeps them in
-    // sync.
-    let mut resp = get_handler(auth, state, storage, path, trailing_slash).await?;
-    if resp.status() == StatusCode::OK {
-        *resp.body_mut() = Body::empty();
-    }
-    Ok(resp)
-}
-
-/// Stream a file's bytes (GET) via `tower_http`'s `ServeFile` (range
-/// requests, streamed from disk), overriding Content-Type with our own
-/// detector and adding an ETag.
-async fn serve_file(
-    storage: &Storage,
-    path: &str,
-    stat: &crate::storage::EntryStat,
-) -> Result<Response, ApiError> {
-    use tower::Service;
-
-    let etag = weak_etag(stat.size, stat.modified_at);
-
-    use tower_http::services::ServeFile;
-
-    let full_path = storage
-        .resolve_safe_path(path)
-        .await
-        .map_err(|e| map_io_to_api(e, path))?;
-    let content_type = determine_content_type(&full_path, &[]);
-
-    let mut service = ServeFile::new(full_path);
-    let req = Request::builder()
-        .method(Method::GET)
-        .uri("/")
-        .body(Body::empty())
-        .map_err(|e| internal(e.to_string()))?;
-    let mut resp = Service::<Request<Body>>::call(&mut service, req)
-        .await
-        .map_err(|e| internal(format!("ServeFile failed: {e:?}")))?
-        .into_response();
-
-    let headers = resp.headers_mut();
-    headers.insert(header::CONTENT_TYPE, header_value(content_type)?);
-    headers.insert(header::ETAG, header_value(&etag)?);
-    headers.insert(header::ACCEPT_RANGES, HeaderValue::from_static("bytes"));
-
-    Ok(resp)
-}
-
-/// Build a minimal `text/html` directory listing for a storage path. This is
-/// what a browser sees when GETting a collection directly over `/dav/...`.
-async fn directory_listing(storage: &Storage, path: &str) -> Response {
-    let entries = storage.list_directory_fs(path).await.unwrap_or_default();
-    let mut html = String::from("<!DOCTYPE html><html><head><meta charset=\"utf-8\"><title>");
-    html.push_str(&escape_html(path));
-    html.push_str("</title></head><body><h1>");
-    html.push_str(&escape_html(if path.is_empty() { "/" } else { path }));
-    html.push_str("</h1><ul>");
-    if !path.is_empty() {
-        html.push_str("<li><a href=\"../\">../</a></li>");
-    }
-    for e in entries {
-        let name = e.path.rsplit('/').next().unwrap_or(&e.path).to_string();
-        let slash = if matches!(e.entry_type, EntryType::Directory) {
-            "/"
-        } else {
-            ""
-        };
-        // The `href` is an attribute context: percent-encode the name (so it
-        // is a valid URL and contains no `"` to break the attribute), then the
-        // slash is a literal path separator. The link text is element content,
-        // so it only needs HTML-escaping.
-        let href_name = encode_path_segment(&name);
-        let text_name = escape_html(&name);
-        html.push_str(&format!(
-            "<li><a href=\"{href_name}{slash}\">{text_name}{slash}</a></li>",
-        ));
-    }
-    html.push_str("</ul></body></html>");
-
-    let mut headers = HeaderMap::new();
-    headers.insert(
-        header::CONTENT_TYPE,
-        HeaderValue::from_static("text/html; charset=utf-8"),
-    );
-    (StatusCode::OK, headers, html).into_response()
+    // The shared read API response (Range, ETag, conditional GET; HEAD
+    // carries no body).
+    stat_response(storage, path, &stat, method, headers, false).await
 }
 
 fn redirect_to_collection(storage_id: i32, path: &str) -> Result<Response, ApiError> {
@@ -335,7 +255,7 @@ async fn put_handler(
         )
         .await
         .map_err(|e| map_write_err(e, path))?;
-    let etag = weak_etag(row.size as u64, row.modified_at.and_utc());
+    let etag = etag(row.size as u64, row.modified_at.and_utc());
 
     let mut headers = HeaderMap::new();
     headers.insert(header::ETAG, header_value(&etag)?);
@@ -618,10 +538,7 @@ fn build_response(
         props.push(DavProp::text("creationdate", s));
     }
     if pf.wants("getetag") {
-        props.push(DavProp::text(
-            "getetag",
-            weak_etag(stat.size, stat.modified_at),
-        ));
+        props.push(DavProp::text("getetag", etag(stat.size, stat.modified_at)));
     }
     if pf.wants("supportedlock") {
         props.push(DavProp::raw(
@@ -665,13 +582,6 @@ fn build_response(
         props,
         status: None,
     }
-}
-
-/// A weak validator ETag from size + mtime — cheap, no hash job needed on
-/// every PROPFIND. Format: `W/"<hex-size>-<secs>"` (mtime from `EntryStat`).
-fn weak_etag(size: u64, modified_at: DateTime<Utc>) -> String {
-    let mtime = modified_at.timestamp().try_into().unwrap_or(0u64);
-    format!("W/\"{size:x}-{mtime:x}\"")
 }
 
 // ---------------------------------------------------------------------------

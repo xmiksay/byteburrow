@@ -1,8 +1,6 @@
 import { describe, it, expect, afterEach, vi } from 'vitest'
 import { faceService } from './face'
-
-const jsonResponse = (body: unknown, ok = true, status = 200): Response =>
-  ({ ok, status, json: () => Promise.resolve(body) }) as Response
+import { fetchCall, jsonResponse } from '../utils/fetchMock'
 
 describe('faceService', () => {
   afterEach(() => {
@@ -18,56 +16,46 @@ describe('faceService', () => {
     const result = await faceService.rematch()
 
     expect(result.message).toBe('Face re-match queued')
-    expect(fetchMock).toHaveBeenCalledWith(
-      '/api/face/rematch',
-      expect.objectContaining({ method: 'POST' }),
-    )
+    expect(await fetchCall(fetchMock.mock.calls[0])).toMatchObject({
+      url: '/api/face/rematch',
+      method: 'POST',
+    })
   })
 
   it('builds the refs query from the filters', async () => {
-    const fetchMock = vi.fn().mockResolvedValue(
-      jsonResponse({ items: [], page: 1, per_page: 50, total: 0, total_pages: 1 }),
-    )
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValue(jsonResponse({ items: [], page: 1, per_page: 50, total: 0, total_pages: 1 }))
     vi.stubGlobal('fetch', fetchMock)
 
-    await faceService.getRefs(
-      { contact_id: 7, confirmed: true, unassigned: true },
-      2,
-      25,
-    )
+    await faceService.getRefs({ contact_id: 7, confirmed: true, unassigned: true }, 2, 25)
 
-    expect(fetchMock).toHaveBeenCalledWith(
+    expect((await fetchCall(fetchMock.mock.calls[0])).url).toBe(
       '/api/face/refs?page=2&per_page=25&contact_id=7&confirmed=true&unassigned=true',
-      expect.objectContaining({ method: 'GET' }),
     )
   })
 
   it('omits unset filters from the refs query', async () => {
-    const fetchMock = vi.fn().mockResolvedValue(
-      jsonResponse({ items: [], page: 1, per_page: 50, total: 0, total_pages: 1 }),
-    )
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValue(jsonResponse({ items: [], page: 1, per_page: 50, total: 0, total_pages: 1 }))
     vi.stubGlobal('fetch', fetchMock)
 
     await faceService.getRefs()
 
-    expect(fetchMock).toHaveBeenCalledWith(
-      '/api/face/refs?page=1&per_page=50',
-      expect.objectContaining({ method: 'GET' }),
-    )
+    expect((await fetchCall(fetchMock.mock.calls[0])).url).toBe('/api/face/refs?page=1&per_page=50')
   })
 
   it('sends contact_id only when confirming with an explicit contact', async () => {
-    const fetchMock = vi.fn().mockResolvedValue(jsonResponse({ message: 'ok' }))
+    const fetchMock = vi.fn().mockImplementation(() => Promise.resolve(jsonResponse({ message: 'ok' })))
     vi.stubGlobal('fetch', fetchMock)
 
     await faceService.confirmFace(3)
     await faceService.confirmFace(4, 9)
 
-    const [first, second] = fetchMock.mock.calls
-    expect(first[0]).toBe('/api/face/refs/3/confirm')
-    expect(JSON.parse(first[1].body)).toEqual({})
-    expect(second[0]).toBe('/api/face/refs/4/confirm')
-    expect(JSON.parse(second[1].body)).toEqual({ contact_id: 9 })
+    const [first, second] = await Promise.all(fetchMock.mock.calls.map(fetchCall))
+    expect(first).toEqual({ url: '/api/face/refs/3/confirm', method: 'POST', body: {} })
+    expect(second).toEqual({ url: '/api/face/refs/4/confirm', method: 'POST', body: { contact_id: 9 } })
   })
 
   it('clears a label by assigning null', async () => {
@@ -76,9 +64,10 @@ describe('faceService', () => {
 
     await faceService.assignFace(12, { contact_id: null })
 
-    const [call] = fetchMock.mock.calls
-    expect(call[0]).toBe('/api/face/refs/12/assignment')
-    expect(call[1].method).toBe('PUT')
-    expect(JSON.parse(call[1].body)).toEqual({ contact_id: null })
+    expect(await fetchCall(fetchMock.mock.calls[0])).toEqual({
+      url: '/api/face/refs/12/assignment',
+      method: 'PUT',
+      body: { contact_id: null },
+    })
   })
 })

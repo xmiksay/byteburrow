@@ -1,8 +1,9 @@
 //! Regression suite for ADR 0005 path scoping: a share recipient must not
 //! escape the shared subtree through `.`/`..` segments (raw or
-//! percent-encoded, incl. an encoded `/`) or control characters — on the
-//! generic REST routes, the share-by-id routes and every WebDAV verb including
-//! the COPY/MOVE `Destination` header. Also pins the WebDAV COPY/MOVE
+//! percent-encoded, incl. an encoded `/`) or control characters — in the URL
+//! path and the `?path=` query of the storage routes, on the share-token routes
+//! (`/api/share/…`, `/s/{token}/…`) and on every WebDAV verb including the
+//! COPY/MOVE `Destination` header (ADR 0016 decision 7). Also pins the WebDAV COPY/MOVE
 //! authorization rules (MOVE needs write on source and destination; no
 //! cross-storage COPY/MOVE).
 //!
@@ -23,7 +24,7 @@ struct Fixture {
     root: PathBuf,
     bearer: String,
     basic: String,
-    rw_share: i32,
+    rw_token: String,
     db: sea_orm::DatabaseConnection,
 }
 
@@ -37,13 +38,14 @@ async fn fixture() -> Fixture {
         std::fs::write(root.join(dir).join(file), dir).expect("write");
     }
     share_dir(&db, &stor, "ro", &recipient, false).await;
-    let rw_share = share_dir(&db, &stor, "rw", &recipient, true).await;
+    share_dir(&db, &stor, "rw", &recipient, true).await;
+    let rw_token = public_share(&db, &stor, "rw", true).await;
     Fixture {
         bearer: bearer(&db, &recipient).await,
         basic: basic(&recipient.username, "recip-pw"),
         stor,
         root,
-        rw_share,
+        rw_token,
         db,
     }
 }
@@ -77,6 +79,18 @@ impl Fixture {
         send(app, req).await.0
     }
 
+    /// A request on the full app with the share token in `X-Share-Token`.
+    async fn token(&self, method: Method, uri: &str, body: Option<&str>) -> StatusCode {
+        let req = Request::builder()
+            .method(method)
+            .uri(uri)
+            .header("x-share-token", &self.rw_token)
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(body.unwrap_or_default().to_string()))
+            .expect("request");
+        send(full_app(&self.db), req).await.0
+    }
+
     fn dest(&self, path: &str) -> String {
         format!("http://localhost/dav/storage/{}/{path}", self.stor.id)
     }
@@ -94,24 +108,40 @@ const TRAVERSALS: [&str; 4] = [
     "rw%2F..%2Fother%2Fsecret.txt",
 ];
 
+/// The same traversals as a `?path=` query value (`/` encoded or not).
+const QUERY_TRAVERSALS: [&str; 4] = [
+    "rw/../other/secret.txt",
+    "rw/%2e%2e/other/secret.txt",
+    "rw%2F..%2Fother%2Fsecret.txt",
+    "rw/./a.txt",
+];
+
 #[test]
 fn rest_reads_reject_dot_segments() {
     runtime().block_on(async {
         let f = fixture().await;
         let id = f.stor.id;
         assert_eq!(
-            f.rest(Method::GET, &format!("/{id}/show/rw/a.txt"), None)
+            f.rest(Method::GET, &format!("/{id}/raw/rw/a.txt"), None)
                 .await,
             StatusCode::OK
         );
         for p in TRAVERSALS {
-            for op in ["show", "raw", "list", "index"] {
+            for op in ["raw", "index"] {
                 let s = f.rest(Method::GET, &format!("/{id}/{op}/{p}"), None).await;
                 assert_eq!(s, StatusCode::BAD_REQUEST, "{op}/{p}");
             }
         }
+        for p in QUERY_TRAVERSALS {
+            for op in ["entries", "shares"] {
+                let s = f
+                    .rest(Method::GET, &format!("/{id}/{op}?path={p}"), None)
+                    .await;
+                assert_eq!(s, StatusCode::BAD_REQUEST, "{op}?path={p}");
+            }
+        }
         for p in ["rw/./a.txt", "rw/a%00b", "rw/a%0Ab"] {
-            let s = f.rest(Method::GET, &format!("/{id}/show/{p}"), None).await;
+            let s = f.rest(Method::GET, &format!("/{id}/raw/{p}"), None).await;
             assert_eq!(s, StatusCode::BAD_REQUEST, "{p}");
         }
     });
@@ -124,33 +154,43 @@ fn rest_writes_reject_dot_segments() {
         let id = f.stor.id;
         for p in TRAVERSALS {
             let upd = f
-                .rest(Method::PUT, &format!("/{id}/update/{p}"), Some("\"pwned\""))
+                .rest(Method::PUT, &format!("/{id}/raw/{p}"), Some("\"pwned\""))
                 .await;
-            assert_eq!(upd, StatusCode::BAD_REQUEST, "update {p}");
+            assert_eq!(upd, StatusCode::BAD_REQUEST, "raw PUT {p}");
+        }
+        for p in QUERY_TRAVERSALS {
             let rm = f
-                .rest(Method::DELETE, &format!("/{id}/remove/{p}"), None)
+                .rest(Method::DELETE, &format!("/{id}/entries?path={p}"), None)
                 .await;
             assert_eq!(rm, StatusCode::BAD_REQUEST, "remove {p}");
         }
-        // A body-borne destination is validated by the authz helper too.
-        let body = r#"{"new_path":"rw/../other/moved.txt"}"#;
+        // Body-borne paths are validated before authorization too.
+        let body = r#"{"path":"rw/../other/moved.txt"}"#;
         let s = f
-            .rest(Method::POST, &format!("/{id}/rename/rw/a.txt"), Some(body))
+            .rest(
+                Method::PATCH,
+                &format!("/{id}/entries?path=rw/a.txt"),
+                Some(body),
+            )
+            .await;
+        assert_eq!(s, StatusCode::BAD_REQUEST);
+        let body = r#"{"path":"rw/../other/new.txt","entry_type":"File"}"#;
+        let s = f
+            .rest(Method::POST, &format!("/{id}/entries"), Some(body))
             .await;
         assert_eq!(s, StatusCode::BAD_REQUEST);
         assert!(f.root.join("rw/a.txt").exists());
+        assert!(!f.root.join("other/new.txt").exists());
         f.secret_intact();
     });
 }
 
 #[test]
-fn share_by_id_routes_reject_dot_segments() {
+fn share_token_routes_reject_dot_segments() {
     runtime().block_on(async {
         let f = fixture().await;
-        let sid = f.rw_share;
         assert_eq!(
-            f.rest(Method::GET, &format!("/share/{sid}/show/a.txt"), None)
-                .await,
+            f.token(Method::GET, "/api/share/raw/a.txt", None).await,
             StatusCode::OK
         );
         for p in [
@@ -159,19 +199,24 @@ fn share_by_id_routes_reject_dot_segments() {
             "..%2Fother%2Fsecret.txt",
         ] {
             let s = f
-                .rest(Method::GET, &format!("/share/{sid}/show/{p}"), None)
+                .token(Method::GET, &format!("/api/share/raw/{p}"), None)
                 .await;
-            assert_eq!(s, StatusCode::BAD_REQUEST, "{p}");
+            assert_eq!(s, StatusCode::BAD_REQUEST, "raw {p}");
+            let s = f
+                .token(Method::GET, &format!("/api/share/entries?path={p}"), None)
+                .await;
+            assert_eq!(s, StatusCode::BAD_REQUEST, "entries {p}");
+            let s = f
+                .token(Method::GET, &format!("/s/{}/{p}", f.rw_token), None)
+                .await;
+            assert_eq!(s, StatusCode::BAD_REQUEST, "/s/ {p}");
         }
-        let body = r#"{"new_path":"../other/moved.txt"}"#;
+        let body = r#"{"path":"../other/moved.txt"}"#;
         let s = f
-            .rest(
-                Method::POST,
-                &format!("/share/{sid}/rename/a.txt"),
-                Some(body),
-            )
+            .token(Method::PATCH, "/api/share/entries?path=a.txt", Some(body))
             .await;
         assert_eq!(s, StatusCode::BAD_REQUEST);
+        assert!(f.root.join("rw/a.txt").exists());
         f.secret_intact();
     });
 }

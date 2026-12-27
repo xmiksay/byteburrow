@@ -25,6 +25,7 @@ import { storageService } from '../services/storage'
 import { tagService } from '../services/tag'
 import type { DirectoryEntry, Shared, Storage, Tag } from '../types'
 import { formatSize, formatDate, getBasename, isViewableAsText, isImage, isMediaFile, getThumbnailUrl, sortEntries } from '../utils/file'
+import { rawUrl } from '../utils/url'
 import MediaViewer from './MediaViewer.vue'
 import Thumb from './Thumb.vue'
 import FileViewer from './FileViewer.vue'
@@ -68,6 +69,17 @@ const mockStorage = computed<Storage>(() => ({
   default_group: 0,
   ignore_patterns: ''
 }))
+
+// The view's path (route, breadcrumbs) is relative to the share root; the
+// storage routes take storage paths (ADR 0016: recipients browse a share
+// through `/api/storage/{storage_id}/…`).
+const storagePath = (relative: string) =>
+  [selectedShare.value?.path ?? '', relative].filter(s => s).join('/')
+
+const relativePath = (path: string) => {
+  const root = selectedShare.value?.path ?? ''
+  return root && path.startsWith(`${root}/`) ? path.slice(root.length + 1) : root === path ? '' : path
+}
 
 const pathSegments = computed(() => {
   if (!currentPath.value) return []
@@ -119,7 +131,10 @@ const fetchEntries = async () => {
   try {
     loading.value = true
     error.value = null
-    const response = await storageService.listShareDirectory(selectedShare.value.id, currentPath.value)
+    const response = await storageService.listDirectory(
+      selectedShare.value.storage_id,
+      storagePath(currentPath.value),
+    )
     entries.value = response.entries
   } catch (err: any) {
     error.value = 'Failed to load directory: ' + err.message
@@ -164,7 +179,7 @@ watch(
 
 const getFileUrl = (entry: DirectoryEntry, mode: 'show' | 'download') => {
   if (!selectedShare.value) return '#'
-  return `/api/storage/share/${selectedShare.value.id}/${mode}/${entry.path}`
+  return rawUrl(selectedShare.value.storage_id, entry.path, { download: mode === 'download' })
 }
 
 const sortedEntries = computed(() => {
@@ -186,7 +201,7 @@ const getShareLabel = (share: Shared) => {
 
 const handleEntryClick = (entry: DirectoryEntry) => {
   if (entry.entry_type === 'Directory' || (entry.entry_type === 'Symlink' && !isMediaFile(entry.path) && !isViewableAsText(entry.path))) {
-    navigateTo(entry.path)
+    navigateTo(relativePath(entry.path))
   } else if (isViewableAsText(entry.path)) {
     openFileViewer(entry)
   } else if (isMediaFile(entry.path)) {
@@ -229,7 +244,7 @@ const handleCreate = async () => {
     const path = currentPath.value 
       ? `${currentPath.value}/${newEntryName.value.trim()}`
       : newEntryName.value.trim()
-    await storageService.createShareEntry(selectedShare.value.id, path, createType.value)
+    await storageService.createEntry(selectedShare.value.storage_id, storagePath(path), createType.value)
     showCreateModal.value = false
     newEntryName.value = ''
     await fetchEntries()
@@ -257,7 +272,7 @@ const handleRename = async () => {
     renaming.value = true
     const parentPath = entryToRename.value.path.split('/').slice(0, -1).join('/')
     const newPath = parentPath ? `${parentPath}/${newName.value.trim()}` : newName.value.trim()
-    await storageService.renameShareEntry(selectedShare.value.id, entryToRename.value.path, newPath)
+    await storageService.renameEntry(selectedShare.value.storage_id, entryToRename.value.path, newPath)
     entryToRename.value = null
     newName.value = ''
     await fetchEntries()
@@ -277,7 +292,7 @@ const handleDelete = async () => {
   
   try {
     deleting.value = true
-    await storageService.removeShareEntry(selectedShare.value.id, entryToDelete.value.path)
+    await storageService.removeEntry(selectedShare.value.storage_id, entryToDelete.value.path)
     entryToDelete.value = null
     await fetchEntries()
   } catch (err: any) {
@@ -517,7 +532,6 @@ onMounted(() => {
       v-if="selectedFile && selectedShare"
       :storage="mockStorage"
       :entry="selectedFile"
-      :share-id="selectedShare.id"
       :read-only="!canWrite"
       @close="closeFileViewer"
       @tags-updated="handleViewerTagsUpdated"
@@ -528,7 +542,6 @@ onMounted(() => {
       v-if="selectedMediaFile && selectedShare"
       :storage="mockStorage"
       :entry="selectedMediaFile"
-      :share-id="selectedShare.id"
       @close="selectedMediaFile = null"
     />
 
@@ -537,7 +550,6 @@ onMounted(() => {
       v-if="showTagsModal && entryForTags && selectedShare"
       :storage="mockStorage"
       :entry="entryForTags"
-      :share-id="selectedShare.id"
       @close="showTagsModal = false"
       @updated="handleTagsUpdated"
     />

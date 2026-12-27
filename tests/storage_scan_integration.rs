@@ -351,7 +351,7 @@ fn listing_get_does_not_create_entry_rows() {
 
         // Root listing…
         let req = Request::builder()
-            .uri(format!("/{}/list", stor.id))
+            .uri(format!("/{}/entries", stor.id))
             .header("Authorization", format!("Bearer {token}"))
             .body(Body::empty())
             .unwrap();
@@ -360,7 +360,7 @@ fn listing_get_does_not_create_entry_rows() {
 
         // …and a subdirectory listing (both used to dispatch hash jobs).
         let req = Request::builder()
-            .uri(format!("/{}/list/sub", stor.id))
+            .uri(format!("/{}/entries?path=sub", stor.id))
             .header("Authorization", format!("Bearer {token}"))
             .body(Body::empty())
             .unwrap();

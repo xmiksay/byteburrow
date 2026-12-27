@@ -1,0 +1,246 @@
+//! The browsable index (ADR 0016 decisions 5–6): a plain server-rendered HTML
+//! listing with relative links that works without JavaScript (Kodi, wget,
+//! browsers), and file bytes for a file path. One renderer serves the storage
+//! index `GET /api/storage/{id}/index[/{*path}]`, public share links
+//! `GET /s/{token}/[{*path}]` (`share_public.rs`) and DAV collection GETs. The
+//! page links the base stylesheet the SPA shares (`/base.css`).
+//!
+//! Index auth: Basic with an **app password** or the web session cookie;
+//! account-password Basic and Bearer session tokens are refused. The route is
+//! GET-only, so a cookie never authorizes anything but reading.
+
+use crate::auth::Auth;
+use crate::entity::entry::EntryType;
+use crate::storage::{DirectoryEntry, Storage, format_size};
+use crate::web::content::{read_err, stat_response};
+use crate::web::scope::{Scope, Wildcard};
+use crate::web::{ApiError, AppState, internal, not_found_msg};
+use axum::{
+    extract::{OriginalUri, State},
+    http::{HeaderMap, HeaderValue, Method, StatusCode, header},
+    response::{Html, IntoResponse, Redirect, Response},
+};
+use percent_encoding::{AsciiSet, CONTROLS, utf8_percent_encode};
+use std::sync::Arc;
+
+/// Everything special in a URL path segment or an HTML attribute.
+const SEGMENT: &AsciiSet = &CONTROLS
+    .add(b' ')
+    .add(b'"')
+    .add(b'#')
+    .add(b'%')
+    .add(b'\'')
+    .add(b'/')
+    .add(b'<')
+    .add(b'>')
+    .add(b'?')
+    .add(b'\\')
+    .add(b'`')
+    .add(b'{')
+    .add(b'|')
+    .add(b'}');
+
+/// Percent-encode one path segment for a relative `href` (ASCII-only output,
+/// safe inside a quoted attribute).
+pub fn encode_segment(s: &str) -> String {
+    utf8_percent_encode(s, SEGMENT).to_string()
+}
+
+/// The HTML template environment (`directory_index.html` + its filters).
+pub fn build_jinja() -> anyhow::Result<minijinja::Environment<'static>> {
+    use anyhow::Context;
+
+    let mut jinja = minijinja::Environment::new();
+    jinja
+        .add_template(
+            "directory_index.html",
+            include_str!("../../templates/directory_index.html"),
+        )
+        .context("compile directory_index template")?;
+    jinja.add_filter("format_size", |bytes: i64| format_size(bytes));
+    jinja.add_filter("segment", |s: String| encode_segment(&s));
+    Ok(jinja)
+}
+
+#[derive(serde::Serialize)]
+struct Row {
+    name: String,
+    is_dir: bool,
+    size: i64,
+    modified: String,
+}
+
+/// Render the listing of `entries` (directories first, then by name).
+pub fn render_listing(
+    jinja: &minijinja::Environment<'static>,
+    title: &str,
+    show_parent: bool,
+    entries: &[DirectoryEntry],
+) -> Result<Response, ApiError> {
+    let mut rows: Vec<Row> = entries
+        .iter()
+        .map(|e| Row {
+            name: e.path.rsplit('/').next().unwrap_or(&e.path).to_string(),
+            is_dir: e.entry_type == EntryType::Directory,
+            size: e.size,
+            modified: e.modified_at.format("%Y-%m-%d %H:%M").to_string(),
+        })
+        .collect();
+    rows.sort_by(|a, b| b.is_dir.cmp(&a.is_dir).then_with(|| a.name.cmp(&b.name)));
+    let html = jinja
+        .get_template("directory_index.html")
+        .and_then(|t| {
+            t.render(minijinja::context! {
+                title,
+                show_parent,
+                entries => minijinja::value::Serde(&rows),
+            })
+        })
+        .map_err(|e| internal(format!("render directory index: {e}")))?;
+    Ok(Html(html).into_response())
+}
+
+/// Serve `client` (a path in `scope`) as a listing or as file bytes.
+/// `uri_path` is the request's original, still percent-encoded path: a
+/// directory requested without a trailing slash is redirected to one, so the
+/// listing's relative links resolve.
+pub async fn browse(
+    state: &AppState,
+    scope: &Scope,
+    client: &str,
+    uri_path: &str,
+    method: &Method,
+    headers: &HeaderMap,
+) -> Result<Response, ApiError> {
+    let path = scope.read(client, &state.db).await?;
+    let stat = scope.storage.stat(&path).await.map_err(read_err)?;
+    match stat.kind {
+        EntryType::Directory if !uri_path.ends_with('/') => {
+            Ok(Redirect::permanent(&format!("{uri_path}/")).into_response())
+        }
+        EntryType::Directory => {
+            let entries = scope
+                .storage
+                .list_directory_fs(&path)
+                .await
+                .map_err(read_err)?;
+            let client = scope.client_path(&path);
+            let title = format!("Index of {}/{client}", scope.label());
+            render_listing(&state.jinja, &title, !client.is_empty(), &entries)
+        }
+        EntryType::File => {
+            stat_response(&scope.storage, &path, &stat, method, headers, false).await
+        }
+        _ => Err(not_found_msg("File not found")),
+    }
+}
+
+/// Index auth (ADR 0016 decision 6): an `Authorization` header must carry an
+/// app password; without one the caller came in on the session cookie.
+fn require_index_auth(auth: &Auth, headers: &HeaderMap) -> Result<(), Response> {
+    if headers.contains_key(header::AUTHORIZATION) && !auth.via_app_password {
+        return Err((
+            StatusCode::UNAUTHORIZED,
+            [(
+                header::WWW_AUTHENTICATE,
+                HeaderValue::from_static("Basic realm=\"Cloud\""),
+            )],
+            "The index accepts an app password or the web session",
+        )
+            .into_response());
+    }
+    Ok(())
+}
+
+/// Browsable index of a storage path (HTML listing or file bytes)
+/// GET /api/storage/{id}/index[/{*path}]
+pub(crate) async fn storage_index_handler(
+    scope: Scope,
+    Wildcard(client): Wildcard,
+    OriginalUri(uri): OriginalUri,
+    State(state): State<Arc<AppState>>,
+    method: Method,
+    headers: HeaderMap,
+) -> Response {
+    if let Some(auth) = scope.auth()
+        && let Err(denied) = require_index_auth(auth, &headers)
+    {
+        return denied;
+    }
+    browse(&state, &scope, &client, uri.path(), &method, &headers)
+        .await
+        .into_response()
+}
+
+/// The listing a DAV client gets when it GETs a collection.
+pub async fn dav_listing(
+    state: &AppState,
+    storage: &Storage,
+    path: &str,
+) -> Result<Response, ApiError> {
+    let entries = storage.list_directory_fs(path).await.map_err(read_err)?;
+    let title = format!("Index of {}/{path}", storage.model.name);
+    render_listing(&state.jinja, &title, !path.is_empty(), &entries)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn entry(path: &str, dir: bool) -> DirectoryEntry {
+        DirectoryEntry {
+            id: None,
+            storage_id: 1,
+            user_id: 1,
+            group_id: 1,
+            parent_id: None,
+            path: path.to_string(),
+            hash: None,
+            entry_type: if dir {
+                EntryType::Directory
+            } else {
+                EntryType::File
+            },
+            notify: false,
+            size: 2048,
+            modified_at: chrono::Utc::now(),
+            created_at: chrono::Utc::now(),
+        }
+    }
+
+    async fn body(res: Response) -> String {
+        let bytes = axum::body::to_bytes(res.into_body(), usize::MAX)
+            .await
+            .expect("body");
+        String::from_utf8(bytes.to_vec()).expect("utf8")
+    }
+
+    #[test]
+    fn segments_are_encoded_for_hrefs() {
+        assert_eq!(encode_segment("a b#c?d%e"), "a%20b%23c%3Fd%25e");
+        assert_eq!(encode_segment(r#"x"y'z/<>"#), "x%22y%27z%2F%3C%3E");
+        assert_eq!(encode_segment("čaj.txt"), "%C4%8Daj.txt");
+    }
+
+    #[tokio::test]
+    async fn listing_links_are_relative_encoded_and_escaped() {
+        let jinja = build_jinja().expect("jinja");
+        let entries = [
+            entry("docs/z dir", true),
+            entry("docs/evil\" <b>#1?.txt", false),
+        ];
+        let html =
+            body(render_listing(&jinja, "Index of s/docs", true, &entries).expect("render")).await;
+        assert!(html.contains("href=\"/base.css\""), "{html}");
+        assert!(html.contains("<a href=\"../\">../</a>"), "{html}");
+        assert!(html.contains("href=\"z%20dir/\""), "{html}");
+        assert!(
+            html.contains("href=\"evil%22%20%3Cb%3E%231%3F.txt\""),
+            "{html}"
+        );
+        assert!(!html.contains("<b>#1"), "link text is HTML-escaped: {html}");
+        assert!(html.contains("2.0 KB"), "{html}");
+        // Directories come first.
+        assert!(html.find("z%20dir").expect("dir") < html.find("evil%22").expect("file"));
+    }
+}

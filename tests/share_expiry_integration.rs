@@ -5,7 +5,7 @@
 //! share whose `expires_at` is strictly before `now` fails every share-access
 //! route with `ApiError::Gone` → HTTP 410 and body
 //! `{"error": "Share has expired"}`. These tests create a share through the
-//! real handler (`POST /:id/share/*path` with `expires_in_days`), backdate
+//! real handler (`POST /api/storage/{id}/shares?path=` with `expires_in_days`), backdate
 //! the row's `expires_at` directly via a SeaORM update, and verify the public
 //! share routes react accordingly.
 //!
@@ -29,7 +29,7 @@ use byteburrow::config::Config;
 use byteburrow::entity::entry::EntryType;
 use byteburrow::entity::{entry, group, shared, storage, user};
 use byteburrow::migration::Migrator;
-use byteburrow::web::{AppState, storage as storage_web};
+use byteburrow::web::AppState;
 use chrono::Utc;
 use minijinja::Environment;
 use sea_orm::{ActiveModelTrait, DatabaseConnection, EntityTrait, Set};
@@ -184,7 +184,7 @@ async fn setup_storage(db: &DatabaseConnection) -> (i32, String, std::path::Path
 }
 
 /// Create a public-link share on the `shared` entry through the real handler
-/// (`POST /:id/share/*path`). Returns `(share_id, plaintext_token)`.
+/// (`POST /api/storage/{id}/shares?path=`). Returns `(share_id, plaintext_token)`.
 async fn create_public_share(
     app: &axum::Router,
     bearer: &str,
@@ -192,7 +192,7 @@ async fn create_public_share(
     expires_in_days: serde_json::Value,
 ) -> (i32, String) {
     let req = Request::builder()
-        .uri(format!("/{storage_id}/share/shared"))
+        .uri(format!("/api/storage/{storage_id}/shares?path=shared"))
         .method("POST")
         .header("Authorization", format!("Bearer {bearer}"))
         .header("Content-Type", "application/json")
@@ -249,7 +249,7 @@ fn expired_share_returns_410_gone_on_share_index() {
     runtime().block_on(async {
         let db = test_db().await.clone();
         let (storage_id, owner_token, _test_dir) = setup_storage(&db).await;
-        let app = storage_web::router().with_state(make_app_state(db.clone()));
+        let app = byteburrow::web::routes().with_state(make_app_state(db.clone()));
 
         let (share_id, token) =
             create_public_share(&app, &owner_token, storage_id, serde_json::json!(7)).await;
@@ -278,7 +278,7 @@ fn expired_share_returns_410_gone_on_share_index() {
 
         // Share index (file inside the shared directory): 410 + exact body.
         let req = Request::builder()
-            .uri(format!("/share/{token}/index/public.txt"))
+            .uri(format!("/s/{token}/public.txt"))
             .body(Body::empty())
             .unwrap();
         let res = app.clone().oneshot(req).await.unwrap();
@@ -286,10 +286,11 @@ fn expired_share_returns_410_gone_on_share_index() {
         let body: serde_json::Value = serde_json::from_str(&body_string(res).await).unwrap();
         assert_eq!(body, serde_json::json!({"error": "Share has expired"}));
 
-        // Share info route resolves through the same `get_share_context`
+        // The token JSON API resolves through the same `Scope::for_token`
         // expiry gate and must be gone too.
         let req = Request::builder()
-            .uri(format!("/share/{token}"))
+            .uri("/api/share")
+            .header("x-share-token", &token)
             .body(Body::empty())
             .unwrap();
         let res = app.oneshot(req).await.unwrap();
@@ -306,7 +307,7 @@ fn unexpired_share_still_serves_200() {
     runtime().block_on(async {
         let db = test_db().await.clone();
         let (storage_id, owner_token, _test_dir) = setup_storage(&db).await;
-        let app = storage_web::router().with_state(make_app_state(db.clone()));
+        let app = byteburrow::web::routes().with_state(make_app_state(db.clone()));
 
         for days in [serde_json::json!(7), serde_json::json!(null)] {
             let label = days.to_string();
@@ -314,7 +315,7 @@ fn unexpired_share_still_serves_200() {
                 create_public_share(&app, &owner_token, storage_id, days).await;
 
             let req = Request::builder()
-                .uri(format!("/share/{token}/index/public.txt"))
+                .uri(format!("/s/{token}/public.txt"))
                 .body(Body::empty())
                 .unwrap();
             let res = app.clone().oneshot(req).await.unwrap();
@@ -334,7 +335,7 @@ fn expiry_boundary_one_second_ago_is_expired() {
     runtime().block_on(async {
         let db = test_db().await.clone();
         let (storage_id, owner_token, _test_dir) = setup_storage(&db).await;
-        let app = storage_web::router().with_state(make_app_state(db.clone()));
+        let app = byteburrow::web::routes().with_state(make_app_state(db.clone()));
 
         let (share_id, token) =
             create_public_share(&app, &owner_token, storage_id, serde_json::json!(7)).await;
@@ -346,7 +347,7 @@ fn expiry_boundary_one_second_ago_is_expired() {
             set_expires_at(&db, share_id, Some(expires_at)).await;
 
             let req = Request::builder()
-                .uri(format!("/share/{token}/index/public.txt"))
+                .uri(format!("/s/{token}/public.txt"))
                 .body(Body::empty())
                 .unwrap();
             let res = app.clone().oneshot(req).await.unwrap();

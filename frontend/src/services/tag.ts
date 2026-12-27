@@ -1,20 +1,22 @@
-import { api } from '../utils/api'
-import type { Tag, CreateTagRequest, UpdateTagRequest } from '../types'
+import { client, getAllPages, unwrap } from '../utils/api'
+import type { CreateTagRequest, Tag, UpdateTagRequest } from '../types'
 
 export const tagService = {
-    async getTags(): Promise<Tag[]> {
-        return api.getAll<Tag>('/api/tag')
-    },
+  getTags(): Promise<Tag[]> {
+    return getAllPages((page, per_page) =>
+      unwrap(client.GET('/api/tag', { params: { query: { page, per_page } } })),
+    )
+  },
 
-    async createTag(data: CreateTagRequest): Promise<Tag> {
-        return api.post<Tag>('/api/tag', data)
-    },
+  createTag(body: CreateTagRequest): Promise<Tag> {
+    return unwrap(client.POST('/api/tag', { body }))
+  },
 
-    async updateTag(id: number, data: UpdateTagRequest): Promise<Tag> {
-        return api.put<Tag>(`/api/tag/${id}`, data)
-    },
+  updateTag(id: number, body: UpdateTagRequest): Promise<Tag> {
+    return unwrap(client.PUT('/api/tag/{id}', { params: { path: { id } }, body }))
+  },
 
-    async deleteTag(id: number): Promise<{ message: string }> {
-        return api.delete<{ message: string }>(`/api/tag/${id}`)
-    }
+  async deleteTag(id: number): Promise<void> {
+    await unwrap(client.DELETE('/api/tag/{id}', { params: { path: { id } } }))
+  },
 }

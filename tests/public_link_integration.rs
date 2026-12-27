@@ -1,0 +1,164 @@
+//! Public share links `GET /s/{token}/[{*path}]` (ADR 0016 decision 5): a
+//! directory is the plain server-rendered index linking the shared base
+//! stylesheet, a file its bytes; and a share token never reaches the trace
+//! logs — neither from the `/s/{token}` path nor from the `X-Share-Token`
+//! header.
+
+mod common;
+
+use axum::body::Body;
+use axum::http::{Request, StatusCode, header};
+use byteburrow::web::request_id;
+use common::*;
+use std::io::Write;
+use std::sync::{Arc, Mutex};
+use tracing_subscriber::fmt::{MakeWriter, format::FmtSpan};
+
+async fn fixture() -> (sea_orm::DatabaseConnection, String, std::path::PathBuf) {
+    let db = test_db().await.clone();
+    let owner = make_user(&db, "pub", "pw").await;
+    let (stor, root) = make_storage(&db, &owner).await;
+    std::fs::create_dir_all(root.join("album/sub dir")).expect("mkdir");
+    std::fs::write(root.join("album/photo #1.jpg"), [0xFF, 0xD8, 0xFF, 0xE0]).expect("write");
+    std::fs::write(root.join("album/notes.txt"), "hello").expect("write");
+    let token = public_share(&db, &stor, "album", false).await;
+    (db, token, root)
+}
+
+async fn get(
+    db: &sea_orm::DatabaseConnection,
+    uri: &str,
+) -> (StatusCode, axum::http::HeaderMap, String) {
+    let req = Request::get(uri).body(Body::empty()).expect("req");
+    send(full_app(db), req).await
+}
+
+#[test]
+fn directory_is_a_plain_html_index_with_relative_links() {
+    runtime().block_on(async {
+        let (db, token, _) = fixture().await;
+        let (s, h, html) = get(&db, &format!("/s/{token}/")).await;
+        assert_eq!(s, StatusCode::OK);
+        assert!(
+            h[header::CONTENT_TYPE]
+                .to_str()
+                .expect("ct")
+                .starts_with("text/html")
+        );
+        assert!(
+            html.contains("href=\"/base.css\""),
+            "shared base CSS: {html}"
+        );
+        assert!(html.contains("href=\"sub%20dir/\""), "{html}");
+        assert!(html.contains("href=\"photo%20%231.jpg\""), "{html}");
+        assert!(html.contains("href=\"notes.txt\""), "{html}");
+        assert!(!html.contains("<script"), "works without JavaScript");
+        assert!(
+            !html.contains("href=\"../\""),
+            "no parent link above the share root"
+        );
+        assert!(html.contains("<title>Index of album"), "{html}");
+
+        let (s, _, html) = get(&db, &format!("/s/{token}/sub%20dir/")).await;
+        assert_eq!(s, StatusCode::OK);
+        assert!(html.contains("href=\"../\""), "{html}");
+
+        let (s, h, _) = get(&db, &format!("/s/{token}")).await;
+        assert_eq!(s, StatusCode::PERMANENT_REDIRECT);
+        assert_eq!(h[header::LOCATION], format!("/s/{token}/"));
+    });
+}
+
+#[test]
+fn file_is_served_as_bytes_and_unknown_tokens_are_404() {
+    runtime().block_on(async {
+        let (db, token, _) = fixture().await;
+        let (s, h, body) = get(&db, &format!("/s/{token}/notes.txt")).await;
+        assert_eq!((s, body.as_str()), (StatusCode::OK, "hello"));
+        assert_eq!(h[header::CONTENT_TYPE], "text/plain");
+        let (s, h, _) = get(&db, &format!("/s/{token}/photo%20%231.jpg")).await;
+        assert_eq!(s, StatusCode::OK);
+        assert_eq!(h[header::CONTENT_TYPE], "image/jpeg");
+
+        let req = Request::get(format!("/s/{token}/notes.txt"))
+            .header(header::RANGE, "bytes=1-2")
+            .body(Body::empty())
+            .expect("req");
+        let (s, _, body) = send(full_app(&db), req).await;
+        assert_eq!((s, body.as_str()), (StatusCode::PARTIAL_CONTENT, "el"));
+
+        let (s, _, _) = get(&db, "/s/not-a-token/").await;
+        assert_eq!(s, StatusCode::NOT_FOUND);
+        let (s, _, _) = get(&db, &format!("/s/{token}/missing.txt")).await;
+        assert_eq!(s, StatusCode::NOT_FOUND);
+    });
+}
+
+#[derive(Clone, Default)]
+struct Captured(Arc<Mutex<Vec<u8>>>);
+
+impl Write for Captured {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        self.0.lock().expect("log buffer").extend_from_slice(buf);
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+impl<'a> MakeWriter<'a> for Captured {
+    type Writer = Captured;
+
+    fn make_writer(&'a self) -> Self::Writer {
+        self.clone()
+    }
+}
+
+#[test]
+fn trace_logs_never_contain_a_share_token() {
+    let logs = Captured::default();
+    let subscriber = tracing_subscriber::fmt()
+        .with_writer(logs.clone())
+        .with_max_level(tracing::Level::TRACE)
+        .with_span_events(FmtSpan::FULL)
+        .with_ansi(false)
+        .finish();
+    // Thread-local: `block_on` polls the requests on this thread.
+    let _guard = tracing::subscriber::set_default(subscriber);
+    runtime().block_on(async {
+        let (db, token, _) = fixture().await;
+        let app =
+            || request_id::apply(byteburrow::web::routes()).with_state(make_state(db.clone()));
+        for uri in [
+            format!("/s/{token}/"),
+            format!("/s/{token}/notes.txt"),
+            format!("/s/{token}/missing.txt"),
+        ] {
+            let req = Request::get(uri).body(Body::empty()).expect("req");
+            send(app(), req).await;
+        }
+        for uri in [
+            "/api/share",
+            "/api/share/entries",
+            "/api/share/raw/notes.txt",
+        ] {
+            let req = Request::get(uri)
+                .header("x-share-token", &token)
+                .body(Body::empty())
+                .expect("req");
+            assert_eq!(send(app(), req).await.0, StatusCode::OK, "{uri}");
+        }
+        let text = String::from_utf8(logs.0.lock().expect("logs").clone()).expect("utf8");
+        assert!(
+            text.contains("/s/[redacted]/notes.txt"),
+            "span recorded: {text}"
+        );
+        assert!(text.contains("/api/share/entries"), "span recorded: {text}");
+        assert!(
+            !text.contains(&token),
+            "token leaked into the logs:\n{text}"
+        );
+    });
+}

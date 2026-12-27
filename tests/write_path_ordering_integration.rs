@@ -69,11 +69,11 @@ fn stale_row_at_destination_does_not_block_a_rename() {
 
         let app = byteburrow::web::routes().with_state(make_state(db.clone()));
         let req = Request::builder()
-            .method("POST")
-            .uri(format!("/api/storage/{}/rename/a.txt", stor.id))
+            .method("PATCH")
+            .uri(format!("/api/storage/{}/entries?path=a.txt", stor.id))
             .header("Authorization", bearer(db, &owner).await)
             .header("Content-Type", "application/json")
-            .body(Body::from(r#"{"new_path":"b.txt"}"#))
+            .body(Body::from(r#"{"path":"b.txt"}"#))
             .unwrap();
         let (status, _, body) = send(app, req).await;
         assert_eq!(status, StatusCode::OK, "{body}");

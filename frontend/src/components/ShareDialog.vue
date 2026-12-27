@@ -12,6 +12,7 @@ import {
   Users as GroupsIcon
 } from '@lucide/vue'
 import { storageService } from '../services/storage'
+import { publicShareUrl } from '../utils/url'
 import type { Storage, DirectoryEntry, Shared } from '../types'
 import UserSelect from './UserSelect.vue'
 import GroupSelect from './GroupSelect.vue'
@@ -126,10 +127,7 @@ const copyToClipboard = (text: string) => {
   alert('Link copied to clipboard!')
 }
 
-const getPublicLink = (token: string) => {
-  const base = window.location.origin
-  return `${base}/api/storage/share/${token}/list`
-}
+const getPublicLink = (token: string) => publicShareUrl(token)
 
 const getShareTargetNames = (share: Shared) => {
   const names: string[] = []

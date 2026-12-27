@@ -1,41 +1,14 @@
-@import url('https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700&display=swap');
-
-:root {
-  --font-sans: 'Inter', system-ui, -apple-system, sans-serif;
-  
-  /* Color Palette - Deep Dark Mode */
-  --bg-color: #050505;
-  --panel-bg: rgba(20, 20, 20, 0.7);
-  --border-color: rgba(255, 255, 255, 0.1);
-  --text-primary: #ffffff;
-  --text-secondary: #a0a0a0;
-  --accent-color: #3b82f6;
-  --accent-glow: rgba(59, 130, 246, 0.4);
-  --danger-color: #ef4444;
-  --success-color: #10b981;
-  
-  /* Glassmorphism */
-  --glass-blur: blur(12px);
-  --glass-shadow: 0 8px 32px 0 rgba(0, 0, 0, 0.8);
-  
-  /* Spacing */
-  --space-unit: 1rem;
-}
+/* SPA layout and components; colours and typography come from /base.css
+   (public/base.css), shared with the server-rendered index pages. */
 
 * {
-  box-sizing: border-box;
   margin: 0;
   padding: 0;
 }
 
 body {
-  font-family: var(--font-sans);
-  background-color: var(--bg-color);
-  color: var(--text-primary);
   min-height: 100vh;
   overflow-x: hidden;
-  line-height: 1.5;
-  -webkit-font-smoothing: antialiased;
 }
 
 #app {

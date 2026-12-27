@@ -349,7 +349,10 @@ fn force_hash_rearms_the_metadata_task() {
         let app = byteburrow::web::routes().with_state(make_state(db.clone()));
         let req = Request::builder()
             .method("POST")
-            .uri(format!("/api/storage/{}/hash/f.txt?mode=force", stor.id))
+            .uri(format!(
+                "/api/storage/{}/hash?path=f.txt&mode=force",
+                stor.id
+            ))
             .header("Authorization", bearer(db, &owner).await)
             .body(Body::empty())
             .unwrap();

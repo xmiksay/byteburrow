@@ -26,6 +26,7 @@ import { tagService } from '../services/tag'
 import { useAuth } from '../composables/useAuth'
 import type { Storage, DirectoryEntry, Tag } from '../types'
 import { formatSize, formatDate, getBasename, isViewableAsText, isImage, isMediaFile, getThumbnailUrl, sortEntries } from '../utils/file'
+import { rawUrl } from '../utils/url'
 import FileViewer from './FileViewer.vue'
 import MediaViewer from './MediaViewer.vue'
 import Thumb from './Thumb.vue'
@@ -166,7 +167,7 @@ watch(
 
 const getFileUrl = (entry: DirectoryEntry, mode: 'show' | 'download') => {
   if (!selectedStorage.value) return '#'
-  return `/api/storage/${selectedStorage.value.id}/${mode}/${entry.path}`
+  return rawUrl(selectedStorage.value.id, entry.path, { download: mode === 'download' })
 }
 
 const fetchTags = async () => {

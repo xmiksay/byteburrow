@@ -1,21 +1,20 @@
-import { api } from '../utils/api'
-import type { AppPassword, CreatedAppPassword, CreateAppPasswordRequest } from '../types'
-
-const BASE = '/api/user/me/app-passwords'
+import { client, getAllPages, unwrap } from '../utils/api'
+import type { AppPassword, CreatedAppPassword } from '../types'
 
 /** The caller's own named per-device app passwords (ADR 0014). */
 export const appPasswordService = {
   list(): Promise<AppPassword[]> {
-    return api.getAll<AppPassword>(BASE)
+    return getAllPages((page, per_page) =>
+      unwrap(client.GET('/api/user/me/app-passwords', { params: { query: { page, per_page } } })),
+    )
   },
 
   /** The returned `token` is shown exactly once — the server never returns it again. */
   create(name: string): Promise<CreatedAppPassword> {
-    const body: CreateAppPasswordRequest = { name: name.trim() }
-    return api.post<CreatedAppPassword>(BASE, body)
+    return unwrap(client.POST('/api/user/me/app-passwords', { body: { name: name.trim() } }))
   },
 
   revoke(id: number): Promise<{ message: string }> {
-    return api.delete<{ message: string }>(`${BASE}/${id}`)
+    return unwrap(client.DELETE('/api/user/me/app-passwords/{id}', { params: { path: { id } } }))
   },
 }
