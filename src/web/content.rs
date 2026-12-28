@@ -39,13 +39,14 @@ pub fn read_err(e: std::io::Error) -> ApiError {
 /// `method` with the request's conditional/range `headers`. `download` sets
 /// `Content-Disposition: attachment`.
 pub async fn file_response(
+    db: &sea_orm::DatabaseConnection,
     storage: &Storage,
     path: &str,
     method: &Method,
     headers: &HeaderMap,
     download: bool,
 ) -> Result<Response, ApiError> {
-    let stat = storage.stat(path).await.map_err(read_err)?;
+    let stat = storage.stat_stored(db, path).await.map_err(read_err)?;
     if !stat.is_file() {
         return Err(not_found_msg("File not found"));
     }
@@ -82,8 +83,8 @@ pub async fn stat_response(
     }
 
     let name = path.rsplit('/').next().unwrap_or(path);
-    out.insert(header::CONTENT_TYPE, value(stat.content_type)?);
-    if !is_passive_content(stat.content_type) {
+    out.insert(header::CONTENT_TYPE, value(&stat.content_type)?);
+    if !is_passive_content(&stat.content_type) {
         // User content shares the app's origin (and its session cookie):
         // anything a browser might render as a script-running document
         // (HTML, SVG, any XML family type, XSLT, …) renders in an

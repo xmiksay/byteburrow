@@ -3,7 +3,7 @@
 use std::io;
 use std::path::PathBuf;
 
-use sea_orm::{DatabaseConnection, TransactionTrait};
+use sea_orm::{ColumnTrait, DatabaseConnection, EntityTrait, QueryFilter, TransactionTrait};
 use tokio::fs;
 
 use super::Storage;
@@ -62,26 +62,12 @@ impl Storage {
         // Rows at `to` go even when nothing is on disk there: a row of a
         // file deleted outside ByteBurrow would block the move (unique path).
         let mut stale = self.delete_rows(&txn, to).await?;
-        // A file renamed to an image name gets its thumbnails now: content
-        // is enqueued by its path only when written.
-        let rehomed = row.as_ref().and_then(|r| r.hash.clone());
         let mut queued = false;
         match row {
             Some(row) => {
                 self.move_rows(&txn, row.id, from, to, parent_id).await?;
-                if let Some(hash) = &rehomed {
-                    let mut hashes: Vec<&[u8]> = stale.iter().map(Vec::as_slice).collect();
-                    hashes.push(hash);
-                    queue::lock_hashes(&txn, &hashes).await?;
-                    queued = queue::enqueue_thumbnails(
-                        &txn,
-                        hash,
-                        to,
-                        &[],
-                        queue::OnExisting::RearmFailed,
-                    )
-                    .await?;
-                }
+                // Not moved on disk yet: the bytes are still at `from`.
+                queued = self.retype_moved(&txn, &row, &stale, to, from).await?;
             }
             // Untracked source: index the destination like a new path. Rows
             // of descendants tracked without it would be left pointing at
@@ -114,6 +100,44 @@ impl Storage {
             queue::wake();
         }
         Ok(())
+    }
+
+    /// A hashed file row `row` moved to `to` with its bytes unchanged
+    /// (readable at `read_at`): its type is kept when the extension is (the
+    /// only part of the name [`super::detect`] reads), otherwise re-detected
+    /// from the leading bytes — re-reading them is simpler than storing the
+    /// byte family — and stored on the row; `thumbnails` follow the type.
+    /// `stale`: the hashes the caller's transaction drops, locked with the
+    /// row's in one order. `true` when `thumbnails` were queued.
+    pub(super) async fn retype_moved<C: sea_orm::ConnectionTrait>(
+        &self,
+        db: &C,
+        row: &entry::Model,
+        stale: &[Vec<u8>],
+        to: &str,
+        read_at: &str,
+    ) -> Result<bool, WriteError> {
+        let Some(hash) = row.hash.as_deref().filter(|_| row.is_file()) else {
+            return Ok(false); // a directory, or not hashed yet: its re-hash types it
+        };
+        let mut hashes: Vec<&[u8]> = stale.iter().map(Vec::as_slice).collect();
+        hashes.push(hash);
+        queue::lock_hashes(db, &hashes).await?;
+        let content_type = match &row.content_type {
+            Some(stored) if super::same_extension(&row.path, to) => stored.clone(),
+            _ => {
+                let header = self.read_file_prefix(read_at, super::SNIFF_LEN).await?;
+                let detected = super::detect(to, &header);
+                entry::Entity::update_many()
+                    .col_expr(entry::Column::ContentType, detected.into())
+                    .filter(entry::Column::Id.eq(row.id))
+                    .exec(db)
+                    .await?;
+                detected.to_string()
+            }
+        };
+        let on_existing = queue::OnExisting::RearmFailed;
+        Ok(queue::enqueue_thumbnails(db, hash, &content_type, on_existing).await?)
     }
 
     /// Lock the rows (or, without a row, the paths) `from` and `to` in path

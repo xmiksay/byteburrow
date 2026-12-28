@@ -40,7 +40,7 @@ pub(super) async fn get_handler(
     let access = storage_path_access(auth, &storage.model, path, false, &state.db).await?;
 
     let stat = storage
-        .stat(path)
+        .stat_stored(&state.db, path)
         .await
         .map_err(|e| map_io_to_api(e, path))?;
 

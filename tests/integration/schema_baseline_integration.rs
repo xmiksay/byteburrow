@@ -145,9 +145,13 @@ fn every_id_is_a_rust_generated_uuid_v7() {
         byteburrow::auth::worker::create(db, format!("v7-worker-{}", uniq()), Some(owner.id))
             .await
             .expect("create worker");
-        queue::enqueue_content(db, format!("uuidv7-{}", uniq()).as_bytes(), "a.bin", &[])
-            .await
-            .expect("enqueue");
+        queue::enqueue_content(
+            db,
+            format!("uuidv7-{}", uniq()).as_bytes(),
+            "application/octet-stream",
+        )
+        .await
+        .expect("enqueue");
         group_user::ActiveModel {
             user_id: Set(owner.id),
             group_id: Set(stor.default_group),

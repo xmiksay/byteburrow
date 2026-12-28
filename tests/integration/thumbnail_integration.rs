@@ -326,12 +326,14 @@ fn a_real_worker_renders_thumbnails_that_the_listings_then_show() {
         let storage = Storage::new(stor);
         let hash = put(&db, &storage, "pics/photo.bmp", &unique_bmp(300, 200)).await;
         put(&db, &storage, "pics/notes.txt", uniq().as_bytes()).await;
-        // Queued by name or by bytes; the assignment goes by the bytes.
+        // Image bytes decide whatever the name; an image name over text is
+        // queued by its name and the worker completes it unrendered.
         let misnamed = put(&db, &storage, "pics/scan.dat", &unique_bmp(8, 8)).await;
         let fake = put(&db, &storage, "pics/fake.jpg", uniq().as_bytes()).await;
-        // Camera RAW starts with a TIFF header: its name decides, not the
-        // bytes. Not queued under a RAW name; queued under a neutral one,
-        // then renamed to RAW, the assignment settles it unrendered.
+        // Camera RAW starts with a TIFF header the RAW name refines: not
+        // queued under a RAW name; queued as a TIFF under a neutral one,
+        // then renamed to RAW (retyped), the assignment settles it
+        // unrendered.
         let tiff_head = |salt: String| [&b"II*\0\x08\0\0\0"[..], salt.as_bytes()].concat();
         let raw = put(&db, &storage, "pics/raw.dng", &tiff_head(uniq())).await;
         assert!(task_of(&db, &raw, queue::KIND_THUMBNAILS).await.is_none());
@@ -387,7 +389,7 @@ fn a_real_worker_renders_thumbnails_that_the_listings_then_show() {
         assert!(!has_row(&db, &fake).await, "a non-image settles unrendered");
         assert!(
             !has_row(&db, &renamed).await,
-            "a RAW name settles unrendered"
+            "retyped as RAW, it settles unrendered"
         );
 
         for file in files(&hash) {

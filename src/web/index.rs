@@ -143,7 +143,11 @@ pub async fn browse(
     headers: &HeaderMap,
 ) -> Result<Response, ApiError> {
     let (path, within) = scope.read_bounded(client, &state.db).await?;
-    let stat = scope.storage.stat(&path).await.map_err(read_err)?;
+    let stat = scope
+        .storage
+        .stat_stored(&state.db, &path)
+        .await
+        .map_err(read_err)?;
     match stat.kind {
         EntryType::Directory if !uri_path.ends_with('/') => {
             Ok(Redirect::permanent(&format!("{uri_path}/")).into_response())
@@ -271,6 +275,7 @@ mod tests {
                 } else {
                     EntryType::File
                 },
+                None,
             ),
             has_thumbnail: false,
         }

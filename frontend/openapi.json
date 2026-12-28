@@ -4583,7 +4583,7 @@
               "string",
               "null"
             ],
-            "description": "A file's content type, from its extension (`null` for a directory)."
+            "description": "A file's content type as detected when it was written (`detect`:\nmagic bytes, refined by the extension); by its name alone while it\nis not indexed yet. `null` for a directory."
           },
           "created_at": {
             "type": "string",

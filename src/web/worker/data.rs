@@ -45,7 +45,7 @@ pub(super) async fn content_handler(
             // Data access on behalf of the storage owner (ADR 0010
             // decision 7): logged with the worker, never the path.
             tracing::debug!(worker = %worker.name, task_id = %id, "Worker reads task content");
-            content::file_response(&storage, &path, &method, &headers, false)
+            content::file_response(&state.db, &storage, &path, &method, &headers, false)
                 .await
                 .map_err(vanished_is_conflict)
         }
@@ -65,7 +65,9 @@ pub(super) async fn content_handler(
 
 /// `POST /api/worker/tasks/{id}/result`: a JSON [`TaskResult`], or for a
 /// `thumbnails` task a `multipart/form-data` body of WebP renditions
-/// ([`super::thumbnails`]). Validated, stored and the task completed in one
+/// ([`super::thumbnails`]) — or the JSON "no thumbnails" of content that
+/// does not decode as an image, which completes the task with no
+/// `thumbnail` row. Validated, stored and the task completed in one
 /// transaction, fenced on this worker holding the task — a result for a
 /// task it no longer holds stores nothing (404).
 pub(super) async fn result_handler(
@@ -89,18 +91,8 @@ pub(super) async fn result_handler(
     let task = queue::leased_to(&state.db, id, worker.id)
         .await?
         .ok_or_else(|| not_found("Task", id))?;
-    let expected = if multipart {
-        queue::KIND_THUMBNAILS
-    } else {
-        queue::KIND_METADATA
-    };
-    if task.kind != expected {
-        return Err(bad_request(format!(
-            "A {expected} result for a {} task",
-            task.kind
-        )));
-    }
     let stored = if multipart {
+        expect_kind(&task, queue::KIND_THUMBNAILS)?;
         let body = Multipart::from_request(request, &state)
             .await
             .map_err(|e| bad_request(e.body_text()))?;
@@ -122,17 +114,39 @@ pub(super) async fn result_handler(
                     bad_request("Unreadable result body")
                 }
             })?;
-        let TaskResult::Metadata(exif) = parse_result(&body)?;
-        exif.validate().map_err(bad_request)?;
-        metadata::store(&state.db, &task.hash, &exif, Some((id, worker.id)))
-            .await
-            .map_err(|e| internal(format!("storing a worker result: {e:#}")))?
+        match parse_result(&body)? {
+            TaskResult::Metadata(exif) => {
+                expect_kind(&task, queue::KIND_METADATA)?;
+                exif.validate().map_err(bad_request)?;
+                metadata::store(&state.db, &task.hash, &exif, Some((id, worker.id)))
+                    .await
+                    .map_err(|e| internal(format!("storing a worker result: {e:#}")))?
+            }
+            TaskResult::Thumbnails { none } => {
+                expect_kind(&task, queue::KIND_THUMBNAILS)?;
+                if !none {
+                    return Err(bad_request("Thumbnails are sent as multipart/form-data"));
+                }
+                queue::complete_for_worker(&state.db, id, worker.id).await?
+            }
+        }
     };
     if !stored {
         return Err(not_found("Task", id));
     }
     state.workers.task_done(worker.id);
     Ok(message("Result stored"))
+}
+
+/// A result of the `kind` op for `task`, or 400.
+fn expect_kind(task: &crate::entity::task::Model, kind: &str) -> Result<(), ApiError> {
+    if task.kind == kind {
+        return Ok(());
+    }
+    Err(bad_request(format!(
+        "A {kind} result for a {} task",
+        task.kind
+    )))
 }
 
 /// The file vanished or was replaced after `locate` (a 404 from the read
@@ -167,6 +181,10 @@ mod tests {
         assert!(parse_result(br#"{"v":1,"kind":"metadata","latitude":1.0}"#).is_ok());
         assert!(parse_result(br#"{"v":2,"kind":"metadata"}"#).is_err());
         assert!(parse_result(br#"{"v":1,"kind":"thumbnails"}"#).is_err());
+        assert_eq!(
+            parse_result(br#"{"v":1,"kind":"thumbnails","none":true}"#).ok(),
+            Some(TaskResult::Thumbnails { none: true })
+        );
         assert!(parse_result(b"not json").is_err());
     }
 

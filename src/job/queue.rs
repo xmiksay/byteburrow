@@ -183,18 +183,16 @@ fn rehash_params(entry_id: Uuid, size: u64, modified_at: DateTime<Utc>) -> serde
     json!({ "entry_id": entry_id, "size": size, "mtime": modified_at.timestamp_micros() })
 }
 
-/// Queue the per-content processing for `hash`, now referenced at `path`,
-/// unless it already ran (or is queued/running); a `failed` one is
-/// re-armed. `metadata` always (its run skips non-images), `thumbnails`
-/// only when [`wants_thumbnails`] holds for `path` and `header` (the
-/// content's leading bytes, empty when not at hand). Call it in the transaction that makes an entry reference
-/// `hash`: the hash lock orders it against a concurrent garbage collection
-/// of the same content.
+/// Queue the per-content processing for `hash`, of the detected
+/// `content_type` (`storage::detect`), unless it already ran (or is
+/// queued/running); a `failed` one is re-armed. `metadata` always (its run
+/// skips non-images), `thumbnails` for a thumbnailable type only. Call it in
+/// the transaction that makes an entry reference `hash`: the hash lock
+/// orders it against a concurrent garbage collection of the same content.
 pub async fn enqueue_content<C: ConnectionTrait>(
     db: &C,
     hash: &[u8],
-    path: &str,
-    header: &[u8],
+    content_type: &str,
 ) -> Result<(), DbErr> {
     lock_hash(db, hash).await?;
     enqueue(
@@ -206,51 +204,28 @@ pub async fn enqueue_content<C: ConnectionTrait>(
         OnExisting::RearmFailed,
     )
     .await?;
-    enqueue_thumbnails(db, hash, path, header, OnExisting::RearmFailed).await?;
+    enqueue_thumbnails(db, hash, content_type, OnExisting::RearmFailed).await?;
     Ok(())
 }
 
-/// Queue `thumbnails` for `hash`, now referenced at `path` (`header`: its
-/// leading bytes, if read), when [`wants_thumbnails`] holds (`true` when
-/// it does). Like
+/// Queue `thumbnails` for `hash` when its detected `content_type` is one
+/// the worker renders ([`is_thumbnailable`]); `true` when it is. Like
 /// [`enqueue_content`], call it in the transaction that references `hash`
-/// — also when a rename gives existing content an image name.
+/// — also when a rename re-detects the type of existing content.
+///
+/// [`is_thumbnailable`]: byteburrow_worker::api::is_thumbnailable
 pub async fn enqueue_thumbnails<C: ConnectionTrait>(
     db: &C,
     hash: &[u8],
-    path: &str,
-    header: &[u8],
+    content_type: &str,
     on_existing: OnExisting,
 ) -> Result<bool, DbErr> {
-    if !wants_thumbnails(path, header) {
+    if !byteburrow_worker::api::is_thumbnailable(content_type) {
         return Ok(false);
     }
     lock_hash(db, hash).await?;
     enqueue(db, hash, KIND_THUMBNAILS, json!({}), "", on_existing).await?;
     Ok(true)
-}
-
-/// Whether content stored at `path` gets a `thumbnails` task: its
-/// extension or the magic bytes of its leading `header` (empty when not at
-/// hand, e.g. on a rename) name a type the worker renders — a misnamed or
-/// extension-less image qualifies. A name naming an image type the worker
-/// does not render ([`name_vetoes_thumbnails`]) wins over the bytes. The
-/// worker's assignment re-checks the bytes, so a non-image with an image
-/// name is settled without rendering.
-pub fn wants_thumbnails(path: &str, header: &[u8]) -> bool {
-    use byteburrow_worker::api::is_thumbnailable;
-    let by_name = crate::storage::name_content_type(std::path::Path::new(path));
-    !name_vetoes_thumbnails(path)
-        && (by_name.is_some_and(is_thumbnailable)
-            || is_thumbnailable(crate::storage::sniff_content_type(header)))
-}
-
-/// Whether `path`'s extension names an image type outside the thumbnailable
-/// set (HEIC, camera RAW, SVG, …). Such a name decides: camera RAW files
-/// start with a TIFF header, so their bytes would pass for a TIFF.
-pub fn name_vetoes_thumbnails(path: &str) -> bool {
-    crate::storage::name_content_type(std::path::Path::new(path))
-        .is_some_and(|t| t.starts_with("image/") && !byteburrow_worker::api::is_thumbnailable(t))
 }
 
 /// [`lock_hash`] every hash a transaction is about to touch, once each and in

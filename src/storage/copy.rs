@@ -85,6 +85,15 @@ impl Storage {
                 None => tmp.path().to_path_buf(),
             };
             let stat = entry_stat(&fs::symlink_metadata(&in_tmp).await?);
+            // Typed from the copy's own bytes under its new name: the name
+            // may refine the detection differently from the source's.
+            let content_type = match stat.is_dir() {
+                true => None,
+                false => {
+                    let header = super::read_prefix(&in_tmp, super::SNIFF_LEN).await?;
+                    Some(super::detect(&dst_rel, &header))
+                }
+            };
             let parent_id = if dst_rel == to {
                 top_parent
             } else {
@@ -100,12 +109,13 @@ impl Storage {
                         size: stat.size as i64,
                         modified_at: stat.modified_at,
                         hash: hash.clone(),
+                        content_type,
                     },
                 )
                 .await?;
-            if !stat.is_dir() {
+            if let Some(content_type) = content_type {
                 match &hash {
-                    Some(h) => queue::enqueue_content(&txn, h, &dst_rel, &[]).await?,
+                    Some(h) => queue::enqueue_content(&txn, h, content_type).await?,
                     None => {
                         queue::enqueue_rehash(
                             &txn,

@@ -343,7 +343,15 @@ pub(crate) async fn get_raw_handler(
 ) -> Result<Response, ApiError> {
     let path = scope.read(&client, &state.db).await?;
     let download = matches!(q.download.as_deref(), Some("1" | "true"));
-    file_response(&scope.storage, &path, &method, &headers, download).await
+    file_response(
+        &state.db,
+        &scope.storage,
+        &path,
+        &method,
+        &headers,
+        download,
+    )
+    .await
 }
 
 /// Upload file bytes (streamed, hashed while writing)

@@ -186,6 +186,9 @@ impl Storage {
                         queue::OnExisting::RearmIfChanged,
                     )
                     .await?;
+                } else {
+                    // Unchanged bytes: the type follows the new name.
+                    self.retype_moved(&txn, &row, &stale, to, to).await?;
                 }
                 let orphans = gc_hashes(&txn, stale).await?;
                 txn.commit().await?;
@@ -336,6 +339,7 @@ impl Storage {
                     size: stat.size as i64,
                     modified_at: stat.modified_at,
                     hash: None,
+                    content_type: None,
                 },
             )
             .await?;

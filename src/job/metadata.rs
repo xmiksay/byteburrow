@@ -1,5 +1,3 @@
-use std::path::Path;
-
 use anyhow::Context;
 use byteburrow_worker::exif::{self, ExifMetadata};
 use sea_orm::{
@@ -10,7 +8,7 @@ use tracing::info;
 
 use super::queue;
 use crate::entity::entry;
-use crate::storage::{SNIFF_LEN, Storage, determine_content_type, same_stat, sniff_content_type};
+use crate::storage::{SNIFF_LEN, Storage, detect, same_stat};
 use uuid::Uuid;
 
 /// Where the bytes of a piece of content can be read right now.
@@ -27,10 +25,9 @@ pub(crate) enum Source {
         storage: Box<Storage>,
         path: String,
         size: u64,
-        /// Sniffed from the extension and a bounded header read.
+        /// [`detect`]ed from the file's current bytes and name — the entry
+        /// found need not be the one that queued the task.
         content_type: &'static str,
-        /// From the header's magic bytes alone, whatever the file's name.
-        sniffed: &'static str,
     },
 }
 
@@ -58,15 +55,12 @@ pub(crate) async fn locate(db: &DatabaseConnection, hash: &[u8]) -> anyhow::Resu
                 .read_file_prefix(&entry.path, SNIFF_LEN)
                 .await
                 .with_context(|| format!("reading file header for metadata: {}", entry.path))?;
-            // Extension first, magic bytes second: a wrong extension with
-            // image magic bytes still qualifies.
-            let content_type = determine_content_type(Path::new(&entry.path), &header);
+            let content_type = detect(&entry.path, &header);
             return Ok(Source::File {
                 storage: Box::new(storage),
                 path: entry.path,
                 size: stat.size,
                 content_type,
-                sniffed: sniff_content_type(&header),
             });
         }
     }
@@ -258,7 +252,7 @@ mod tests {
         runtime().block_on(async {
             let db = test_db().await;
             let hash = format!("metadata-fence-{}", Uuid::new_v4()).into_bytes();
-            queue::enqueue_content(db, &hash, "fence.bin", &[])
+            queue::enqueue_content(db, &hash, "application/octet-stream")
                 .await
                 .expect("enqueue");
             let id = crate::entity::task::Entity::find()

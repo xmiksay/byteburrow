@@ -40,6 +40,9 @@ pub struct Model {
     pub size: i64,
     pub modified_at: DateTimeUtc,
     pub created_at: DateTimeUtc,
+    /// A file's detected content type (`storage::detect`, at write time);
+    /// `NULL` for a directory, or a file not hashed yet.
+    pub content_type: Option<String>,
 }
 
 #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]

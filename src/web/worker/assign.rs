@@ -8,7 +8,6 @@ use sea_orm::DatabaseConnection;
 
 use crate::entity::task;
 use crate::job::metadata::{Source, locate, stale};
-use crate::job::queue::name_vetoes_thumbnails;
 
 /// What to do with a claimed task.
 pub(super) enum Prepared {
@@ -22,15 +21,12 @@ pub(super) enum Prepared {
 }
 
 pub(super) async fn prepare(db: &DatabaseConnection, task: &task::Model) -> Prepared {
-    // Which content the kind's op takes (by the type it is given); anything
-    // else needs no worker. Thumbnails go by the magic bytes: the entry
-    // found need not be the one that queued the task, and its name may not
-    // say image while the content is one (or the other way round) — unless
-    // the name is an image type the worker does not render (a camera RAW
-    // sniffs as TIFF), which settles it.
-    let (wanted, by_content): (fn(&str) -> bool, bool) = match task.kind.as_str() {
-        KIND_METADATA => (|content_type| content_type.starts_with("image/"), false),
-        KIND_THUMBNAILS => (is_thumbnailable, true),
+    // Which content the kind's op takes, by the type `locate` detects from
+    // the current bytes and name (the entry found need not be the one that
+    // queued the task); anything else needs no worker.
+    let wanted: fn(&str) -> bool = match task.kind.as_str() {
+        KIND_METADATA => |content_type| content_type.starts_with("image/"),
+        KIND_THUMBNAILS => is_thumbnailable,
         _ => {
             return Prepared::Failed {
                 error: format!("no worker preparation for kind {}", task.kind),
@@ -48,11 +44,9 @@ pub(super) async fn prepare(db: &DatabaseConnection, task: &task::Model) -> Prep
             path,
             size,
             content_type,
-            sniffed,
             ..
         }) => {
-            let content_type = if by_content { sniffed } else { content_type };
-            if !wanted(content_type) || (by_content && name_vetoes_thumbnails(&path)) {
+            if !wanted(content_type) {
                 return Prepared::Done;
             }
             Prepared::Assign(Assignment {

@@ -1078,7 +1078,11 @@ export interface components {
             token: string;
         };
         DirectoryEntry: {
-            /** @description A file's content type, from its extension (`null` for a directory). */
+            /**
+             * @description A file's content type as detected when it was written (`detect`:
+             *     magic bytes, refined by the extension); by its name alone while it
+             *     is not indexed yet. `null` for a directory.
+             */
             content_type?: string | null;
             /** Format: date-time */
             created_at: string;

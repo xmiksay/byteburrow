@@ -23,10 +23,8 @@ mod rows;
 mod temp;
 pub mod thumbnail;
 mod write;
-pub use content_type::determine_content_type;
-pub(crate) use content_type::{
-    SNIFF_LEN, listed_content_type, name_content_type, sniff_content_type,
-};
+pub use content_type::detect;
+pub(crate) use content_type::{SNIFF_LEN, listed_content_type, same_extension};
 pub use gc::purge_storage;
 pub use read::{ByteStream, ObjectStat, etag};
 pub use reconcile::{Reconciled, ScanSummary};
@@ -73,7 +71,9 @@ pub struct DirectoryEntry {
     pub size: i64,
     pub modified_at: chrono::DateTime<chrono::Utc>,
     pub created_at: chrono::DateTime<chrono::Utc>,
-    /// A file's content type, from its extension (`null` for a directory).
+    /// A file's content type as detected when it was written (`detect`:
+    /// magic bytes, refined by the extension); by its name alone while it
+    /// is not indexed yet. `null` for a directory.
     pub content_type: Option<String>,
     /// Stored thumbnails exist for the content (`/thumbnail/{hash}/{size}`,
     /// every size): `true` only in a DB-merged listing.
@@ -82,7 +82,7 @@ pub struct DirectoryEntry {
 
 impl From<entry::Model> for DirectoryEntry {
     fn from(model: entry::Model) -> Self {
-        let content_type = listed_content_type(&model.path, model.entry_type);
+        let content_type = listed_content_type(&model.path, model.entry_type, model.content_type);
         Self {
             id: Some(model.id),
             storage_id: Some(model.storage_id),
@@ -155,7 +155,7 @@ impl Storage {
             };
 
             entries.push(DirectoryEntry {
-                content_type: listed_content_type(&relative_path, entry_type),
+                content_type: listed_content_type(&relative_path, entry_type, None),
                 has_thumbnail: false,
                 id: None,
                 storage_id: Some(self.model.id),

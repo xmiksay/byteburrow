@@ -2,13 +2,21 @@
 //! first frame —, TIFF, BMP), apply its EXIF orientation and encode every
 //! [`THUMBNAIL_SIZES`] rendition as lossy WebP: the long edge at most the
 //! size's, aspect kept, never upscaled. Runs on the op's blocking thread.
+//!
+//! Content that does not decode as an image (core typed it by its name
+//! over unrecognised bytes, `storage::detect`) completes with no thumbnails
+//! ([`TaskResult::Thumbnails`] `none`), not as a failure; an image over the
+//! pixel/allocation limit still fails permanently, so `task.last_error`
+//! says why a real image has no thumbnail.
 
 use std::io::Cursor;
 
 use image::{DynamicImage, ImageDecoder, ImageReader, Limits};
 
 use super::{CoreData, MAX_FULL_BYTES, Op, OpError, Output};
-use crate::api::{Assignment, KIND_THUMBNAILS, MAX_THUMBNAIL_BYTES, THUMBNAIL_SIZES, is_webp};
+use crate::api::{
+    Assignment, KIND_THUMBNAILS, MAX_THUMBNAIL_BYTES, THUMBNAIL_SIZES, TaskResult, is_webp,
+};
 
 /// The op's knobs (`BYTEBURROW_WORKER__THUMBNAIL_*`).
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -45,16 +53,25 @@ impl Op for Thumbnails {
             )));
         }
         let data = core.content(task.task_id, None, MAX_FULL_BYTES)?;
-        render(&data, &self.0).map(Output::Thumbnails)
+        Ok(match render(&data, &self.0)? {
+            Some(parts) => Output::Thumbnails(parts),
+            None => Output::Json(TaskResult::Thumbnails { none: true }),
+        })
     }
 }
 
-/// Every rendition of the image `data`, largest first.
+/// WebP renditions by size name.
+pub(crate) type Renditions = Vec<(&'static str, Vec<u8>)>;
+
+/// Every rendition of the image `data`, largest first; `None` when `data`
+/// does not decode as an image.
 pub(crate) fn render(
     data: &[u8],
     settings: &ThumbnailSettings,
-) -> Result<Vec<(&'static str, Vec<u8>)>, OpError> {
-    let mut image = decode(data, settings.max_pixels)?;
+) -> Result<Option<Renditions>, OpError> {
+    let Some(mut image) = decode(data, settings.max_pixels)? else {
+        return Ok(None);
+    };
     let mut out = Vec::with_capacity(THUMBNAIL_SIZES.len());
     // Each size from the previous, larger one: the big downscale runs once.
     for (name, edge) in THUMBNAIL_SIZES.iter().rev() {
@@ -70,17 +87,32 @@ pub(crate) fn render(
         }
         out.push((*name, webp));
     }
-    Ok(out)
+    Ok(Some(out))
 }
 
 /// Decode `data` oriented upright, refusing images over `max_pixels`
-/// before their pixels are allocated. Every failure is permanent: the same
-/// bytes will not decode on a retry.
-fn decode(data: &[u8], max_pixels: u64) -> Result<DynamicImage, OpError> {
-    let bad = |e: image::ImageError| OpError::permanent(format!("undecodable image: {e}"));
+/// before their pixels are allocated; `None` when it does not decode. A
+/// limit refusal is a permanent failure: the same bytes will not fit on a
+/// retry.
+fn decode(data: &[u8], max_pixels: u64) -> Result<Option<DynamicImage>, OpError> {
+    match decode_image(data, max_pixels) {
+        Ok(image) => Ok(Some(image)),
+        Err(None) => Ok(None),
+        Err(Some(limit)) => Err(limit),
+    }
+}
+
+/// [`decode`] with "not an image" as `Err(None)`.
+fn decode_image(data: &[u8], max_pixels: u64) -> Result<DynamicImage, Option<OpError>> {
+    let bad = |e: image::ImageError| match e {
+        image::ImageError::Limits(e) => Some(OpError::permanent(format!(
+            "the image is over the worker's decoding limit: {e}"
+        ))),
+        _ => None,
+    };
     let mut reader = ImageReader::new(Cursor::new(data))
         .with_guessed_format()
-        .map_err(|e| OpError::permanent(format!("unreadable image: {e}")))?;
+        .map_err(|_| None)?;
     let mut limits = Limits::default();
     // Room for the widest pixel type (16-bit RGBA) of an allowed image.
     limits.max_alloc = Some(max_pixels.saturating_mul(8));
@@ -89,9 +121,9 @@ fn decode(data: &[u8], max_pixels: u64) -> Result<DynamicImage, OpError> {
     let (w, h) = decoder.dimensions();
     let pixels = u64::from(w) * u64::from(h);
     if pixels > max_pixels {
-        return Err(OpError::permanent(format!(
+        return Err(Some(OpError::permanent(format!(
             "the image ({w}×{h}) is over the worker's {max_pixels}-pixel limit"
-        )));
+        ))));
     }
     let orientation = decoder.orientation().map_err(bad)?;
     let mut image = DynamicImage::from_decoder(decoder).map_err(bad)?;

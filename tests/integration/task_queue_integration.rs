@@ -336,24 +336,24 @@ fn enqueue_content_rearms_only_failed_tasks() {
                 .unwrap()
                 .expect("metadata task")
         };
-        queue::enqueue_content(db, &hash, "a.bin", &[])
+        queue::enqueue_content(db, &hash, "application/octet-stream")
             .await
             .unwrap();
 
         set_status("done").await;
-        queue::enqueue_content(db, &hash, "a.bin", &[])
+        queue::enqueue_content(db, &hash, "application/octet-stream")
             .await
             .unwrap();
         assert_eq!(metadata().await.status, "done", "done stays done");
 
         set_status("pending").await;
-        queue::enqueue_content(db, &hash, "a.bin", &[])
+        queue::enqueue_content(db, &hash, "application/octet-stream")
             .await
             .unwrap();
         assert_eq!(metadata().await.attempts, 5, "a queued task is kept");
 
         set_status("failed").await;
-        queue::enqueue_content(db, &hash, "a.bin", &[])
+        queue::enqueue_content(db, &hash, "application/octet-stream")
             .await
             .unwrap();
         let t = metadata().await;

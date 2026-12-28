@@ -34,6 +34,7 @@ impl Storage {
             .read_file_prefix(&row.path, super::SNIFF_LEN)
             .await?;
         let after = storage.stat_entry(&row.path).await?;
+        let content_type = super::detect(&row.path, &header);
         if before != after {
             return Err(io::Error::other("file changed while hashing").into());
         }
@@ -69,11 +70,12 @@ impl Storage {
             .col_expr(entry::Column::Hash, hash.clone().into())
             .col_expr(entry::Column::Size, (after.size as i64).into())
             .col_expr(entry::Column::ModifiedAt, after.modified_at.into())
+            .col_expr(entry::Column::ContentType, content_type.into())
             .filter(entry::Column::Id.eq(entry_id))
             .exec(&txn)
             .await?;
         let orphans = gc_hashes(&txn, stale).await?;
-        queue::enqueue_content(&txn, &hash, &row.path, &header).await?;
+        queue::enqueue_content(&txn, &hash, content_type).await?;
         txn.commit().await?;
         remove_thumbnails(db, &orphans).await;
         queue::wake();

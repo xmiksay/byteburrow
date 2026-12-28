@@ -1,91 +1,220 @@
+//! Content-type detection (#119): one deterministic [`detect`] from a file's
+//! name and its leading bytes, run once at write time and stored in
+//! `entry.content_type`. Magic bytes decide the format *family*; the
+//! extension may only refine within that family, never contradict it:
+//!
+//! 1. Bytes naming one specific format (JPEG, PNG, GIF, WebP, BMP, PDF, …)
+//!    decide, whatever the name — a JPEG named `foo.txt` is `image/jpeg`.
+//! 2. Container families are refined by their bytes first, then by an
+//!    extension that belongs to the family: TIFF → camera RAW (CR2/ORF/RW2
+//!    by bytes, `.nef`/`.dng`/`.arw`/… by name) else `image/tiff`;
+//!    ISO-BMFF → by `ftyp` brand (a known brand is never overridden);
+//!    ZIP → office document/package by name, else `application/zip`; OLE
+//!    → legacy Office by name; RIFF → WebP/WAVE/AVI.
+//! 3. Bytes recognising nothing (text, unknown) → by extension.
+//! 4. Nothing → `application/octet-stream`.
+
 use std::path::Path;
 
-/// Determine content type from file path (via `mime_guess`) and, failing that,
-/// from magic bytes for the handful of formats whose signature is needed.
-///
-/// KISS-3: the previous implementation carried an 80-entry extension table by
-/// hand that duplicated what `mime_guess` (already a dependency) does. We keep
-/// only the magic-byte fallback for formats `mime_guess` cannot resolve.
-pub fn determine_content_type(path: &Path, data: &[u8]) -> &'static str {
-    name_content_type(path).unwrap_or_else(|| sniff_content_type(data))
+/// How many leading bytes [`detect`] looks at: the longest rule (the
+/// compatible brands of an ISO-BMFF `ftyp` box) fits; large media is never
+/// loaded just to type it.
+pub(crate) const SNIFF_LEN: u64 = 64;
+
+const OCTET_STREAM: &str = "application/octet-stream";
+
+/// The content type of a file named `name` (a path; only its extension
+/// counts) whose first bytes are `header` (at most [`SNIFF_LEN`]; empty
+/// when not at hand, which leaves the name to decide).
+pub fn detect(name: &str, header: &[u8]) -> &'static str {
+    let ext = extension(name);
+    let ext = ext.as_deref();
+    by_bytes(header, ext)
+        .or_else(|| ext.and_then(by_extension))
+        .unwrap_or(OCTET_STREAM)
 }
 
-/// A file's content type by its extension alone (`mime_guess`); `None` when
-/// it has no extension or an unknown one.
-pub(crate) fn name_content_type(path: &Path) -> Option<&'static str> {
-    mime_guess::from_path(path).first_raw()
-}
-
-/// A file's content type by its extension alone (no bytes read; `None` for
-/// a directory) — what listings report.
+/// A listing's content type: the stored detection when there is one, else
+/// [`detect`] by the name alone (a file not hashed yet); `None` for a
+/// directory.
 pub(crate) fn listed_content_type(
     path: &str,
     entry_type: crate::entity::entry::EntryType,
+    stored: Option<String>,
 ) -> Option<String> {
     (entry_type != crate::entity::entry::EntryType::Directory)
-        .then(|| determine_content_type(Path::new(path), &[]).to_string())
+        .then(|| stored.unwrap_or_else(|| detect(path, &[]).to_string()))
 }
 
-/// How many leading bytes to read for [`sniff_content_type`]: signatures
-/// need at most 18, and large media is never loaded just to sniff it.
-pub(crate) const SNIFF_LEN: u64 = 64;
+/// Whether `a` and `b` have the same extension (ignoring case): the only
+/// part of a name [`detect`] reads, so a rename keeping it keeps the type.
+pub(crate) fn same_extension(a: &str, b: &str) -> bool {
+    extension(a) == extension(b)
+}
 
-/// A file's content type by its leading bytes alone, ignoring its name (a
-/// misnamed or extension-less image still sniffs as one). Matches common
-/// binary file signatures; `application/octet-stream` when none is
-/// recognised.
-pub(crate) fn sniff_content_type(data: &[u8]) -> &'static str {
-    if data.len() >= 4 {
-        match &data[0..4] {
-            // Images
-            [0xFF, 0xD8, 0xFF, ..] => "image/jpeg",
-            [0x89, 0x50, 0x4E, 0x47] => "image/png",
-            [0x47, 0x49, 0x46, 0x38]
-                if data.starts_with(b"GIF87a") || data.starts_with(b"GIF89a") =>
-            {
-                "image/gif"
-            }
-            [0x52, 0x49, 0x46, 0x46] if data.len() >= 12 && &data[8..12] == b"WEBP" => "image/webp",
-            [0x42, 0x4D, ..] if has_dib_header(data) => "image/bmp",
-            [0x00, 0x00, 0x01, 0x00] => "image/x-icon",
-            [0x49, 0x49, 0x2A, 0x00] | [0x4D, 0x4D, 0x00, 0x2A] => "image/tiff",
+/// The lower-cased extension of `name`'s last segment.
+fn extension(name: &str) -> Option<String> {
+    Path::new(name)
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(str::to_ascii_lowercase)
+}
 
-            // Documents
-            [0x25, 0x50, 0x44, 0x46] => "application/pdf", // %PDF
-            [0xD0, 0xCF, 0x11, 0xE0] => "application/msword", // MS Office (legacy)
+/// The type an extension names (`mime_guess`, plus the camera RAW formats
+/// it does not know).
+fn by_extension(ext: &str) -> Option<&'static str> {
+    mime_guess::from_ext(ext)
+        .first_raw()
+        .or_else(|| EXTRA_TYPES.iter().find(|(e, _)| *e == ext).map(|(_, t)| *t))
+}
 
-            // Video / audio containers (RIFF/EBML/OGG)
-            [0x1A, 0x45, 0xDF, 0xA3] => "video/webm",
-            [0x4F, 0x67, 0x67, 0x53] => "audio/ogg",
-            [0x66, 0x4C, 0x61, 0x43] => "audio/flac",
+const EXTRA_TYPES: [(&str, &str); 5] = [
+    ("3fr", "image/x-hasselblad-3fr"),
+    ("iiq", "image/x-phaseone-iiq"),
+    ("mef", "image/x-mamiya-mef"),
+    ("mos", "image/x-leaf-mos"),
+    ("srw", "image/x-samsung-srw"),
+];
 
-            // MP3 (ID3 or frame sync)
-            [0x49, 0x44, 0x33, ..] => "audio/mpeg",
-            [0xFF, 0xFB, ..] | [0xFF, 0xF3, ..] | [0xFF, 0xF2, ..] => "audio/mpeg",
+/// Camera RAW formats stored in a TIFF container: their bytes alone read
+/// as a TIFF, so the name refines it.
+const TIFF_RAW: [&str; 17] = [
+    "3fr", "arw", "cr2", "dcr", "dng", "erf", "iiq", "kdc", "mef", "mos", "nef", "nrw", "pef",
+    "rwl", "sr2", "srf", "srw",
+];
 
-            // RIFF WAVE
-            [0x52, 0x49, 0x46, 0x46] if data.len() >= 12 && &data[8..12] == b"WAVE" => "audio/wav",
+/// Formats stored in a ZIP container.
+const ZIP_BASED: [&str; 12] = [
+    "apk", "docx", "epub", "jar", "kmz", "odg", "odp", "ods", "odt", "pptx", "xlsx", "xpi",
+];
 
-            // Archives
-            [0x50, 0x4B, 0x03, 0x04] | [0x50, 0x4B, ..] => "application/zip",
-            [0x52, 0x61, 0x72, 0x21] => "application/vnd.rar",
-            [0x1F, 0x8B, ..] => "application/gzip",
-            [0x42, 0x5A, 0x68, ..] => "application/x-bzip2",
-            [0xFD, 0x37, 0x7A, 0x58] => "application/x-xz",
-            [0x37, 0x7A, 0xBC, 0xAF] => "application/x-7z-compressed",
+/// Formats stored in an OLE compound file (legacy Office).
+const OLE_BASED: [&str; 4] = ["doc", "msg", "ppt", "xls"];
 
-            // Executables
-            [0x4D, 0x5A, ..] => "application/vnd.microsoft.portable-executable", // PE/EXE
-            [0x7F, 0x45, 0x4C, 0x46] => "application/x-executable",              // ELF
-            [0xCA, 0xFE, 0xBA, 0xBE] => "application/x-mach-binary",             // Mach-O
+/// `ext`'s type when the extension is one of `family`.
+fn refine(ext: Option<&str>, family: &[&str]) -> Option<&'static str> {
+    ext.filter(|e| family.contains(e)).and_then(by_extension)
+}
 
-            // Other
-            [0x00, 0x61, 0x73, 0x6D] => "application/wasm",
-
-            _ => "application/octet-stream",
+/// The type `data`'s magic bytes name, refined by `ext` within a container
+/// family; `None` when they name nothing.
+fn by_bytes(data: &[u8], ext: Option<&str>) -> Option<&'static str> {
+    let at = |offset: usize, sig: &[u8]| data.get(offset..offset + sig.len()) == Some(sig);
+    let t = match data {
+        [0xFF, 0xD8, 0xFF, ..] => "image/jpeg",
+        [0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A, ..] => "image/png",
+        _ if data.starts_with(b"GIF87a") || data.starts_with(b"GIF89a") => "image/gif",
+        [b'B', b'M', ..] if has_dib_header(data) => "image/bmp",
+        [0x00, 0x00, 0x01, 0x00, ..] => "image/x-icon",
+        _ if data.starts_with(b"II*\0") || data.starts_with(b"MM\0*") => tiff(data, ext),
+        _ if data.starts_with(b"IIRO")
+            || data.starts_with(b"IIRS")
+            || data.starts_with(b"MMOR") =>
+        {
+            "image/x-olympus-orf"
         }
+        _ if data.starts_with(b"IIU\0") => "image/x-panasonic-rw2",
+        _ if at(4, b"ftyp") => return iso_bmff(data, ext),
+        _ if data.starts_with(b"RIFF") && at(8, b"WEBP") => "image/webp",
+        _ if data.starts_with(b"RIFF") && at(8, b"WAVE") => "audio/wav",
+        _ if data.starts_with(b"RIFF") && at(8, b"AVI ") => "video/x-msvideo",
+        _ if data.starts_with(b"%PDF-") => "application/pdf",
+        [0xD0, 0xCF, 0x11, 0xE0, 0xA1, 0xB1, 0x1A, 0xE1, ..] => {
+            refine(ext, &OLE_BASED).unwrap_or("application/x-ole-storage")
+        }
+        _ if data.starts_with(b"PK\x03\x04")
+            || data.starts_with(b"PK\x05\x06")
+            || data.starts_with(b"PK\x07\x08") =>
+        {
+            refine(ext, &ZIP_BASED).unwrap_or("application/zip")
+        }
+        [0x1A, 0x45, 0xDF, 0xA3, ..] => matroska(data, ext),
+        _ if data.starts_with(b"OggS") => refine(ext, &["ogv"]).unwrap_or("audio/ogg"),
+        _ if data.starts_with(b"fLaC") => "audio/flac",
+        _ if data.starts_with(b"ID3") => "audio/mpeg",
+        [0xFF, 0xFB | 0xF3 | 0xF2, ..] => "audio/mpeg",
+        _ if data.starts_with(b"Rar!\x1A\x07") => "application/vnd.rar",
+        [0x1F, 0x8B, ..] => "application/gzip",
+        _ if data.starts_with(b"BZh") => "application/x-bzip2",
+        _ if data.starts_with(b"\xFD7zXZ\0") => "application/x-xz",
+        _ if data.starts_with(b"7z\xBC\xAF\x27\x1C") => "application/x-7z-compressed",
+        _ if data.starts_with(b"\x7FELF") => "application/x-executable",
+        _ if data.starts_with(b"\0asm") => "application/wasm",
+        _ => return None,
+    };
+    Some(t)
+}
+
+/// A TIFF container: Canon CR2 by its bytes ("CR" at offset 8), another
+/// TIFF-based RAW by its extension, else a plain TIFF.
+fn tiff(data: &[u8], ext: Option<&str>) -> &'static str {
+    if data.get(8..10) == Some(b"CR") {
+        return "image/x-canon-cr2";
+    }
+    refine(ext, &TIFF_RAW).unwrap_or("image/tiff")
+}
+
+/// An ISO-BMFF file by its `ftyp` brands: the first specific brand (major
+/// first, then the compatible ones) decides, else the first generic one;
+/// an unknown brand leaves an audio/video/image extension to decide.
+fn iso_bmff(data: &[u8], ext: Option<&str>) -> Option<&'static str> {
+    let box_end = data
+        .get(0..4)
+        .and_then(|b| <[u8; 4]>::try_from(b).ok())
+        .map_or(0, |b| u32::from_be_bytes(b) as usize)
+        .min(data.len());
+    let major = data.get(8..12).into_iter();
+    let (compatible, _) = data
+        .get(16..box_end.max(16))
+        .unwrap_or(&[])
+        .as_chunks::<4>();
+    let brands: Vec<&[u8]> = major
+        .chain(compatible.iter().map(|b| b.as_slice()))
+        .collect();
+    let known: Vec<(&'static str, bool)> = brands.iter().filter_map(|b| brand(b)).collect();
+    if let Some((t, _)) = known
+        .iter()
+        .find(|(_, generic)| !generic)
+        .or_else(|| known.first())
+    {
+        return Some(t);
+    }
+    ext.and_then(by_extension)
+        .filter(|t| {
+            ["audio/", "video/", "image/"]
+                .iter()
+                .any(|p| t.starts_with(p))
+        })
+        .or(Some(OCTET_STREAM))
+}
+
+/// The type an ISO-BMFF brand names and whether the brand is generic (a
+/// container profile a more specific brand may refine).
+fn brand(b: &[u8]) -> Option<(&'static str, bool)> {
+    Some(match b {
+        b"heic" | b"heix" | b"heim" | b"heis" => ("image/heic", false),
+        b"hevc" | b"hevx" | b"hevm" | b"hevs" => ("image/heic-sequence", false),
+        b"avif" | b"avis" => ("image/avif", false),
+        b"mif1" => ("image/heif", true),
+        b"msf1" => ("image/heif-sequence", true),
+        b"mp41" | b"mp42" | b"avc1" | b"dash" | b"mp71" => ("video/mp4", false),
+        b"isom" | b"iso2" | b"iso3" | b"iso4" | b"iso5" | b"iso6" => ("video/mp4", true),
+        b"M4V " | b"M4VH" | b"M4VP" => ("video/x-m4v", false),
+        b"M4A " | b"M4B " | b"M4P " => ("audio/mp4", false),
+        b"qt  " => ("video/quicktime", false),
+        b"3g2a" | b"3g2b" | b"3g2c" => ("video/3gpp2", false),
+        _ if b.starts_with(b"3gp") => ("video/3gpp", false),
+        _ => return None,
+    })
+}
+
+/// An EBML (Matroska) file by its DocType: WebM, else Matroska audio or
+/// video by extension.
+fn matroska(data: &[u8], ext: Option<&str>) -> &'static str {
+    if data.windows(4).any(|w| w == b"webm") {
+        "video/webm"
     } else {
-        "application/octet-stream"
+        refine(ext, &["mka"]).unwrap_or("video/x-matroska")
     }
 }
 
@@ -98,92 +227,4 @@ fn has_dib_header(data: &[u8]) -> bool {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use std::path::PathBuf;
-
-    fn p(s: &str) -> PathBuf {
-        PathBuf::from(s)
-    }
-
-    #[test]
-    fn common_extensions_resolve() {
-        for (name, expected) in [
-            ("photo.jpg", "image/jpeg"),
-            ("photo.jpeg", "image/jpeg"),
-            ("img.png", "image/png"),
-            ("anim.gif", "image/gif"),
-            ("clip.mp4", "video/mp4"),
-            ("song.mp3", "audio/mpeg"),
-            ("doc.pdf", "application/pdf"),
-            ("data.json", "application/json"),
-            ("page.html", "text/html"),
-            ("style.css", "text/css"),
-            ("code.rs", "text/x-rust"),
-            ("readme.md", "text/markdown"),
-        ] {
-            let got = determine_content_type(&p(name), b"");
-            assert_eq!(
-                got, expected,
-                "extension lookup for {name}: got {got}, want {expected}"
-            );
-        }
-    }
-
-    #[test]
-    fn magic_byte_fallback_for_jpg() {
-        // No extension → must fall back to magic bytes.
-        let data = [0xFFu8, 0xD8, 0xFF, 0xE0, 0x00, 0x00];
-        assert_eq!(determine_content_type(&p("noext"), &data), "image/jpeg");
-    }
-
-    #[test]
-    fn magic_byte_fallback_for_pdf() {
-        let data = b"%PDF-1.4 ...";
-        assert_eq!(determine_content_type(&p("noext"), data), "application/pdf");
-    }
-
-    #[test]
-    fn empty_data_unknown_extension() {
-        assert_eq!(
-            determine_content_type(&p("noext"), b""),
-            "application/octet-stream"
-        );
-    }
-
-    #[test]
-    fn bmp_needs_a_dib_header() {
-        let mut bmp = b"BM".to_vec();
-        bmp.extend_from_slice(&[0; 12]);
-        bmp.extend_from_slice(&40u32.to_le_bytes());
-        assert_eq!(sniff_content_type(&bmp), "image/bmp");
-        assert_eq!(
-            sniff_content_type(b"BMW 320d service log, 2026-01-01"),
-            "application/octet-stream"
-        );
-        assert_eq!(sniff_content_type(b"BM"), "application/octet-stream");
-    }
-
-    #[test]
-    fn gif_needs_a_full_signature() {
-        assert_eq!(sniff_content_type(b"GIF89a\x01\x00"), "image/gif");
-        assert_eq!(sniff_content_type(b"GIF87a\x01\x00"), "image/gif");
-        assert_eq!(sniff_content_type(b"GIFT list"), "application/octet-stream");
-    }
-
-    #[test]
-    fn name_type_only_by_known_extension() {
-        assert_eq!(name_content_type(&p("a/b.CR2")), Some("image/x-canon-cr2"));
-        assert_eq!(name_content_type(&p("noext")), None);
-        assert_eq!(name_content_type(&p("x.unknownext")), None);
-    }
-
-    #[test]
-    fn zip_magic_bytes() {
-        let data = [0x50, 0x4B, 0x03, 0x04, 0, 0, 0, 0];
-        assert_eq!(
-            determine_content_type(&p("archive"), &data),
-            "application/zip"
-        );
-    }
-}
+mod tests;

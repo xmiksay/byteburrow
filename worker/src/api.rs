@@ -173,11 +173,19 @@ pub struct Assignment {
 
 /// A task's result, posted as JSON to [`result_path`]. A `thumbnails`
 /// result is binary instead: one `multipart/form-data` POST to the same
-/// path, one `image/webp` part per [`THUMBNAIL_SIZES`] name.
+/// path, one `image/webp` part per [`THUMBNAIL_SIZES`] name — unless the
+/// content does not decode as an image (its type came from its name over
+/// unrecognised bytes): then [`TaskResult::Thumbnails`] with `none: true`
+/// completes the task with no thumbnails.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum TaskResult {
     Metadata(ExifMetadata),
+    /// `{"kind": "thumbnails", "none": true}`: done, no renditions. Core
+    /// refuses `none: false` (renditions travel as multipart).
+    Thumbnails {
+        none: bool,
+    },
 }
 
 #[cfg(test)]
@@ -238,6 +246,13 @@ mod tests {
             serde_json::from_value::<Envelope<TaskResult>>(wire).unwrap(),
             result
         );
+    }
+
+    #[test]
+    fn no_thumbnails_is_a_json_result() {
+        let wire =
+            serde_json::to_value(Envelope::new(TaskResult::Thumbnails { none: true })).unwrap();
+        assert_eq!(wire, json!({"v": 1, "kind": "thumbnails", "none": true}));
     }
 
     #[test]

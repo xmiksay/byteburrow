@@ -60,7 +60,9 @@ fn fit_keeps_the_aspect_and_never_upscales() {
 
 #[test]
 fn every_size_is_webp_with_its_long_edge() {
-    let out = render(&jpeg(2000, 1000), &ThumbnailSettings::default()).expect("render");
+    let out = render(&jpeg(2000, 1000), &ThumbnailSettings::default())
+        .expect("render")
+        .expect("an image");
     assert_eq!(
         sizes(&out),
         [
@@ -74,7 +76,9 @@ fn every_size_is_webp_with_its_long_edge() {
 
 #[test]
 fn a_small_image_keeps_its_size_in_every_rendition() {
-    let out = render(&jpeg(100, 60), &ThumbnailSettings::default()).expect("render");
+    let out = render(&jpeg(100, 60), &ThumbnailSettings::default())
+        .expect("render")
+        .expect("an image");
     assert_eq!(
         sizes(&out),
         [
@@ -88,7 +92,9 @@ fn a_small_image_keeps_its_size_in_every_rendition() {
 #[test]
 fn exif_orientation_is_applied() {
     // 6 = rotate 90° clockwise: a landscape original shows as portrait.
-    let out = render(&jpeg_oriented(400, 200, 6), &ThumbnailSettings::default()).expect("render");
+    let out = render(&jpeg_oriented(400, 200, 6), &ThumbnailSettings::default())
+        .expect("render")
+        .expect("an image");
     assert_eq!(sizes(&out)[0], ("large", (200, 400)));
     assert_eq!(sizes(&out)[2], ("mini", (64, 128)));
 }
@@ -105,17 +111,20 @@ fn every_supported_format_decodes_and_alpha_survives() {
     ] {
         let data = encoded(DynamicImage::ImageRgba8(rgba.clone()), format);
         let out = render(&data, &ThumbnailSettings::default())
-            .unwrap_or_else(|e| panic!("{format:?}: {e}"));
+            .unwrap_or_else(|e| panic!("{format:?}: {e}"))
+            .expect("an image");
         assert_eq!(sizes(&out)[2], ("mini", (30, 20)), "{format:?}");
     }
     let png = encoded(DynamicImage::ImageRgba8(rgba), ImageFormat::Png);
-    let out = render(&png, &ThumbnailSettings::default()).expect("png");
+    let out = render(&png, &ThumbnailSettings::default())
+        .expect("png")
+        .expect("an image");
     let back = image::load_from_memory_with_format(&out[0].1, ImageFormat::WebP).expect("webp");
     assert!(back.color().has_alpha(), "alpha kept");
 }
 
 #[test]
-fn oversized_and_garbage_images_fail_permanently() {
+fn oversized_images_fail_permanently_and_garbage_has_no_thumbnails() {
     let tight = ThumbnailSettings {
         max_pixels: 100 * 100,
         ..Default::default()
@@ -127,9 +136,15 @@ fn oversized_and_garbage_images_fail_permanently() {
     );
     assert!(render(&jpeg(100, 100), &tight).is_ok());
 
-    let err =
-        render(b"definitely not an image", &ThumbnailSettings::default()).expect_err("garbage");
-    assert!(!err.retryable && !err.lease_lost, "{err:?}");
+    for garbage in [
+        &b"definitely not an image"[..],
+        b"",
+        // A truncated JPEG: the right signature, nothing behind it.
+        &jpeg(40, 30)[..20],
+    ] {
+        let out = render(garbage, &ThumbnailSettings::default()).expect("not a failure");
+        assert!(out.is_none(), "{garbage:02x?}");
+    }
 }
 
 /// Serves one image whole.
@@ -175,4 +190,11 @@ fn the_op_fetches_the_content_and_returns_every_size() {
         .run(&assignment(MAX_FULL_BYTES + 1), &Whole(Vec::new()))
         .expect_err("too big to fetch");
     assert!(!err.retryable);
+
+    // Text that was named like an image: done, with no thumbnails.
+    let text = b"just text named photo.jpg".to_vec();
+    let out = op
+        .run(&assignment(text.len() as u64), &Whole(text))
+        .expect("no failure");
+    assert_eq!(out, Output::Json(TaskResult::Thumbnails { none: true }));
 }

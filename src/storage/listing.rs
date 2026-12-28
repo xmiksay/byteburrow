@@ -92,6 +92,9 @@ impl Storage {
                 fs_entry.notify = db_entry.notify;
                 fs_entry.user_id = db_entry.user_id;
                 fs_entry.group_id = db_entry.group_id;
+                if fs_entry.entry_type == db_entry.entry_type {
+                    fs_entry.content_type = db_entry.content_type;
+                }
 
                 result.push(fs_entry);
             } else {
