@@ -43,9 +43,7 @@ pub enum FaceCommand {
 
 pub async fn run(command: FaceCommand) -> anyhow::Result<()> {
     let config = super::load_config()?;
-    let db = crate::db_connect(&config)
-        .await
-        .context("failed to connect to the database")?;
+    let db = super::connect(&config).await?;
     let params = |threshold: Option<f32>, margin: Option<f32>| MatchParams {
         threshold: threshold.unwrap_or(config.face_match_threshold),
         margin: margin.unwrap_or(config.face_match_margin),
@@ -221,10 +219,6 @@ async fn match_contact(
         // Keep the file's per-face contact array in sync (#26/#27).
         crate::job::sync_face_meta(db, &r.hash).await?;
     }
-    println!(
-        "\n{} matches found, {} saved (unconfirmed)",
-        matches.len(),
-        matches.len()
-    );
+    println!("\n{} matches saved (unconfirmed)", matches.len());
     Ok(())
 }

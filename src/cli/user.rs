@@ -42,8 +42,9 @@ pub struct AddUserArgs {
     #[arg(short, long, default_value_t = false)]
     pub admin: bool,
 
-    /// Enable the user (default: true)
-    #[arg(short, long, default_value_t = true)]
+    /// Enable the user: `--enabled false` creates it disabled
+    #[arg(short, long, action = clap::ArgAction::Set, num_args = 0..=1,
+          default_value_t = true, default_missing_value = "true")]
     pub enabled: bool,
 }
 

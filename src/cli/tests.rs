@@ -105,6 +105,25 @@ fn user_add_never_takes_a_password() {
 }
 
 #[test]
+fn user_add_can_create_a_disabled_user() {
+    let enabled = |extra: &[&str]| {
+        let mut args = vec!["user", "add", "-u", "a", "-n", "A"];
+        args.extend_from_slice(extra);
+        match command(&args) {
+            Command::User {
+                command: UserCommand::Add(args),
+            } => args.enabled,
+            other => panic!("expected user add, got {other:?}"),
+        }
+    };
+    assert!(enabled(&[]), "enabled by default");
+    assert!(enabled(&["--enabled"]), "bare flag still enables");
+    assert!(enabled(&["-e", "true"]));
+    assert!(!enabled(&["--enabled", "false"]));
+    assert!(!enabled(&["-e", "false"]));
+}
+
+#[test]
 fn user_subcommands_parse() {
     assert!(matches!(
         command(&["user", "list"]),

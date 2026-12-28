@@ -100,6 +100,14 @@ async fn connect_db_only() -> anyhow::Result<sea_orm::DatabaseConnection> {
         .context("failed to connect to the database")
 }
 
+/// A connection from the full configuration (see [`load_config`]).
+async fn connect(config: &crate::config::Config) -> anyhow::Result<sea_orm::DatabaseConnection> {
+    use anyhow::Context;
+    crate::db_connect(config)
+        .await
+        .context("failed to connect to the database")
+}
+
 /// The full configuration, also installed as the process-wide `Config`
 /// (library code such as the job helpers reads it).
 fn load_config() -> anyhow::Result<crate::config::Config> {

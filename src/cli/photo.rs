@@ -1,6 +1,6 @@
 //! `byteburrow photo geocode`.
 
-use anyhow::{Context, bail};
+use anyhow::bail;
 use clap::Subcommand;
 use secrecy::ExposeSecret;
 
@@ -32,9 +32,7 @@ pub async fn run(command: PhotoCommand) -> anyhow::Result<()> {
         );
     }
 
-    let db = crate::db_connect(&config)
-        .await
-        .context("failed to connect to the database")?;
+    let db = super::connect(&config).await?;
     println!("Resolving up to {limit} photo location(s)…");
     let filled = crate::geo::backfill_photo_places(&db, limit, &config).await?;
     println!("Done: {filled} photo location(s) resolved.");

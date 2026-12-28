@@ -176,7 +176,7 @@ pub(crate) async fn resolve_photo_place(
 
 /// Backfill `photo.place` for up to `limit` photos that have coordinates but
 /// no place yet. Returns how many were filled. Used by the CLI
-/// `photo-geocode` command (metadata extraction resolves new photos
+/// `photo geocode` command (metadata extraction resolves new photos
 /// inline).
 pub async fn backfill_photo_places(
     db: &DatabaseConnection,

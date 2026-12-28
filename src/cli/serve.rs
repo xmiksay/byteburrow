@@ -19,9 +19,7 @@ pub async fn run() -> anyhow::Result<()> {
 
     // Config errors never carry secret values (see `Config::from_env`).
     let config = super::load_config().context("configuration error")?;
-    let db = crate::db_connect(&config)
-        .await
-        .context("failed to connect to the database")?;
+    let db = super::connect(&config).await?;
 
     Migrator::up(&db, None)
         .await
@@ -46,12 +44,13 @@ pub async fn run() -> anyhow::Result<()> {
 
     // The main tokio runtime handles only the web server and inotify
     // watcher, keeping request handling at normal OS priority.
+    // Either arm ending is a failure, so a supervisor (Restart=on-failure)
+    // restarts the server.
     tokio::select! {
-        _ = inotify_handler.run() => tracing::warn!("Inotify handler exited"),
-        res = crate::web::run(config, db, notify_reload) => match res {
-            Ok(()) => tracing::warn!("Web server exited"),
-            Err(e) => tracing::error!("Web server failed: {e:#}"),
-        },
+        _ = inotify_handler.run() => anyhow::bail!("inotify handler exited"),
+        res = crate::web::run(config, db, notify_reload) => {
+            res.context("web server failed")?;
+            anyhow::bail!("web server exited")
+        }
     }
-    Ok(())
 }
