@@ -70,12 +70,22 @@ futures-util = "0.3"
 bytes = "1"
 tokio-util = { version = "0.7", features = ["io"] }
 
+# Release builds target the Turris Omnia (#92): one static binary, size and
+# speed over build time. Panics keep unwinding (a panicking request task must
+# not abort the server).
+[profile.release]
+opt-level = 3
+lto = "fat"
+codegen-units = 1
+strip = true
+panic = "unwind"
+
 [workspace.package]
 version = "0.1.0"
 edition = "2024"
 authors = ["Martin Miksanik"]
 description = "ByteBurrow - Personal cloud system"
-documentation = "https://gitlab.com/xmiksay/byteburrow#"
+documentation = "https://github.com/xmiksay/byteburrow#readme"
 
 [workspace.dependencies]
 axum = { version = "0.8.9" }

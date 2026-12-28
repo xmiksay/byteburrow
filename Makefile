@@ -1,7 +1,7 @@
 export CARGO_BUILD_JOBS ?= 4
 
 .DEFAULT_GOAL := help
-.PHONY: help build run dev frontend-install frontend-dev frontend-build frontend-dist-stub \
+.PHONY: help build build-musl build-armv7 cross-build run dev frontend-install frontend-dev frontend-build frontend-dist-stub \
         check fmt fmt-check clippy file-size-check lint frontend-typecheck frontend-lint \
         test test-guard test-unit test-integration test-backend test-frontend frontend-test test-list verify coverage install-hooks \
         openapi-spec openapi-generate openapi-check \
@@ -16,6 +16,21 @@ help: ## Show this help
 
 build: frontend-build ## Build everything for release (frontend + server)
 	cargo build --release
+
+# Static release binaries (#92/#105) are built with `cross` (docker image with
+# the musl C toolchain aws-lc-sys/ring need; Cross.toml passes
+# CARGO_BUILD_JOBS and GIT_COMMIT into the container). Output:
+# target/<TARGET>/release/byteburrow.
+TARGET ?= x86_64-unknown-linux-musl
+
+cross-build: ## Static release binary for TARGET via cross; frontend/dist must exist [TARGET=triple]
+	GIT_COMMIT=$$(git rev-parse HEAD) cross build --release --locked --target $(TARGET)
+
+build-musl: frontend-build ## Static x86_64 musl release binary (frontend embedded, via cross)
+	$(MAKE) cross-build TARGET=x86_64-unknown-linux-musl
+
+build-armv7: frontend-build ## Static ARMv7 musl release binary for the Turris Omnia (frontend embedded, via cross)
+	$(MAKE) cross-build TARGET=armv7-unknown-linux-musleabihf
 
 run: frontend-build ## Build and run everything in release mode
 	cargo run --release -- serve

@@ -2,6 +2,9 @@ mod exif;
 mod face;
 mod metadata;
 pub mod queue;
+mod runner;
+
+pub use runner::{RunnerHandle, TaskRunner};
 
 // Re-exported for the face-management API (`src/web/face.rs`) and the CLI
 // (`src/cli/face.rs`): the confirm/assign endpoints sync per-file
@@ -18,93 +21,30 @@ use crate::config::Config;
 use crate::entity::task;
 use crate::storage::Storage;
 
-/// Default nice value for background job threads (lower priority than web server).
-/// Range: 0 (normal) to 19 (lowest priority). 10 is a reasonable background level.
-const JOB_THREAD_NICE: i32 = 10;
-
-/// How often an idle runner polls the queue when nobody wakes it (retries
-/// that became due, tasks enqueued by another process).
-const IDLE_POLL: Duration = Duration::from_secs(5);
-
 /// How often a running task's lease is renewed — well inside
 /// [`queue::LEASE_SECS`], so a long task (a re-match over a large pool,
 /// hashing a big file on a slow disk) keeps its lease.
 const HEARTBEAT: Duration = Duration::from_secs(queue::LEASE_SECS as u64 / 3);
 
-/// Executes core's own task kinds from the durable queue (`queue`), on a
-/// dedicated low-priority runtime. It claims tasks exactly as an external
-/// worker will (lease + `SKIP LOCKED`), so nothing is lost on restart: an
-/// interrupted task's lease expires and it is claimed again.
-pub struct TaskRunner {
-    db: DatabaseConnection,
-    concurrency: u64,
-    runtime: tokio::runtime::Runtime,
-}
-
-impl TaskRunner {
-    pub fn new(db: DatabaseConnection, concurrency: usize) -> Self {
-        let concurrency = concurrency.max(1);
-        info!(
-            concurrency,
-            nice = JOB_THREAD_NICE,
-            "Task runner concurrency"
-        );
-
-        let runtime = tokio::runtime::Builder::new_multi_thread()
-            .worker_threads(concurrency)
-            .thread_name("byteburrow-job")
-            .on_thread_start(|| {
-                // Set lower scheduling priority for job threads so the web
-                // server (running on the main runtime) is always preferred
-                // by the OS scheduler.
-                let _ = unsafe { libc::nice(JOB_THREAD_NICE) }; // M14: don't ignore failure
-            })
-            .enable_all()
-            .build()
-            .expect("Failed to create job runtime");
-
-        Self {
-            db,
-            concurrency: concurrency as u64,
-            runtime,
-        }
-    }
-
-    /// Run the claim loop forever on the dedicated runtime (blocks the
-    /// calling thread).
-    pub fn run(self) {
-        let Self {
-            db,
-            concurrency,
-            runtime,
-        } = self;
-        runtime.block_on(async move {
-            info!("Task runner started");
-            loop {
-                match run_batch(&db, concurrency).await {
-                    Ok(0) => queue::wait_for_work(IDLE_POLL).await,
-                    Ok(_) => {}
-                    Err(e) => {
-                        error!(error = %e, "Task runner: claiming failed");
-                        tokio::time::sleep(IDLE_POLL).await;
-                    }
-                }
-            }
-        });
-    }
-}
-
-/// Claim up to `max` due core tasks, run them concurrently and record each
-/// outcome. Returns how many were claimed.
-pub async fn run_batch(db: &DatabaseConnection, max: u64) -> anyhow::Result<usize> {
-    let tasks = queue::claim(db, &queue::CORE_KINDS, None, max).await?;
+/// Claim up to `max` due core tasks (only `ids`, when given), run them
+/// concurrently and record each outcome. Returns how many were claimed.
+async fn run_batch(
+    db: &DatabaseConnection,
+    ids: Option<&[i64]>,
+    max: u64,
+) -> anyhow::Result<usize> {
+    let tasks = queue::claim(db, &queue::CORE_KINDS, ids, max).await?;
     Ok(run_claimed(db, tasks).await)
 }
 
 async fn run_claimed(db: &DatabaseConnection, tasks: Vec<task::Model>) -> usize {
     let claimed = tasks.len();
     let runs = tasks.into_iter().map(|mut task| async move {
-        let outcome = execute_leased(db, &mut task, HEARTBEAT).await;
+        let job = task.clone();
+        // Only the work is guarded: a panic must not cancel an in-flight
+        // lease renewal, or `task` would miss the lease the DB has and the
+        // outcome could not be recorded.
+        let outcome = execute_leased(db, &mut task, HEARTBEAT, guarded(execute(db, &job))).await;
         let recorded = match &outcome {
             Ok(()) => queue::complete(db, &task).await,
             Err(e) => {
@@ -121,6 +61,28 @@ async fn run_claimed(db: &DatabaseConnection, tasks: Vec<task::Model>) -> usize 
     });
     futures_util::future::join_all(runs).await;
     claimed
+}
+
+/// Turn a panic inside a task into a (permanent) error, so it neither
+/// kills the runner's runtime nor leaves the task leased until expiry.
+async fn guarded<F>(task: F) -> anyhow::Result<()>
+where
+    F: std::future::Future<Output = anyhow::Result<()>>,
+{
+    use futures_util::FutureExt;
+    match std::panic::AssertUnwindSafe(task).catch_unwind().await {
+        Ok(outcome) => outcome,
+        Err(panic) => Err(anyhow::anyhow!("task panicked: {}", panic_message(&*panic))),
+    }
+}
+
+/// The message of a caught panic.
+fn panic_message(panic: &(dyn std::any::Any + Send)) -> String {
+    panic
+        .downcast_ref::<&str>()
+        .map(|s| s.to_string())
+        .or_else(|| panic.downcast_ref::<String>().cloned())
+        .unwrap_or_else(|| "non-string panic payload".into())
 }
 
 /// Run the core tasks `ids` while any of them is due (tests and one-off
@@ -142,29 +104,41 @@ pub async fn run_tasks_until_settled(
     }
 }
 
-/// [`execute`] while renewing the task's lease every `heartbeat`; `task`
+/// Run `work` (the task's [`execute`]) while renewing its lease every `heartbeat`; `task`
 /// ends up carrying the current lease for [`queue::complete`]/[`queue::fail`].
+/// The heartbeat runs beside the task (`join!`), so a renewal waiting for a
+/// pool connection never pauses the task; once the task is done an in-flight
+/// renewal still finishes, so `task` holds the lease the DB has.
 async fn execute_leased(
     db: &DatabaseConnection,
     task: &mut task::Model,
     heartbeat: Duration,
+    work: impl std::future::Future<Output = anyhow::Result<()>>,
 ) -> anyhow::Result<()> {
-    let job = task.clone();
-    let run = execute(db, &job);
-    tokio::pin!(run);
-    let mut beat = tokio::time::interval_at(tokio::time::Instant::now() + heartbeat, heartbeat);
-    loop {
-        tokio::select! {
-            outcome = &mut run => return outcome,
-            _ = beat.tick() => match queue::renew(db, task).await {
+    let done = tokio::sync::Notify::new();
+    let run = async {
+        let outcome = work.await;
+        done.notify_one();
+        outcome
+    };
+    let renew = async {
+        let mut beat = tokio::time::interval_at(tokio::time::Instant::now() + heartbeat, heartbeat);
+        loop {
+            tokio::select! {
+                biased;
+                _ = done.notified() => return,
+                _ = beat.tick() => {}
+            }
+            match queue::renew(db, task).await {
                 Ok(true) => {}
                 // Another claimer holds it now; finishing is harmless (the
                 // outcome is not recorded), the work is idempotent.
                 Ok(false) => warn!(task_id = task.id, "Task lease lost while running"),
                 Err(e) => warn!(task_id = task.id, error = %e, "Renewing a task lease failed"),
-            },
+            }
         }
-    }
+    };
+    tokio::join!(run, renew).0
 }
 
 async fn execute(db: &DatabaseConnection, task: &task::Model) -> anyhow::Result<()> {
@@ -225,49 +199,4 @@ fn is_transient(err: &anyhow::Error) -> bool {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn io_err(kind: std::io::ErrorKind) -> anyhow::Error {
-        std::io::Error::from(kind).into()
-    }
-
-    #[test]
-    fn db_errors_are_transient() {
-        let err: anyhow::Error =
-            sea_orm::DbErr::ConnectionAcquire(sea_orm::ConnAcquireErr::Timeout).into();
-        assert!(is_transient(&err));
-
-        let err: anyhow::Error =
-            sea_orm::DbErr::Conn(sea_orm::RuntimeErr::Internal("closed".into())).into();
-        assert!(is_transient(&err));
-
-        let err: anyhow::Error = sea_orm::DbErr::Custom("pool saturated".into()).into();
-        assert!(is_transient(&err));
-    }
-
-    #[test]
-    fn record_not_found_is_permanent_even_with_context() {
-        let err: anyhow::Error = sea_orm::DbErr::RecordNotFound("storage 1".into()).into();
-        assert!(!is_transient(&err));
-
-        let wrapped = anyhow::Error::from(sea_orm::DbErr::RecordNotFound("storage 1".into()))
-            .context("looking up storage");
-        assert!(!is_transient(&wrapped));
-    }
-
-    #[test]
-    fn vanished_file_is_permanent_but_other_io_errors_are_transient() {
-        assert!(!is_transient(&io_err(std::io::ErrorKind::NotFound)));
-        assert!(!is_transient(&io_err(std::io::ErrorKind::IsADirectory)));
-        assert!(is_transient(&io_err(std::io::ErrorKind::PermissionDenied)));
-        assert!(is_transient(&io_err(std::io::ErrorKind::TimedOut)));
-    }
-
-    #[test]
-    fn unrecognized_errors_default_to_permanent() {
-        assert!(!is_transient(&anyhow::anyhow!("logic bug")));
-        let err: anyhow::Error = std::fmt::Error.into();
-        assert!(!is_transient(&err));
-    }
-}
+mod tests;

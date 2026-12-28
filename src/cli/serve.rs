@@ -7,7 +7,7 @@ use sea_orm_migration::MigratorTrait;
 use std::sync::Arc;
 use tracing_subscriber::{layer::SubscriberExt, util::SubscriberInitExt};
 
-pub async fn run() -> anyhow::Result<()> {
+pub async fn run(config: crate::config::Config) -> anyhow::Result<()> {
     tracing_subscriber::registry()
         .with(
             tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| {
@@ -17,9 +17,15 @@ pub async fn run() -> anyhow::Result<()> {
         .with(tracing_subscriber::fmt::layer())
         .init();
 
-    // Config errors never carry secret values (see `Config::from_env`).
-    let config = super::load_config().context("configuration error")?;
-    let db = super::connect(&config.database_url).await?;
+    tracing::info!(
+        worker_threads = config.web_worker_threads(),
+        db_max_connections = config.db_max_connections,
+        web_pool = config.web_pool_size(),
+        task_pool = config.task_pool_size(),
+        "Runtime and pool sizes"
+    );
+    // The web runtime's pool; the task runner opens its own (see below).
+    let db = super::connect(&config.database_url, config.web_pool_size()).await?;
 
     Migrator::up(&db, None)
         .await
@@ -31,22 +37,30 @@ pub async fn run() -> anyhow::Result<()> {
         tracing::warn!("Failed to reload WebDAV locks from DB: {e}");
     }
 
-    let task_runner = TaskRunner::new(db.clone(), config.task_concurrency);
     let notify_reload = Arc::new(tokio::sync::Notify::new());
     let inotify_handler = InotifyHandler::new(db.clone(), notify_reload.clone());
 
     // Run the task runner on a dedicated OS thread — it owns its own
-    // low-priority tokio runtime and claims tasks from the durable queue.
-    std::thread::Builder::new()
-        .name("job-runner".into())
-        .spawn(move || task_runner.run())
-        .context("failed to spawn the job runner thread")?;
+    // low-priority current-thread tokio runtime and its own DB pool, and
+    // claims tasks from the durable queue, so a busy runner never occupies a
+    // web worker or a web connection.
+    let runner = TaskRunner::new(
+        config.database_url.clone(),
+        config.task_pool_size(),
+        config.task_concurrency,
+    )
+    .spawn()
+    .await?;
 
     // The main tokio runtime handles only the web server and inotify
-    // watcher, keeping request handling at normal OS priority.
-    // Either arm ending is a failure, so a supervisor (Restart=on-failure)
-    // restarts the server.
+    // watcher, keeping request handling at normal OS priority. Any arm
+    // ending — the runner thread dying included — is a failure, so a
+    // supervisor (procd respawn, Restart=on-failure) restarts the server.
     tokio::select! {
+        cause = runner.exited() => {
+            tracing::error!(%cause, "Task runner exited");
+            anyhow::bail!("task runner exited: {cause}")
+        }
         _ = inotify_handler.run() => anyhow::bail!("inotify handler exited"),
         res = crate::web::run(config, db, notify_reload) => {
             res.context("web server failed")?;

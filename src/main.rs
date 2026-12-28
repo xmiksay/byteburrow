@@ -4,9 +4,9 @@
 use clap::Parser;
 use std::process::ExitCode;
 
-#[tokio::main]
-async fn main() -> ExitCode {
-    match byteburrow::cli::run(byteburrow::cli::Cli::parse()).await {
+// No `#[tokio::main]`: `cli::main` builds the runtime each command needs.
+fn main() -> ExitCode {
+    match byteburrow::cli::main(byteburrow::cli::Cli::parse()) {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
             // `{:#}` prints the cause chain; config errors never carry secret

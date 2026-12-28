@@ -45,7 +45,7 @@ Items 4 and 5 partially landed:
 - **Unit tests** added for the first three items in the item-4 priority list — `src/auth/mod.rs` (`hash_string`, `extract_token` credential-source priority), `src/plugin/mod.rs` (`MergedClassification::absorb` merge/overwrite semantics), `src/job/mod.rs` (`should_classify`, `is_image_file`) — 20 new tests, 25 unit tests total (`make test-unit`).
 - **First integration test** added: `tests/auth_integration.rs` exercises `Auth` against a real Postgres (login success/failure/disabled-user, token create/authenticate/revoke, revoke-all) — 7 tests, `make test-integration`. `storage/hash.rs::calculate_hash` (item 4's last bullet) and the `web/storage.rs` handler tests (blocked on item 1's split) are still open.
   - Gotcha for future integration tests in this crate: don't put a shared `DatabaseConnection` behind `#[tokio::test]` (each test gets its own per-test runtime that's dropped after the test, killing the pool's background tasks and hanging any later test that reuses it). Use a single process-lifetime `tokio::runtime::Runtime` static instead — see `tests/auth_integration.rs`.
-- **CI** (item 5) added: `.gitlab-ci.yml` runs `fmt-check` + `clippy` + `frontend-typecheck` + `test-unit`/`test-integration` (with a `postgres:15` service) on every push/MR; a `coverage` job (`cargo-llvm-cov`) runs only on tag pipelines and publishes an HTML report artifact. *(A GitHub Actions pipeline at `.github/workflows/ci.yml` mirrors this since the 2026-09 audit wave.)*
+- **CI** (item 5) added: `.gitlab-ci.yml` runs `fmt-check` + `clippy` + `frontend-typecheck` + `test-unit`/`test-integration` (with a `postgres:15` service) on every push/MR; a `coverage` job (`cargo-llvm-cov`) runs only on tag pipelines and publishes an HTML report artifact. *(A GitHub Actions pipeline at `.github/workflows/ci.yml` mirrors this since the 2026-09 audit wave. 2026-12-28: `.gitlab-ci.yml` was removed in #92 — CI is GitHub Actions only, and coverage is `make coverage`, run locally; the tag-only coverage job has no replacement.)*
 - Also added, not originally scoped by this ADR but needed to make "tests run before push" actually true locally: `.githooks/pre-push` (wired up via `make install-hooks`) runs `make test-unit` before every push.
 
 ## Update — 2026-09 (audit wave)
@@ -61,8 +61,8 @@ This record is an audit backlog with progress updates, not a decision, so it
 is closed rather than kept as an open ADR. State checked against the code:
 
 - Done: item 3 (`declare_plugin!`, though ADR 0010 deletes the plugin system),
-  item 4 (17 integration suites, unit tests), item 5 (GitHub Actions + GitLab
-  CI), item 6 (ESLint + vitest in `frontend/package.json`).
+  item 4 (17 integration suites, unit tests), item 5 (GitHub Actions; the GitLab
+  CI file was removed in #92), item 6 (ESLint + vitest in `frontend/package.json`).
 - Open, moved to issues: item 1 — `src/web/storage.rs` is now 2705 lines
   (was 1948 when proposed), and 15 more files exceed the 400-line cap; item 2 —
   `find_by_id(..).ok_or_else(not_found)` is still repeated 3–4× in

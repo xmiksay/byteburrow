@@ -70,10 +70,18 @@ implements it lands with the tests it names.
    child components and composables, duplicated explorer / management / share
    / viewer pieces shared), enforced by `scripts/check-file-size.sh` in
    `make lint` with an empty allowlist.
-8. #92 **Omnia slimming**: one Tokio runtime, small DB pool (ADR 0012), release
-   profile, static musl build checked in CI.
-   #105 **Release binaries on tag**: static x86_64 musl + armv7 musleabihf via
-   `cross`, tarballs + SHA-256.
+8. ✅ #92 **Omnia slimming**: small DB pool (`DB_MAX_CONNECTIONS`, ADR 0012),
+   sized web runtime (`WORKER_THREADS`), release profile (fat LTO, one codegen
+   unit, stripped), static musl builds; RSS measured in
+   `docs/deployment-omnia.md`. Runtime decision changed from "one Tokio
+   runtime": the task runner stays **separate** (own `nice 10` thread, a
+   current-thread runtime) so it never occupies a web worker, with its own DB
+   pool (`TASK_CONCURRENCY + 1`, opened on its runtime) split from the
+   `DB_MAX_CONNECTIONS` budget, so web queries never depend on its thread;
+   `serve` exits non-zero if the runner thread dies.
+   ✅ #105 **Release binaries on tag**: `.github/workflows/release.yml` builds
+   static x86_64 musl + armv7 musleabihf via `cross` on `v*` tags (and
+   manually, build-only), tarballs + `SHA256SUMS` on a GitHub Release.
 9. #93 **Squash migrations** into one baseline (fresh deployment).
 
 ## Phase 3 — extend

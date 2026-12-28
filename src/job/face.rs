@@ -5,6 +5,10 @@ use tracing::{info, warn};
 use crate::entity::{face_reference, meta};
 use crate::face_match::{Exemplar, MatchParams, bytes_to_floats, match_embedding};
 
+/// Candidates compared between two yields to the runtime in
+/// [`rematch_unconfirmed_faces`].
+const REMATCH_YIELD_EVERY: usize = 64;
+
 /// Rebuild `meta.custom["face_embeddings"]` for one file hash from the
 /// current `face_reference` rows, so the per-face contact array the UI reads
 /// stays in sync after any assignment change (manual assignment or
@@ -174,7 +178,14 @@ pub async fn rematch_unconfirmed_faces(
     // rewritten exactly once.
     let mut changed_hashes: HashSet<Vec<u8>> = HashSet::new();
 
-    for face in &candidates {
+    for (i, face) in candidates.iter().enumerate() {
+        // The comparisons are CPU-bound with no `.await`; on the task
+        // runner's current-thread runtime that would also starve the I/O
+        // driver its pooled connections are registered with (see
+        // `TaskRunner`), so give it a turn every so often.
+        if i % REMATCH_YIELD_EVERY == 0 {
+            tokio::task::yield_now().await;
+        }
         // No comparable exemplar for this face's model ⇒ no new decision is
         // possible; leave the row as-is rather than clearing on a technicality.
         if !pool_models.contains(&(face.model_id.clone(), face.model_version.clone())) {

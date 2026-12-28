@@ -18,6 +18,10 @@ use sea_orm_migration::MigratorTrait;
 use std::sync::OnceLock;
 use tokio::sync::OnceCell;
 
+/// Many tests share one pool concurrently; the production default (4)
+/// would only queue them.
+const TEST_MAX_CONNECTIONS: u32 = 10;
+
 static RUNTIME: OnceLock<tokio::runtime::Runtime> = OnceLock::new();
 static DB: OnceCell<DatabaseConnection> = OnceCell::const_new();
 
@@ -40,7 +44,7 @@ pub async fn test_db() -> &'static DatabaseConnection {
         ])
         .expect("test config");
 
-        let db = crate::connect(&config.database_url)
+        let db = crate::connect(&config.database_url, TEST_MAX_CONNECTIONS)
             .await
             .expect("connect to test database");
         crate::migration::Migrator::up(&db, None)

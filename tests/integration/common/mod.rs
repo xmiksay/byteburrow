@@ -71,7 +71,9 @@ pub async fn test_db() -> &'static DatabaseConnection {
     test_database_url();
     ensure_config();
     DB.get_or_init(|| async {
-        let db = byteburrow::connect(&Config::get().database_url)
+        // Suites run in parallel on one pool; the production default (4)
+        // would only queue them.
+        let db = byteburrow::connect(&Config::get().database_url, 10)
             .await
             .expect("connect to test database");
         Migrator::up(&db, None).await.expect("run migrations");
