@@ -121,7 +121,7 @@ BYTEBURROW__TRUST_FORWARDED_HEADERS=false
 | `BYTEBURROW__DATABASE_URL` | Yes | — | PostgreSQL connection string |
 | `BYTEBURROW__SERVER_ADDR` | No | `0.0.0.0:3000` | Address and port the server binds to |
 | `BYTEBURROW__SECRET_KEY` | Yes | — | Master key, 32 random bytes base64 (`openssl rand -base64 32`). Keys token hashing and at-rest secret encryption (ADR 0009) |
-| `BYTEBURROW__THUMBNAIL_STORAGE` | No | `/tmp/thumbnails` | Where core stores the WebP thumbnails the worker renders, served at `/thumbnail/{hash}/{size}` (ADR 0010) |
+| `BYTEBURROW__THUMBNAIL_STORAGE` | No | `/tmp/thumbnails` | Where core stores the WebP thumbnails the worker renders, served at `/thumbnail/{hash}/{size}` (ADR 0010); must persist as long as the database — nothing re-renders wiped files |
 | `BYTEBURROW__BASE_URL` | No | `http://localhost:3000` | Public base URL of the application |
 | `BYTEBURROW__TOKEN_EXPIRATION_DAYS` | No | `30` | How long auth tokens remain valid |
 | `BYTEBURROW__TOKEN_LENGTH` | No | `32` | Length of generated auth tokens |

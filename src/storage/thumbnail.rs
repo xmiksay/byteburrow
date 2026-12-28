@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 use anyhow::Context;
 use byteburrow_worker::api::THUMBNAIL_SIZES;
 use sea_orm::{ColumnTrait, ConnectionTrait, DatabaseConnection, EntityTrait, QueryFilter};
-use sea_orm::{DbBackend, DbErr, Statement, TransactionTrait};
+use sea_orm::{DatabaseTransaction, DbBackend, DbErr, Statement, TransactionTrait};
 use uuid::Uuid;
 
 use crate::entity::thumbnail;
@@ -67,10 +67,6 @@ pub async fn present<C: ConnectionTrait>(
 /// result: under the hash lock, files only while an entry still references
 /// the content (a GC takes the same lock before it removes the files), and
 /// nothing at all once `worker_id` no longer holds `task_id` (`false`).
-/// Every size is staged to a temp file first and renamed into place only
-/// once all are staged; if a rename, the presence row or the commit fails,
-/// the files already renamed are removed again, so no partial set is left
-/// behind without a row.
 pub async fn store(
     db: &DatabaseConnection,
     dir: &Path,
@@ -90,7 +86,27 @@ pub async fn store(
         txn.commit().await?;
         return Ok(true);
     }
+    place(txn, dir, hash, parts).await.map(|()| true)
+}
+
+/// Write `parts` into place, upsert the `thumbnail` row and commit `txn`
+/// (which holds the hash lock). Every size is staged to a temp file first
+/// and renamed into place only once all are staged. If a rename or the
+/// commit fails, a first set is removed again, so no partial set is left
+/// without a row; a re-store over an existing row (force re-queue, retry)
+/// keeps what it renamed — the new renditions are as valid as the ones they
+/// replaced, and the row the rollback keeps still claims them.
+async fn place(
+    txn: DatabaseTransaction,
+    dir: &Path,
+    hash: &[u8],
+    parts: &[(&'static str, Vec<u8>)],
+) -> anyhow::Result<()> {
     let hex = hex::encode(hash);
+    let existed = thumbnail::Entity::find_by_id(hash.to_vec())
+        .one(&txn)
+        .await?
+        .is_some();
     let mut staged = Vec::with_capacity(parts.len());
     for (size, data) in parts {
         let path = get_thumbnail_path(dir, &hex, size);
@@ -122,9 +138,12 @@ pub async fn store(
     }
     .await;
     if outcome.is_err() {
-        discard(staged.iter().map(|(tmp, _)| tmp).chain(placed)).await;
+        discard(staged.iter().map(|(tmp, _)| tmp)).await;
+        if !existed {
+            discard(placed.into_iter()).await;
+        }
     }
-    outcome.map(|()| true)
+    outcome
 }
 
 /// Write `data` to a temp file next to `path` (creating its directory) and
@@ -196,5 +215,58 @@ mod tests {
             .count();
         assert_eq!(siblings, 0, "no temp file left behind");
         std::fs::remove_dir_all(&dir).expect("cleanup");
+    }
+
+    /// A rename that fails after others succeeded (a directory blocks the
+    /// `large` file): a first set leaves no file and no row behind; a
+    /// re-store keeps the row and the renditions it already placed.
+    #[test]
+    fn a_failed_placement_leaves_no_partial_first_set() {
+        use crate::test_support::{runtime, test_db};
+        runtime().block_on(async {
+            let db = test_db().await;
+            let dir = std::env::current_exe()
+                .expect("exe")
+                .with_file_name(format!("thumb-place-{}", Uuid::new_v4()));
+            let parts = SIZES.map(|size| (size, format!("webp-{size}").into_bytes()));
+            for existed in [false, true] {
+                let hash = [*Uuid::new_v4().as_bytes(), *Uuid::new_v4().as_bytes()].concat();
+                let hex = hex::encode(&hash);
+                if existed {
+                    let row = thumbnail::ActiveModel {
+                        hash: sea_orm::Set(hash.clone()),
+                        ..Default::default()
+                    };
+                    thumbnail::Entity::insert(row).exec(db).await.expect("row");
+                }
+                let blocker = get_thumbnail_path(&dir, &hex, "large");
+                std::fs::create_dir_all(blocker.join("x")).expect("blocker");
+
+                let txn = db.begin().await.expect("begin");
+                let res = place(txn, &dir, &hash, &parts).await;
+                assert!(res.is_err(), "the blocked rename fails the store");
+
+                let row = thumbnail::Entity::find_by_id(hash.clone())
+                    .one(db)
+                    .await
+                    .expect("find");
+                assert_eq!(row.is_some(), existed, "the row only as it was");
+                for size in ["mini", "small"] {
+                    let path = get_thumbnail_path(&dir, &hex, size);
+                    assert_eq!(path.exists(), existed, "{size} (existed: {existed})");
+                }
+                let temps = std::fs::read_dir(blocker.parent().expect("parent"))
+                    .expect("list")
+                    .filter_map(Result::ok)
+                    .filter(|e| e.file_name().to_string_lossy().starts_with(".tmp-"))
+                    .count();
+                assert_eq!(temps, 0, "no temp file left behind");
+                thumbnail::Entity::delete_by_id(hash)
+                    .exec(db)
+                    .await
+                    .expect("drop row");
+            }
+            std::fs::remove_dir_all(&dir).expect("cleanup");
+        });
     }
 }

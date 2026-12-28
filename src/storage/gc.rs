@@ -1,6 +1,7 @@
 //! Garbage collection of per-content data (ADR 0011 decision 6): when the
 //! last entry referencing a hash goes away, its meta, photo, faces, tasks and
-//! thumbnail row go in the same transaction, its thumbnail files after commit.
+//! thumbnail row go in the same transaction, its thumbnail files after commit
+//! (only for hashes that had a row: files exist only while one claims them).
 
 use sea_orm::{
     ColumnTrait, ConnectionTrait, DatabaseConnection, DbBackend, DbErr, EntityTrait,
@@ -12,8 +13,9 @@ use crate::entity::{entry, face_reference, meta, photo, storage, thumbnail};
 
 /// Of `hashes`, delete the per-content data (meta, photo, face_reference,
 /// thumbnail, tasks) of those no entry references any more, in the caller's
-/// transaction (ADR 0011 decision 6). Returns the orphaned hashes so their
-/// thumbnails can be removed after commit ([`remove_thumbnails`]).
+/// transaction (ADR 0011 decision 6). Returns the orphaned hashes that had a
+/// `thumbnail` row, so their files can be removed after commit
+/// ([`remove_thumbnails`]) — content without one has no files to remove.
 pub(crate) async fn gc_hashes<C: ConnectionTrait>(
     db: &C,
     hashes: Vec<Vec<u8>>,
@@ -42,12 +44,19 @@ pub(crate) async fn gc_hashes<C: ConnectionTrait>(
         .filter(face_reference::Column::Hash.is_in(orphans.clone()))
         .exec(db)
         .await?;
-    thumbnail::Entity::delete_many()
-        .filter(thumbnail::Column::Hash.is_in(orphans.clone()))
-        .exec(db)
-        .await?;
+    #[derive(FromQueryResult)]
+    struct Claimed {
+        hash: Vec<u8>,
+    }
+    let thumbnailed = Claimed::find_by_statement(Statement::from_sql_and_values(
+        DbBackend::Postgres,
+        "DELETE FROM thumbnail WHERE hash = ANY($1) RETURNING hash",
+        [orphans.clone().into()],
+    ))
+    .all(db)
+    .await?;
     crate::job::queue::delete_for_hashes(db, &orphans).await?;
-    Ok(orphans)
+    Ok(thumbnailed.into_iter().map(|row| row.hash).collect())
 }
 
 /// Take `hash`'s advisory lock ([`crate::job::queue::lock_hash`]) and tell
@@ -106,10 +115,6 @@ pub(crate) async fn remove_thumbnails(db: &DatabaseConnection, hashes: &[Vec<u8>
     }
     let dir = std::path::PathBuf::from(&crate::config::Config::get().thumbnail_storage);
     for hash in hashes {
-        // Only SHA-256 content can have thumbnails (`thumbnail::store`).
-        if hash.len() != 32 {
-            continue;
-        }
         if let Err(e) = remove_unclaimed(db, &dir, hash).await {
             tracing::warn!(hash = %hex::encode(hash), error = %e, "Failed to remove thumbnails");
         }

@@ -405,7 +405,8 @@ alpha, pixel limit and garbage fail permanently), `worker/src/api.rs` and
 (missing/duplicate/unknown size, non-WebP part, oversized part 413, a
 body that fails to stream is a retryable 500),
 `src/storage/thumbnail.rs` (path layout, hash/size validation, staged
-writes; a failed store removes what it placed), `src/storage/gc.rs`
+writes; a rename failing midway leaves no file and no row of a first set
+and keeps the row and placed files of a re-store), `src/storage/gc.rs`
 (a late GC keeps files a `thumbnail` row claims again), `src/web/icons.rs` (category mapping, every icon embedded),
 `src/job/queue/tests.rs` (thumbnails never claimable by core, wanted by
 extension), `src/web/index.rs`

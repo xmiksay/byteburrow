@@ -1,7 +1,8 @@
 //! File-type icons (#119): Lucide SVGs (ISC, `frontend/public/icons/LICENSE`)
 //! embedded at compile time and served at `/icons/{category}.svg`, plus the
 //! content-type → category mapping the server-rendered index uses (the SPA
-//! has its twin in `frontend/src/utils/file.ts`). The SVGs stroke with
+//! has its twin in `frontend/src/utils/file.ts`; both tests read
+//! `frontend/src/utils/fileCategory.cases.json`). The SVGs stroke with
 //! `currentColor`.
 
 use axum::{
@@ -111,36 +112,19 @@ mod tests {
         }
     }
 
+    /// The case table the SPA's `fileCategory` test reads too, so the two
+    /// mappings cannot drift apart unnoticed.
     #[test]
     fn content_types_map_to_categories() {
-        let cases = [
-            (Some("image/jpeg"), "image"),
-            (Some("image/heic"), "image"),
-            (Some("video/mp4"), "video"),
-            (Some("audio/flac"), "audio"),
-            (Some("application/pdf"), "pdf"),
-            (Some("text/plain"), "text"),
-            (Some("text/x-rust"), "text"),
-            (Some("application/json"), "text"),
-            (Some("image/svg+xml"), "image"),
-            (Some("application/zip"), "archive"),
-            (Some("application/x-7z-compressed"), "archive"),
-            (
-                Some("application/vnd.openxmlformats-officedocument.wordprocessingml.document"),
-                "document",
-            ),
-            (
-                Some("application/vnd.oasis.opendocument.spreadsheet"),
-                "document",
-            ),
-            (Some("application/msword"), "document"),
-            (Some("application/octet-stream"), "file"),
-            (None, "file"),
-        ];
-        for (ct, want) in cases {
-            assert_eq!(category(ct, false), want, "{ct:?}");
+        let cases: Vec<(Option<String>, String)> = serde_json::from_str(include_str!(
+            "../../frontend/src/utils/fileCategory.cases.json"
+        ))
+        .expect("case table");
+        assert!(!cases.is_empty());
+        for (ct, want) in &cases {
+            assert_eq!(category(ct.as_deref(), false), want, "{ct:?}");
+            assert!(CATEGORIES.contains(&want.as_str()), "{want}");
         }
         assert_eq!(category(Some("image/png"), true), "folder");
-        assert!(cases.iter().all(|(_, c)| CATEGORIES.contains(c)));
     }
 }

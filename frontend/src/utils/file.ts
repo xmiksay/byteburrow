@@ -15,7 +15,8 @@ const TEXT = ['json', 'xml', 'javascript', 'x-sh', 'toml', 'yaml', 'x-yaml', 'sq
 
 /**
  * The icon category of a file of `contentType` (or of a directory) — the twin
- * of `icons::category` in `src/web/icons.rs`; keep both in step.
+ * of `icons::category` in `src/web/icons.rs`; both tests read one case table,
+ * `fileCategory.cases.json`.
  */
 export const fileCategory = (contentType: string | null | undefined, isDir = false): FileCategory => {
     if (isDir) return 'folder'

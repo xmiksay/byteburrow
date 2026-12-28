@@ -13,8 +13,10 @@ import {
   entryCategory,
   thumbSrc,
   FILE_CATEGORIES,
+  type FileCategory,
 } from './file'
 import type { DirectoryEntry } from '../types'
+import cases from './fileCategory.cases.json'
 
 const entry = (over: Partial<DirectoryEntry>): DirectoryEntry =>
   ({ path: 'x', entry_type: 'File', ...over }) as DirectoryEntry
@@ -91,28 +93,12 @@ describe('thumbSrc', () => {
 })
 
 describe('fileCategory', () => {
-  // The same cases as `content_types_map_to_categories` in src/web/icons.rs.
-  it.each([
-    ['image/jpeg', 'image'],
-    ['image/heic', 'image'],
-    ['video/mp4', 'video'],
-    ['audio/flac', 'audio'],
-    ['application/pdf', 'pdf'],
-    ['text/plain', 'text'],
-    ['text/x-rust', 'text'],
-    ['application/json', 'text'],
-    ['image/svg+xml', 'image'],
-    ['application/zip', 'archive'],
-    ['application/x-7z-compressed', 'archive'],
-    ['application/vnd.openxmlformats-officedocument.wordprocessingml.document', 'document'],
-    ['application/vnd.oasis.opendocument.spreadsheet', 'document'],
-    ['application/msword', 'document'],
-    ['application/ld+json', 'text'],
-    ['application/octet-stream', 'file'],
-    ['weird', 'file'],
-    [null, 'file'],
+  // One case table with `content_types_map_to_categories` in src/web/icons.rs.
+  const table: [string | null | undefined, FileCategory][] = [
+    ...(cases as [string | null, FileCategory][]),
     [undefined, 'file'],
-  ] as const)('%s -> %s', (ct, want) => {
+  ]
+  it.each(table)('%s -> %s', (ct, want) => {
     expect(fileCategory(ct)).toBe(want)
     expect(FILE_CATEGORIES).toContain(want)
   })

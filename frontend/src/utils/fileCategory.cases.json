@@ -1,0 +1,20 @@
+[
+  ["image/jpeg", "image"],
+  ["image/heic", "image"],
+  ["video/mp4", "video"],
+  ["audio/flac", "audio"],
+  ["application/pdf", "pdf"],
+  ["text/plain", "text"],
+  ["text/x-rust", "text"],
+  ["application/json", "text"],
+  ["application/ld+json", "text"],
+  ["image/svg+xml", "image"],
+  ["application/zip", "archive"],
+  ["application/x-7z-compressed", "archive"],
+  ["application/vnd.openxmlformats-officedocument.wordprocessingml.document", "document"],
+  ["application/vnd.oasis.opendocument.spreadsheet", "document"],
+  ["application/msword", "document"],
+  ["application/octet-stream", "file"],
+  ["weird", "file"],
+  [null, "file"]
+]
