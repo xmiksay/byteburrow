@@ -1,7 +1,7 @@
 # 0005. Share access scope: entry-subtree, not storage-level
 
 Status: Validated
-Validated by: branch fix/security-critical — `tests/path_safety_integration.rs` (share recipient on the generic REST routes `show`/`raw`/`list`/`index`/`update`/`remove`/`rename` with raw `..`, `%2e%2e`/`%2E%2E` and `%2F`-encoded traversal, NUL/control characters; share-by-id routes; WebDAV GET/PUT/DELETE/PROPFIND; COPY/MOVE with `..` in `Destination`; MOVE needs write on source and destination; cross-storage COPY/MOVE rejected), `tests/storage_share_scope_integration.rs` (subtree scope, read-only shares), `tests/share_traversal_integration.rs` (share-token routes), `src/web/safe_path.rs` and `src/web/dav/destination.rs` unit tests; #109 (content by hash) — `tests/share_content_scope_integration.rs` (photos, faces, contact counts, meta, thumbnails per share subtree; symlinks leaving a share; `%`/`_` in roots; expired and vanished roots), `tests/share_content_write_integration.rs` (face and tag changes need a writable share; unseen faces 404; tokens reach no photo/face/contact/meta), `src/web/access/tests.rs` and `src/storage/read_tests.rs` unit tests
+Validated by: branch fix/security-critical — `tests/integration/path_safety_integration.rs` (share recipient on the generic REST routes `show`/`raw`/`list`/`index`/`update`/`remove`/`rename` with raw `..`, `%2e%2e`/`%2E%2E` and `%2F`-encoded traversal, NUL/control characters; share-by-id routes; WebDAV GET/PUT/DELETE/PROPFIND; COPY/MOVE with `..` in `Destination`; MOVE needs write on source and destination; cross-storage COPY/MOVE rejected), `tests/integration/storage_share_scope_integration.rs` (subtree scope, read-only shares), `tests/integration/share_traversal_integration.rs` (share-token routes), `src/web/safe_path.rs` and `src/web/dav/destination.rs` unit tests; #109 (content by hash) — `tests/integration/share_content_scope_integration.rs` (photos, faces, contact counts, meta, thumbnails per share subtree; symlinks leaving a share; `%`/`_` in roots; expired and vanished roots), `tests/integration/share_content_write_integration.rs` (face and tag changes need a writable share; unseen faces 404; tokens reach no photo/face/contact/meta), `src/web/access/tests.rs` and `src/storage/read_tests.rs` unit tests
 Date: 2026-07-23
 
 ## Context
@@ -81,7 +81,7 @@ metadata.**
   subtree only through share links, which is more restrictive than intended.
   If that leak is ever judged unacceptable, it is a follow-up that supersedes
   this ADR, not a silent change.
-- Regression coverage lives in `tests/storage_share_scope_integration.rs`
+- Regression coverage lives in `tests/integration/storage_share_scope_integration.rs`
   (shares scoped to subtree; read-only shares denied write via the generic
   endpoints).
 
@@ -94,7 +94,7 @@ The model (share ⇒ subtree of the shared entry) is the right design and stays.
   `path_prefixes` (`src/web/mod.rs`) does not collapse `..`, and
   `resolve_safe_path` only confines to the *storage* root. A share recipient of
   `shared/` can therefore reach `shared/../private/x` through the generic
-  `/api/storage/:id/...` routes. `tests/share_traversal_integration.rs` covers
+  `/api/storage/:id/...` routes. `tests/integration/share_traversal_integration.rs` covers
   only the share-token routes, which normalize via `normalize_lexical`.
 - WebDAV MOVE authorizes only **read** on the source
   (`src/web/dav/webdav.rs`), so content can be moved out of a read-only share.

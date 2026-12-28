@@ -1,7 +1,7 @@
 //! Test-database guard shared by the lib's DB-backed unit tests
-//! (`test_support`) and every integration suite (`tests/common`, which
-//! includes this file via `#[path]` since `cfg(test)` items are invisible to
-//! integration-test crates).
+//! (`test_support`) and every integration suite (`tests/integration/common`,
+//! which includes this file via `#[path]` since `cfg(test)` items are
+//! invisible to integration-test crates).
 //!
 //! The schema-resetting test setup must never run against a dev/prod
 //! database, even when `cargo test` is run directly with some `DATABASE_URL`

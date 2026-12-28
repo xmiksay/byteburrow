@@ -14,7 +14,7 @@ Vue 3 `<script setup>` SFCs with TypeScript, built by Vite. Use `nvm use` (see `
 | `npm run lint` / `npm run lint:fix` | ESLint (flat config, Vue 3 + TS) |
 | `npm run test` / `npm run test:watch` | Vitest unit/component tests |
 
-From the repo root these are also wrapped as `make frontend-dev`, `make frontend-build`, `make frontend-typecheck`, `make frontend-lint`, and `make frontend-test` (all handle `nvm use` automatically).
+From the repo root these are also wrapped as `make frontend-dev`, `make frontend-build`, `make frontend-typecheck`, `make frontend-lint`, and `make test-frontend` (all handle `nvm use` automatically).
 
 ## API client (generated from OpenAPI)
 

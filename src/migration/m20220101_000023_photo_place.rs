@@ -4,7 +4,7 @@ use sea_orm_migration::prelude::*;
 /// Geneva, Switzerland") resolved from the photo's EXIF coordinates by the
 /// host-side reverse-geocoding provider seam (`src/geo.rs`). Nullable: rows
 /// without GPS or whose provider lookup failed/skipped stay `NULL`, and the
-/// CLI `photo-geocode` command backfills them on demand.
+/// `byteburrow photo geocode` command backfills them on demand.
 #[derive(DeriveMigrationName)]
 pub struct Migration;
 

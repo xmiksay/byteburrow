@@ -1,7 +1,7 @@
 # 0013. Basic-auth hardening for DAV clients
 
 Status: Validated
-Validated by: branch fix/security-critical — `src/auth/basic_tests.rs` (cache hit skips re-verification, password change invalidates the cached entry, disabled user rejected on a cache hit, unknown user verifies against the dummy hash and is throttled, cache bounded with oldest-first eviction and TTL expiry, dummy hash uses the default Argon2 params), `src/web/rate_limit.rs` unit tests (`is_limited` peeks without counting), `tests/basic_auth_hardening_integration.rs` (over HTTP: password change and disable invalidate cached Basic credentials, unknown user → 401, 429 + `Retry-After` after repeated failures per username and per client IP on Basic auth, and per username on `POST /api/user/login`)
+Validated by: branch fix/security-critical — `src/auth/basic_tests.rs` (cache hit skips re-verification, password change invalidates the cached entry, disabled user rejected on a cache hit, unknown user verifies against the dummy hash and is throttled, cache bounded with oldest-first eviction and TTL expiry, dummy hash uses the default Argon2 params), `src/web/rate_limit.rs` unit tests (`is_limited` peeks without counting), `tests/integration/basic_auth_hardening_integration.rs` (over HTTP: password change and disable invalidate cached Basic credentials, unknown user → 401, 429 + `Retry-After` after repeated failures per username and per client IP on Basic auth, and per username on `POST /api/user/login`)
 Date: 2026-12-27
 
 ## Context

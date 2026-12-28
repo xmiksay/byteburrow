@@ -3,7 +3,7 @@ export CARGO_BUILD_JOBS ?= 4
 .DEFAULT_GOAL := help
 .PHONY: help build run dev frontend-install frontend-dev frontend-build frontend-dist-stub \
         check fmt fmt-check clippy lint frontend-typecheck frontend-lint \
-        test test-guard test-unit test-integration frontend-test verify coverage install-hooks \
+        test test-guard test-unit test-integration test-backend test-frontend frontend-test test-list verify coverage install-hooks \
         openapi-spec openapi-generate openapi-check \
         migrate-up migrate-down clean
 
@@ -18,10 +18,10 @@ build: frontend-build ## Build everything for release (frontend + server)
 	cargo build --release
 
 run: frontend-build ## Build and run everything in release mode
-	cargo run --release --bin byteburrow
+	cargo run --release -- serve
 
 dev: frontend-dist-stub ## Run the server in debug mode (no frontend build)
-	cargo run --bin byteburrow
+	cargo run -- serve
 
 frontend-install: ## Install frontend dependencies (nvm + npm)
 	cd frontend && . "$$NVM_DIR/nvm.sh" && nvm use && npm install
@@ -39,7 +39,7 @@ frontend-dist-stub: ## Ensure frontend/dist exists (rust_embed needs the folder 
 ## --- OpenAPI / typed client ---
 
 openapi-spec: frontend-dist-stub ## Dump the OpenAPI spec from the Rust code to frontend/openapi.json
-	cargo run --quiet --bin byteburrow_cli -- openapi > $(OPENAPI_SPEC)
+	cargo run --quiet -- openapi > $(OPENAPI_SPEC)
 	@echo "Wrote $(OPENAPI_SPEC)"
 
 openapi-generate: openapi-spec frontend-install ## Refresh the spec and regenerate the TS client types
@@ -47,7 +47,7 @@ openapi-generate: openapi-spec frontend-install ## Refresh the spec and regenera
 	@echo "Regenerated frontend/src/api/schema.d.ts"
 
 openapi-check: frontend-dist-stub ## Fail if the committed spec has drifted from the Rust code
-	@cargo run --quiet --bin byteburrow_cli -- openapi > target/openapi-current.json
+	@cargo run --quiet -- openapi > target/openapi-current.json
 	@if ! diff -q $(OPENAPI_SPEC) target/openapi-current.json >/dev/null; then \
 		echo "ERROR: $(OPENAPI_SPEC) is stale — run 'make openapi-generate' and commit the result."; \
 		diff $(OPENAPI_SPEC) target/openapi-current.json | head -40; \
@@ -79,31 +79,40 @@ lint: fmt-check clippy openapi-check frontend-typecheck frontend-lint ## fmt-che
 
 ## --- Tests ---
 
-# Both test targets run against the *test* database: scripts/test-db.sh exports
-# DATABASE_URL from TEST_DATABASE_URL (env or .env; CI's DATABASE_URL otherwise)
-# and refuses any database whose name does not end in `_test`.
+# Every cargo test target runs against the *test* database: scripts/test-db.sh
+# exports DATABASE_URL from TEST_DATABASE_URL (env or .env; CI's DATABASE_URL
+# otherwise) and refuses any database whose name does not end in `_test`.
+# T=<filter> narrows a run to tests whose name contains it, e.g.
+# `make test-integration T=dav`, `make test-unit T=rate_limit`.
+T ?=
+CARGO_TEST = scripts/test-db.sh cargo test --workspace
+
 test-guard: ## Self-check the *_test database guard (scripts/test-db.sh)
 	scripts/test-db-guard-check.sh
 
-test-unit: frontend-dist-stub ## Unit tests (in-module #[cfg(test)]; DB-backed ones use TEST_DATABASE_URL)
-	scripts/test-db.sh cargo test --workspace --lib --bins
+test-unit: frontend-dist-stub ## Lib unit tests (in-module #[cfg(test)]; DB-backed ones use TEST_DATABASE_URL) [T=filter]
+	$(CARGO_TEST) --lib $(T)
 
-test-integration: frontend-dist-stub ## Integration tests (tests/*.rs — local Postgres via TEST_DATABASE_URL)
-	@if ls tests/*.rs >/dev/null 2>&1; then \
-		scripts/test-db.sh cargo test --workspace --test '*'; \
-	else \
-		echo "No integration tests yet (tests/ is empty)"; \
-	fi
+test-integration: frontend-dist-stub ## Integration tests (the one tests/integration binary, local Postgres) [T=filter]
+	$(CARGO_TEST) --test integration $(T)
 
-frontend-test: frontend-install ## Frontend unit tests (Vitest)
+test-backend: frontend-dist-stub ## Unit + integration tests in one cargo run, no frontend [T=filter]
+	$(CARGO_TEST) --lib --test integration $(T)
+
+test-list: frontend-dist-stub ## List all Rust tests (unit + integration) without running them [T=filter]
+	$(CARGO_TEST) --lib --test integration $(T) -- --list
+
+test-frontend: frontend-install ## Frontend unit tests (Vitest)
 	cd frontend && . "$$NVM_DIR/nvm.sh" && nvm use && npm run test
 
-test: test-guard test-unit test-integration frontend-test ## All tests
+frontend-test: test-frontend # Alias of test-frontend
+
+test: test-guard test-unit test-integration test-frontend ## Full gate: guard self-check + unit + integration + frontend
 
 verify: lint test ## Pre-"done" gate: lint + all tests
 
 coverage: frontend-dist-stub ## Generate an HTML coverage report (cargo-llvm-cov) into coverage/
-	scripts/test-db.sh cargo llvm-cov --workspace --lib --bins --html --output-dir coverage
+	scripts/test-db.sh cargo llvm-cov --workspace --lib --html --output-dir coverage
 	@echo "Report: coverage/html/index.html"
 
 install-hooks: ## Wire up the repo's git hooks (pre-push: run tests before pushing)
@@ -113,10 +122,10 @@ install-hooks: ## Wire up the repo's git hooks (pre-push: run tests before pushi
 ## --- Database ---
 
 migrate-up: ## Apply pending database migrations
-	cargo run --bin byteburrow_migration up
+	cargo run -- migrate up
 
-migrate-down: ## Roll back the last database migration
-	cargo run --bin byteburrow_migration down
+migrate-down: ## Roll back the last database migration (asks for confirmation; drops its tables/columns)
+	cargo run -- migrate down
 
 ## --- Cleanup ---
 

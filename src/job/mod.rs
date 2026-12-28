@@ -4,9 +4,9 @@ mod metadata;
 pub mod queue;
 
 // Re-exported for the face-management API (`src/web/face.rs`) and the CLI
-// (`src/bin/byteburrow_cli.rs`): the confirm/assign endpoints sync per-file
-// meta after every label change, and the CLI `face_match`/`face_rematch`
-// tools share the exact same code paths as the queued re-match task.
+// (`src/cli/face.rs`): the confirm/assign endpoints sync per-file
+// meta after every label change, and the CLI `face match`/`face rematch`
+// commands share the exact same code paths as the queued re-match task.
 pub use face::{RematchOutcome, RematchScope, rematch_unconfirmed_faces, sync_face_meta};
 
 use std::time::Duration;
@@ -97,7 +97,11 @@ impl TaskRunner {
 /// Claim up to `max` due core tasks, run them concurrently and record each
 /// outcome. Returns how many were claimed.
 pub async fn run_batch(db: &DatabaseConnection, max: u64) -> anyhow::Result<usize> {
-    let tasks = queue::claim(db, &queue::CORE_KINDS, max).await?;
+    let tasks = queue::claim(db, &queue::CORE_KINDS, None, max).await?;
+    Ok(run_claimed(db, tasks).await)
+}
+
+async fn run_claimed(db: &DatabaseConnection, tasks: Vec<task::Model>) -> usize {
     let claimed = tasks.len();
     let runs = tasks.into_iter().map(|mut task| async move {
         let outcome = execute_leased(db, &mut task, HEARTBEAT).await;
@@ -116,15 +120,21 @@ pub async fn run_batch(db: &DatabaseConnection, max: u64) -> anyhow::Result<usiz
         }
     });
     futures_util::future::join_all(runs).await;
-    Ok(claimed)
+    claimed
 }
 
-/// Run due tasks until none is left (tests and one-off tooling; tasks whose
-/// retry is scheduled in the future are not waited for).
-pub async fn run_until_idle(db: &DatabaseConnection) -> anyhow::Result<usize> {
+/// Run the core tasks `ids` while any of them is due (tests and one-off
+/// tooling; a retry scheduled in the future is not waited for). Scoped to
+/// `ids` so concurrent callers sharing the queue never claim each other's
+/// tasks.
+pub async fn run_tasks_until_settled(
+    db: &DatabaseConnection,
+    ids: &[i64],
+) -> anyhow::Result<usize> {
     let mut total = 0;
     loop {
-        let n = run_batch(db, 8).await?;
+        let tasks = queue::claim(db, &queue::CORE_KINDS, Some(ids), 8).await?;
+        let n = run_claimed(db, tasks).await;
         if n == 0 {
             return Ok(total);
         }

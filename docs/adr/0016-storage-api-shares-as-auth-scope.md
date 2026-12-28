@@ -3,40 +3,40 @@
 Status: Validated
 Validated by: #90 (branch 90-storage-api-share-scope) — one handler per
 operation behind `Scope` (`src/web/scope.rs`, `entries.rs`; no `share_*`
-handler remains): `tests/share_token_integration.rs` (token holder sees
+handler remains): `tests/integration/share_token_integration.rs` (token holder sees
 share-relative paths only, never the share's storage path; cannot leave the
 share, also not through a symlink in it, or remove its root; listings carry no storage/entry/owner ids;
 read-only vs writable tokens; no tag changes; recipients use the storage routes from
 `with-me` and cannot remove or move the share root),
-`tests/share_recipient_symlink_integration.rs` (a recipient cannot follow a
+`tests/integration/share_recipient_symlink_integration.rs` (a recipient cannot follow a
 symlink out of the share: raw, index listing and links, PUT, DAV GET/PUT/listing;
-the owner still can), `tests/share_confinement_integration.rs` (an expired
+the owner still can), `tests/integration/share_confinement_integration.rs` (an expired
 share grants its recipient nothing over REST and DAV; PROPFIND Depth 1 and
 infinity and the JSON listing — recipient and token holder — stay inside the
 share — PROPFIND `Depth: infinity` is refused (403) for everyone; relative links,
 group shares, REST rename/create, DAV MOVE/COPY `Destination` and MKCOL
 through a link are confined; default-group members are not),
-`tests/share_link_owner_integration.rs` (an app password never reads a
+`tests/integration/share_link_owner_integration.rs` (an app password never reads a
 token; editing a share keeps its expiry; `/s/` `no-cache` on the index and a
-304), `tests/security_hardening_integration.rs` (token stored
-plain; owners read the link back from every share read, `with-me` omits it), `tests/path_safety_integration.rs` (ADR 0005
+304), `tests/integration/security_hardening_integration.rs` (token stored
+plain; owners read the link back from every share read, `with-me` omits it), `tests/integration/path_safety_integration.rs` (ADR 0005
 traversal in the URL path, `?path=` and bodies of the storage routes, on
-`/api/share/…` and `/s/…`, every DAV verb), `tests/storage_share_scope_integration.rs`,
-`tests/share_traversal_integration.rs`, `tests/share_expiry_integration.rs`;
-`tests/public_link_integration.rs` (`/s/` directory index + file bytes, the
+`/api/share/…` and `/s/…`, every DAV verb), `tests/integration/storage_share_scope_integration.rs`,
+`tests/integration/share_traversal_integration.rs`, `tests/integration/share_expiry_integration.rs`;
+`tests/integration/public_link_integration.rs` (`/s/` directory index + file bytes, the
 index hides upload temp files and ignored names, plain-text errors incl. the
 limiter's 429, `Cache-Control: no-cache`);
-`tests/storage_api_integration.rs` (`#`, `?`, `%`, spaces round-trip through
+`tests/integration/storage_api_integration.rs` (`#`, `?`, `%`, spaces round-trip through
 JSON and raw routes; Range/ETag/If-Range/304/416; `?download=1`;
-`Cache-Control: private, no-cache`, also on DAV GET in `tests/dav_read_integration.rs`);
-`tests/storage_index_integration.rs` (app password or cookie, cookie index
-GET-only, regular files only); `tests/share_file_integration.rs` (file
+`Cache-Control: private, no-cache`, also on DAV GET in `tests/integration/dav_read_integration.rs`);
+`tests/integration/storage_index_integration.rs` (app password or cookie, cookie index
+GET-only, regular files only); `tests/integration/share_file_integration.rs` (file
 shares: sub-paths 404 not 500, writable file share updated through
 `PUT /api/share/raw`, HTML/SVG/RSS/XSL served under `CSP: sandbox`);
-`tests/rate_limit_integration.rs` (only failed token lookups count; more
+`tests/integration/rate_limit_integration.rs` (only failed token lookups count; more
 valid-link requests in flight than the miss budget all pass, and the next one
 too; a request cancelled mid-lookup leaves no trace),
-`tests/listing_scope_integration.rs` (owners see ignored names in the JSON
+`tests/integration/listing_scope_integration.rs` (owners see ignored names in the JSON
 listing, PROPFIND and DAV GET, share-bounded callers in none of them nor the
 HTML index; listing through an in-share symlinked directory keeps the
 requested path; PROPFIND hrefs percent-encoded, one `creationdate` at Depth 0

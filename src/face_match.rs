@@ -1,6 +1,6 @@
 //! Host-side face comparison — the single "is this a known person?" decision.
 //!
-//! Both the re-match pass (`src/job/face.rs`) and the CLI `face-match`
+//! Both the re-match pass (`src/job/face.rs`) and the CLI `face match`
 //! tool route through [`match_embedding`], so the threshold and ambiguity rules
 //! live in exactly one place. Previously the two entry points ran disconnected
 //! matchers with disagreeing hardcoded thresholds (0.8 vs 0.5) and no guard

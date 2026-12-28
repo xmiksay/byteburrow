@@ -221,17 +221,25 @@ pub fn rematch_scope(params: &serde_json::Value) -> Option<(String, String)> {
 /// `next_attempt_at` has passed and leased ones whose lease expired. Each
 /// claim counts as an attempt; expired leases that already used up
 /// [`MAX_ATTEMPTS`] are failed instead of re-claimed.
+///
+/// `ids` restricts both steps to those tasks — for tests and one-off tooling
+/// ([`crate::job::run_tasks_until_settled`]) that share the queue with other
+/// callers and must never claim (or fail) a task someone else watches. The
+/// runner passes `None`.
 pub async fn claim<C: ConnectionTrait>(
     db: &C,
     kinds: &[&str],
+    ids: Option<&[i64]>,
     max: u64,
 ) -> Result<Vec<task::Model>, DbErr> {
+    let ids = || Value::from(ids.map(<[i64]>::to_vec));
     db.execute_raw(Statement::from_sql_and_values(
         DbBackend::Postgres,
         "UPDATE task SET status = 'failed', lease_until = NULL, \
          last_error = coalesce(last_error, 'lease expired') \
-         WHERE status = 'leased' AND lease_until < now() AND attempts >= $1",
-        [MAX_ATTEMPTS.into()],
+         WHERE status = 'leased' AND lease_until < now() AND attempts >= $1 \
+           AND ($2::bigint[] IS NULL OR id = ANY($2))",
+        [MAX_ATTEMPTS.into(), ids()],
     ))
     .await?;
 
@@ -241,7 +249,7 @@ pub async fn claim<C: ConnectionTrait>(
         "UPDATE task t SET status = 'leased', attempts = t.attempts + 1, \
              lease_until = now() + make_interval(secs => $3::double precision) \
          FROM (SELECT id FROM task \
-               WHERE kind = ANY($1) \
+               WHERE kind = ANY($1) AND ($4::bigint[] IS NULL OR id = ANY($4)) \
                  AND ((status = 'pending' AND next_attempt_at <= now()) \
                       OR (status = 'leased' AND lease_until < now())) \
                ORDER BY next_attempt_at, id \
@@ -249,7 +257,12 @@ pub async fn claim<C: ConnectionTrait>(
                FOR UPDATE SKIP LOCKED) due \
          WHERE t.id = due.id \
          RETURNING t.*",
-        [Value::from(kinds), (max as i64).into(), LEASE_SECS.into()],
+        [
+            Value::from(kinds),
+            (max as i64).into(),
+            LEASE_SECS.into(),
+            ids(),
+        ],
     ))
     .all(db)
     .await

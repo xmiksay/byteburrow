@@ -59,8 +59,11 @@ implements it lands with the tests it names.
    listings, meta, thumbnails and face mutations; writable recipients label
    faces inside their share, token holders get files only (ADR 0005
    amendment).
-6. #108 **Merge binaries**: one integration test binary; one server binary with
-   subcommands (`serve`, `migrate`, `user`, …) instead of three.
+6. ~~#108 **Merge binaries**: one integration test binary; one server binary with
+   subcommands (`serve`, `migrate`, `user`, …) instead of three.~~ Done — the
+   suites are modules of `tests/integration/main.rs` sharing one harness, and
+   `byteburrow` (default `serve`) carries `migrate`, `user`, `face`, `photo`,
+   `db`, `openapi` and `fixtures`; destructive commands need `--yes`.
 7. #91 **Module split**: files over 400 lines (`web/storage.rs`, `web/mod.rs`, …).
 8. #92 **Omnia slimming**: one Tokio runtime, small DB pool (ADR 0012), release
    profile, static musl build checked in CI.

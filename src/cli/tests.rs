@@ -1,0 +1,252 @@
+//! Command-tree parsing and the destructive-command gate.
+
+use super::face::FaceCommand;
+use super::migrate::MigrateCommand;
+use super::photo::PhotoCommand;
+use super::user::UserCommand;
+use super::*;
+use clap::CommandFactory;
+
+fn parse(args: &[&str]) -> Result<Cli, clap::Error> {
+    Cli::try_parse_from(std::iter::once("byteburrow").chain(args.iter().copied()))
+}
+
+fn command(args: &[&str]) -> Command {
+    parse(args)
+        .unwrap_or_else(|e| panic!("{args:?} should parse: {e}"))
+        .command
+        .unwrap_or(Command::Serve)
+}
+
+fn migrate(args: &[&str]) -> MigrateCommand {
+    let mut full = vec!["migrate"];
+    full.extend_from_slice(args);
+    match command(&full) {
+        Command::Migrate { command } => command.unwrap_or_default(),
+        other => panic!("expected migrate, got {other:?}"),
+    }
+}
+
+#[test]
+fn command_tree_is_consistent() {
+    Cli::command().debug_assert();
+}
+
+#[test]
+fn no_subcommand_means_serve() {
+    assert!(parse(&[]).expect("parses").command.is_none());
+    assert!(matches!(command(&[]), Command::Serve));
+    assert!(matches!(command(&["serve"]), Command::Serve));
+}
+
+#[test]
+fn migrate_defaults_to_up_and_keeps_num() {
+    assert!(matches!(migrate(&[]), MigrateCommand::Up { num: None }));
+    assert!(matches!(
+        migrate(&["up", "--num", "2"]),
+        MigrateCommand::Up { num: Some(2) }
+    ));
+    assert!(matches!(migrate(&["status"]), MigrateCommand::Status));
+    assert!(matches!(
+        migrate(&["down", "-n", "3", "--yes"]),
+        MigrateCommand::Down { num: 3, .. }
+    ));
+}
+
+#[test]
+fn only_data_dropping_migrations_are_gated() {
+    assert!(migrate(&["up"]).destructive().is_none());
+    assert!(migrate(&["status"]).destructive().is_none());
+    for action in ["down", "fresh", "refresh", "reset"] {
+        let cmd = migrate(&[action]);
+        let (confirm, _) = cmd
+            .destructive()
+            .unwrap_or_else(|| panic!("{action} must be gated"));
+        assert!(!confirm.yes, "{action} without --yes");
+        let cmd = migrate(&[action, "--yes"]);
+        assert!(cmd.destructive().expect("gated").0.yes, "{action} --yes");
+    }
+    let cmd = migrate(&["down", "--num", "2"]);
+    assert_eq!(
+        cmd.destructive().expect("gated").1,
+        "roll back the last 2 migration(s)"
+    );
+}
+
+#[test]
+fn every_destructive_command_is_gated_at_the_top() {
+    // What `cli::run` checks before dispatching anything.
+    let gated = |args: &[&str]| command(args).destructive().map(|(c, _)| c.yes);
+    for args in [
+        &["fixtures"][..],
+        &["migrate", "down"],
+        &["migrate", "fresh"],
+        &["migrate", "refresh"],
+        &["migrate", "reset"],
+    ] {
+        assert_eq!(gated(args), Some(false), "{args:?} must be gated");
+        let with_yes: Vec<&str> = args.iter().copied().chain(["--yes"]).collect();
+        assert_eq!(gated(&with_yes), Some(true), "{args:?} --yes");
+    }
+    for args in [
+        &[][..],
+        &["serve"],
+        &["migrate"],
+        &["migrate", "up"],
+        &["migrate", "status"],
+        &["openapi"],
+        &["db", "check"],
+        &["user", "list"],
+        &["face", "list"],
+        &["photo", "geocode"],
+    ] {
+        assert_eq!(gated(args), None, "{args:?} must not be gated");
+    }
+}
+
+#[test]
+fn user_add_never_takes_a_password() {
+    let Command::User {
+        command: UserCommand::Add(args),
+    } = command(&["user", "add", "-u", "alice", "-n", "Alice A", "--admin"])
+    else {
+        panic!("expected user add");
+    };
+    assert_eq!(args.username, "alice");
+    assert_eq!(args.name, "Alice A");
+    assert!(args.admin && args.enabled);
+    assert!(parse(&["user", "add", "-u", "a", "-n", "A", "--password", "x"]).is_err());
+    assert!(parse(&["user", "add", "-u", "a", "-n", "A", "-p", "x"]).is_err());
+}
+
+#[test]
+fn user_add_can_create_a_disabled_user() {
+    let enabled = |extra: &[&str]| {
+        let mut args = vec!["user", "add", "-u", "a", "-n", "A"];
+        args.extend_from_slice(extra);
+        match command(&args) {
+            Command::User {
+                command: UserCommand::Add(args),
+            } => args.enabled,
+            other => panic!("expected user add, got {other:?}"),
+        }
+    };
+    assert!(enabled(&[]), "enabled by default");
+    assert!(enabled(&["--enabled"]), "bare flag still enables");
+    assert!(enabled(&["-e", "true"]));
+    assert!(!enabled(&["--enabled", "false"]));
+    assert!(!enabled(&["-e", "false"]));
+}
+
+#[test]
+fn user_subcommands_parse() {
+    assert!(matches!(
+        command(&["user", "list"]),
+        Command::User {
+            command: UserCommand::List
+        }
+    ));
+    assert!(matches!(
+        command(&["user", "delete", "bob"]),
+        Command::User { command: UserCommand::Delete { username } } if username == "bob"
+    ));
+    assert!(matches!(
+        command(&["user", "toggle", "bob"]),
+        Command::User { command: UserCommand::Toggle { username } } if username == "bob"
+    ));
+}
+
+#[test]
+fn face_subcommands_parse() {
+    assert!(matches!(
+        command(&["face", "list"]),
+        Command::Face {
+            command: FaceCommand::List
+        }
+    ));
+    assert!(matches!(
+        command(&["face", "match", "7", "-t", "0.9", "--margin", "0.1"]),
+        Command::Face {
+            command: FaceCommand::Match {
+                contact_id: 7,
+                threshold: Some(t),
+                margin: Some(m),
+            }
+        } if t == 0.9 && m == 0.1
+    ));
+    assert!(matches!(
+        command(&["face", "rematch"]),
+        Command::Face {
+            command: FaceCommand::Rematch {
+                threshold: None,
+                margin: None
+            }
+        }
+    ));
+    assert!(parse(&["face", "match"]).is_err(), "contact id is required");
+}
+
+#[test]
+fn photo_db_and_openapi_parse() {
+    assert!(matches!(
+        command(&["photo", "geocode"]),
+        Command::Photo {
+            command: PhotoCommand::Geocode { limit: 100 }
+        }
+    ));
+    assert!(matches!(
+        command(&["photo", "geocode", "--limit", "5"]),
+        Command::Photo {
+            command: PhotoCommand::Geocode { limit: 5 }
+        }
+    ));
+    assert!(matches!(
+        command(&["db", "check"]),
+        Command::Db {
+            command: db::DbCommand::Check
+        }
+    ));
+    assert!(matches!(command(&["openapi"]), Command::Openapi));
+}
+
+#[test]
+fn old_binary_spellings_are_gone() {
+    for old in [&["test-db"][..], &["face-list"], &["photo-geocode"]] {
+        assert!(parse(old).is_err(), "{old:?}");
+    }
+}
+
+#[test]
+fn yes_skips_the_question() {
+    let asked = std::cell::Cell::new(false);
+    let result = confirm::decide(true, false, "drop", || {
+        asked.set(true);
+        Ok(String::new())
+    });
+    assert!(result.is_ok());
+    assert!(!asked.get());
+}
+
+#[test]
+fn without_a_terminal_it_refuses_and_never_asks() {
+    let err = confirm::decide(false, false, "drop every table", || {
+        panic!("must not prompt without a terminal")
+    })
+    .expect_err("refuses");
+    assert_eq!(
+        err.to_string(),
+        "refusing to drop every table without --yes"
+    );
+}
+
+#[test]
+fn on_a_terminal_only_yes_confirms() {
+    assert!(confirm::decide(false, true, "drop", || Ok("yes\n".into())).is_ok());
+    for answer in ["", "\n", "y\n", "no\n", "YES please\n"] {
+        assert!(
+            confirm::decide(false, true, "drop", || Ok(answer.into())).is_err(),
+            "{answer:?}"
+        );
+    }
+    assert!(confirm::decide(false, true, "drop", || Err(std::io::Error::other("eof"))).is_err());
+}

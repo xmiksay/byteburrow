@@ -12,6 +12,17 @@ authors.workspace = true
 description.workspace = true
 documentation.workspace = true
 
+[lib]
+# Every code block in the docs is `ignore`/`text`; skip the doctest pass.
+doctest = false
+
+# The only binary (#108). Its logic and tests live in the lib (`src/cli`), so
+# the test binaries are the lib unit tests and `tests/integration` only.
+[[bin]]
+name = "byteburrow"
+path = "src/main.rs"
+test = false
+
 [dependencies]
 axum = { workspace = true, features = ["ws"] }
 tokio = { workspace = true, features = ["full"] }
