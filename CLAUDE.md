@@ -16,7 +16,10 @@ make dev              # Run the server in debug mode (no frontend build)
 make build            # Build everything for release
 make frontend-dev     # Frontend dev server with hot reload
 make lint             # cargo fmt --check + clippy -D warnings + openapi drift check + frontend typecheck
-make test             # test-unit + test-integration
+make test             # full gate: test-guard + test-unit + test-integration + test-frontend
+make test-backend     # unit + integration only (also test-unit, test-integration, test-frontend)
+make test-list        # list every Rust test without running it
+make test-integration T=dav   # T=<filter> narrows any cargo test target by test name
 make verify           # lint + test — run before considering a change done
 make openapi-generate # Refresh frontend/openapi.json + regenerate the TS API client types
 make migrate-up       # Apply pending database migrations (also runs automatically on server startup)
