@@ -18,7 +18,12 @@ with one static musl tarball per target plus `SHA256SUMS`:
 Each tarball holds the single `byteburrow` binary (frontend embedded; release
 profile: fat LTO, one codegen unit, stripped) and the README. Local builds:
 `make build-armv7` / `make build-musl` (both via `cross` and docker; output in
-`target/<target>/release/byteburrow`).
+`target/<target>/release/byteburrow`). Use the same `cross` as the release
+workflow — git revision `f86fd03` (`cargo install cross --git
+https://github.com/cross-rs/cross --rev f86fd03bb70b4c6802847c18087e21391498b0b4
+--locked`); the 0.2.5 release's older images carry a GCC that aws-lc-sys may reject.
+Before pushing the first `v*` tag, run the workflow once by hand (Actions →
+Release → Run workflow; it only builds) to prove the CI build.
 
 Sizes of the v0.1.0-era build (2026-12-28, Rust 1.101.0, frontend embedded):
 

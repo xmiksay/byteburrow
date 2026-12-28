@@ -35,14 +35,28 @@ fn lower_priority_is_absolute_and_inherited_threads_stay_at_ten() {
 
 #[test]
 fn runner_gets_its_own_current_thread_runtime() {
-    let runner = TaskRunner::new(DatabaseConnection::default(), 3).expect("runtime");
-    assert_eq!(runner.concurrency, 3);
     assert_eq!(
-        runner.runtime.handle().runtime_flavor(),
+        runtime().expect("runtime").handle().runtime_flavor(),
         tokio::runtime::RuntimeFlavor::CurrentThread
     );
-    let runner = TaskRunner::new(DatabaseConnection::default(), 0).expect("runtime");
-    assert_eq!(runner.concurrency, 1);
+    assert_eq!(
+        TaskRunner::new(DatabaseConnection::default(), 3).concurrency,
+        3
+    );
+    assert_eq!(
+        TaskRunner::new(DatabaseConnection::default(), 0).concurrency,
+        1
+    );
+}
+
+/// The runtime is built on the runner's thread; `spawn` returns once it is
+/// up, from inside an async context, without a runtime ever dropped there.
+#[tokio::test]
+async fn spawn_starts_the_runner_thread() {
+    TaskRunner::new(DatabaseConnection::default(), 1)
+        .spawn()
+        .await
+        .expect("runner started");
 }
 
 #[tokio::test]
@@ -92,38 +106,56 @@ fn unrecognized_errors_default_to_permanent() {
     assert!(!is_transient(&err));
 }
 
+/// Enqueue and claim one fresh metadata task.
+async fn claim_fresh_task(db: &DatabaseConnection) -> task::Model {
+    let hash = uuid::Uuid::new_v4().as_bytes().to_vec();
+    queue::enqueue(
+        db,
+        &hash,
+        queue::KIND_METADATA,
+        serde_json::json!({}),
+        "",
+        queue::OnExisting::Keep,
+    )
+    .await
+    .expect("enqueue");
+    let id = task_row_by_hash(db, &hash).await.id;
+    let mut leased = queue::claim(db, &queue::CORE_KINDS, Some(&[id]), 1)
+        .await
+        .expect("claim");
+    leased.pop().expect("claimed")
+}
+
+async fn task_row_by_hash(db: &DatabaseConnection, hash: &[u8]) -> task::Model {
+    use sea_orm::{ColumnTrait, EntityTrait, QueryFilter};
+    task::Entity::find()
+        .filter(task::Column::Hash.eq(hash.to_vec()))
+        .one(db)
+        .await
+        .expect("query")
+        .expect("task row")
+}
+
+async fn task_status(db: &DatabaseConnection, id: i64) -> String {
+    use sea_orm::EntityTrait;
+    task::Entity::find_by_id(id)
+        .one(db)
+        .await
+        .expect("query")
+        .expect("row")
+        .status
+}
+
 /// A task running longer than several heartbeats keeps its lease (renewed
 /// beside the work, not between polls of it) and the final lease is the one
 /// the DB has, so `complete` records the outcome.
 #[test]
 fn a_long_task_keeps_its_lease_and_completes() {
     use crate::test_support::{runtime, test_db};
-    use sea_orm::{ColumnTrait, EntityTrait, QueryFilter};
 
     runtime().block_on(async {
         let db = test_db().await;
-        let hash = uuid::Uuid::new_v4().as_bytes().to_vec();
-        queue::enqueue(
-            db,
-            &hash,
-            queue::KIND_METADATA,
-            serde_json::json!({}),
-            "",
-            queue::OnExisting::Keep,
-        )
-        .await
-        .expect("enqueue");
-        let id = task::Entity::find()
-            .filter(task::Column::Hash.eq(hash.clone()))
-            .one(db)
-            .await
-            .expect("query")
-            .expect("task row")
-            .id;
-        let mut leased = queue::claim(db, &queue::CORE_KINDS, Some(&[id]), 1)
-            .await
-            .expect("claim");
-        let mut task = leased.pop().expect("claimed");
+        let mut task = claim_fresh_task(db).await;
         let first_lease = task.lease_until;
 
         let beat = Duration::from_millis(40);
@@ -136,11 +168,40 @@ fn a_long_task_keeps_its_lease_and_completes() {
 
         assert!(task.lease_until > first_lease, "lease was renewed");
         queue::complete(db, &task).await.expect("complete");
-        let row = task::Entity::find_by_id(id)
-            .one(db)
+        assert_eq!(task_status(db, task.id).await, "done");
+    });
+}
+
+/// A task that panics after its lease was renewed still records its
+/// failure: the panic is caught around the work only, so the renewal is
+/// never cut off and `task` carries the lease the DB has.
+#[test]
+fn a_panicking_task_records_its_failure_after_renewals() {
+    use crate::test_support::{runtime, test_db};
+
+    runtime().block_on(async {
+        let db = test_db().await;
+        let mut task = claim_fresh_task(db).await;
+        let first_lease = task.lease_until;
+
+        let beat = Duration::from_millis(40);
+        let err = execute_leased(
+            db,
+            &mut task,
+            beat,
+            guarded(async {
+                tokio::time::sleep(beat * 3).await;
+                panic!("boom");
+            }),
+        )
+        .await
+        .expect_err("panic is an error");
+
+        assert!(err.to_string().contains("boom"), "{err}");
+        assert!(task.lease_until > first_lease, "lease was renewed");
+        queue::fail(db, &task, &format!("{err:#}"), false)
             .await
-            .expect("query")
-            .expect("row");
-        assert_eq!(row.status, "done");
+            .expect("fail");
+        assert_eq!(task_status(db, task.id).await, "failed");
     });
 }

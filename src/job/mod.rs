@@ -34,11 +34,11 @@ const IDLE_POLL: Duration = Duration::from_secs(5);
 const HEARTBEAT: Duration = Duration::from_secs(queue::LEASE_SECS as u64 / 3);
 
 /// Executes core's own task kinds from the durable queue (`queue`), on a
-/// dedicated low-priority **current-thread** runtime: the caller gives it
-/// its own OS thread, so it never competes with the web runtime's workers
-/// beyond that one (`nice`d) thread. With `concurrency > 1` the claimed
-/// tasks run concurrently on it (they are I/O-bound; CPU-heavy steps such
-/// as EXIF parsing are in `spawn_blocking`, long loops yield).
+/// dedicated low-priority **current-thread** runtime on its own OS thread
+/// ([`TaskRunner::spawn`]), so it never competes with the web runtime's
+/// workers beyond that one (`nice`d) thread. With `concurrency > 1` the
+/// claimed tasks run concurrently on it (they are I/O-bound; CPU-heavy
+/// steps such as EXIF parsing are in `spawn_blocking`, long loops yield).
 ///
 /// Coupling to the web runtime (accepted with the one-pool decision, ADR
 /// 0012): the pool is shared, and a connection the runner opened stays
@@ -52,43 +52,52 @@ const HEARTBEAT: Duration = Duration::from_secs(queue::LEASE_SECS as u64 / 3);
 pub struct TaskRunner {
     db: DatabaseConnection,
     concurrency: u64,
-    runtime: tokio::runtime::Runtime,
 }
 
 impl TaskRunner {
-    pub fn new(db: DatabaseConnection, concurrency: usize) -> anyhow::Result<Self> {
+    pub fn new(db: DatabaseConnection, concurrency: usize) -> Self {
         let concurrency = concurrency.max(1);
         info!(
             concurrency,
             nice = JOB_THREAD_NICE,
             "Task runner concurrency"
         );
-
-        let runtime = tokio::runtime::Builder::new_current_thread()
-            .thread_name("byteburrow-job")
-            // Blocking-pool threads (`spawn_blocking`) get the same absolute
-            // priority; the runtime's own thread is lowered in `run`.
-            .on_thread_start(lower_priority)
-            .enable_all()
-            .build()
-            .context("failed to create the task runner runtime")?;
-
-        Ok(Self {
+        Self {
             db,
             concurrency: concurrency as u64,
-            runtime,
-        })
+        }
     }
 
-    /// Run the claim loop forever on the dedicated runtime (blocks the
-    /// calling thread, which should be the runner's own).
-    pub fn run(self) {
-        let Self {
-            db,
-            concurrency,
-            runtime,
-        } = self;
-        lower_priority();
+    /// Start the runner on its own OS thread and return once its runtime is
+    /// up. The runtime is built *on* that thread, so a failed thread spawn
+    /// never drops a runtime inside the caller's async context (which would
+    /// panic instead of returning the error).
+    pub async fn spawn(self) -> anyhow::Result<()> {
+        let (ready_tx, ready_rx) = tokio::sync::oneshot::channel();
+        std::thread::Builder::new()
+            .name("job-runner".into())
+            .spawn(move || {
+                lower_priority();
+                match runtime() {
+                    Ok(runtime) => {
+                        let _ = ready_tx.send(Ok(()));
+                        self.run(runtime);
+                    }
+                    Err(e) => {
+                        let _ = ready_tx.send(Err(e));
+                    }
+                }
+            })
+            .context("failed to spawn the job runner thread")?;
+        ready_rx
+            .await
+            .context("the job runner thread exited during startup")?
+    }
+
+    /// Run the claim loop forever on `runtime` (blocks the calling thread,
+    /// which is the runner's own).
+    fn run(self, runtime: tokio::runtime::Runtime) {
+        let Self { db, concurrency } = self;
         runtime.block_on(async move {
             info!("Task runner started");
             loop {
@@ -103,6 +112,18 @@ impl TaskRunner {
             }
         });
     }
+}
+
+/// The runner's current-thread runtime.
+fn runtime() -> anyhow::Result<tokio::runtime::Runtime> {
+    tokio::runtime::Builder::new_current_thread()
+        .thread_name("byteburrow-job")
+        // Blocking-pool threads (`spawn_blocking`) get the same absolute
+        // priority; the runtime's own thread is lowered in `spawn`.
+        .on_thread_start(lower_priority)
+        .enable_all()
+        .build()
+        .context("failed to create the task runner runtime")
 }
 
 /// Set the calling thread's nice value to [`JOB_THREAD_NICE`] so the web
@@ -134,7 +155,10 @@ async fn run_claimed(db: &DatabaseConnection, tasks: Vec<task::Model>) -> usize 
     let claimed = tasks.len();
     let runs = tasks.into_iter().map(|mut task| async move {
         let job = task.clone();
-        let outcome = guarded(execute_leased(db, &mut task, HEARTBEAT, execute(db, &job))).await;
+        // Only the work is guarded: a panic must not cancel an in-flight
+        // lease renewal, or `task` would miss the lease the DB has and the
+        // outcome could not be recorded.
+        let outcome = execute_leased(db, &mut task, HEARTBEAT, guarded(execute(db, &job))).await;
         let recorded = match &outcome {
             Ok(()) => queue::complete(db, &task).await,
             Err(e) => {

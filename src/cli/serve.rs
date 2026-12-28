@@ -34,7 +34,6 @@ pub async fn run(config: crate::config::Config) -> anyhow::Result<()> {
         tracing::warn!("Failed to reload WebDAV locks from DB: {e}");
     }
 
-    let task_runner = TaskRunner::new(db.clone(), config.task_concurrency)?;
     let notify_reload = Arc::new(tokio::sync::Notify::new());
     let inotify_handler = InotifyHandler::new(db.clone(), notify_reload.clone());
 
@@ -42,10 +41,9 @@ pub async fn run(config: crate::config::Config) -> anyhow::Result<()> {
     // low-priority current-thread tokio runtime and claims tasks from the
     // durable queue, so a busy runner never occupies a web worker (it must
     // still yield often: see the pool coupling in `TaskRunner`).
-    std::thread::Builder::new()
-        .name("job-runner".into())
-        .spawn(move || task_runner.run())
-        .context("failed to spawn the job runner thread")?;
+    TaskRunner::new(db.clone(), config.task_concurrency)
+        .spawn()
+        .await?;
 
     // The main tokio runtime handles only the web server and inotify
     // watcher, keeping request handling at normal OS priority.
