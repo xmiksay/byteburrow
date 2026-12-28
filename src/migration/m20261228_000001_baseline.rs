@@ -50,7 +50,12 @@ impl MigrationTrait for Migration {
         manager
             .get_connection()
             .execute_unprepared("CREATE EXTENSION IF NOT EXISTS vector")
-            .await?;
+            .await
+            .map_err(|e| {
+                DbErr::Migration(format!(
+                    "the database needs the pgvector extension (ADR 0019): {e}"
+                ))
+            })?;
         accounts::up(manager).await?;
         files::up(manager).await?;
         content::up(manager).await

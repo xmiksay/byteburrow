@@ -95,7 +95,7 @@ The `frontend-*` and `test-frontend` targets handle the frontend's `nvm use` ste
 
 ### Prerequisites
 - Rust 1.101.0, edition 2024 — pinned in `rust-toolchain.toml` (rustup installs it automatically; CI uses the same pin)
-- PostgreSQL
+- PostgreSQL with the [`pgvector`](https://github.com/pgvector/pgvector) extension available (required, ADR 0019 — the baseline migration runs `CREATE EXTENSION IF NOT EXISTS vector`; CI uses `pgvector/pgvector:pg18`)
 - Node.js 26 & npm (pinned in `frontend/.nvmrc`; `make frontend-*` targets run `nvm use` for you)
 
 ### Backend Configuration
@@ -133,6 +133,7 @@ BYTEBURROW__TRUST_FORWARDED_HEADERS=false
 ```bash
 cargo run -- migrate up
 ```
+   The schema is one baseline migration (#93) with UUIDv7 ids; a database created by the earlier migrations cannot be upgraded — recreate it with `cargo run -- fixtures --yes` (drops every table, re-migrates, seeds `admin`).
 3. Start the server:
 ```bash
 cargo run            # same as: cargo run -- serve

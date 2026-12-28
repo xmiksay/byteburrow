@@ -82,7 +82,15 @@ implements it lands with the tests it names.
    ✅ #105 **Release binaries on tag**: `.github/workflows/release.yml` builds
    static x86_64 musl + armv7 musleabihf via `cross` on `v*` tags (and
    manually, build-only), tarballs + `SHA256SUMS` on a GitHub Release.
-9. #93 **Squash migrations** into one baseline (fresh deployment).
+9. ✅ #93 **Squash migrations** into one baseline (fresh deployment): one
+   SeaORM-builder baseline replaced the 27 migrations; UUIDv7 primary keys
+   generated in Rust (FKs `uuid`, id arrays `uuid[]`, every API id a UUID
+   string), `timestamptz` everywhere, conventional constraint names with an
+   index behind every FK, `CREATE EXTENSION vector` (CI image
+   `pgvector/pgvector:pg18`). Existing databases are recreated
+   (`byteburrow fixtures --yes`).
+
+Phase 2 is complete.
 
 ## Phase 3 — extend
 
