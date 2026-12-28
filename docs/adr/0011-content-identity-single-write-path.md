@@ -116,6 +116,22 @@ recorded as a decision, and the code does not hold it together:
 - A hash of content written by ByteBurrow is known at commit; only files
   changed outside it (inotify with a 1.5 s write debounce, scan by size +
   mtime) get a `hash` task, keyed by entry id so it survives renames.
+- Content type (#119): detected **once, at write time**, by
+  `storage::detect(name, first 64 bytes)` and stored in
+  `entry.content_type` — by `put` (the header of the temp file), `copy`
+  (each copy's own header under its new name), the `hash` task (the header
+  it reads while re-hashing a scan/inotify change) and `rename` /
+  `reconcile_rename` (re-read from the file only when the extension changed
+  — the only part of the name `detect` reads; re-reading the bytes is
+  simpler than storing their format family). Precedence: magic bytes
+  naming one specific format win whatever the name; container families
+  (TIFF → camera RAW, ISO-BMFF by `ftyp` brand, ZIP, OLE, RIFF, EBML) are
+  refined by bytes, then by an extension belonging to the family, never
+  contradicted by it; unrecognised bytes → extension (`mime_guess`);
+  nothing → `application/octet-stream`. Listings, the read API's
+  `Storage::stat_stored` (raw downloads, index, DAV GET), PROPFIND and the
+  thumbnail queueing read the stored value; only a file without a row (or
+  not hashed yet: `NULL`) falls back to its name.
 - GC and writers serialize per hash on a transaction-scoped advisory lock
   (`queue::lock_hash`): a collection never deletes the completion record of
   content a concurrent upload is adding — the upload's task is re-inserted

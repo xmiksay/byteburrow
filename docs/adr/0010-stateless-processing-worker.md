@@ -359,18 +359,21 @@ icons meanwhile).
    in `CORE_KINDS`, so core's runner never claims it — not even with no
    worker (it is not part of amendment 5's grace-window fallback). It is
    queued with `metadata` by `queue::enqueue_content` (the write path, copy,
-   the re-hash of a scan/inotify change) for content whose extension or
-   leading magic bytes (`queue::wants_thumbnails`; the write path and the
-   re-hash read the header) name one of `api::THUMBNAIL_TYPES` — JPEG, PNG,
-   WebP, GIF (first frame), TIFF, BMP — deduplicated per hash like every
-   content kind; a rename to an image name queues it too. HEIC, RAW, video,
-   PDF and other content get no task (an icon): a name naming an image type
-   outside the set (HEIC/HEIF, camera RAW, SVG, ICO, …) wins over the bytes
-   (`queue::name_vetoes_thumbnails`) — camera RAW starts with a TIFF header
-   — so magic bytes decide only for a missing, unknown or non-image
-   extension. Assignment goes by the magic bytes of whichever entry it
-   reads, under the same name veto, and settles a task whose content is not
-   one of these.
+   the re-hash of a scan/inotify change) for content whose **detected
+   content type** — `storage::detect(name, header)`, stored in
+   `entry.content_type` at write time (ADR 0011 note) — is one of
+   `api::THUMBNAIL_TYPES`: JPEG, PNG, WebP, GIF (first frame), TIFF, BMP;
+   deduplicated per hash like every content kind. Magic bytes decide the
+   format family and the extension only refines within it (a JPEG named
+   `.txt` is a JPEG; a TIFF header named `.nef`/`.dng`/… is that camera
+   RAW, else a TIFF; ISO-BMFF goes by its `ftyp` brand, so a HEIC named
+   `.mp4` is HEIC); only bytes recognising nothing leave the type to the
+   extension. HEIC, RAW, video, PDF and other content get no task (an
+   icon). A rename that changes the extension re-detects the type from the
+   file's bytes and queues by the new one. Assignment re-runs `detect` on
+   the bytes and name of whichever entry it reads and settles a task whose
+   content is not one of the six. (Replaces the extension veto of the
+   previous fix round: the name never contradicts the bytes.)
 2. **Rendering** (`worker/src/ops/thumbnails.rs`): the `image` crate (those
    six decoders only) and lossy WebP through libwebp (`webp` crate, built
    from bundled C sources and linked statically — no system library, the
@@ -378,8 +381,13 @@ icons meanwhile).
    on the long edge (`api::THUMBNAIL_SIZES`), aspect kept, EXIF orientation
    applied, never upscaled — a small image yields its own size, so every
    size always exists. Images over `THUMBNAIL_MAX_PIXELS` (default 100 MP)
-   fail permanently before their pixels are allocated, as does anything
-   undecodable; quality `THUMBNAIL_QUALITY` (default 80). Core's dependency
+   or the decoder's allocation limit fail permanently before their pixels
+   are allocated (`task.last_error` says why a real image has none).
+   Content that does not decode at all — typed by an image extension over
+   unrecognised bytes — is the safety net's case: the worker posts the JSON
+   result `{"v":1,"kind":"thumbnails","none":true}` (`TaskResult::Thumbnails`),
+   core completes the task (fenced like any result) and records no
+   `thumbnail` row — done, not failed; quality `THUMBNAIL_QUALITY` (default 80). Core's dependency
    tree gains no image crate: it never decodes or encodes an image.
 3. **Result = one `multipart/form-data` POST** to the result endpoint, one
    `image/webp` part per size, named by the size (`api::thumbnail_multipart`;
@@ -407,7 +415,11 @@ icons meanwhile).
 
 Validated by (#119): `worker/src/ops/thumbnails/tests.rs` (fit maths, every
 size WebP at its long edge, no upscale, EXIF orientation, every format,
-alpha, pixel limit and garbage fail permanently), `worker/src/api.rs` and
+alpha, pixel limit fails permanently, garbage and truncated images yield
+no thumbnails), `src/storage/content_type/tests.rs` (`detect`: specific
+signatures over any name, weak signatures, TIFF → RAW by bytes then name,
+ISO-BMFF brands over the name, ZIP/OLE/RIFF/EBML families, name-only
+fallback, empty file), `worker/src/api.rs` and
 `worker/src/http.rs` (the multipart framing), `src/web/worker/thumbnails.rs`
 (missing/duplicate/unknown size, non-WebP part, oversized part 413, a
 body that fails to stream is a retryable 500),
@@ -415,8 +427,8 @@ body that fails to stream is a retryable 500),
 writes; a rename failing midway leaves no file and no row of a first set
 and keeps the row and placed files of a re-store), `src/storage/gc.rs`
 (a late GC keeps files a `thumbnail` row claims again), `src/web/icons.rs` (category mapping, every icon embedded),
-`src/job/queue/tests.rs` (thumbnails never claimable by core, wanted by
-extension), `src/web/index.rs`
+`src/job/queue/tests.rs` (thumbnails never claimable by core),
+`src/web/worker/data.rs` (the "no thumbnails" result), `src/web/index.rs`
 (`rows_show_the_mini_thumbnail_or_the_type_icon`) and
 `tests/integration/thumbnail_integration.rs` (only common images queued and
 core's runner never runs them; the public route without login, immutable
@@ -426,4 +438,10 @@ and files; a real worker renders, `has_thumbnail` flips, the index shows
 the mini thumbnail), `tests/integration/security_hardening_integration.rs`
 (the authenticated route is gone),
 `tests/integration/thumbnail_requeue_integration.rs` (a rename to an image
-name queues thumbnails; force re-hash re-arms a failed thumbnails task).
+name queues thumbnails; force re-hash re-arms a failed thumbnails task),
+`tests/integration/content_type_integration.rs` (a JPEG uploaded as `.txt`
+is stored, listed, served and PROPFIND-ed as `image/jpeg` and queued; a
+`.nef` TIFF is RAW with no task, an extension-less TIFF a queued TIFF, a
+HEIC named `.mp4` HEIC; rename and copy retype and requeue; a re-hash types
+a file changed outside; a "no thumbnails" result completes the task with no
+row).
