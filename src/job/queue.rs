@@ -233,12 +233,24 @@ pub async fn enqueue_thumbnails<C: ConnectionTrait>(
 /// Whether content stored at `path` gets a `thumbnails` task: its
 /// extension or the magic bytes of its leading `header` (empty when not at
 /// hand, e.g. on a rename) name a type the worker renders — a misnamed or
-/// extension-less image qualifies. The worker's assignment re-checks the
-/// bytes, so a non-image with an image name is settled without rendering.
+/// extension-less image qualifies. A name naming an image type the worker
+/// does not render ([`name_vetoes_thumbnails`]) wins over the bytes. The
+/// worker's assignment re-checks the bytes, so a non-image with an image
+/// name is settled without rendering.
 pub fn wants_thumbnails(path: &str, header: &[u8]) -> bool {
     use byteburrow_worker::api::is_thumbnailable;
-    let by_name = crate::storage::determine_content_type(std::path::Path::new(path), &[]);
-    is_thumbnailable(by_name) || is_thumbnailable(crate::storage::sniff_content_type(header))
+    let by_name = crate::storage::name_content_type(std::path::Path::new(path));
+    !name_vetoes_thumbnails(path)
+        && (by_name.is_some_and(is_thumbnailable)
+            || is_thumbnailable(crate::storage::sniff_content_type(header)))
+}
+
+/// Whether `path`'s extension names an image type outside the thumbnailable
+/// set (HEIC, camera RAW, SVG, …). Such a name decides: camera RAW files
+/// start with a TIFF header, so their bytes would pass for a TIFF.
+pub fn name_vetoes_thumbnails(path: &str) -> bool {
+    crate::storage::name_content_type(std::path::Path::new(path))
+        .is_some_and(|t| t.starts_with("image/") && !byteburrow_worker::api::is_thumbnailable(t))
 }
 
 /// [`lock_hash`] every hash a transaction is about to touch, once each and in

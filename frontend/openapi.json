@@ -5659,7 +5659,8 @@
           "can_write",
           "user_ids",
           "group_ids",
-          "created_at"
+          "created_at",
+          "has_thumbnail"
         ],
         "properties": {
           "can_write": {
@@ -5689,6 +5690,22 @@
           },
           "has_public_link": {
             "type": "boolean"
+          },
+          "has_thumbnail": {
+            "type": "boolean",
+            "description": "Stored thumbnails exist for `hash` (`/thumbnail/{hash}/{size}`):\nlooked up only in `with-me`, where a single-file share has no\nlisting to say so; `false` elsewhere."
+          },
+          "hash": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "integer",
+              "format": "int32",
+              "minimum": 0
+            },
+            "description": "The shared entry's content hash, as in a listing (`null` for a\ndirectory or content not hashed yet)."
           },
           "id": {
             "type": "string",

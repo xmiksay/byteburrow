@@ -24,9 +24,12 @@ use crate::web::{AppState, icons};
 /// `/thumbnail/…` and `/icons/{name}`.
 pub fn router() -> Router<Arc<AppState>> {
     Router::new()
-        // One catch-all, so a malformed path (extra segments, `..`) is a 400
-        // here instead of falling through to the SPA.
+        // One catch-all (plus the bare prefix it does not match), so a
+        // malformed path (none, extra segments, `..`) is a 400 here instead
+        // of falling through to the SPA.
         .route("/thumbnail/{*rest}", get(thumbnail_handler))
+        .route("/thumbnail", get(bad_request))
+        .route("/thumbnail/", get(bad_request))
         .route("/icons/{name}", get(icons::icon_handler))
 }
 
@@ -71,6 +74,10 @@ async fn thumbnail_handler(
         headers.insert(header::CONTENT_LENGTH, HeaderValue::from(len));
     }
     res
+}
+
+async fn bad_request() -> Response {
+    plain(StatusCode::BAD_REQUEST)
 }
 
 fn plain(status: StatusCode) -> Response {

@@ -89,3 +89,16 @@ fn thumbnails_are_wanted_for_common_images_by_name_or_bytes() {
     assert!(wants_thumbnails("noext", png) && wants_thumbnails("scan.dat", jpeg));
     assert!(!wants_thumbnails("noext", b"%PDF-1.7"));
 }
+
+#[test]
+fn an_unthumbnailable_image_name_beats_tiff_bytes() {
+    // Camera RAW files start with a TIFF header.
+    for header in [&b"II*\0\x08\0\0\0"[..], &b"MM\0*\0\0\0\x08"[..]] {
+        for path in ["i.cr2", "x.dng", "y.NEF", "z.arw", "p.pef", "h.heic"] {
+            assert!(!wants_thumbnails(path, header), "{path}");
+        }
+        assert!(wants_thumbnails("noext", header));
+        assert!(wants_thumbnails("scan.dat", header));
+        assert!(wants_thumbnails("t.tiff", header));
+    }
+}

@@ -156,6 +156,8 @@ fn the_public_route_needs_no_login_and_checks_its_input_first() {
             format!("/thumbnail/{hex}/..%2Fsmall"),
             "/thumbnail/..%2F..%2Fetc%2Fpasswd/small".to_string(),
             "/thumbnail/../../etc/passwd/small".to_string(),
+            "/thumbnail".to_string(),
+            "/thumbnail/".to_string(),
         ] {
             assert_eq!(get(db, &bad).await.0, StatusCode::BAD_REQUEST, "{bad}");
         }
@@ -327,6 +329,22 @@ fn a_real_worker_renders_thumbnails_that_the_listings_then_show() {
         // Queued by name or by bytes; the assignment goes by the bytes.
         let misnamed = put(&db, &storage, "pics/scan.dat", &unique_bmp(8, 8)).await;
         let fake = put(&db, &storage, "pics/fake.jpg", uniq().as_bytes()).await;
+        // Camera RAW starts with a TIFF header: its name decides, not the
+        // bytes. Not queued under a RAW name; queued under a neutral one,
+        // then renamed to RAW, the assignment settles it unrendered.
+        let tiff_head = |salt: String| [&b"II*\0\x08\0\0\0"[..], salt.as_bytes()].concat();
+        let raw = put(&db, &storage, "pics/raw.dng", &tiff_head(uniq())).await;
+        assert!(task_of(&db, &raw, queue::KIND_THUMBNAILS).await.is_none());
+        let renamed = put(&db, &storage, "pics/raw.dat", &tiff_head(uniq())).await;
+        assert!(
+            task_of(&db, &renamed, queue::KIND_THUMBNAILS)
+                .await
+                .is_some()
+        );
+        storage
+            .rename(&db, "pics/raw.dat", "pics/raw.cr2", false)
+            .await
+            .expect("rename");
         let auth = [(header::AUTHORIZATION, bearer(&db, &owner).await)];
         let list_uri = format!("/api/storage/{storage_id}/entries?path=pics");
         let list = || async {
@@ -356,7 +374,7 @@ fn a_real_worker_renders_thumbnails_that_the_listings_then_show() {
         ));
         eventually("the worker to render the thumbnails", || async {
             let mut done = true;
-            for h in [&hash, &misnamed, &fake] {
+            for h in [&hash, &misnamed, &fake, &renamed] {
                 done &= task_of(&db, h, queue::KIND_THUMBNAILS)
                     .await
                     .is_some_and(|t| t.status == "done");
@@ -367,6 +385,10 @@ fn a_real_worker_renders_thumbnails_that_the_listings_then_show() {
         client.abort();
         assert!(has_row(&db, &misnamed).await, "image bytes are rendered");
         assert!(!has_row(&db, &fake).await, "a non-image settles unrendered");
+        assert!(
+            !has_row(&db, &renamed).await,
+            "a RAW name settles unrendered"
+        );
 
         for file in files(&hash) {
             let data = std::fs::read(&file).expect("stored thumbnail");
@@ -400,5 +422,70 @@ fn a_real_worker_renders_thumbnails_that_the_listings_then_show() {
         storage.remove(&db, "pics/scan.dat").await.expect("remove");
         std::fs::remove_dir_all(root).ok();
         db.close().await.expect("close scratch db");
+    });
+}
+
+#[test]
+fn with_me_tells_a_single_file_recipient_the_hash_and_thumbnail() {
+    runtime().block_on(async {
+        let db = test_db().await;
+        let owner = make_user(db, "thsh", "pw").await;
+        let recipient = make_user(db, "thsr", "pw").await;
+        let (stor, root) = make_storage(db, &owner).await;
+        let storage = Storage::new(stor.clone());
+        let hash = put(db, &storage, "photo.bmp", &unique_bmp(8, 8)).await;
+        let file = byteburrow::entity::entry::Entity::find()
+            .filter(byteburrow::entity::entry::Column::StorageId.eq(stor.id))
+            .filter(byteburrow::entity::entry::Column::Path.eq("photo.bmp"))
+            .one(db)
+            .await
+            .expect("query entry")
+            .expect("entry row");
+        let share_id = byteburrow::entity::shared::ActiveModel {
+            path_id: Set(file.id),
+            owner_id: Set(stor.default_user),
+            token: Set(None),
+            can_write: Set(false),
+            user_ids: Set(vec![recipient.id]),
+            group_ids: Set(vec![]),
+            expires_at: Set(None),
+            created_at: Set(chrono::Utc::now()),
+            ..Default::default()
+        }
+        .insert(db)
+        .await
+        .expect("insert share")
+        .id;
+        let auth = [(header::AUTHORIZATION, bearer(db, &recipient).await)];
+        let with_me = || async {
+            let (status, _, body) =
+                call(db, Method::GET, "/api/shares/with-me", &auth, Vec::new()).await;
+            assert_eq!(status, StatusCode::OK, "{body}");
+            let shares: serde_json::Value = serde_json::from_str(&body).expect("json");
+            shares
+                .as_array()
+                .expect("array")
+                .iter()
+                .find(|s| s["id"] == share_id.to_string())
+                .expect("share listed")
+                .clone()
+        };
+        let before = with_me().await;
+        assert_eq!(before["hash"], serde_json::json!(hash));
+        assert_eq!(before["has_thumbnail"], false);
+
+        thumbnail::ActiveModel {
+            hash: Set(hash.clone()),
+            created_at: Set(chrono::Utc::now()),
+        }
+        .insert(db)
+        .await
+        .expect("insert thumbnail row");
+        assert_eq!(with_me().await["has_thumbnail"], true);
+        thumbnail::Entity::delete_by_id(hash)
+            .exec(db)
+            .await
+            .expect("cleanup");
+        std::fs::remove_dir_all(root).ok();
     });
 }

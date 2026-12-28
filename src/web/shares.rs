@@ -8,7 +8,7 @@
 
 use crate::auth::Auth;
 use crate::entity::{entry, shared};
-use crate::storage::{Storage, WriteError};
+use crate::storage::{Storage, WriteError, thumbnail};
 use crate::web::app_password::require_session;
 use crate::web::entries::{PathQuery, write_err};
 use crate::web::share_by_id;
@@ -81,6 +81,13 @@ pub struct ShareResponse {
     pub group_ids: Vec<Uuid>,
     pub expires_at: Option<chrono::DateTime<chrono::Utc>>,
     pub created_at: chrono::DateTime<chrono::Utc>,
+    /// The shared entry's content hash, as in a listing (`null` for a
+    /// directory or content not hashed yet).
+    pub hash: Option<Vec<u8>>,
+    /// Stored thumbnails exist for `hash` (`/thumbnail/{hash}/{size}`):
+    /// looked up only in `with-me`, where a single-file share has no
+    /// listing to say so; `false` elsewhere.
+    pub has_thumbnail: bool,
 }
 
 impl ShareResponse {
@@ -98,6 +105,8 @@ impl ShareResponse {
             group_ids: m.group_ids,
             expires_at: m.expires_at,
             created_at: m.created_at,
+            hash: e.hash,
+            has_thumbnail: false,
         }
     }
 
@@ -310,14 +319,22 @@ pub(crate) async fn list_shares_with_me_handler(
         )
         .all(&state.db)
         .await?;
-    Ok(Json(
-        rows.into_iter()
-            .filter(|(s, _)| !s.is_expired(now))
-            .filter_map(|(s, e)| e.map(|e| ShareResponse::from_model(s, e)))
-            // A recipient learns that a public link exists, not the link.
-            .map(|r| ShareResponse { token: None, ..r })
-            .collect(),
-    ))
+    let mut shares: Vec<ShareResponse> = rows
+        .into_iter()
+        .filter(|(s, _)| !s.is_expired(now))
+        .filter_map(|(s, e)| e.map(|e| ShareResponse::from_model(s, e)))
+        // A recipient learns that a public link exists, not the link.
+        .map(|r| ShareResponse { token: None, ..r })
+        .collect();
+    let with_thumbs = thumbnail::present(
+        &state.db,
+        shares.iter().filter_map(|s| s.hash.clone()).collect(),
+    )
+    .await?;
+    for share in &mut shares {
+        share.has_thumbnail = share.hash.as_ref().is_some_and(|h| with_thumbs.contains(h));
+    }
+    Ok(Json(shares))
 }
 
 #[cfg(test)]

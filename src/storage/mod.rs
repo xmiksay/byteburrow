@@ -24,7 +24,9 @@ mod temp;
 pub mod thumbnail;
 mod write;
 pub use content_type::determine_content_type;
-pub(crate) use content_type::{SNIFF_LEN, listed_content_type, sniff_content_type};
+pub(crate) use content_type::{
+    SNIFF_LEN, listed_content_type, name_content_type, sniff_content_type,
+};
 pub use gc::purge_storage;
 pub use read::{ByteStream, ObjectStat, etag};
 pub use reconcile::{Reconciled, ScanSummary};

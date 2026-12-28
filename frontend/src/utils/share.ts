@@ -15,7 +15,8 @@ export const shareRelativePath = (root: string, path: string): string =>
 
 /**
  * The shared file as the only entry; size and mtime come from a HEAD of its
- * raw bytes (the recipient may not list the directory holding it).
+ * raw bytes (the recipient may not list the directory holding it), the
+ * hash and thumbnail presence from the share itself.
  */
 export const sharedFileEntry = async (share: Shared): Promise<DirectoryEntry> => {
   const res = await fetch(rawUrl(share.storage_id, share.path), { method: 'HEAD' })
@@ -29,7 +30,7 @@ export const sharedFileEntry = async (share: Shared): Promise<DirectoryEntry> =>
     modified_at,
     created_at: modified_at,
     notify: false,
-    // Unknown from a HEAD: the type icon is shown.
-    has_thumbnail: false,
+    hash: share.hash,
+    has_thumbnail: share.has_thumbnail,
   }
 }

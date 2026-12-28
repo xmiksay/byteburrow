@@ -1589,6 +1589,17 @@ export interface components {
             expires_at?: string | null;
             group_ids: string[];
             has_public_link: boolean;
+            /**
+             * @description Stored thumbnails exist for `hash` (`/thumbnail/{hash}/{size}`):
+             *     looked up only in `with-me`, where a single-file share has no
+             *     listing to say so; `false` elsewhere.
+             */
+            has_thumbnail: boolean;
+            /**
+             * @description The shared entry's content hash, as in a listing (`null` for a
+             *     directory or content not hashed yet).
+             */
+            hash?: number[] | null;
             /** Format: uuid */
             id: string;
             /** Format: uuid */

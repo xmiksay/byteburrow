@@ -364,9 +364,13 @@ icons meanwhile).
    re-hash read the header) name one of `api::THUMBNAIL_TYPES` — JPEG, PNG,
    WebP, GIF (first frame), TIFF, BMP — deduplicated per hash like every
    content kind; a rename to an image name queues it too. HEIC, RAW, video,
-   PDF and other content get no task (an icon). Assignment goes by the
-   magic bytes alone (whichever entry it reads, whatever its name) and
-   settles a task whose content is not one of these.
+   PDF and other content get no task (an icon): a name naming an image type
+   outside the set (HEIC/HEIF, camera RAW, SVG, ICO, …) wins over the bytes
+   (`queue::name_vetoes_thumbnails`) — camera RAW starts with a TIFF header
+   — so magic bytes decide only for a missing, unknown or non-image
+   extension. Assignment goes by the magic bytes of whichever entry it
+   reads, under the same name veto, and settles a task whose content is not
+   one of these.
 2. **Rendering** (`worker/src/ops/thumbnails.rs`): the `image` crate (those
    six decoders only) and lossy WebP through libwebp (`webp` crate, built
    from bundled C sources and linked statically — no system library, the

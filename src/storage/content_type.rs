@@ -1,5 +1,4 @@
 use std::path::Path;
-use tracing::instrument;
 
 /// Determine content type from file path (via `mime_guess`) and, failing that,
 /// from magic bytes for the handful of formats whose signature is needed.
@@ -7,21 +6,14 @@ use tracing::instrument;
 /// KISS-3: the previous implementation carried an 80-entry extension table by
 /// hand that duplicated what `mime_guess` (already a dependency) does. We keep
 /// only the magic-byte fallback for formats `mime_guess` cannot resolve.
-#[instrument]
 pub fn determine_content_type(path: &Path, data: &[u8]) -> &'static str {
-    // 1. By extension — mime_guess knows ~all common types.
-    if path
-        .extension()
-        .and_then(|e| e.to_str())
-        .map(|e| !e.is_empty())
-        .unwrap_or(false)
-        && let Some(mime) = mime_guess::from_path(path).first()
-    {
-        return intern(mime.essence_str());
-    }
+    name_content_type(path).unwrap_or_else(|| sniff_content_type(data))
+}
 
-    // 2. Magic-byte fallback for binary formats.
-    sniff_content_type(data)
+/// A file's content type by its extension alone (`mime_guess`); `None` when
+/// it has no extension or an unknown one.
+pub(crate) fn name_content_type(path: &Path) -> Option<&'static str> {
+    mime_guess::from_path(path).first_raw()
 }
 
 /// A file's content type by its extension alone (no bytes read; `None` for
@@ -35,7 +27,7 @@ pub(crate) fn listed_content_type(
 }
 
 /// How many leading bytes to read for [`sniff_content_type`]: signatures
-/// need at most 12, and large media is never loaded just to sniff it.
+/// need at most 18, and large media is never loaded just to sniff it.
 pub(crate) const SNIFF_LEN: u64 = 64;
 
 /// A file's content type by its leading bytes alone, ignoring its name (a
@@ -48,9 +40,13 @@ pub(crate) fn sniff_content_type(data: &[u8]) -> &'static str {
             // Images
             [0xFF, 0xD8, 0xFF, ..] => "image/jpeg",
             [0x89, 0x50, 0x4E, 0x47] => "image/png",
-            [0x47, 0x49, 0x46, ..] => "image/gif",
+            [0x47, 0x49, 0x46, 0x38]
+                if data.starts_with(b"GIF87a") || data.starts_with(b"GIF89a") =>
+            {
+                "image/gif"
+            }
             [0x52, 0x49, 0x46, 0x46] if data.len() >= 12 && &data[8..12] == b"WEBP" => "image/webp",
-            [0x42, 0x4D, ..] => "image/bmp",
+            [0x42, 0x4D, ..] if has_dib_header(data) => "image/bmp",
             [0x00, 0x00, 0x01, 0x00] => "image/x-icon",
             [0x49, 0x49, 0x2A, 0x00] | [0x4D, 0x4D, 0x00, 0x2A] => "image/tiff",
 
@@ -93,19 +89,12 @@ pub(crate) fn sniff_content_type(data: &[u8]) -> &'static str {
     }
 }
 
-/// Intern a string slice as `&'static str`.
-///
-/// `determine_content_type` historically returned `&'static str` (it fed
-/// `header::HeaderValue::from_static`). `mime_guess` hands us borrowed
-/// `&str`s tied to its own static registry, but the signatures above are
-/// already `'static` literals. For the `mime_guess` path we `Box::leak` the
-/// essence string; since the set of distinct MIME strings is small and
-/// bounded by the file types the application handles, the leak is negligible
-/// and amortised to a single allocation per distinct MIME type seen.
-fn intern(s: &str) -> &'static str {
-    // mime_guess returns the same `&'static str` slice for repeated lookups
-    // of the same essence, so we only pay the leak once per distinct type.
-    Box::leak(s.to_string().into_boxed_str())
+/// Whether a `BM` file carries a known BMP DIB header size at offset 14 —
+/// `BM` alone is too weak (any text starting "BMW…").
+fn has_dib_header(data: &[u8]) -> bool {
+    data.get(14..18)
+        .and_then(|b| <[u8; 4]>::try_from(b).ok())
+        .is_some_and(|b| matches!(u32::from_le_bytes(b), 12 | 40 | 52 | 56 | 64 | 108 | 124))
 }
 
 #[cfg(test)]
@@ -160,6 +149,33 @@ mod tests {
             determine_content_type(&p("noext"), b""),
             "application/octet-stream"
         );
+    }
+
+    #[test]
+    fn bmp_needs_a_dib_header() {
+        let mut bmp = b"BM".to_vec();
+        bmp.extend_from_slice(&[0; 12]);
+        bmp.extend_from_slice(&40u32.to_le_bytes());
+        assert_eq!(sniff_content_type(&bmp), "image/bmp");
+        assert_eq!(
+            sniff_content_type(b"BMW 320d service log, 2026-01-01"),
+            "application/octet-stream"
+        );
+        assert_eq!(sniff_content_type(b"BM"), "application/octet-stream");
+    }
+
+    #[test]
+    fn gif_needs_a_full_signature() {
+        assert_eq!(sniff_content_type(b"GIF89a\x01\x00"), "image/gif");
+        assert_eq!(sniff_content_type(b"GIF87a\x01\x00"), "image/gif");
+        assert_eq!(sniff_content_type(b"GIFT list"), "application/octet-stream");
+    }
+
+    #[test]
+    fn name_type_only_by_known_extension() {
+        assert_eq!(name_content_type(&p("a/b.CR2")), Some("image/x-canon-cr2"));
+        assert_eq!(name_content_type(&p("noext")), None);
+        assert_eq!(name_content_type(&p("x.unknownext")), None);
     }
 
     #[test]
