@@ -46,7 +46,9 @@ Two things share the router's RAM: the `byteburrow` process and PostgreSQL.
 
 Measured 2026-12-28 on a 16-core x86_64 desktop (the ARMv7 build has
 smaller pointers, so expect the same or less on the router), release musl
-binary at commit `07192c1`, local PostgreSQL over the unix socket, default
+binary at commit `07192c1` (the later #92 fixes only change the runner's
+thread priority, yielding, panic handling and lease heartbeat — no buffers or
+allocations on the measured paths), local PostgreSQL over the unix socket, default
 settings except as noted. A scratch storage held one directory of 20 000
 small files; requests were made with `curl` from the same host. Method: a
 script started `byteburrow serve`, sampled `VmRSS` from `/proc/<pid>/status`
