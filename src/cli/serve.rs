@@ -27,6 +27,9 @@ pub async fn run(config: crate::config::Config) -> anyhow::Result<()> {
     // The web runtime's pool; the task runner opens its own (see below).
     let db = super::connect(&config.database_url, config.web_pool_size()).await?;
 
+    crate::migration::ensure_not_pre_baseline(&db)
+        .await
+        .context("failed to run migrations")?;
     Migrator::up(&db, None)
         .await
         .context("failed to run migrations")?;

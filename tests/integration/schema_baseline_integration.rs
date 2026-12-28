@@ -345,3 +345,36 @@ fn schema_follows_the_baseline_conventions() {
         );
     });
 }
+
+/// A database still carrying the pre-#93 migration history is refused with a
+/// pointer to recreating it, not SeaORM's bare "migration file is missing";
+/// an empty database and the baseline's own history pass.
+#[test]
+fn a_pre_baseline_database_is_refused_with_a_recreate_hint() {
+    runtime().block_on(async {
+        let admin = test_db().await;
+        let (_scratch, db) = scratch_db(admin).await;
+
+        byteburrow::migration::ensure_not_pre_baseline(&db)
+            .await
+            .expect("an empty database passes");
+        Migrator::up(&db, None).await.expect("up");
+        byteburrow::migration::ensure_not_pre_baseline(&db)
+            .await
+            .expect("the baseline's own history passes");
+
+        db.execute_unprepared(
+            "INSERT INTO seaql_migrations (version, applied_at) \
+             VALUES ('m20220101_000001_user', 0)",
+        )
+        .await
+        .expect("fake an old history row");
+        let err = byteburrow::migration::ensure_not_pre_baseline(&db)
+            .await
+            .expect_err("an old history is refused");
+        assert!(err.to_string().contains("pre-#93 schema"), "{err}");
+        assert!(err.to_string().contains("fixtures --yes"), "{err}");
+
+        db.close().await.expect("close scratch database");
+    });
+}

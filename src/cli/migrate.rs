@@ -73,6 +73,12 @@ pub async fn run(command: MigrateCommand) -> anyhow::Result<()> {
 
     // The `--yes` gate already ran in `cli::main` (`Command::destructive`).
     let db = super::connect_from_env().await?;
+    // `fresh` drops everything first, so it is the way out of an old schema.
+    if !matches!(command, MigrateCommand::Fresh { .. }) {
+        crate::migration::ensure_not_pre_baseline(&db)
+            .await
+            .context("migration failed")?;
+    }
     match command {
         MigrateCommand::Up { num } => Migrator::up(&db, num).await,
         MigrateCommand::Down { num, .. } => Migrator::down(&db, Some(num)).await,
