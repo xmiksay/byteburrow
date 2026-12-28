@@ -3,8 +3,8 @@
 //! [`THUMBNAIL_SIZES`] rendition as lossy WebP: the long edge at most the
 //! size's, aspect kept, never upscaled. Runs on the op's blocking thread.
 //!
-//! Content that does not decode as an image (core typed it by its name
-//! over unrecognised bytes, `storage::detect`) completes with no thumbnails
+//! Content that does not decode as an image (an image signature over
+//! corrupt or truncated data, `storage::detect`) completes with no thumbnails
 //! ([`TaskResult::Thumbnails`] `none`), not as a failure; an image over the
 //! pixel/allocation limit still fails permanently, so `task.last_error`
 //! says why a real image has no thumbnail.

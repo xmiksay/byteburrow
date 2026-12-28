@@ -7,7 +7,7 @@ use byteburrow_worker::api::{Assignment, KIND_METADATA, KIND_THUMBNAILS, is_thum
 use sea_orm::DatabaseConnection;
 
 use crate::entity::task;
-use crate::job::metadata::{Source, locate, stale};
+use crate::job::metadata::{Source, is_image, locate, stale};
 
 /// What to do with a claimed task.
 pub(super) enum Prepared {
@@ -22,10 +22,10 @@ pub(super) enum Prepared {
 
 pub(super) async fn prepare(db: &DatabaseConnection, task: &task::Model) -> Prepared {
     // Which content the kind's op takes, by the type `locate` detects from
-    // the current bytes and name (the entry found need not be the one that
-    // queued the task); anything else needs no worker.
+    // the current bytes and name of an entry holding the hash, preferring
+    // one the op takes; anything else needs no worker.
     let wanted: fn(&str) -> bool = match task.kind.as_str() {
-        KIND_METADATA => |content_type| content_type.starts_with("image/"),
+        KIND_METADATA => is_image,
         KIND_THUMBNAILS => is_thumbnailable,
         _ => {
             return Prepared::Failed {
@@ -34,7 +34,7 @@ pub(super) async fn prepare(db: &DatabaseConnection, task: &task::Model) -> Prep
             };
         }
     };
-    match locate(db, &task.hash).await {
+    match locate(db, &task.hash, wanted).await {
         Ok(Source::Gone) => Prepared::Done,
         Ok(Source::Stale) => Prepared::Failed {
             error: format!("{:#}", stale(&task.hash)),

@@ -11,7 +11,11 @@
 //!    ISO-BMFF → by `ftyp` brand (a known brand is never overridden);
 //!    ZIP → office document/package by name, else `application/zip`; OLE
 //!    → legacy Office by name; RIFF → WebP/WAVE/AVI.
-//! 3. Bytes recognising nothing (text, unknown) → by extension.
+//! 3. Bytes recognising nothing (text, unknown) → by extension, but only
+//!    for a type without a signature (text, JSON, SVG, source code, …):
+//!    every format [`by_bytes`] knows always starts with its magic bytes,
+//!    so their absence proves the file is not one, whatever its name — a
+//!    text named `fake.jpg` or an empty `x.nef` is no image.
 //! 4. Nothing → `application/octet-stream`.
 
 use std::path::Path;
@@ -25,25 +29,33 @@ const OCTET_STREAM: &str = "application/octet-stream";
 
 /// The content type of a file named `name` (a path; only its extension
 /// counts) whose first bytes are `header` (at most [`SNIFF_LEN`]; empty
-/// when not at hand, which leaves the name to decide).
+/// only for an empty file).
 pub fn detect(name: &str, header: &[u8]) -> &'static str {
     let ext = extension(name);
     let ext = ext.as_deref();
     by_bytes(header, ext)
-        .or_else(|| ext.and_then(by_extension))
+        .or_else(|| ext.filter(|e| !has_signature(e)).and_then(by_extension))
+        .unwrap_or(OCTET_STREAM)
+}
+
+/// A guess by `name` alone, for a file whose bytes were never read (not
+/// indexed yet) — never stored, the next write or re-hash [`detect`]s it.
+pub(crate) fn guess_by_name(name: &str) -> &'static str {
+    extension(name)
+        .as_deref()
+        .and_then(by_extension)
         .unwrap_or(OCTET_STREAM)
 }
 
 /// A listing's content type: the stored detection when there is one, else
-/// [`detect`] by the name alone (a file not hashed yet); `None` for a
-/// directory.
+/// [`guess_by_name`] (a file not hashed yet); `None` for a directory.
 pub(crate) fn listed_content_type(
     path: &str,
     entry_type: crate::entity::entry::EntryType,
     stored: Option<String>,
 ) -> Option<String> {
     (entry_type != crate::entity::entry::EntryType::Directory)
-        .then(|| stored.unwrap_or_else(|| detect(path, &[]).to_string()))
+        .then(|| stored.unwrap_or_else(|| guess_by_name(path).to_string()))
 }
 
 /// Whether `a` and `b` have the same extension (ignoring case): the only
@@ -60,20 +72,67 @@ fn extension(name: &str) -> Option<String> {
         .map(str::to_ascii_lowercase)
 }
 
-/// The type an extension names (`mime_guess`, plus the camera RAW formats
-/// it does not know).
+/// The type an extension names ([`EXTRA_TYPES`], else `mime_guess`).
 fn by_extension(ext: &str) -> Option<&'static str> {
-    mime_guess::from_ext(ext)
-        .first_raw()
-        .or_else(|| EXTRA_TYPES.iter().find(|(e, _)| *e == ext).map(|(_, t)| *t))
+    EXTRA_TYPES
+        .iter()
+        .find(|(e, _)| *e == ext)
+        .map(|(_, t)| *t)
+        .or_else(|| mime_guess::from_ext(ext).first_raw())
 }
 
-const EXTRA_TYPES: [(&str, &str); 5] = [
+/// Types `mime_guess` does not know or gets wrong (it calls `.cbz` RAR).
+const EXTRA_TYPES: [(&str, &str); 8] = [
     ("3fr", "image/x-hasselblad-3fr"),
+    ("cbz", "application/vnd.comicbook+zip"),
     ("iiq", "image/x-phaseone-iiq"),
     ("mef", "image/x-mamiya-mef"),
     ("mos", "image/x-leaf-mos"),
+    ("numbers", "application/vnd.apple.numbers"),
+    ("pages", "application/vnd.apple.pages"),
     ("srw", "image/x-samsung-srw"),
+];
+
+/// Whether files named `.ext` always carry magic bytes [`by_bytes`]
+/// recognises: a container family member, or a format with its own
+/// signature. Without them such a name proves nothing.
+fn has_signature(ext: &str) -> bool {
+    [&TIFF_RAW[..], &ZIP_BASED, &OLE_BASED, &ISO_BMFF]
+        .iter()
+        .any(|family| family.contains(&ext))
+        || by_extension(ext).is_some_and(|t| SIGNED.contains(&t))
+}
+
+/// The specific types [`by_bytes`] names by a signature of their own.
+const SIGNED: [&str; 28] = [
+    "application/gzip",
+    "application/pdf",
+    "application/vnd.rar",
+    "application/wasm",
+    "application/x-7z-compressed",
+    "application/x-bzip2",
+    "application/x-rar-compressed",
+    "application/x-xz",
+    "application/zip",
+    "audio/flac",
+    "audio/mpeg",
+    "audio/ogg",
+    "audio/wav",
+    "audio/x-matroska",
+    "image/bmp",
+    "image/gif",
+    "image/jpeg",
+    "image/png",
+    "image/tiff",
+    "image/webp",
+    "image/x-canon-cr2",
+    "image/x-icon",
+    "image/x-olympus-orf",
+    "image/x-panasonic-rw2",
+    "video/ogg",
+    "video/webm",
+    "video/x-matroska",
+    "video/x-msvideo",
 ];
 
 /// Camera RAW formats stored in a TIFF container: their bytes alone read
@@ -83,13 +142,22 @@ const TIFF_RAW: [&str; 17] = [
     "rwl", "sr2", "srf", "srw",
 ];
 
-/// Formats stored in a ZIP container.
-const ZIP_BASED: [&str; 12] = [
-    "apk", "docx", "epub", "jar", "kmz", "odg", "odp", "ods", "odt", "pptx", "xlsx", "xpi",
+/// Formats stored in a ZIP container. Not `.key` (Keynote): the name is
+/// common for PEM key files, which are text.
+const ZIP_BASED: [&str; 31] = [
+    "apk", "cbz", "docm", "docx", "dotm", "dotx", "epub", "jar", "kmz", "numbers", "odg", "odp",
+    "ods", "odt", "otg", "otp", "ots", "ott", "pages", "potm", "potx", "ppsm", "ppsx", "pptm",
+    "pptx", "xlsm", "xlsx", "xltm", "xltx", "xpi", "xps",
 ];
 
 /// Formats stored in an OLE compound file (legacy Office).
 const OLE_BASED: [&str; 4] = ["doc", "msg", "ppt", "xls"];
+
+/// Formats stored in an ISO-BMFF (QuickTime) container.
+const ISO_BMFF: [&str; 14] = [
+    "3g2", "3gp", "avif", "cr3", "heic", "heif", "m4a", "m4b", "m4p", "m4v", "mj2", "mov", "mp4",
+    "qt",
+];
 
 /// `ext`'s type when the extension is one of `family`.
 fn refine(ext: Option<&str>, family: &[&str]) -> Option<&'static str> {
@@ -103,6 +171,15 @@ fn by_bytes(data: &[u8], ext: Option<&str>) -> Option<&'static str> {
     let t = match data {
         // Before the weaker ICO header an ftyp box of 256 bytes would match.
         _ if at(4, b"ftyp") => return iso_bmff(data, ext),
+        // Old QuickTime files start with another atom; a size starting
+        // with NUL keeps text ("The wide …") out.
+        [0, ..]
+            if [b"moov", b"mdat", b"wide", b"free", b"skip", b"pnot"]
+                .iter()
+                .any(|a| at(4, *a)) =>
+        {
+            refine(ext, &ISO_BMFF).unwrap_or(OCTET_STREAM)
+        }
         [0xFF, 0xD8, 0xFF, ..] => "image/jpeg",
         [0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A, ..] => "image/png",
         _ if data.starts_with(b"GIF87a") || data.starts_with(b"GIF89a") => "image/gif",
@@ -135,7 +212,12 @@ fn by_bytes(data: &[u8], ext: Option<&str>) -> Option<&'static str> {
         _ if data.starts_with(b"OggS") => refine(ext, &["ogv"]).unwrap_or("audio/ogg"),
         _ if data.starts_with(b"fLaC") => "audio/flac",
         _ if is_id3(data) => "audio/mpeg",
-        [0xFF, 0xFB | 0xF3 | 0xF2, ..] => "audio/mpeg",
+        // An MPEG audio layer II/III frame sync (MPEG-1, -2, -2.5 for III).
+        [
+            0xFF,
+            0xFD | 0xFC | 0xF5 | 0xF4 | 0xFB | 0xFA | 0xF3 | 0xF2 | 0xE3 | 0xE2,
+            ..,
+        ] => "audio/mpeg",
         _ if data.starts_with(b"Rar!\x1A\x07") => "application/vnd.rar",
         [0x1F, 0x8B, ..] => "application/gzip",
         _ if is_bzip2(data) => "application/x-bzip2",
@@ -159,7 +241,7 @@ fn tiff(data: &[u8], ext: Option<&str>) -> &'static str {
 
 /// An ISO-BMFF file by its `ftyp` brands: the first specific brand (major
 /// first, then the compatible ones) decides, else the first generic one;
-/// an unknown brand leaves an audio/video/image extension to decide.
+/// an unknown brand leaves an ISO-BMFF extension to decide.
 fn iso_bmff(data: &[u8], ext: Option<&str>) -> Option<&'static str> {
     let box_end = data
         .get(0..4)
@@ -182,13 +264,7 @@ fn iso_bmff(data: &[u8], ext: Option<&str>) -> Option<&'static str> {
     {
         return Some(t);
     }
-    ext.and_then(by_extension)
-        .filter(|t| {
-            ["audio/", "video/", "image/"]
-                .iter()
-                .any(|p| t.starts_with(p))
-        })
-        .or(Some(OCTET_STREAM))
+    Some(refine(ext, &ISO_BMFF).unwrap_or(OCTET_STREAM))
 }
 
 /// The type an ISO-BMFF brand names and whether the brand is generic (a
@@ -205,6 +281,7 @@ fn brand(b: &[u8]) -> Option<(&'static str, bool)> {
         b"M4V " | b"M4VH" | b"M4VP" => ("video/x-m4v", false),
         b"M4A " | b"M4B " | b"M4P " => ("audio/mp4", false),
         b"qt  " => ("video/quicktime", false),
+        b"crx " => ("image/x-canon-cr3", false),
         b"3g2a" | b"3g2b" | b"3g2c" => ("video/3gpp2", false),
         _ if b.starts_with(b"3gp") => ("video/3gpp", false),
         _ => return None,

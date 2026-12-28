@@ -27,34 +27,44 @@ fn unique_image() -> Vec<u8> {
 }
 
 #[test]
-fn renaming_content_to_an_image_name_queues_its_thumbnails() {
+fn renaming_queues_thumbnails_only_when_the_bytes_allow_an_image() {
     runtime().block_on(async {
         let db = test_db().await;
         let owner = make_user(db, "thren", "pw").await;
         let (stor, root) = make_storage(db, &owner).await;
         let storage = Storage::new(stor);
-        // Bytes with no image signature: only a name can make it one.
+        // Bytes with no image signature: no name makes them an image.
         let row = storage
             .put_bytes(db, "upload.bin", uniq().as_bytes())
             .await
             .expect("put");
         let hash = row.hash.expect("hashed");
         assert!(thumbnails_task(db, &hash).await.is_none(), "no image");
-
         storage
-            .rename(db, "upload.bin", "notes.txt", false)
+            .rename(db, "upload.bin", "photo.bmp", false)
             .await
-            .expect("rename to text");
+            .expect("rename to an image name");
         assert!(thumbnails_task(db, &hash).await.is_none(), "still no image");
 
-        storage
-            .rename(db, "notes.txt", "photo.bmp", false)
+        // TIFF bytes under a RAW name are no thumbnailable TIFF until a
+        // rename leaves the RAW family.
+        let tiff = [&b"II*\0\x08\0\0\0"[..], uniq().as_bytes()].concat();
+        let raw = storage
+            .put_bytes(db, "raw.nef", &tiff)
             .await
-            .expect("rename to image");
-        assert!(
-            thumbnails_task(db, &hash).await.is_some(),
-            "the image name queues thumbnails"
-        );
+            .expect("put raw");
+        let raw = raw.hash.expect("hashed");
+        assert!(thumbnails_task(db, &raw).await.is_none(), "a RAW");
+        storage
+            .rename(db, "raw.nef", "raw.dng", false)
+            .await
+            .expect("rename to another RAW");
+        assert!(thumbnails_task(db, &raw).await.is_none(), "still a RAW");
+        storage
+            .rename(db, "raw.dng", "scan.tif", false)
+            .await
+            .expect("rename to a TIFF");
+        assert!(thumbnails_task(db, &raw).await.is_some(), "a TIFF now");
 
         // Image bytes under a name that does not say so are queued too.
         let misnamed = storage

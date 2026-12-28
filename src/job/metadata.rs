@@ -34,8 +34,15 @@ pub(crate) enum Source {
 /// Find a readable file holding `hash` — per-content work runs once per hash,
 /// whichever path it lives at (ADR 0011 decision 1). Shared by core's own
 /// `metadata` run and the worker assignment (`web::worker`), which hands the
-/// worker the content type and size found here.
-pub(crate) async fn locate(db: &DatabaseConnection, hash: &[u8]) -> anyhow::Result<Source> {
+/// worker the content type and size found here. Within the TIFF and ZIP
+/// families the type depends on the name, so the entries holding one hash
+/// may differ: the first whose type the op takes (`wanted`) is returned,
+/// else the first readable one (the caller then settles the task unrun).
+pub(crate) async fn locate(
+    db: &DatabaseConnection,
+    hash: &[u8],
+    wanted: fn(&str) -> bool,
+) -> anyhow::Result<Source> {
     let entries = entry::Entity::find()
         .filter(entry::Column::Hash.eq(hash.to_vec()))
         .order_by_asc(entry::Column::Id)
@@ -44,6 +51,7 @@ pub(crate) async fn locate(db: &DatabaseConnection, hash: &[u8]) -> anyhow::Resu
     if entries.is_empty() {
         return Ok(Source::Gone);
     }
+    let mut fallback = None;
     for entry in entries {
         let storage = Storage::find_by_id(db, entry.storage_id).await?;
         if let Ok(stat) = storage.stat_entry(&entry.path).await
@@ -56,15 +64,24 @@ pub(crate) async fn locate(db: &DatabaseConnection, hash: &[u8]) -> anyhow::Resu
                 .await
                 .with_context(|| format!("reading file header for metadata: {}", entry.path))?;
             let content_type = detect(&entry.path, &header);
-            return Ok(Source::File {
+            let found = Source::File {
                 storage: Box::new(storage),
                 path: entry.path,
                 size: stat.size,
                 content_type,
-            });
+            };
+            if wanted(content_type) {
+                return Ok(found);
+            }
+            fallback.get_or_insert(found);
         }
     }
-    Ok(Source::Stale)
+    Ok(fallback.unwrap_or(Source::Stale))
+}
+
+/// The content types core's `metadata` (EXIF) run and its worker op take.
+pub(crate) fn is_image(content_type: &str) -> bool {
+    content_type.starts_with("image/")
 }
 
 /// The (transient) error of a [`Source::Stale`] content: retried after the
@@ -81,7 +98,7 @@ pub(crate) fn stale(hash: &[u8]) -> anyhow::Error {
 /// content `hash`, stored by [`store`]. Non-images and unreferenced content
 /// are a no-op; with no matching entry the task fails transiently.
 pub(super) async fn extract_metadata(db: &DatabaseConnection, hash: &[u8]) -> anyhow::Result<()> {
-    match locate(db, hash).await? {
+    match locate(db, hash, is_image).await? {
         Source::Gone => Ok(()),
         Source::Stale => Err(stale(hash)),
         Source::File {
@@ -90,7 +107,7 @@ pub(super) async fn extract_metadata(db: &DatabaseConnection, hash: &[u8]) -> an
             content_type,
             ..
         } => {
-            if !content_type.starts_with("image/") {
+            if !is_image(content_type) {
                 return Ok(());
             }
             extract_from(db, &storage, &path, hash).await

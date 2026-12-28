@@ -326,10 +326,20 @@ fn a_real_worker_renders_thumbnails_that_the_listings_then_show() {
         let storage = Storage::new(stor);
         let hash = put(&db, &storage, "pics/photo.bmp", &unique_bmp(300, 200)).await;
         put(&db, &storage, "pics/notes.txt", uniq().as_bytes()).await;
-        // Image bytes decide whatever the name; an image name over text is
-        // queued by its name and the worker completes it unrendered.
+        // Image bytes decide whatever the name; a JPEG signature over
+        // garbage is queued and the worker completes it unrendered.
         let misnamed = put(&db, &storage, "pics/scan.dat", &unique_bmp(8, 8)).await;
-        let fake = put(&db, &storage, "pics/fake.jpg", uniq().as_bytes()).await;
+        let corrupt = [&b"\xFF\xD8\xFF"[..], uniq().as_bytes()].concat();
+        let fake = put(&db, &storage, "pics/corrupt.jpg", &corrupt).await;
+        // One content under a RAW name (older entry) and a TIFF name: the
+        // assignment picks the TIFF entry, so it is rendered.
+        let twin_bytes = common::image::tiff(8, 8, &Sha256::digest(uniq().as_bytes()));
+        let twin = put(&db, &storage, "pics/twin.nef", &twin_bytes).await;
+        assert!(task_of(&db, &twin, queue::KIND_THUMBNAILS).await.is_none());
+        storage
+            .copy(&db, "pics/twin.nef", "pics/twin.tif", false)
+            .await
+            .expect("copy");
         // Camera RAW starts with a TIFF header the RAW name refines: not
         // queued under a RAW name; queued as a TIFF under a neutral one,
         // then renamed to RAW (retyped), the assignment settles it
@@ -376,7 +386,7 @@ fn a_real_worker_renders_thumbnails_that_the_listings_then_show() {
         ));
         eventually("the worker to render the thumbnails", || async {
             let mut done = true;
-            for h in [&hash, &misnamed, &fake, &renamed] {
+            for h in [&hash, &misnamed, &fake, &renamed, &twin] {
                 done &= task_of(&db, h, queue::KIND_THUMBNAILS)
                     .await
                     .is_some_and(|t| t.status == "done");
@@ -386,7 +396,11 @@ fn a_real_worker_renders_thumbnails_that_the_listings_then_show() {
         .await;
         client.abort();
         assert!(has_row(&db, &misnamed).await, "image bytes are rendered");
-        assert!(!has_row(&db, &fake).await, "a non-image settles unrendered");
+        assert!(
+            !has_row(&db, &fake).await,
+            "undecodable, settles unrendered"
+        );
+        assert!(has_row(&db, &twin).await, "rendered via its TIFF entry");
         assert!(
             !has_row(&db, &renamed).await,
             "retyped as RAW, it settles unrendered"

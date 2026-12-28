@@ -51,6 +51,8 @@ fn specific_magic_bytes_win_over_any_name() {
         ("report.docx", b"%PDF-1.7\n", "application/pdf"),
         ("a.mp3", b"fLaC\0\0\0\x22", "audio/flac"),
         ("a.flac", b"ID3\x04\0\0\0\0\x01\x7F", "audio/mpeg"),
+        ("a.mp2", b"\xFF\xFD\x90\x04", "audio/mpeg"),
+        ("a.mp3", b"\xFF\xFA\x90\x04", "audio/mpeg"),
         ("a.txt", b"BZh91AY&SY\0", "application/x-bzip2"),
         (
             "empty.bz2",
@@ -143,8 +145,36 @@ fn iso_bmff_goes_by_its_brand_whatever_the_name() {
         ("x.mp4", &mov, "video/quicktime"),
         ("x.mp4", &gp, "video/3gpp"),
         ("odd.mov", &unknown, "video/quicktime"),
+        ("odd.cr3", &unknown, "image/x-canon-cr3"),
+        ("odd.jpg", &unknown, OCTET_STREAM),
+        ("odd.png", &unknown, OCTET_STREAM),
         ("odd.txt", &unknown, OCTET_STREAM),
         ("odd", &unknown, OCTET_STREAM),
+        (
+            "IMG_1.CR3",
+            &ftyp(b"crx ", &[b"crx ", b"isom"]),
+            "image/x-canon-cr3",
+        ),
+        (
+            "IMG_1.mp4",
+            &ftyp(b"crx ", &[b"crx ", b"isom"]),
+            "image/x-canon-cr3",
+        ),
+    ]);
+}
+
+#[test]
+fn old_quicktime_atoms_take_an_iso_bmff_extension_only() {
+    let wide = b"\0\0\0\x08wide\0\x01\0\0mdat";
+    let moov = b"\0\0\x01\0moov\0\0\0\x6cmvhd";
+    check(&[
+        ("old.mov", wide, "video/quicktime"),
+        ("old.mp4", moov, "video/mp4"),
+        ("old.jpg", wide, OCTET_STREAM),
+        ("old", moov, OCTET_STREAM),
+        // Text never starts with NUL, so a word at offset 4 is no atom.
+        ("ad.txt", b"Get free stuff", "text/plain"),
+        ("ad.txt", b"The wide sea", "text/plain"),
     ]);
 }
 
@@ -157,6 +187,60 @@ fn containers_take_a_family_extension_only() {
             "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
         ),
         ("a.ODT", ZIP, "application/vnd.oasis.opendocument.text"),
+        (
+            "m.docm",
+            ZIP,
+            "application/vnd.ms-word.document.macroEnabled.12",
+        ),
+        (
+            "m.xlsm",
+            ZIP,
+            "application/vnd.ms-excel.sheet.macroEnabled.12",
+        ),
+        (
+            "m.pptm",
+            ZIP,
+            "application/vnd.ms-powerpoint.presentation.macroEnabled.12",
+        ),
+        (
+            "t.dotx",
+            ZIP,
+            "application/vnd.openxmlformats-officedocument.wordprocessingml.template",
+        ),
+        (
+            "t.xltx",
+            ZIP,
+            "application/vnd.openxmlformats-officedocument.spreadsheetml.template",
+        ),
+        (
+            "t.potx",
+            ZIP,
+            "application/vnd.openxmlformats-officedocument.presentationml.template",
+        ),
+        (
+            "s.ppsx",
+            ZIP,
+            "application/vnd.openxmlformats-officedocument.presentationml.slideshow",
+        ),
+        (
+            "t.ott",
+            ZIP,
+            "application/vnd.oasis.opendocument.text-template",
+        ),
+        (
+            "t.ots",
+            ZIP,
+            "application/vnd.oasis.opendocument.spreadsheet-template",
+        ),
+        (
+            "t.otp",
+            ZIP,
+            "application/vnd.oasis.opendocument.presentation-template",
+        ),
+        ("c.cbz", ZIP, "application/vnd.comicbook+zip"),
+        ("p.pages", ZIP, "application/vnd.apple.pages"),
+        ("n.numbers", ZIP, "application/vnd.apple.numbers"),
+        ("k.key", ZIP, "application/zip"),
         ("b.epub", ZIP, "application/epub+zip"),
         ("c.jar", ZIP, "application/java-archive"),
         ("a.zip", ZIP, "application/zip"),
@@ -185,29 +269,86 @@ fn containers_take_a_family_extension_only() {
 }
 
 #[test]
-fn unrecognised_bytes_leave_the_name_to_decide() {
+fn unrecognised_bytes_leave_only_a_signatureless_name_to_decide() {
     check(&[
-        // An image name over non-image bytes stays an image type; the
-        // worker completes such a thumbnails task without renditions.
-        ("fake.jpg", b"plain text", "image/jpeg"),
         ("readme.md", b"# title", "text/markdown"),
         ("data.json", b"{\"a\":1}", "application/json"),
         ("code.rs", b"fn main() {}", "text/x-rust"),
-        ("x.nef", b"", "image/x-nikon-nef"),
-        ("x.3fr", b"", "image/x-hasselblad-3fr"),
+        ("logo.svg", b"<svg xmlns=", "image/svg+xml"),
+        ("people.vcf", b"BEGIN:VCARD", "text/x-vcard"),
+        ("events.ics", b"BEGIN:VCALENDAR", "text/calendar"),
+        ("utf16.txt", b"\xFF\xFEh\0i\0", "text/plain"),
         ("noext", b"plain text", OCTET_STREAM),
         ("x.unknownext", b"\0\0\0", OCTET_STREAM),
     ]);
 }
 
 #[test]
-fn an_empty_file_goes_by_its_name() {
+fn a_name_never_claims_a_format_its_magic_bytes_are_missing_from() {
+    let names = [
+        "fake.jpg",
+        "fake.JPEG",
+        "f.png",
+        "f.gif",
+        "f.webp",
+        "f.bmp",
+        "f.ico",
+        "f.tif",
+        "f.tiff",
+        "f.nef",
+        "f.cr2",
+        "f.dng",
+        "f.3fr",
+        "f.orf",
+        "f.rw2",
+        "f.heic",
+        "f.avif",
+        "f.cr3",
+        "f.mp4",
+        "f.mov",
+        "f.m4a",
+        "f.pdf",
+        "f.zip",
+        "f.docx",
+        "f.epub",
+        "f.doc",
+        "f.xls",
+        "f.wav",
+        "f.avi",
+        "f.mkv",
+        "f.webm",
+        "f.ogg",
+        "f.flac",
+        "f.mp3",
+        "f.rar",
+        "f.gz",
+        "f.bz2",
+        "f.xz",
+        "f.7z",
+        "f.wasm",
+    ];
+    for name in names {
+        for header in [&b"plain text"[..], b""] {
+            assert_eq!(detect(name, header), OCTET_STREAM, "{name} {header:02x?}");
+        }
+    }
+}
+
+#[test]
+fn an_empty_file_has_no_signature_to_claim() {
     check(&[
         ("empty.txt", b"", "text/plain"),
-        ("empty.jpg", b"", "image/jpeg"),
+        ("empty.jpg", b"", OCTET_STREAM),
         ("empty", b"", OCTET_STREAM),
         ("dir/sub.d/empty", b"", OCTET_STREAM),
     ]);
+}
+
+#[test]
+fn a_name_alone_is_only_a_guess_for_unread_files() {
+    assert_eq!(guess_by_name("a.JPG"), "image/jpeg");
+    assert_eq!(guess_by_name("raw.3fr"), "image/x-hasselblad-3fr");
+    assert_eq!(guess_by_name("dir.d/noext"), OCTET_STREAM);
 }
 
 #[test]

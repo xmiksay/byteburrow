@@ -127,8 +127,12 @@ recorded as a decision, and the code does not hold it together:
   naming one specific format win whatever the name; container families
   (TIFF → camera RAW, ISO-BMFF by `ftyp` brand, ZIP, OLE, RIFF, EBML) are
   refined by bytes, then by an extension belonging to the family, never
-  contradicted by it; unrecognised bytes → extension (`mime_guess`);
-  nothing → `application/octet-stream`. Listings, the read API's
+  contradicted by it; unrecognised bytes → extension (`mime_guess`), but
+  only for a type without a signature (text, JSON, SVG, …) — every format
+  `detect` recognises always starts with its magic bytes, so their absence
+  proves the name wrong; nothing → `application/octet-stream`. An empty
+  header means an empty file, never "not read": a file whose bytes were
+  never read gets the name-only `guess_by_name`, which is never stored. Listings, the read API's
   `Storage::stat_stored` (raw downloads, index, DAV GET), PROPFIND and the
   thumbnail queueing read the stored value while the row's size + mtime
   match the disk; a file without a row, not hashed yet (`NULL`) or changed

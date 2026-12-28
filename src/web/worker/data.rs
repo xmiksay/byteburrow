@@ -37,7 +37,8 @@ pub(super) async fn content_handler(
     let task = queue::leased_to(&state.db, id, worker.id)
         .await?
         .ok_or_else(|| not_found("Task", id))?;
-    match metadata::locate(&state.db, &task.hash)
+    // Every entry of the hash holds the same bytes: any readable one.
+    match metadata::locate(&state.db, &task.hash, |_| true)
         .await
         .map_err(|e| internal(format!("locating task content: {e:#}")))?
     {

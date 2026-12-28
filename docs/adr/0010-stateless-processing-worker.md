@@ -367,12 +367,16 @@ icons meanwhile).
    format family and the extension only refines within it (a JPEG named
    `.txt` is a JPEG; a TIFF header named `.nef`/`.dng`/… is that camera
    RAW, else a TIFF; ISO-BMFF goes by its `ftyp` brand, so a HEIC named
-   `.mp4` is HEIC); only bytes recognising nothing leave the type to the
-   extension. HEIC, RAW, video, PDF and other content get no task (an
-   icon). A rename that changes the extension re-detects the type from the
+   `.mp4` is HEIC, an unknown brand takes only an ISO-BMFF extension);
+   only bytes recognising nothing leave the type to the extension, and
+   only to one without a signature of its own (text, JSON, SVG, …) — a
+   text named `.jpg` or an empty `.nef` is `application/octet-stream`,
+   since every format `detect` knows starts with its magic bytes. HEIC,
+   RAW, video, PDF and other content get no task (an icon). A rename that changes the extension re-detects the type from the
    file's bytes and queues by the new one. Assignment re-runs `detect` on
-   the bytes and name of whichever entry it reads and settles a task whose
-   content is not one of the six. (Replaces the extension veto of the
+   the bytes and name of the entries holding the hash, preferring one whose
+   type is one of the six (one hash may be `x.tif` and `x.nef`), and
+   settles the task only when none is. (Replaces the extension veto of the
    previous fix round: the name never contradicts the bytes.)
 2. **Rendering** (`worker/src/ops/thumbnails.rs`): the `image` crate (those
    six decoders only) and lossy WebP through libwebp (`webp` crate, built
@@ -384,8 +388,8 @@ icons meanwhile).
    over `THUMBNAIL_MAX_PIXELS` (default 100 MP) or the decoder's
    allocation limit fail permanently before their pixels are allocated
    (`task.last_error` says why a real image has none).
-   Content that does not decode at all — typed by an image extension over
-   unrecognised bytes — is the safety net's case: the worker posts the JSON
+   Content that does not decode at all — an image signature over corrupt
+   or truncated data — is the safety net's case: the worker posts the JSON
    result `{"v":1,"kind":"thumbnails","none":true}` (`TaskResult::Thumbnails`),
    core completes the task (fenced like any result) and records no
    `thumbnail` row — done, not failed. The worker logs the decoder's error
@@ -409,7 +413,8 @@ icons meanwhile).
 4. **Public route and listings**: `GET /thumbnail/{hash}/{size}` as decision
    8 describes (`src/web/thumbnail.rs`; not in the OpenAPI spec, which
    documents `/api` only). Directory listings (owner, recipient, share
-   token) carry `content_type` (by extension) and `has_thumbnail`, photos
+   token) carry `content_type` (the stored `entry.content_type` from
+   `storage::detect`; by name only for a file not yet indexed) and `has_thumbnail`, photos
    `has_thumbnail` — joined from `thumbnail` with one query per listing, no
    filesystem probe. Icons are Lucide SVGs (ISC) in
    `frontend/public/icons/`, embedded on their own and served at
@@ -440,11 +445,13 @@ missing; icons; invalid or foreign results write nothing; GC removes row
 and files; a real worker renders, `has_thumbnail` flips, the index shows
 the mini thumbnail), `tests/integration/security_hardening_integration.rs`
 (the authenticated route is gone),
-`tests/integration/thumbnail_requeue_integration.rs` (a rename to an image
-name queues thumbnails; force re-hash re-arms a failed thumbnails task),
+`tests/integration/thumbnail_requeue_integration.rs` (a rename queues
+thumbnails only when the bytes allow an image — text renamed `.bmp` never,
+a TIFF leaving the RAW family yes; force re-hash re-arms a failed thumbnails task),
 `tests/integration/content_type_integration.rs` (a JPEG uploaded as `.txt`
 is stored, listed, served and PROPFIND-ed as `image/jpeg` and queued; a
 `.nef` TIFF is RAW with no task, an extension-less TIFF a queued TIFF, a
-HEIC named `.mp4` HEIC; rename and copy retype and requeue; a re-hash types
+HEIC named `.mp4` HEIC, text named `.png` and an empty `.jpg`
+`application/octet-stream` with no task; rename and copy retype and requeue; a re-hash types
 a file changed outside; a "no thumbnails" result completes the task with no
 row).

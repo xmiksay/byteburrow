@@ -89,3 +89,36 @@ pub fn bmp(w: u32, h: u32, salt: &[u8]) -> Vec<u8> {
     }
     b
 }
+
+/// A real, decodable uncompressed 8-bit grayscale TIFF of `w`×`h` whose
+/// pixels start with `salt` — the container camera RAW files share.
+pub fn tiff(w: u32, h: u32, salt: &[u8]) -> Vec<u8> {
+    const ENTRIES: u16 = 9;
+    let data_at = 8 + 2 + 12 * u32::from(ENTRIES) + 4;
+    let mut b = b"II*\0".to_vec();
+    b.extend_from_slice(&8u32.to_le_bytes());
+    b.extend_from_slice(&ENTRIES.to_le_bytes());
+    // (tag, type: 3 SHORT / 4 LONG, value), ascending by tag.
+    for (tag, kind, value) in [
+        (256u16, 4u16, w),
+        (257, 4, h),
+        (258, 3, 8),
+        (259, 3, 1),
+        (262, 3, 1),
+        (273, 4, data_at),
+        (277, 3, 1),
+        (278, 4, h),
+        (279, 4, w * h),
+    ] {
+        b.extend_from_slice(&tag.to_le_bytes());
+        b.extend_from_slice(&kind.to_le_bytes());
+        b.extend_from_slice(&1u32.to_le_bytes());
+        b.extend_from_slice(&value.to_le_bytes());
+    }
+    b.extend_from_slice(&0u32.to_le_bytes());
+    let mut salt = salt.iter().copied();
+    for i in 0..w * h {
+        b.push(salt.next().unwrap_or((i * 3) as u8));
+    }
+    b
+}

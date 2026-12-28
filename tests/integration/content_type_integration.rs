@@ -1,8 +1,9 @@
 //! #119: a file's content type is detected once at write time
 //! (`storage::detect`: magic bytes decide the family, the extension only
 //! refines it), stored in `entry.content_type` and read by the listings,
-//! the raw download, DAV and the thumbnail queueing; a worker that cannot
-//! decode a queued "image" completes the task with no thumbnails.
+//! the raw download, DAV and the thumbnail queueing; a name never claims a
+//! format whose magic bytes are missing; a worker that cannot decode a
+//! queued image completes the task with no thumbnails.
 
 use crate::common;
 use crate::worker_ws_integration::new_worker;
@@ -100,9 +101,15 @@ fn magic_bytes_decide_the_family_and_the_name_only_refines_it() {
                 "application/octet-stream",
                 false,
             ),
-            // An image name over text: typed by the name, queued; the
-            // worker completes it with no thumbnails.
-            ("fake.png", uniq().into_bytes(), "image/png", true),
+            // An image name over text: the missing signature proves it is
+            // no image, so the name does not count and nothing is queued.
+            (
+                "fake.png",
+                uniq().into_bytes(),
+                "application/octet-stream",
+                false,
+            ),
+            ("empty.jpg", Vec::new(), "application/octet-stream", false),
         ] {
             assert_eq!(
                 put(db, &storage, path, &bytes).await,
@@ -238,10 +245,11 @@ fn an_undecodable_image_completes_with_no_thumbnails() {
         let owner = make_user(db, "ctnone", "pw").await;
         let (stor, root) = make_storage(db, &owner).await;
         let storage = Storage::new(stor);
-        let bytes = uniq().into_bytes();
+        // A JPEG signature over garbage: typed and queued as a JPEG.
+        let bytes = [&b"\xFF\xD8\xFF"[..], uniq().as_bytes()].concat();
         let hash = Sha256::digest(&bytes).to_vec();
         assert_eq!(
-            put(db, &storage, "fake.jpg", &bytes).await,
+            put(db, &storage, "corrupt.jpg", &bytes).await,
             ("image/jpeg".into(), true)
         );
         let (w, token) = new_worker(db, &format!("ctnone-{}", uniq())).await;
