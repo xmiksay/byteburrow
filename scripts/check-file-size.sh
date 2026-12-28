@@ -33,13 +33,17 @@ files=$(
 	} | sort
 )
 
-for f in $files; do
+# Read line by line (not word-split) so a path with a space stays one path.
+while IFS= read -r f; do
+	[ -n "$f" ] || continue
 	n=$(wc -l <"$f")
 	if [ "$n" -gt "$MAX_LINES" ] && ! allowed "$f"; then
 		echo "ERROR: $f has $n lines (max $MAX_LINES) — split it by responsibility" >&2
 		fail=1
 	fi
-done
+done <<EOF_FILES
+$files
+EOF_FILES
 
 for f in $(printf '%s\n' "$ALLOWLIST" | awk 'NF == 1 { print $1 }'); do
 	echo "ERROR: allowlisted $f has no reason — add one after the path" >&2
