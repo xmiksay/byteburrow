@@ -133,9 +133,13 @@ Deep reference for ByteBurrow's module layout, request flow, and key patterns. S
   - `highlight.js`: syntax highlighting for code files
   - `marked`: Markdown parsing and rendering
   - `@lucide/vue` (1.x, successor of the deprecated `lucide-vue-next`): icon system — use the canonical 1.x icon names (`Trash`, `Pen`, `LoaderCircle`, …), not the legacy aliases
-- **Components**: located in `frontend/src/components/`
-  - Reusable UI components like FileExplorer, FileViewer, UserSelect
-  - Management pages mirror each other (header + list + modal + confirm pattern): UserManagement, GroupManagement, TagManagement, StorageManagement, ShareManagement, FaceManagement (contacts + face review queue, `/faces` — the UI half of the #26 confirmation flow)
+- **Components**: located in `frontend/src/components/` (pages and shared widgets such as UserSelect, TagDialog), with the pieces of the larger views in subfolders:
+  - `explorer/` — the directory listing both file views share (`EntryList`, `EntryFilterBar`, `PathBreadcrumbs`, name/delete dialogs, `ShareSelector`, `InlineRename`): FileExplorer (`/files`) and SharedWithMe (`/shared`) compose them
+  - `viewer/` — `ViewerHeader` (shared by FileViewer and MediaViewer) and `TextContentPane` (preview / Markdown split editor)
+  - `share/` — `ShareModal` + `ShareSettingsForm` (shared by ShareDialog and GlobalShareEditDialog), `EntryShareList`
+  - `photos/` — PhotoLibrary's `PhotoDateNav` and `PhotoLightbox`; `layout/` — App's `AppSidebar` and `UserMenu`
+  - Management pages mirror each other (header + list + modal + confirm pattern): UserManagement, GroupManagement, TagManagement, StorageManagement, ShareManagement, FaceManagement (contacts + face review queue, `/faces` — the UI half of the #26 confirmation flow); users, groups and storages share `src/styles/management.css` (imported with `<style scoped src>`), the `EditDialog` shell and the `useEditDialog` composable
+- **Composables** (`frontend/src/composables/`): `useAuth` (session), `useRoutedDirectory` (a storage/share + path kept in the route), `useEntryFilter` (name/tag filter of a listing), `useTags` (tag names), `useEditDialog` (create/edit form state), `usePhotoDate` (photo date selection in the route); view-independent logic lives in `frontend/src/utils/` (`share.ts`, `shareSettings.ts`, `photo.ts`, `highlight.ts`, …), each with a `*.test.ts`
 - **Generated API client** (`frontend/src/api/`): request/response types come from
   the server's OpenAPI spec, not hand-written duplicates — see below. `frontend/src/types`
   and `frontend/src/services` re-export / consume these generated types so the

@@ -188,7 +188,7 @@ The system is designed with a clear separation of concerns:
 - **`src/entity/`**: Database models and shared types.
 - **`src/job/`**: background runner — hashing, EXIF extraction, reverse geocoding, face re-match.
 - **`services/face-embed/`**: standalone face-embedding service for the future processing worker (not part of the workspace).
-- **`frontend/src/components/`**: Reusable Vue components (FileExplorer, FileViewer, UserSelect, etc.).
+- **`frontend/src/components/`**: Vue components (FileExplorer, FileViewer, UserSelect, etc.), with the pieces of larger views in `explorer/`, `viewer/`, `share/`, `photos/` and `layout/`; logic shared between views lives in `frontend/src/composables/`.
 
 Full module map, request flow, and key patterns: [`docs/architecture.md`](docs/architecture.md). Engineering rules and dev commands: [`CLAUDE.md`](CLAUDE.md). Architecture decisions: [`docs/adr/`](docs/adr/).
 
