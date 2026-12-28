@@ -9,7 +9,7 @@ use axum::{
     extract::{Path, Query, State},
     routing::get,
 };
-use sea_orm::{ActiveModelTrait, EntityTrait, PaginatorTrait, Set};
+use sea_orm::{ActiveModelTrait, EntityTrait, PaginatorTrait, QueryOrder, Set};
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 use uuid::Uuid;
@@ -78,7 +78,10 @@ async fn list_groups_handler(
 ) -> Result<Json<Page<GroupResponse>>, ApiError> {
     require_admin(&auth)?;
 
-    let paginator = group::Entity::find().paginate(&state.db, pagination.per_page());
+    // UUIDv7 ids are time-ordered: a stable insertion-order listing (#93).
+    let paginator = group::Entity::find()
+        .order_by_asc(group::Column::Id)
+        .paginate(&state.db, pagination.per_page());
     let total = paginator.num_items().await?;
     let groups = paginator.fetch_page(pagination.page_index()).await?;
     let items = groups.into_iter().map(GroupResponse::from).collect();

@@ -13,7 +13,9 @@ use axum::{
     extract::{Path, Query, State},
     routing::{get, post},
 };
-use sea_orm::{ActiveModelTrait, ColumnTrait, EntityTrait, PaginatorTrait, QueryFilter, Set};
+use sea_orm::{
+    ActiveModelTrait, ColumnTrait, EntityTrait, PaginatorTrait, QueryFilter, QueryOrder, Set,
+};
 use secrecy::{ExposeSecret, SecretString};
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
@@ -111,7 +113,10 @@ async fn list_users_handler(
 ) -> Result<Json<Page<UserResponse>>, ApiError> {
     require_admin(&auth)?;
 
-    let paginator = user::Entity::find().paginate(&state.db, pagination.per_page());
+    // UUIDv7 ids are time-ordered: a stable insertion-order listing (#93).
+    let paginator = user::Entity::find()
+        .order_by_asc(user::Column::Id)
+        .paginate(&state.db, pagination.per_page());
     let total = paginator.num_items().await?;
     let users = paginator.fetch_page(pagination.page_index()).await?;
     let items = users.into_iter().map(UserResponse::from).collect();
