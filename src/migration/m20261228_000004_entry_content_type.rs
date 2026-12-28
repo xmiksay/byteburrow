@@ -1,7 +1,8 @@
 //! `entry.content_type` (#119): a file's content type, detected once at
 //! write time from its name and leading bytes (`storage::detect`) and read
 //! by listings, DAV, the index and thumbnail queueing. `NULL` for a
-//! directory and for a file not hashed yet (readers then go by its name).
+//! directory and for a file whose bytes were never read (readers then show
+//! a display-only hint by its name, never stored).
 
 use sea_orm_migration::prelude::*;
 

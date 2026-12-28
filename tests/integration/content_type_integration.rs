@@ -2,7 +2,8 @@
 //! (`storage::detect`: magic bytes decide the family, the extension only
 //! refines it), stored in `entry.content_type` and read by the listings,
 //! the raw download, DAV and the thumbnail queueing; a name never claims a
-//! format whose magic bytes are missing; a worker that cannot decode a
+//! format whose magic bytes are missing (an unread file only shows a
+//! display hint by its name, never stored); a worker that cannot decode a
 //! queued image completes the task with no thumbnails.
 
 use crate::common;
@@ -350,23 +351,26 @@ fn a_file_changed_on_disk_is_not_shown_with_its_old_type() {
 }
 
 #[test]
-fn an_unindexed_file_is_never_listed_as_a_signed_format_by_name() {
+fn an_unindexed_file_is_listed_by_its_name_hint_but_never_stored_by_it() {
     runtime().block_on(async {
         let db = test_db().await;
         let owner = make_user(db, "ctunidx", "pw").await;
         let (stor, root) = make_storage(db, &owner).await;
         let id = stor.id;
+        let storage = Storage::new(stor);
         // Written outside ByteBurrow and never scanned: no row, no bytes read.
+        let text = uniq();
         std::fs::create_dir_all(root.join("u")).expect("mkdir");
-        std::fs::write(root.join("u/fake.jpg"), b"plain text").expect("write");
+        std::fs::write(root.join("u/foto.jpg"), &text).expect("write");
         std::fs::write(root.join("u/notes.txt"), b"plain text").expect("write");
 
         let auth = [(header::AUTHORIZATION, bearer(db, &owner).await)];
-        let list = format!("/api/storage/{id}/entries?path=u");
-        let (status, _, body) = call(db, "GET", &list, &auth, Vec::new()).await;
-        assert_eq!(status, StatusCode::OK, "{body}");
-        let listing: serde_json::Value = serde_json::from_str(&body).expect("json");
-        let type_of = |name: &str| {
+        let list = &format!("/api/storage/{id}/entries?path=u");
+        let auth = &auth;
+        let listed = |name: &'static str| async move {
+            let (status, _, body) = call(db, "GET", list, auth, Vec::new()).await;
+            assert_eq!(status, StatusCode::OK, "{body}");
+            let listing: serde_json::Value = serde_json::from_str(&body).expect("json");
             listing["entries"]
                 .as_array()
                 .expect("entries")
@@ -374,12 +378,38 @@ fn an_unindexed_file_is_never_listed_as_a_signed_format_by_name() {
                 .find(|e| e["path"].as_str().is_some_and(|p| p.ends_with(name)))
                 .map(|e| e["content_type"].clone())
         };
+        let hint = Some(serde_json::Value::from("image/jpeg"));
+        assert_eq!(listed("foto.jpg").await, hint, "the name hint, unread");
+        assert_eq!(listed("notes.txt").await, Some("text/plain".into()));
+
+        // Scanned but not hashed yet: a row with no stored type, still the hint.
+        storage.scan(db, "").await.expect("scan");
+        let unread = row(db, &storage, "u/foto.jpg").await;
+        assert_eq!(unread.content_type, None, "the hint is never stored");
+        assert_eq!(listed("foto.jpg").await, hint);
+        let dav = [
+            (header::AUTHORIZATION, app_password_basic(db, &owner).await),
+            (header::HeaderName::from_static("depth"), "1".into()),
+        ];
+        let propfind = br#"<?xml version="1.0"?><D:propfind xmlns:D="DAV:"><D:prop><D:getcontenttype/></D:prop></D:propfind>"#;
+        let uri = format!("/dav/storage/{id}/u");
+        let (status, _, xml) = call(db, "PROPFIND", &uri, &dav, propfind.to_vec()).await;
+        assert_eq!(status, StatusCode::MULTI_STATUS, "{xml}");
+        assert!(xml.contains("image/jpeg"), "{xml}");
+
+        // Its bytes read: stored strictly, no thumbnails task from the name.
+        run_task(db, &[], queue::KIND_HASH, &unread.id.to_string()).await;
+        let hashed = row(db, &storage, "u/foto.jpg").await;
         assert_eq!(
-            type_of("fake.jpg"),
-            Some("application/octet-stream".into()),
-            "{body}"
+            hashed.content_type.as_deref(),
+            Some("application/octet-stream")
         );
-        assert_eq!(type_of("notes.txt"), Some("text/plain".into()), "{body}");
+        let hash = hashed.hash.expect("hashed");
+        assert!(thumbnails_task(db, &hash).await.is_none(), "never queued");
+        assert_eq!(
+            listed("foto.jpg").await,
+            Some("application/octet-stream".into())
+        );
         std::fs::remove_dir_all(root).ok();
     });
 }

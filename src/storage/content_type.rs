@@ -8,7 +8,8 @@
 //! 2. Container families are refined by their bytes first, then by an
 //!    extension that belongs to the family: TIFF → camera RAW (CR2/ORF/RW2
 //!    by bytes, `.nef`/`.dng`/`.arw`/… by name) else `image/tiff`;
-//!    ISO-BMFF → by `ftyp` brand (a known brand is never overridden);
+//!    ISO-BMFF → by `ftyp` brand (a known brand is never overridden; an
+//!    unknown one takes a signatureless audio/video/image extension);
 //!    ZIP → office document/package by name, else `application/zip`; OLE
 //!    → legacy Office by name; RIFF → WebP/WAVE/AVI; an ID3v2 tag → the
 //!    audio format its name says (FLAC, AAC, MP3), else `audio/mpeg`.
@@ -21,6 +22,10 @@
 //!    signature may sit after leading bytes (junk before `%PDF-`, padding
 //!    before an MP3 frame), so a missing one proves nothing.
 //! 4. Nothing → `application/octet-stream`.
+//!
+//! [`detect`] is the only source of a *stored* type and of what queues
+//! tasks. Readers showing a file whose bytes were never read use
+//! [`display_type`]: a name-only hint, never stored.
 
 use std::path::Path;
 
@@ -42,22 +47,31 @@ pub fn detect(name: &str, header: &[u8]) -> &'static str {
         .unwrap_or(OCTET_STREAM)
 }
 
-/// What `name` alone says, for a file whose bytes were never read (not
-/// indexed yet) — never stored, the next write or re-hash [`detect`]s it.
-/// [`detect`] with no bytes: a name never claims a format with a signature.
-pub(crate) fn guess_by_name(name: &str) -> &'static str {
-    detect(name, &[])
-}
-
-/// A listing's content type: the stored detection when there is one, else
-/// [`guess_by_name`] (a file not hashed yet); `None` for a directory.
-pub(crate) fn listed_content_type(
-    path: &str,
-    entry_type: crate::entity::entry::EntryType,
+/// The content type a reader shows for a file (listings, the HTML/Kodi
+/// index, DAV PROPFIND `getcontenttype`): the `stored` [`detect`]ion when
+/// there is one, else [`name_hint`] for a file whose bytes were never read
+/// (not indexed yet, re-hash pending, a pre-column row); `None` for a
+/// directory. **Display only** — never stored, never used to queue tasks
+/// or assign workers: those read `entry.content_type`, which only
+/// [`detect`] writes.
+pub(crate) fn display_type(
     stored: Option<String>,
+    name: &str,
+    entry_type: crate::entity::entry::EntryType,
 ) -> Option<String> {
     (entry_type != crate::entity::entry::EntryType::Directory)
-        .then(|| stored.unwrap_or_else(|| guess_by_name(path).to_string()))
+        .then(|| stored.unwrap_or_else(|| name_hint(name).to_string()))
+}
+
+/// What `name`'s extension alone suggests (`foto.jpg` → `image/jpeg`), so
+/// an unread file shows the right icon before a scan. Unlike [`detect`] it
+/// trusts the name for signed formats too, which is why it stays private
+/// to [`display_type`].
+fn name_hint(name: &str) -> &'static str {
+    extension(name)
+        .as_deref()
+        .and_then(by_extension)
+        .unwrap_or(OCTET_STREAM)
 }
 
 /// Whether `a` and `b` have the same extension (ignoring case): the only
@@ -253,7 +267,8 @@ fn tiff(data: &[u8], ext: Option<&str>) -> &'static str {
 
 /// An ISO-BMFF file by its `ftyp` brands: the first specific brand (major
 /// first, then the compatible ones) decides, else the first generic one;
-/// an unknown brand leaves an ISO-BMFF extension to decide.
+/// an unknown brand leaves an ISO-BMFF extension, else an audio, video or
+/// image one without a signature of its own, to decide.
 fn iso_bmff(data: &[u8], ext: Option<&str>) -> Option<&'static str> {
     let box_end = data
         .get(0..4)
@@ -276,7 +291,24 @@ fn iso_bmff(data: &[u8], ext: Option<&str>) -> Option<&'static str> {
     {
         return Some(t);
     }
-    Some(refine(ext, &ISO_BMFF).unwrap_or(OCTET_STREAM))
+    Some(
+        refine(ext, &ISO_BMFF)
+            .or_else(|| unsigned_media(ext))
+            .unwrap_or(OCTET_STREAM),
+    )
+}
+
+/// An extension's audio, video or image type, unless that format carries a
+/// signature of its own (a `.jpg` in an ISO-BMFF box is no JPEG): an
+/// ISO-BMFF file with an unknown brand (`.jp2`, `.mpg`, …) stays media.
+fn unsigned_media(ext: Option<&str>) -> Option<&'static str> {
+    ext.filter(|e| !has_signature(e))
+        .and_then(by_extension)
+        .filter(|t| {
+            ["audio/", "video/", "image/"]
+                .iter()
+                .any(|p| t.starts_with(p))
+        })
 }
 
 /// The type an ISO-BMFF brand names and whether the brand is generic (a

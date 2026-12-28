@@ -40,8 +40,10 @@ pub struct Model {
     pub size: i64,
     pub modified_at: DateTimeUtc,
     pub created_at: DateTimeUtc,
-    /// A file's detected content type (`storage::detect`, at write time);
-    /// `NULL` for a directory, or a file not hashed yet.
+    /// A file's detected content type (`storage::detect`, at write time:
+    /// put, copy, re-hash); `NULL` for a directory or a file whose bytes
+    /// were never read. Only `detect` writes it; readers' name-only hint
+    /// (`storage::display_type`) is never stored here.
     pub content_type: Option<String>,
 }
 

@@ -72,7 +72,8 @@ pub(super) async fn propfind(
     )];
 
     if depth == 1 && stat.is_dir() {
-        // Merged with the rows: each child's stored content type.
+        // Merged with the rows: each child's stored content type, else
+        // the display-only name hint of a file never read (`display_type`).
         let children = storage
             .list_directory(&state.db, path, access.within())
             .await

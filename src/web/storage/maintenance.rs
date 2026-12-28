@@ -77,14 +77,20 @@ pub(super) async fn trigger_hash_handler(
             )
             .await?;
             if let (true, Some(hash)) = (mode == "force", &row.hash) {
-                // Re-detected from the bytes as they are now (best effort:
-                // an unreadable header leaves the name to decide); the
-                // re-hash queued above stores it on the row.
+                // Re-detected from the bytes as they are now (the re-hash
+                // queued above stores it on the row); an unreadable header
+                // keeps the stored type, never a guess from no bytes.
                 let header = storage
                     .read_file_prefix(rel, crate::storage::SNIFF_LEN)
-                    .await
-                    .unwrap_or_default();
-                let content_type = crate::storage::detect(&row.path, &header);
+                    .await;
+                let content_type = match (header, row.content_type.as_deref()) {
+                    (Ok(header), _) => crate::storage::detect(&row.path, &header),
+                    (Err(e), Some(stored)) => {
+                        tracing::warn!(path = rel, "header unreadable, keeping stored type: {e}");
+                        stored
+                    }
+                    (Err(e), None) => return Err(write_err(e.into())),
+                };
                 crate::storage::requeue_content(&state.db, hash, content_type).await?;
             }
             queue::wake();

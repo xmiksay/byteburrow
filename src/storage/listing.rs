@@ -95,7 +95,7 @@ impl Storage {
                 fs_entry.group_id = db_entry.group_id;
                 // The stored type describes the row's version: a file
                 // changed on disk since (its re-hash still pending) keeps
-                // the name-only guess until it is re-typed.
+                // the display-only name hint until it is re-typed.
                 if fs_entry.entry_type == db_entry.entry_type
                     && same_version(
                         (fs_entry.size, fs_entry.modified_at),

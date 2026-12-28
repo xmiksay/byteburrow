@@ -134,14 +134,22 @@ recorded as a decision, and the code does not hold it together:
   signature may follow leading bytes, are typed by name then; an ID3v2 tag
   is a container refined by an audio extension (FLAC, AAC, MP3); nothing →
   `application/octet-stream`. An empty header means an empty file, never
-  "not read": a file whose bytes were never read gets `guess_by_name`
-  (`detect` with no bytes — so a name never claims a format with a
-  signature there either), which is never stored. Listings, the read API's
-  `Storage::stat_stored` (raw downloads, index, DAV GET), PROPFIND and the
+  "not read". **Stored type vs. display hint**: the stored type is strict
+  (a name never claims a format with a signature — text named `x.jpg` is
+  `application/octet-stream` and queues nothing). A file whose bytes were
+  never read (no stored type: not indexed yet, re-hash pending, a
+  pre-column row) is shown by readers — the JSON listing, the HTML/Kodi
+  index, PROPFIND Depth 1 — with a name-only hint (`mime_guess` by
+  extension, `foto.jpg` → `image/jpeg`) from `display_type(stored, name,
+  kind)`, the only caller of the private `name_hint`; the hint is never
+  stored and never used to queue tasks or assign workers. Listings, the read API's
+  `Storage::stat_stored` (raw, index, `/s/`, DAV GET, worker content),
+  PROPFIND and the
   thumbnail queueing read the stored value while the row's size + mtime
   match the disk; a file without a row, not hashed yet (`NULL`) or changed
-  on disk with its re-hash pending falls back to its name (the raw/DAV
-  stat detects from its bytes). A hashed file without a type (indexed
+  on disk with its re-hash pending gets the display hint in listings,
+  while byte responses and PROPFIND's own resource (`stat_stored`) detect
+  from its bytes. A hashed file without a type (indexed
   before the column existed) counts as changed for reconciliation, so the
   next scan or inotify event re-hashes and types it.
 - GC and writers serialize per hash on a transaction-scoped advisory lock

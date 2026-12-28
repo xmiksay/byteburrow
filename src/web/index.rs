@@ -268,14 +268,14 @@ mod tests {
             size: 2048,
             modified_at: chrono::Utc::now(),
             created_at: chrono::Utc::now(),
-            content_type: crate::storage::listed_content_type(
+            content_type: crate::storage::display_type(
+                None,
                 path,
                 if dir {
                     EntryType::Directory
                 } else {
                     EntryType::File
                 },
-                None,
             ),
             has_thumbnail: false,
         }

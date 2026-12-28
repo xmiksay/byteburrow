@@ -367,7 +367,10 @@ icons meanwhile).
    format family and the extension only refines within it (a JPEG named
    `.txt` is a JPEG; a TIFF header named `.nef`/`.dng`/… is that camera
    RAW, else a TIFF; ISO-BMFF goes by its `ftyp` brand, so a HEIC named
-   `.mp4` is HEIC, an unknown brand takes only an ISO-BMFF extension);
+   `.mp4` is HEIC, an unknown brand takes an ISO-BMFF extension or an
+   audio/video/image one without a signature of its own); the name-only
+   display hint readers show for a file never read (ADR 0011 note,
+   `display_type`) is never stored and never queues a task;
    only bytes recognising nothing leave the type to the extension, and
    only to one without a signature of its own (text, JSON, SVG, …) — a
    text named `.jpg` or an empty `.nef` is `application/octet-stream`,
@@ -414,7 +417,9 @@ icons meanwhile).
    8 describes (`src/web/thumbnail.rs`; not in the OpenAPI spec, which
    documents `/api` only). Directory listings (owner, recipient, share
    token) carry `content_type` (the stored `entry.content_type` from
-   `storage::detect`; by name only for a file not yet indexed) and `has_thumbnail`, photos
+   `storage::detect`; for a file whose bytes were never read, a
+   display-only hint by its name — `display_type`, never stored, never
+   queueing) and `has_thumbnail`, photos
    `has_thumbnail` — joined from `thumbnail` with one query per listing, no
    filesystem probe. Icons are Lucide SVGs (ISC) in
    `frontend/public/icons/`, embedded on their own and served at
@@ -426,8 +431,10 @@ size WebP at its long edge, no upscale, EXIF orientation, every format,
 alpha, pixel limit fails permanently, garbage and truncated images yield
 no thumbnails), `src/storage/content_type/tests.rs` (`detect`: specific
 signatures over any name, weak signatures, TIFF → RAW by bytes then name,
-ISO-BMFF brands over the name, ZIP/OLE/RIFF/EBML/ID3 families, BigTIFF and
-RIFX/RF64, a name-only fallback that never claims a signed format, empty file), `worker/src/api.rs` and
+ISO-BMFF brands over the name, an unknown brand taking only a
+signatureless media extension, ZIP/OLE/RIFF/EBML/ID3 families, BigTIFF and
+RIFX/RF64, a name-only fallback that never claims a signed format, empty
+file; `display_type`: the stored type first, else the name hint), `worker/src/api.rs` and
 `worker/src/http.rs` (the multipart framing), `src/web/worker/thumbnails.rs`
 (missing/duplicate/unknown size, non-WebP part, oversized part 413, a
 body that fails to stream is a retryable 500),
@@ -452,6 +459,8 @@ a TIFF leaving the RAW family yes; force re-hash re-arms a failed thumbnails tas
 is stored, listed, served and PROPFIND-ed as `image/jpeg` and queued; a
 `.nef` TIFF is RAW with no task, an extension-less TIFF a queued TIFF, a
 HEIC named `.mp4` HEIC, text named `.png` and an empty `.jpg`
-`application/octet-stream` with no task; rename and copy retype and requeue; a re-hash types
+`application/octet-stream` with no task; an unindexed `foto.jpg` of text
+is listed and PROPFIND-ed with the hint `image/jpeg` but stored as
+`application/octet-stream` with no task once hashed; rename and copy retype and requeue; a re-hash types
 a file changed outside; a "no thumbnails" result completes the task with no
 row).

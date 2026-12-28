@@ -1080,8 +1080,9 @@ export interface components {
         DirectoryEntry: {
             /**
              * @description A file's content type as detected when it was written (`detect`:
-             *     magic bytes, refined by the extension); by its name alone while it
-             *     is not indexed yet. `null` for a directory.
+             *     magic bytes, refined by the extension); while its bytes were never
+             *     read, a display-only hint by its name (`display_type`). `null` for
+             *     a directory.
              */
             content_type?: string | null;
             /** Format: date-time */

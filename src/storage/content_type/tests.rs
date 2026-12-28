@@ -165,6 +165,23 @@ fn iso_bmff_goes_by_its_brand_whatever_the_name() {
 }
 
 #[test]
+fn an_unknown_brand_takes_a_signatureless_media_extension() {
+    let unknown = ftyp(b"zzzz", &[b"zzzz"]);
+    check(&[
+        ("odd.jp2", &unknown, "image/jp2"),
+        ("odd.mpg", &unknown, "video/mpeg"),
+        ("odd.mp3", &unknown, "audio/mpeg"),
+        ("odd.m4v", &unknown, "video/x-m4v"),
+        // A format with a signature of its own is never inside the box.
+        ("odd.jpg", &unknown, OCTET_STREAM),
+        ("odd.mkv", &unknown, OCTET_STREAM),
+        ("odd.nef", &unknown, OCTET_STREAM),
+        ("odd.zip", &unknown, OCTET_STREAM),
+        ("odd.json", &unknown, OCTET_STREAM),
+    ]);
+}
+
+#[test]
 fn old_quicktime_atoms_take_an_iso_bmff_extension_only() {
     let wide = b"\0\0\0\x08wide\0\x01\0\0mdat";
     let moov = b"\0\0\x01\0moov\0\0\0\x6cmvhd";
@@ -362,31 +379,26 @@ fn an_empty_file_has_no_signature_to_claim() {
 }
 
 #[test]
-fn a_name_alone_is_only_a_guess_for_unread_files() {
-    assert_eq!(guess_by_name("a.TXT"), "text/plain");
-    assert_eq!(guess_by_name("a.JPG"), OCTET_STREAM);
-    assert_eq!(guess_by_name("raw.3fr"), OCTET_STREAM);
-    assert_eq!(guess_by_name("clip.mp4"), OCTET_STREAM);
-    assert_eq!(guess_by_name("dir.d/noext"), OCTET_STREAM);
+fn an_unread_file_is_shown_with_its_name_hint() {
+    use crate::entity::entry::EntryType::{Directory, File};
+    let shown = |stored: Option<&str>, name, kind| display_type(stored.map(Into::into), name, kind);
+    for (stored, name, want) in [
+        (Some("image/jpeg"), "a.txt", "image/jpeg"),
+        (Some(OCTET_STREAM), "fake.jpg", OCTET_STREAM),
+        (None, "a.TXT", "text/plain"),
+        (None, "foto.JPG", "image/jpeg"),
+        (None, "raw.3fr", "image/x-hasselblad-3fr"),
+        (None, "clip.mp4", "video/mp4"),
+        (None, "dir.d/noext", OCTET_STREAM),
+    ] {
+        assert_eq!(shown(stored, name, File).as_deref(), Some(want), "{name}");
+    }
+    assert_eq!(shown(None, "d.jpg", Directory), None);
 }
 
 #[test]
-fn listings_prefer_the_stored_type() {
-    use crate::entity::entry::EntryType;
-    assert_eq!(
-        listed_content_type("a.txt", EntryType::File, Some("image/jpeg".into())).as_deref(),
-        Some("image/jpeg")
-    );
-    assert_eq!(
-        listed_content_type("a.txt", EntryType::File, None).as_deref(),
-        Some("text/plain")
-    );
-    assert_eq!(
-        listed_content_type("fake.jpg", EntryType::File, None).as_deref(),
-        Some(OCTET_STREAM)
-    );
-    assert_eq!(
-        listed_content_type("d.jpg", EntryType::Directory, None),
-        None
-    );
+fn a_name_hint_is_never_a_detection() {
+    // `detect` with no bytes is what a write stores for the same names.
+    assert_eq!(detect("foto.jpg", b""), OCTET_STREAM);
+    assert_eq!(detect("clip.mp4", b"text"), OCTET_STREAM);
 }
