@@ -3,7 +3,7 @@
 //! Mounts three sub-protocols under `/dav`, each layered on top of existing
 //! ByteBurrow storages:
 //!
-//! - **WebDAV** (`src/web/dav/webdav.rs`): general file operations mapped onto
+//! - **WebDAV** (`src/web/dav/webdav.rs`, `methods.rs`, `lock.rs`): general file operations mapped onto
 //!   a storage's filesystem — the foundation. `OPTIONS`, `PROPFIND`, `GET/HEAD`,
 //!   `PUT`, `MKCOL`, `DELETE`, `COPY`, `MOVE`, `LOCK/UNLOCK`, `PROPPATCH`.
 //! - **CalDAV** (`src/web/dav/caldav.rs`): calendars are directories of `.ics`
@@ -24,6 +24,8 @@
 pub mod caldav;
 pub mod carddav;
 pub mod destination;
+pub mod lock;
+mod methods;
 pub mod propfind;
 pub mod report;
 pub mod util;

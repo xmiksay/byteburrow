@@ -32,9 +32,9 @@ Deep reference for ByteBurrow's module layout, request flow, and key patterns. S
     of `.ics` files, address books are directories of `.vcf` files — and go
     through the same `Auth` extractor (Basic auth works for native clients)
     and `require_storage_path_access` / `require_storage_path_write_access`
-    authorization as the REST API. `webdav.rs` implements the core HTTP
-    method surface (OPTIONS, PROPFIND, GET/HEAD/PUT, MKCOL, DELETE, COPY,
-    MOVE, LOCK/UNLOCK, PROPPATCH; GET/HEAD of a file go through the shared
+    authorization as the REST API. `webdav.rs` dispatches the core HTTP
+    method surface and answers OPTIONS and LOCK/UNLOCK; `methods.rs` holds
+    GET/HEAD/PUT, MKCOL, DELETE, COPY, MOVE and PROPPATCH (GET/HEAD of a file go through the shared
     read-API response builder `content.rs`, a collection GET renders the
     shared index page); `propfind.rs` lists within the caller's bound
     (`PathAccess::within`, `Storage::list_visible`) with percent-encoded
@@ -44,8 +44,8 @@ Deep reference for ByteBurrow's module layout, request flow, and key patterns. S
     `calendar-query`/`calendar-multiget` REPORT; `carddav.rs` adds
     `addressbook-query`/`addressbook-multiget` REPORT (the REPORT body
     parsing both share lives in `report.rs`); `util.rs` holds the
-    XML (de)serialization, `207 Multi-Status` rendering, and the in-memory
-    lock manager; `destination.rs` parses the COPY/MOVE `Destination` header
+    XML (de)serialization and `207 Multi-Status` rendering; `lock.rs` the
+    in-memory lock manager (shadowed to `dav_lock`, rehydrated at startup); `destination.rs` parses the COPY/MOVE `Destination` header
     (percent-decoded, validated, same storage only — cross-storage COPY/MOVE
     is a 400). MOVE needs write access on source and destination, COPY read
     on the source and write on the destination.

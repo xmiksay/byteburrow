@@ -27,7 +27,7 @@ pub async fn run() -> anyhow::Result<()> {
 
     // Rehydrate the in-memory WebDAV lock map from the persisted `dav_lock`
     // table so locks survive a restart (C4 Part C).
-    if let Err(e) = crate::web::dav::util::load_active_locks(&db).await {
+    if let Err(e) = crate::web::dav::lock::load_active_locks(&db).await {
         tracing::warn!("Failed to reload WebDAV locks from DB: {e}");
     }
 
