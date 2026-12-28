@@ -45,6 +45,10 @@ const POLL: Duration = Duration::from_secs(5);
 const MAX_CAPACITY: u32 = 64;
 /// Longest failure message stored from a worker.
 const MAX_ERROR_CHARS: usize = 1000;
+/// A worker that does not take a frame this long (it stopped reading, its
+/// TCP connection still up) is dead: without the bound one send would
+/// block the whole session — close signal and silence check included.
+const SEND_TIMEOUT: Duration = Duration::from_secs(10);
 
 pub(super) async fn ws_handler(
     WorkerAuth(worker): WorkerAuth,
@@ -93,7 +97,7 @@ async fn session(
     let (kinds, capacity, version) = accept_hello(hello)?;
     let Some(registration) = state.workers.register(worker.id).await else {
         // An even newer connection of this worker arrived meanwhile.
-        let _ = socket.send(Message::Close(None)).await;
+        let _ = send_frame(&mut socket, Message::Close(None)).await;
         bail!("superseded by a newer connection");
     };
     let db = &state.db;
@@ -156,7 +160,7 @@ impl Session<'_> {
             tokio::select! {
                 biased;
                 _ = reg.signals.close.notified() => {
-                    let _ = socket.send(Message::Close(None)).await;
+                    let _ = send_frame(socket, Message::Close(None)).await;
                     return Ok(());
                 }
                 frame = socket.recv() => {
@@ -183,7 +187,7 @@ impl Session<'_> {
                     if !touch(self.db, self.worker.id).await? {
                         return Ok(()); // revoked (e.g. from the CLI)
                     }
-                    socket.send(Message::Ping(Default::default())).await?;
+                    send_frame(socket, Message::Ping(Default::default())).await?;
                 }
             }
         }
@@ -273,9 +277,15 @@ fn parse(text: &str) -> anyhow::Result<WorkerMessage> {
 
 async fn send(socket: &mut WebSocket, msg: CoreMessage) -> anyhow::Result<()> {
     let text = serde_json::to_string(&Envelope::new(msg)).context("encoding a message")?;
-    socket
-        .send(Message::Text(text.into()))
+    send_frame(socket, Message::Text(text.into())).await
+}
+
+/// Send one frame within [`SEND_TIMEOUT`]; a timeout ends the session like
+/// a broken connection, and its cleanup releases the leases.
+async fn send_frame(socket: &mut WebSocket, frame: Message) -> anyhow::Result<()> {
+    tokio::time::timeout(SEND_TIMEOUT, socket.send(frame))
         .await
+        .with_context(|| format!("the worker took no frame for {}s", SEND_TIMEOUT.as_secs()))?
         .context("sending to the worker")
 }
 

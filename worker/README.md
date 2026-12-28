@@ -82,6 +82,9 @@ core and the worker.
   as well after 90 s without any frame from core (core pings every 30 s).
   `CAPACITY` bounds the ops running in the process: an op that outlives its
   task keeps its slot until it returns, and new assignments wait for one.
+  A second `assign` of a task already running is ignored. The reconnect
+  backoff (`RECONNECT_MIN_SECS` doubling to `RECONNECT_MAX_SECS`) starts
+  over after every session core welcomed.
   While a worker serving `metadata` was connected within
   `BYTEBURROW__WORKER_GRACE_SECS` (core, default 120 s), core's own runner
   leaves `metadata` to the workers.
@@ -107,4 +110,5 @@ assigns its kind once it is in core's `queue::WORKER_KINDS`.
 
 Core depends on this crate with `default-features = false, features =
 ["api"]`, so the client dependencies (tokio-tungstenite, ureq, rustls) never
-reach the core binary built for the router.
+reach the core binary built for the router. TLS (`wss://`, `https://`)
+uses rustls with the aws-lc-rs provider only.

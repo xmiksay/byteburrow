@@ -259,7 +259,12 @@ Decided in #94/#118; supersedes decision 3's claim long-poll and its
    racing to replace a live one, the newest wins. The worker's `capacity`
    bounds the ops running in its process: an op that outlives its task
    (cancelled, connection dropped) keeps its slot until it returns, and new
-   assignments wait for a slot (heartbeated meanwhile).
+   assignments wait for a slot (heartbeated meanwhile); a re-assign of a
+   task it is still running (its lease lapsed and core claimed it again) is
+   ignored, and the next heartbeat renews the new lease. Core gives each
+   frame it sends 10 s; a worker that stops reading is a dead connection.
+   The worker's reconnect backoff starts over after every session that got
+   past the welcome, however it ended.
 5. **EXIF on the worker, core fallback.** One task kind, `metadata`, one
    storage path (`job::metadata::store`). Core's runner claims `metadata`
    only while no worker *announcing it* (`worker.ops`) was seen within
@@ -271,6 +276,9 @@ Decided in #94/#118; supersedes decision 3's claim long-poll and its
    and whole only up to 256 MiB; an image over that with no EXIF in its
    head (large TIFF/RAW) fails permanently (`task.last_error`) where core's
    fallback would read it whole — the one divergence from core's results.
+   The shared extractor drops out-of-range coordinates and dates and
+   truncates long ASCII fields, so whatever it yields passes the result
+   validation of decision 3 on either path.
    Storing metadata with coordinates queues a core
    `geocode` task (the API key stays in core) — for core's own runs too.
 6. **Worker tokens** (decision 7): table `worker(id, name unique, token_hash

@@ -40,12 +40,15 @@ pub async fn run(config: WorkerConfig, ops: Vec<Arc<dyn Op>>) {
     let permits = Arc::new(Semaphore::new(config.capacity as usize));
     let mut backoff = config.reconnect_min;
     loop {
-        match session(&config, &ops, &http, &permits).await {
-            Ok(()) => {
-                info!("Disconnected from core");
-                backoff = config.reconnect_min;
-            }
+        let mut welcomed = false;
+        match session(&config, &ops, &http, &permits, &mut welcomed).await {
+            Ok(()) => info!("Disconnected from core"),
             Err(e) => warn!(error = %format!("{e:#}"), "Worker session failed"),
+        }
+        // A session that got going ends an outage however it ended (a core
+        // restart or a network blip is an error): start the backoff over.
+        if welcomed {
+            backoff = config.reconnect_min;
         }
         tokio::time::sleep(backoff).await;
         backoff = next_backoff(backoff, config.reconnect_max);
@@ -60,12 +63,14 @@ type Socket =
     tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>;
 
 /// One connection. `Ok` when core closed it after a welcome, `Err` when it
-/// could not be established or broke.
+/// could not be established or broke; `welcomed` is set once core accepted
+/// the hello.
 async fn session(
     config: &WorkerConfig,
     ops: &[Arc<dyn Op>],
     http: &Arc<CoreHttp>,
     permits: &Arc<Semaphore>,
+    welcomed: &mut bool,
 ) -> anyhow::Result<()> {
     let mut request = config
         .ws_url
@@ -93,6 +98,7 @@ async fn session(
     let heartbeat = tokio::time::timeout(WELCOME_TIMEOUT, welcome(&mut socket))
         .await
         .context("core did not answer the hello")??;
+    *welcomed = true;
     info!(url = %config.ws_url, capacity = config.capacity, "Connected to core");
 
     let (done_tx, mut done_rx) = mpsc::unbounded_channel::<(Uuid, Result<(), OpError>)>();
@@ -117,15 +123,16 @@ async fn session(
                 match parse(&text)? {
                     CoreMessage::Assign(task) => {
                         let task_id = task.task_id;
-                        match ops.iter().find(|op| op.kind() == task.kind) {
-                            Some(op) if running.len() < config.capacity as usize => {
+                        let op = ops.iter().find(|op| op.kind() == task.kind);
+                        match (admit(&running, config.capacity, task_id, op.is_some()), op) {
+                            (Admit::Run, Some(op)) => {
                                 running.insert(task_id);
                                 spawn(op.clone(), task, http.clone(), permits.clone(), done_tx.clone());
                             }
-                            found => {
-                                let error = if found.is_some() { "over capacity" } else { "unsupported kind" };
+                            (Admit::Refuse(error), _) => {
                                 send(&mut socket, fail(task_id, &OpError::retryable(error))).await?;
                             }
+                            (Admit::Run | Admit::Duplicate, _) => {}
                         }
                     }
                     CoreMessage::Cancel { task_id } => {
@@ -152,6 +159,28 @@ async fn session(
                 }
             }
         }
+    }
+}
+
+#[derive(Debug, PartialEq)]
+enum Admit {
+    Run,
+    /// Already running: core re-claimed a task whose lease lapsed under
+    /// this worker. The next heartbeat renews the new lease and the running
+    /// op's result completes it, so the second assign is ignored.
+    Duplicate,
+    Refuse(&'static str),
+}
+
+fn admit(running: &HashSet<Uuid>, capacity: u32, task_id: Uuid, supported: bool) -> Admit {
+    if running.contains(&task_id) {
+        Admit::Duplicate
+    } else if !supported {
+        Admit::Refuse("unsupported kind")
+    } else if running.len() >= capacity as usize {
+        Admit::Refuse("over capacity")
+    } else {
+        Admit::Run
     }
 }
 
@@ -239,6 +268,23 @@ mod tests {
             Duration::from_secs(2)
         );
         assert_eq!(next_backoff(Duration::from_secs(40), max), max);
+    }
+
+    #[test]
+    fn a_reassigned_running_task_is_ignored_not_refused() {
+        let running_id = Uuid::from_u128(1);
+        let running = HashSet::from([running_id]);
+        // Capacity 1 is full, yet the duplicate must not fail the new lease.
+        assert_eq!(admit(&running, 1, running_id, true), Admit::Duplicate);
+        assert_eq!(
+            admit(&running, 1, Uuid::from_u128(2), true),
+            Admit::Refuse("over capacity")
+        );
+        assert_eq!(
+            admit(&running, 2, Uuid::from_u128(2), false),
+            Admit::Refuse("unsupported kind")
+        );
+        assert_eq!(admit(&running, 2, Uuid::from_u128(2), true), Admit::Run);
     }
 
     #[test]
