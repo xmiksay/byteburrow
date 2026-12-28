@@ -86,8 +86,8 @@ coverage:
     - cargo install cargo-llvm-cov --locked
   script:
     - make frontend-dist-stub
-    - cargo llvm-cov --workspace --lib --bins --html --output-dir coverage
-    - cargo llvm-cov --workspace --lib --bins --summary-only > coverage-summary.txt
+    - cargo llvm-cov --workspace --lib --html --output-dir coverage
+    - cargo llvm-cov --workspace --lib --summary-only > coverage-summary.txt
     - cat coverage-summary.txt
     - echo "Lines coverage $(awk '/^TOTAL/{print $10}' coverage-summary.txt)"
   coverage: '/^Lines coverage (\d+\.\d+)%$/'

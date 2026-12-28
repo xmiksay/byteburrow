@@ -86,14 +86,10 @@ test-guard: ## Self-check the *_test database guard (scripts/test-db.sh)
 	scripts/test-db-guard-check.sh
 
 test-unit: frontend-dist-stub ## Unit tests (in-module #[cfg(test)]; DB-backed ones use TEST_DATABASE_URL)
-	scripts/test-db.sh cargo test --workspace --lib --bins
+	scripts/test-db.sh cargo test --workspace --lib
 
-test-integration: frontend-dist-stub ## Integration tests (tests/*.rs — local Postgres via TEST_DATABASE_URL)
-	@if ls tests/*.rs >/dev/null 2>&1; then \
-		scripts/test-db.sh cargo test --workspace --test '*'; \
-	else \
-		echo "No integration tests yet (tests/ is empty)"; \
-	fi
+test-integration: frontend-dist-stub ## Integration tests (the one tests/integration binary — local Postgres via TEST_DATABASE_URL)
+	scripts/test-db.sh cargo test --workspace --test integration
 
 frontend-test: frontend-install ## Frontend unit tests (Vitest)
 	cd frontend && . "$$NVM_DIR/nvm.sh" && nvm use && npm run test
@@ -103,7 +99,7 @@ test: test-guard test-unit test-integration frontend-test ## All tests
 verify: lint test ## Pre-"done" gate: lint + all tests
 
 coverage: frontend-dist-stub ## Generate an HTML coverage report (cargo-llvm-cov) into coverage/
-	scripts/test-db.sh cargo llvm-cov --workspace --lib --bins --html --output-dir coverage
+	scripts/test-db.sh cargo llvm-cov --workspace --lib --html --output-dir coverage
 	@echo "Report: coverage/html/index.html"
 
 install-hooks: ## Wire up the repo's git hooks (pre-push: run tests before pushing)

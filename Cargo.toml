@@ -12,6 +12,10 @@ authors.workspace = true
 description.workspace = true
 documentation.workspace = true
 
+[lib]
+# Every code block in the docs is `ignore`/`text`; skip the doctest pass.
+doctest = false
+
 [dependencies]
 axum = { workspace = true, features = ["ws"] }
 tokio = { workspace = true, features = ["full"] }
