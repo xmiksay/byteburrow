@@ -19,22 +19,26 @@ fn main() {
     println!("cargo:rustc-env=GIT_COMMIT={}", commit.trim());
 }
 
-/// `git rev-parse HEAD`, registering `.git/HEAD` and the branch ref it
-/// points to (a new commit or a checkout) so the commit stays current.
+/// `git rev-parse HEAD`, registering `HEAD` and the refs it may resolve
+/// through (a new commit or a checkout) so the commit stays current. Refs
+/// live in the common dir, which differs from `--git-dir` in a worktree.
 fn git_head() -> Option<String> {
     let git_dir = git(&["rev-parse", "--git-dir"])?;
-    let git_dir = Path::new(git_dir.trim());
+    let common_dir = git(&["rev-parse", "--git-common-dir"])?;
+    let (git_dir, common_dir) = (Path::new(git_dir.trim()), Path::new(common_dir.trim()));
     println!("cargo:rerun-if-changed={}", git_dir.join("HEAD").display());
-    if let Some(head_ref) = git(&["symbolic-ref", "-q", "HEAD"]) {
-        let ref_path = git_dir.join(head_ref.trim());
-        // A packed ref has no file of its own; `packed-refs` holds it.
-        if ref_path.exists() {
-            println!("cargo:rerun-if-changed={}", ref_path.display());
-        }
+    if git(&["symbolic-ref", "-q", "HEAD"]).is_some() {
+        // The whole directory, so a loose ref created after a packed one is
+        // noticed too; `packed-refs` only when it exists (a missing path
+        // would rerun the script on every build).
         println!(
             "cargo:rerun-if-changed={}",
-            git_dir.join("packed-refs").display()
+            common_dir.join("refs/heads").display()
         );
+        let packed = common_dir.join("packed-refs");
+        if packed.exists() {
+            println!("cargo:rerun-if-changed={}", packed.display());
+        }
     }
     git(&["rev-parse", "HEAD"])
 }

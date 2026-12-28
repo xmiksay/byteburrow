@@ -44,7 +44,7 @@ pub async fn run(config: crate::config::Config) -> anyhow::Result<()> {
     // low-priority current-thread tokio runtime and its own DB pool, and
     // claims tasks from the durable queue, so a busy runner never occupies a
     // web worker or a web connection.
-    let mut runner = TaskRunner::new(
+    let runner = TaskRunner::new(
         config.database_url.clone(),
         config.task_pool_size(),
         config.task_concurrency,

@@ -54,8 +54,8 @@ pub struct RunnerHandle {
 impl RunnerHandle {
     /// Resolves once the runner thread has ended, with the cause. The
     /// runner never ends on its own, so for `serve` this is a failure.
-    pub async fn exited(&mut self) -> String {
-        (&mut self.exited)
+    pub async fn exited(self) -> String {
+        self.exited
             .await
             .unwrap_or_else(|_| "the runner thread ended without a cause".into())
     }
@@ -117,9 +117,15 @@ impl TaskRunner {
                 let _ = exit_tx.send(cause);
             })
             .context("failed to spawn the job runner thread")?;
-        ready_rx
-            .await
-            .context("the job runner thread exited during startup")??;
+        match ready_rx.await {
+            Ok(started) => started?,
+            // The thread ended before reporting readiness (a panic during
+            // startup): its exit cause says why.
+            Err(_) => {
+                let cause = exit_rx.await.unwrap_or_else(|_| "no cause".into());
+                anyhow::bail!("the job runner thread exited during startup: {cause}");
+            }
+        }
         Ok(RunnerHandle {
             stop: stop_tx,
             exited: exit_rx,
