@@ -16,7 +16,6 @@ cd "$(dirname "$0")/.."
 MAX_LINES=${MAX_LINES:-400}
 
 ALLOWLIST='
-frontend/src/App.vue  split pending in #91 (frontend step)
 '
 
 allowed() {
