@@ -71,7 +71,7 @@ pub async fn run(command: MigrateCommand) -> anyhow::Result<()> {
         .without_time()
         .init();
 
-    // The `--yes` gate already ran in `cli::run` (`Command::destructive`).
+    // The `--yes` gate already ran in `cli::main` (`Command::destructive`).
     let db = super::connect_from_env().await?;
     match command {
         MigrateCommand::Up { num } => Migrator::up(&db, num).await,

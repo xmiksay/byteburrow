@@ -11,6 +11,7 @@ mod auth_integration;
 mod basic_auth_hardening_integration;
 mod dav_integration;
 mod dav_read_integration;
+mod db_pool_integration;
 mod face_management_integration;
 mod inotify_integration;
 mod job_metadata_integration;

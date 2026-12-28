@@ -75,7 +75,7 @@ fn only_data_dropping_migrations_are_gated() {
 
 #[test]
 fn every_destructive_command_is_gated_at_the_top() {
-    // What `cli::run` checks before dispatching anything.
+    // What `cli::main` checks before dispatching anything.
     let gated = |args: &[&str]| command(args).destructive().map(|(c, _)| c.yes);
     for args in [
         &["fixtures"][..],

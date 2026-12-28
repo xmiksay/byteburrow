@@ -7,7 +7,7 @@ use sea_orm_migration::MigratorTrait;
 use std::sync::Arc;
 use tracing_subscriber::{layer::SubscriberExt, util::SubscriberInitExt};
 
-pub async fn run() -> anyhow::Result<()> {
+pub async fn run(config: crate::config::Config) -> anyhow::Result<()> {
     tracing_subscriber::registry()
         .with(
             tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| {
@@ -17,9 +17,12 @@ pub async fn run() -> anyhow::Result<()> {
         .with(tracing_subscriber::fmt::layer())
         .init();
 
-    // Config errors never carry secret values (see `Config::from_env`).
-    let config = super::load_config().context("configuration error")?;
-    let db = super::connect(&config.database_url).await?;
+    tracing::info!(
+        worker_threads = config.web_worker_threads(),
+        db_max_connections = config.db_max_connections,
+        "Runtime and pool sizes"
+    );
+    let db = super::connect(&config.database_url, config.db_max_connections).await?;
 
     Migrator::up(&db, None)
         .await
@@ -31,12 +34,13 @@ pub async fn run() -> anyhow::Result<()> {
         tracing::warn!("Failed to reload WebDAV locks from DB: {e}");
     }
 
-    let task_runner = TaskRunner::new(db.clone(), config.task_concurrency);
+    let task_runner = TaskRunner::new(db.clone(), config.task_concurrency)?;
     let notify_reload = Arc::new(tokio::sync::Notify::new());
     let inotify_handler = InotifyHandler::new(db.clone(), notify_reload.clone());
 
     // Run the task runner on a dedicated OS thread — it owns its own
-    // low-priority tokio runtime and claims tasks from the durable queue.
+    // low-priority current-thread tokio runtime and claims tasks from the
+    // durable queue, so a busy runner never holds up a web worker.
     std::thread::Builder::new()
         .name("job-runner".into())
         .spawn(move || task_runner.run())

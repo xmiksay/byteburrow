@@ -11,6 +11,8 @@ pub use face::{RematchOutcome, RematchScope, rematch_unconfirmed_faces, sync_fac
 
 use std::time::Duration;
 
+use anyhow::Context;
+
 use sea_orm::DatabaseConnection;
 use tracing::{error, info, warn};
 
@@ -32,9 +34,13 @@ const IDLE_POLL: Duration = Duration::from_secs(5);
 const HEARTBEAT: Duration = Duration::from_secs(queue::LEASE_SECS as u64 / 3);
 
 /// Executes core's own task kinds from the durable queue (`queue`), on a
-/// dedicated low-priority runtime. It claims tasks exactly as an external
-/// worker will (lease + `SKIP LOCKED`), so nothing is lost on restart: an
-/// interrupted task's lease expires and it is claimed again.
+/// dedicated low-priority **current-thread** runtime: the caller gives it
+/// its own OS thread, so it never competes with the web runtime's workers
+/// beyond that one (`nice`d) thread. With `concurrency > 1` the claimed
+/// tasks run concurrently on it (they are I/O-bound; CPU-heavy steps such
+/// as EXIF parsing are in `spawn_blocking`). It claims tasks exactly as an
+/// external worker will (lease + `SKIP LOCKED`), so nothing is lost on
+/// restart: an interrupted task's lease expires and it is claimed again.
 pub struct TaskRunner {
     db: DatabaseConnection,
     concurrency: u64,
@@ -42,7 +48,7 @@ pub struct TaskRunner {
 }
 
 impl TaskRunner {
-    pub fn new(db: DatabaseConnection, concurrency: usize) -> Self {
+    pub fn new(db: DatabaseConnection, concurrency: usize) -> anyhow::Result<Self> {
         let concurrency = concurrency.max(1);
         info!(
             concurrency,
@@ -50,34 +56,31 @@ impl TaskRunner {
             "Task runner concurrency"
         );
 
-        let runtime = tokio::runtime::Builder::new_multi_thread()
-            .worker_threads(concurrency)
+        let runtime = tokio::runtime::Builder::new_current_thread()
             .thread_name("byteburrow-job")
-            .on_thread_start(|| {
-                // Set lower scheduling priority for job threads so the web
-                // server (running on the main runtime) is always preferred
-                // by the OS scheduler.
-                let _ = unsafe { libc::nice(JOB_THREAD_NICE) }; // M14: don't ignore failure
-            })
+            // Blocking-pool threads (`spawn_blocking`) are lowered too; the
+            // runtime's own thread is lowered in `run`.
+            .on_thread_start(lower_priority)
             .enable_all()
             .build()
-            .expect("Failed to create job runtime");
+            .context("failed to create the task runner runtime")?;
 
-        Self {
+        Ok(Self {
             db,
             concurrency: concurrency as u64,
             runtime,
-        }
+        })
     }
 
     /// Run the claim loop forever on the dedicated runtime (blocks the
-    /// calling thread).
+    /// calling thread, which should be the runner's own).
     pub fn run(self) {
         let Self {
             db,
             concurrency,
             runtime,
         } = self;
+        lower_priority();
         runtime.block_on(async move {
             info!("Task runner started");
             loop {
@@ -91,6 +94,17 @@ impl TaskRunner {
                 }
             }
         });
+    }
+}
+
+/// Lower the calling thread's scheduling priority so the web server (normal
+/// priority) is always preferred. On Linux `nice` applies to the calling
+/// thread only. Failure only costs priority, so it is logged, not fatal.
+fn lower_priority() {
+    // SAFETY: `nice` has no memory-safety preconditions.
+    if unsafe { libc::nice(JOB_THREAD_NICE) } == -1 {
+        let err = std::io::Error::last_os_error();
+        warn!(error = %err, "Could not lower the task runner's priority");
     }
 }
 
@@ -230,6 +244,18 @@ mod tests {
 
     fn io_err(kind: std::io::ErrorKind) -> anyhow::Error {
         std::io::Error::from(kind).into()
+    }
+
+    #[test]
+    fn runner_gets_its_own_current_thread_runtime() {
+        let runner = TaskRunner::new(DatabaseConnection::default(), 3).expect("runtime");
+        assert_eq!(runner.concurrency, 3);
+        assert_eq!(
+            runner.runtime.handle().runtime_flavor(),
+            tokio::runtime::RuntimeFlavor::CurrentThread
+        );
+        let runner = TaskRunner::new(DatabaseConnection::default(), 0).expect("runtime");
+        assert_eq!(runner.concurrency, 1);
     }
 
     #[test]

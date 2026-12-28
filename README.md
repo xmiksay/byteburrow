@@ -124,6 +124,9 @@ BYTEBURROW__TRUST_FORWARDED_HEADERS=false
 | `BYTEBURROW__IGNORE_PATTERNS` | No | `.git,.cache,node_modules,.DS_Store,__pycache__,.Trash` | Comma-separated glob patterns skipped during indexing |
 | `BYTEBURROW__CORS_ALLOWED_ORIGINS` | No | (empty) | Comma-separated list of origins allowed to make cross-origin requests. Same-origin requests are unaffected |
 | `BYTEBURROW__TRUST_FORWARDED_HEADERS` | No | `false` | Trust `X-Forwarded-For`/`X-Real-IP` for client-IP logging; only enable behind a reverse proxy that sets them itself |
+| `BYTEBURROW__TASK_CONCURRENCY` | No | `1` | How many queued tasks the low-priority task runner runs at once |
+| `BYTEBURROW__DB_MAX_CONNECTIONS` | No | `4` | Size cap of the one DB pool (ADR 0012); must exceed `TASK_CONCURRENCY` |
+| `BYTEBURROW__WORKER_THREADS` | No | CPU count | Worker threads of the web runtime |
 2. Run migrations (the server also applies pending ones on startup):
 ```bash
 cargo run -- migrate up

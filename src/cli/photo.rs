@@ -32,7 +32,7 @@ pub async fn run(command: PhotoCommand) -> anyhow::Result<()> {
         );
     }
 
-    let db = super::connect(&config.database_url).await?;
+    let db = super::connect(&config.database_url, super::CLI_MAX_CONNECTIONS).await?;
     println!("Resolving up to {limit} photo location(s)…");
     let filled = crate::geo::backfill_photo_places(&db, limit, &config).await?;
     println!("Done: {filled} photo location(s) resolved.");

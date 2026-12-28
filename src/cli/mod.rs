@@ -6,6 +6,7 @@
 //! `fixtures` only `BYTEBURROW__DATABASE_URL`, `serve`, `face` and `photo`
 //! the full [`crate::config::Config`].
 
+use anyhow::Context;
 use clap::{Parser, Subcommand};
 
 mod confirm;
@@ -70,14 +71,35 @@ pub enum Command {
     },
 }
 
-/// Run the parsed command line.
-pub async fn run(cli: Cli) -> anyhow::Result<()> {
+/// Run the parsed command line on the runtime it needs: `serve` on a
+/// multi-thread runtime sized by `BYTEBURROW__WORKER_THREADS`, every other
+/// command on a current-thread one.
+pub fn main(cli: Cli) -> anyhow::Result<()> {
     let command = cli.command.unwrap_or(Command::Serve);
     if let Some((confirm, action)) = command.destructive() {
         confirm.check(&action)?;
     }
+    if matches!(command, Command::Serve) {
+        // Config errors never carry secret values (see `Config::from_env`).
+        let config = load_config().context("configuration error")?;
+        return tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(config.web_worker_threads())
+            .thread_name("byteburrow-web")
+            .enable_all()
+            .build()
+            .context("failed to create the web runtime")?
+            .block_on(serve::run(config));
+    }
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .context("failed to create the runtime")?
+        .block_on(run(command))
+}
+
+async fn run(command: Command) -> anyhow::Result<()> {
     match command {
-        Command::Serve => serve::run().await,
+        Command::Serve => anyhow::bail!("`serve` runs on its own runtime (see `main`)"),
         Command::Migrate { command } => migrate::run(command.unwrap_or_default()).await,
         Command::User { command } => user::run(command).await,
         Command::Face { command } => face::run(command).await,
@@ -107,19 +129,29 @@ impl Command {
     }
 }
 
+/// Pool size of the one-shot admin commands: they query sequentially.
+const CLI_MAX_CONNECTIONS: u32 = 2;
+
 /// A database connection: DB-only commands pass
 /// [`crate::config::Config::database_url_from_env`] (no `SECRET_KEY` or
-/// other settings needed), the rest `&config.database_url`.
-async fn connect(url: &secrecy::SecretString) -> anyhow::Result<sea_orm::DatabaseConnection> {
-    use anyhow::Context;
-    crate::connect(url)
+/// other settings needed), the rest `&config.database_url`; `serve` passes
+/// its configured pool size, the admin commands [`CLI_MAX_CONNECTIONS`].
+async fn connect(
+    url: &secrecy::SecretString,
+    max_connections: u32,
+) -> anyhow::Result<sea_orm::DatabaseConnection> {
+    crate::connect(url, max_connections)
         .await
         .context("failed to connect to the database")
 }
 
 /// DB-only connection from `BYTEBURROW__DATABASE_URL` alone.
 async fn connect_from_env() -> anyhow::Result<sea_orm::DatabaseConnection> {
-    connect(&crate::config::Config::database_url_from_env()?).await
+    connect(
+        &crate::config::Config::database_url_from_env()?,
+        CLI_MAX_CONNECTIONS,
+    )
+    .await
 }
 
 /// The full configuration, also installed as the process-wide `Config`

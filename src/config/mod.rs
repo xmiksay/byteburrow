@@ -77,6 +77,15 @@ pub struct Config {
     /// bytes; a larger one is refused with 413. Defaults to 4 GiB.
     #[serde(default = "defaults::max_upload_bytes")]
     pub max_upload_bytes: u64,
+    /// Upper bound of the process's one DB pool (ADR 0012: each pooled
+    /// connection is a Postgres backend process). Must leave at least one
+    /// connection beyond the task runner's [`Self::task_concurrency`].
+    #[serde(default = "defaults::db_max_connections")]
+    pub db_max_connections: u32,
+    /// Worker threads of the web runtime; unset = one per CPU. The task
+    /// runner has its own single-threaded runtime besides these.
+    #[serde(default)]
+    pub worker_threads: Option<usize>,
 }
 
 mod defaults {
@@ -125,6 +134,9 @@ mod defaults {
     }
     pub fn max_upload_bytes() -> u64 {
         4 << 30
+    }
+    pub fn db_max_connections() -> u32 {
+        4
     }
 }
 
@@ -182,7 +194,33 @@ impl Config {
     }
 
     fn from_source(env: Environment) -> anyhow::Result<Self> {
-        deserialize_source(env)
+        let config: Self = deserialize_source(env)?;
+        config.validate()?;
+        Ok(config)
+    }
+
+    /// Cross-field checks serde cannot express.
+    fn validate(&self) -> anyhow::Result<()> {
+        let tasks = self.task_concurrency.max(1);
+        if (self.db_max_connections as usize) <= tasks {
+            anyhow::bail!(
+                "invalid configuration: db_max_connections ({}) must exceed task_concurrency ({tasks}) \
+                 so the web server always has a connection",
+                self.db_max_connections
+            );
+        }
+        if self.worker_threads == Some(0) {
+            anyhow::bail!("invalid configuration: worker_threads must be at least 1");
+        }
+        Ok(())
+    }
+
+    /// Worker threads for the web runtime: [`Self::worker_threads`], else
+    /// one per CPU.
+    pub fn web_worker_threads(&self) -> usize {
+        self.worker_threads.unwrap_or_else(|| {
+            std::thread::available_parallelism().map_or(1, std::num::NonZeroUsize::get)
+        })
     }
 }
 
@@ -287,6 +325,46 @@ mod tests {
         let msg = format!("{err:#}");
         assert!(msg.contains("database_url"), "{msg}");
         assert!(!msg.contains("not-base64-secret"), "{msg}");
+    }
+
+    #[test]
+    fn pool_and_runtime_defaults_fit_the_router() {
+        let config = config_with(&[]);
+        assert_eq!(config.db_max_connections, 4);
+        assert_eq!(config.worker_threads, None);
+        assert!(config.web_worker_threads() >= 1);
+        let config = config_with(&[("BYTEBURROW__WORKER_THREADS", "2")]);
+        assert_eq!(config.web_worker_threads(), 2);
+    }
+
+    fn config_error(extra: &[(&'static str, &'static str)]) -> String {
+        let mut vars = base_vars();
+        vars.extend_from_slice(extra);
+        format!("{:#}", Config::from_vars(vars).expect_err("invalid config"))
+    }
+
+    #[test]
+    fn pool_must_leave_a_connection_beyond_the_task_runner() {
+        let msg = config_error(&[("BYTEBURROW__DB_MAX_CONNECTIONS", "1")]);
+        assert!(msg.contains("db_max_connections"), "{msg}");
+        let msg = config_error(&[
+            ("BYTEBURROW__DB_MAX_CONNECTIONS", "4"),
+            ("BYTEBURROW__TASK_CONCURRENCY", "4"),
+        ]);
+        assert!(msg.contains("task_concurrency"), "{msg}");
+        let config = config_with(&[
+            ("BYTEBURROW__DB_MAX_CONNECTIONS", "5"),
+            ("BYTEBURROW__TASK_CONCURRENCY", "4"),
+        ]);
+        assert_eq!(config.db_max_connections, 5);
+    }
+
+    #[test]
+    fn zero_pool_or_worker_threads_are_rejected() {
+        assert!(
+            config_error(&[("BYTEBURROW__DB_MAX_CONNECTIONS", "0")]).contains("db_max_connections")
+        );
+        assert!(config_error(&[("BYTEBURROW__WORKER_THREADS", "0")]).contains("worker_threads"));
     }
 
     #[test]
