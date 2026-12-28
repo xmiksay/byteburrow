@@ -1,6 +1,7 @@
 use sea_orm::{ActiveModelTrait, ColumnTrait, DatabaseConnection, EntityTrait, QueryFilter, Set};
 use std::collections::HashSet;
 use tracing::{info, warn};
+use uuid::Uuid;
 
 use crate::entity::{face_reference, meta};
 use crate::face_match::{Exemplar, MatchParams, bytes_to_floats, match_embedding};
@@ -39,7 +40,7 @@ pub async fn sync_face_meta(db: &DatabaseConnection, hash: &[u8]) -> anyhow::Res
         let idx = f.face_index as usize;
         if idx < contact_matches.len() {
             contact_matches[idx] = match f.contact_id {
-                Some(cid) => serde_json::Value::Number(cid.into()),
+                Some(cid) => serde_json::Value::String(cid.to_string()),
                 None => serde_json::Value::Null,
             };
         }
@@ -129,7 +130,7 @@ pub async fn rematch_unconfirmed_faces(
         .filter(face_reference::Column::Confirmed.eq(true))
         .all(db)
         .await?;
-    let decoded_pool: Vec<(i32, String, String, Vec<f32>)> = confirmed
+    let decoded_pool: Vec<(Uuid, String, String, Vec<f32>)> = confirmed
         .iter()
         .filter_map(|r| {
             r.contact_id.map(|cid| {

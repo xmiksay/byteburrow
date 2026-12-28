@@ -4,9 +4,9 @@ use serde::{Deserialize, Serialize};
 #[derive(Clone, Debug, PartialEq, DeriveEntityModel, Serialize, Deserialize)]
 #[sea_orm(table_name = "face_reference")]
 pub struct Model {
-    #[sea_orm(primary_key)]
-    pub id: i32,
-    pub contact_id: Option<i32>,
+    #[sea_orm(primary_key, auto_increment = false)]
+    pub id: Uuid,
+    pub contact_id: Option<Uuid>,
     pub hash: Vec<u8>,
     pub face_index: i16,
     pub bbox_x: i32,
@@ -33,4 +33,4 @@ pub struct Model {
 #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]
 pub enum Relation {}
 
-impl ActiveModelBehavior for ActiveModel {}
+super::uuid_pk_behavior!();

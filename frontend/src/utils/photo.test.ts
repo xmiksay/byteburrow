@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { groupPhotosByDate, photoYears, photoMonths, dateInputValue } from './photo'
+import { groupPhotosByDate, photoYears, photoMonths, dateInputValue, formatPhotoDate } from './photo'
 import type { Photo } from '../types'
 
 const photo = (hash: string, date?: string): Photo => ({ hash, date, keywords: [] }) as unknown as Photo
@@ -7,10 +7,10 @@ const photo = (hash: string, date?: string): Photo => ({ hash, date, keywords: [
 describe('groupPhotosByDate', () => {
   it('groups by day in first-seen order, undated last as Unknown', () => {
     const groups = groupPhotosByDate([
-      photo('a', '2024-05-02 10:00:00'),
+      photo('a', '2024-05-02T10:00:00Z'),
       photo('b'),
-      photo('c', '2024-05-02 11:00:00'),
-      photo('d', '2024-05-01 09:00:00'),
+      photo('c', '2024-05-02T23:30:00Z'),
+      photo('d', '2024-05-01T09:00:00Z'),
     ])
     expect(groups.map(g => [g.date, g.photos.map(p => p.hash)])).toEqual([
       ['2024-05-02', ['a', 'c']],
@@ -20,8 +20,16 @@ describe('groupPhotosByDate', () => {
   })
 })
 
+describe('formatPhotoDate', () => {
+  it('shows the UTC wall clock, whatever the viewer zone', () => {
+    const shown = formatPhotoDate('2024-05-02T23:30:00Z')
+    expect(shown).toContain('2024')
+    expect(shown).toMatch(/11:30|23:30/)
+  })
+})
+
 describe('photoYears / photoMonths', () => {
-  const photos = [photo('a', '2023-11-02'), photo('b', '2024-03-01'), photo('c', '2024-11-05'), photo('d')]
+  const photos = [photo('a', '2023-11-02T08:00:00Z'), photo('b', '2024-03-01T00:00:00Z'), photo('c', '2024-11-05T12:00:00Z'), photo('d')]
 
   it('lists distinct years newest first', () => {
     expect(photoYears(photos)).toEqual([2024, 2023])

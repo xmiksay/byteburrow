@@ -103,7 +103,7 @@ async fn setup_share(db: &DatabaseConnection) -> (String, std::path::PathBuf) {
     .await
     .expect("insert storage");
 
-    let now = Utc::now().naive_utc();
+    let now = Utc::now();
     let entry_model = entry::ActiveModel {
         storage_id: Set(stor.id),
         user_id: Set(owner.id),

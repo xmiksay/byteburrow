@@ -6,7 +6,7 @@ import { useRoute, useRouter } from 'vue-router'
  * a `/<route>/:<idParam>/:path` route: the URL is the source of truth, and
  * `onChange` runs whenever the selected root or path changes.
  */
-export function useRoutedDirectory<T extends { id: number }>(
+export function useRoutedDirectory<T extends { id: string }>(
   routeName: string,
   idParam: string,
   onChange: () => void,
@@ -20,10 +20,12 @@ export function useRoutedDirectory<T extends { id: number }>(
 
   const pathSegments = computed(() => currentPath.value.split('/').filter(s => s))
 
-  const routeId = () => (route.params[idParam] ? Number(route.params[idParam]) : undefined)
+  // Ids are UUIDs, which the API serves lowercase; the route accepts either
+  // case, so normalize before comparing.
+  const routeId = () => (route.params[idParam] as string | undefined)?.toLowerCase() || undefined
   const routePath = () => (route.params.path as string) || ''
 
-  const go = (id: number, path: string) =>
+  const go = (id: string, path: string) =>
     router.push({ name: routeName, params: { [idParam]: id, path } })
 
   /** Install the loaded roots; select the one in the URL, else redirect to the first. */
@@ -40,7 +42,7 @@ export function useRoutedDirectory<T extends { id: number }>(
     }
   }
 
-  const selectRoot = (id: number) => {
+  const selectRoot = (id: string) => {
     if (roots.value.some(r => r.id === id)) go(id, '')
   }
 

@@ -1,4 +1,5 @@
 use std::io;
+use uuid::Uuid;
 
 use sea_orm::{
     ColumnTrait, DatabaseConnection, DbBackend, EntityTrait, FromQueryResult, QueryFilter,
@@ -19,7 +20,7 @@ impl Storage {
     /// previous content and enqueue the new content's processing. A vanished
     /// entry is done; a file that changes while being hashed is an error so
     /// the task is retried once the writer settles.
-    pub async fn rehash_entry(db: &DatabaseConnection, entry_id: i32) -> anyhow::Result<()> {
+    pub async fn rehash_entry(db: &DatabaseConnection, entry_id: Uuid) -> anyhow::Result<()> {
         let Some(row) = entry::Entity::find_by_id(entry_id).one(db).await? else {
             return Ok(());
         };
@@ -64,10 +65,7 @@ impl Storage {
         entry::Entity::update_many()
             .col_expr(entry::Column::Hash, hash.clone().into())
             .col_expr(entry::Column::Size, (after.size as i64).into())
-            .col_expr(
-                entry::Column::ModifiedAt,
-                after.modified_at.naive_utc().into(),
-            )
+            .col_expr(entry::Column::ModifiedAt, after.modified_at.into())
             .filter(entry::Column::Id.eq(entry_id))
             .exec(&txn)
             .await?;

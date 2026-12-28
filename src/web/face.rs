@@ -40,6 +40,7 @@ use sea_orm::{
 };
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
+use uuid::Uuid;
 
 /// The hash column a face's visibility hangs on ([`ContentAccess::hash_filter`]).
 const FACE_HASH: &str = r#""face_reference"."hash""#;
@@ -49,8 +50,8 @@ const FACE_HASH: &str = r#""face_reference"."hash""#;
 /// comparability.
 #[derive(Debug, Serialize, utoipa::ToSchema)]
 pub struct FaceRefResponse {
-    pub id: i32,
-    pub contact_id: Option<i32>,
+    pub id: Uuid,
+    pub contact_id: Option<Uuid>,
     /// Hex-encoded content hash of the file the face was detected in.
     pub hash: String,
     /// 0-based index of this face within the file's detection list.
@@ -91,14 +92,14 @@ impl From<face_reference::Model> for FaceRefResponse {
 /// Set/replace/clear a face's human label. `null` clears the assignment.
 #[derive(Debug, Deserialize, utoipa::ToSchema)]
 pub struct AssignFaceRequest {
-    pub contact_id: Option<i32>,
+    pub contact_id: Option<Uuid>,
 }
 
 /// Confirm a face as an exemplar, optionally assigning a contact in the same
 /// call (`contact_id` overrides any existing assignment).
 #[derive(Debug, Deserialize, utoipa::ToSchema)]
 pub struct ConfirmFaceRequest {
-    pub contact_id: Option<i32>,
+    pub contact_id: Option<Uuid>,
 }
 
 /// Filters + pagination for the face list.
@@ -110,7 +111,7 @@ pub struct FaceRefQuery {
     /// Items per page (default 50, capped at 200).
     pub per_page: Option<u64>,
     /// Only faces labeled with this contact.
-    pub contact_id: Option<i32>,
+    pub contact_id: Option<Uuid>,
     /// Filter by exemplar state: `true` = confirmed exemplars only,
     /// `false` = suggestions only.
     pub confirmed: Option<bool>,
@@ -201,7 +202,7 @@ async fn list_face_refs_handler(
     put,
     path = "/api/face/refs/{id}/assignment",
     tag = "face",
-    params(("id" = i32, Path, description = "Face reference ID")),
+    params(("id" = Uuid, Path, description = "Face reference ID")),
     request_body = AssignFaceRequest,
     responses(
         (status = 200, description = "Label updated", body = FaceRefResponse),
@@ -213,7 +214,7 @@ async fn list_face_refs_handler(
 )]
 async fn assign_face_handler(
     auth: Auth,
-    Path(face_id): Path<i32>,
+    Path(face_id): Path<Uuid>,
     State(state): State<Arc<AppState>>,
     Json(payload): Json<AssignFaceRequest>,
 ) -> Result<Json<FaceRefResponse>, ApiError> {
@@ -257,7 +258,7 @@ async fn assign_face_handler(
     post,
     path = "/api/face/refs/{id}/confirm",
     tag = "face",
-    params(("id" = i32, Path, description = "Face reference ID")),
+    params(("id" = Uuid, Path, description = "Face reference ID")),
     request_body = ConfirmFaceRequest,
     responses(
         (status = 200, description = "Face confirmed, re-match queued", body = MessageResponse),
@@ -269,7 +270,7 @@ async fn assign_face_handler(
 )]
 async fn confirm_face_handler(
     auth: Auth,
-    Path(face_id): Path<i32>,
+    Path(face_id): Path<Uuid>,
     State(state): State<Arc<AppState>>,
     Json(payload): Json<ConfirmFaceRequest>,
 ) -> Result<impl IntoResponse, ApiError> {
@@ -312,7 +313,7 @@ async fn confirm_face_handler(
     delete,
     path = "/api/face/refs/{id}/confirm",
     tag = "face",
-    params(("id" = i32, Path, description = "Face reference ID")),
+    params(("id" = Uuid, Path, description = "Face reference ID")),
     responses(
         (status = 200, description = "Exemplar withdrawn, re-match queued", body = MessageResponse),
         (status = 403, description = "No write access to the face's file", body = ErrorResponse),
@@ -322,7 +323,7 @@ async fn confirm_face_handler(
 )]
 async fn unconfirm_face_handler(
     auth: Auth,
-    Path(face_id): Path<i32>,
+    Path(face_id): Path<Uuid>,
     State(state): State<Arc<AppState>>,
 ) -> Result<Json<MessageResponse>, ApiError> {
     let face = writable_face(&auth, face_id, &state).await?;
@@ -379,7 +380,7 @@ async fn queue_rematch(state: &AppState, scope: Option<(String, String)>) -> Res
 /// reach alike, so ids cannot be probed; 403 for one they see read-only.
 async fn writable_face(
     auth: &Auth,
-    face_id: i32,
+    face_id: Uuid,
     state: &AppState,
 ) -> Result<face_reference::Model, ApiError> {
     let mut access = ContentAccess::load(auth, &state.db).await?;

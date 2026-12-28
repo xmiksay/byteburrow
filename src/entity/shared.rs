@@ -4,21 +4,21 @@ use serde::{Deserialize, Serialize};
 #[derive(Clone, Debug, PartialEq, DeriveEntityModel, Eq, Serialize, Deserialize)]
 #[sea_orm(table_name = "shared")]
 pub struct Model {
-    #[sea_orm(primary_key, auto_increment = true)]
-    pub id: i32,
-    pub path_id: i32,
+    #[sea_orm(primary_key, auto_increment = false)]
+    pub id: Uuid,
+    pub path_id: Uuid,
     /// User who created this share (issue #32 / G1). Authoritative record of
     /// "my shares" ownership, independent of the backing entry's ownership.
-    pub owner_id: i32,
+    pub owner_id: Uuid,
     /// Public-link token: identifies the share (a capability link), stored
     /// plain so the owner can read the link back (ADR 0016).
     #[sea_orm(unique)]
     pub token: Option<String>,
     pub can_write: bool,
-    pub user_ids: Vec<i32>,
-    pub group_ids: Vec<i32>,
-    pub expires_at: Option<DateTime>,
-    pub created_at: DateTime,
+    pub user_ids: Vec<Uuid>,
+    pub group_ids: Vec<Uuid>,
+    pub expires_at: Option<DateTimeUtc>,
+    pub created_at: DateTimeUtc,
 }
 
 #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]
@@ -49,12 +49,12 @@ impl Related<super::user::Entity> for Entity {
     }
 }
 
-impl ActiveModelBehavior for ActiveModel {}
+super::uuid_pk_behavior!();
 
 impl Model {
     /// The share has an expiry and it is not after `now` (UTC): it grants
     /// nothing any more — not to its token, nor to its recipients.
-    pub fn is_expired(&self, now: DateTime) -> bool {
+    pub fn is_expired(&self, now: DateTimeUtc) -> bool {
         self.expires_at.is_some_and(|t| t <= now)
     }
 }
@@ -65,11 +65,11 @@ mod tests {
 
     #[test]
     fn expiry_is_checked_against_now() {
-        let now = chrono::Utc::now().naive_utc();
+        let now = chrono::Utc::now();
         let share = |expires_at| Model {
-            id: 1,
-            path_id: 1,
-            owner_id: 1,
+            id: Uuid::from_u128(1),
+            path_id: Uuid::from_u128(1),
+            owner_id: Uuid::from_u128(1),
             token: None,
             can_write: false,
             user_ids: vec![],

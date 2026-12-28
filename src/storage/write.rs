@@ -195,7 +195,7 @@ impl Storage {
                     parent_id,
                     entry_type: EntryType::File,
                     size: stat.size as i64,
-                    modified_at: stat.modified_at.naive_utc(),
+                    modified_at: stat.modified_at,
                     hash: Some(hash.clone()),
                 },
             )
@@ -250,7 +250,7 @@ impl Storage {
                     parent_id,
                     entry_type: EntryType::Directory,
                     size: 0,
-                    modified_at: stat.modified_at.naive_utc(),
+                    modified_at: stat.modified_at,
                     hash: None,
                 },
             )

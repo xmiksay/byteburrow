@@ -5,8 +5,9 @@ use crate::entity::{contact, face_reference};
 use crate::face_match::{Exemplar, MatchParams, bytes_to_floats, match_embedding};
 use anyhow::{Context, anyhow, bail};
 use clap::Subcommand;
-use sea_orm::{ActiveModelTrait, DatabaseConnection, EntityTrait, Set};
+use sea_orm::{ActiveModelTrait, DatabaseConnection, EntityTrait, QueryOrder, Set};
 use std::collections::HashMap;
+use uuid::Uuid;
 
 #[derive(Debug, Subcommand)]
 pub enum FaceCommand {
@@ -16,7 +17,7 @@ pub enum FaceCommand {
     /// is this contact and assign them to it (unconfirmed).
     Match {
         /// Contact ID to test candidate faces against
-        contact_id: i32,
+        contact_id: Uuid,
         /// Similarity threshold (0.0-1.0). Defaults to the configured
         /// `face_match_threshold`.
         #[arg(short, long)]
@@ -68,7 +69,7 @@ pub async fn run(command: FaceCommand) -> anyhow::Result<()> {
     }
 }
 
-async fn contact_names(db: &DatabaseConnection) -> anyhow::Result<HashMap<i32, String>> {
+async fn contact_names(db: &DatabaseConnection) -> anyhow::Result<HashMap<Uuid, String>> {
     let contacts = contact::Entity::find()
         .all(db)
         .await
@@ -76,7 +77,7 @@ async fn contact_names(db: &DatabaseConnection) -> anyhow::Result<HashMap<i32, S
     Ok(contacts.into_iter().map(|c| (c.id, c.name)).collect())
 }
 
-fn contact_name(names: &HashMap<i32, String>, id: Option<i32>) -> &str {
+fn contact_name(names: &HashMap<Uuid, String>, id: Option<Uuid>) -> &str {
     id.and_then(|id| names.get(&id))
         .map(String::as_str)
         .unwrap_or("-")
@@ -84,6 +85,7 @@ fn contact_name(names: &HashMap<i32, String>, id: Option<i32>) -> &str {
 
 async fn list(db: &DatabaseConnection) -> anyhow::Result<()> {
     let refs = face_reference::Entity::find()
+        .order_by_asc(face_reference::Column::Id)
         .all(db)
         .await
         .context("listing face references")?;
@@ -94,14 +96,14 @@ async fn list(db: &DatabaseConnection) -> anyhow::Result<()> {
     let names = contact_names(db).await?;
 
     println!(
-        "\n{:<5} {:<66} {:<6} {:<10} {:<20} {:<30} {:<9} Bbox",
+        "\n{:<36} {:<66} {:<6} {:<10} {:<20} {:<30} {:<9} Bbox",
         "ID", "Hash", "Face#", "Confirmed", "Contact", "Model", "Embed"
     );
-    println!("{}", "-".repeat(160));
+    println!("{}", "-".repeat(191));
     for r in &refs {
         println!(
-            "{:<5} {:<66} {:<6} {:<10} {:<20} {:<30} {:<9} {}x{}+{}+{}",
-            r.id,
+            "{:<36} {:<66} {:<6} {:<10} {:<20} {:<30} {:<9} {}x{}+{}+{}",
+            r.id.to_string(),
             hex::encode(&r.hash),
             r.face_index,
             if r.confirmed { "YES" } else { "no" },
@@ -120,7 +122,7 @@ async fn list(db: &DatabaseConnection) -> anyhow::Result<()> {
 
 async fn match_contact(
     db: &DatabaseConnection,
-    contact_id: i32,
+    contact_id: Uuid,
     params: MatchParams,
 ) -> anyhow::Result<()> {
     let contact = contact::Entity::find_by_id(contact_id)
@@ -136,7 +138,7 @@ async fn match_contact(
         .all(db)
         .await
         .context("listing face references")?;
-    let confirmed: Vec<(i32, &face_reference::Model, Vec<f32>)> = all_refs
+    let confirmed: Vec<(Uuid, &face_reference::Model, Vec<f32>)> = all_refs
         .iter()
         .filter(|r| r.confirmed)
         .filter_map(|r| {
@@ -196,16 +198,16 @@ async fn match_contact(
 
     let names = contact_names(db).await?;
     println!(
-        "{:<10} {:<10} {:<5} {:<66} {:<6} {:<20}",
+        "{:<10} {:<10} {:<36} {:<66} {:<6} {:<20}",
         "Similarity", "RunnerUp", "ID", "Hash", "Face#", "Contact"
     );
-    println!("{}", "-".repeat(120));
+    println!("{}", "-".repeat(151));
     for (sim, runner_up, r) in &matches {
         println!(
-            "{:<10.4} {:<10} {:<5} {:<66} {:<6} {:<20}",
+            "{:<10.4} {:<10} {:<36} {:<66} {:<6} {:<20}",
             sim,
             runner_up.map_or_else(|| "-".to_string(), |s| format!("{s:.4}")),
-            r.id,
+            r.id.to_string(),
             hex::encode(&r.hash),
             r.face_index,
             contact_name(&names, r.contact_id),

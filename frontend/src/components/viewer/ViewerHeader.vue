@@ -5,7 +5,7 @@ import { getBasename } from '../../utils/file'
 
 withDefaults(defineProps<{
   entry: DirectoryEntry
-  tagName: (tagId: number) => string
+  tagName: (tagId: string) => string
   isAdmin: boolean
   canFullscreen?: boolean
 }>(), { canFullscreen: true })

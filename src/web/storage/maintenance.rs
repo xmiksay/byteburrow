@@ -18,6 +18,7 @@ use axum::{
 use serde::Deserialize;
 use std::sync::Arc;
 use tracing::instrument;
+use uuid::Uuid;
 
 /// `?path=&mode=` of the hash trigger.
 #[derive(Debug, Deserialize, utoipa::IntoParams)]
@@ -36,7 +37,7 @@ pub(super) struct HashQuery {
     post,
     path = "/api/storage/{id}/hash",
     tag = "thumbnail",
-    params(("id" = i32, Path, description = "Storage ID"), HashQuery),
+    params(("id" = Uuid, Path, description = "Storage ID"), HashQuery),
     responses(
         (status = 200, description = "Processing job queued", body = MessageResponse),
     ),
@@ -45,7 +46,7 @@ pub(super) struct HashQuery {
 #[instrument(skip_all, fields(path = %query.path))]
 pub(super) async fn trigger_hash_handler(
     auth: Auth,
-    AxumPath(storage_id): AxumPath<i32>,
+    AxumPath(storage_id): AxumPath<Uuid>,
     Query(query): Query<HashQuery>,
     State(state): State<Arc<AppState>>,
 ) -> Result<impl IntoResponse, ApiError> {
@@ -120,7 +121,7 @@ pub struct ScanResponse {
     post,
     path = "/api/storage/{id}/scan",
     tag = "storage",
-    params(("id" = i32, Path, description = "Storage ID")),
+    params(("id" = Uuid, Path, description = "Storage ID")),
     responses(
         (status = 200, description = "Scan finished; summary of what was done", body = ScanResponse),
         (status = 401, description = "Authentication required", body = ErrorResponse),
@@ -132,7 +133,7 @@ pub struct ScanResponse {
 #[instrument(skip(state, auth))]
 pub(super) async fn scan_storage_handler(
     auth: Auth,
-    AxumPath(storage_id): AxumPath<i32>,
+    AxumPath(storage_id): AxumPath<Uuid>,
     State(state): State<Arc<AppState>>,
 ) -> Result<Json<ScanResponse>, ApiError> {
     let storage = StorageWrapper::find_by_id(&state.db, storage_id)
@@ -148,7 +149,7 @@ pub(super) async fn scan_storage_handler(
     let summary = storage.scan(&state.db, "").await.map_err(write_err)?;
 
     tracing::info!(
-        storage_id,
+        %storage_id,
         created = summary.created,
         queued = summary.queued,
         "Storage scan complete"

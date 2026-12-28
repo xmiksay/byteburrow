@@ -4,6 +4,7 @@
 //! (`Config`, rate limiters, credential cache) is set up here once and
 //! fixtures use unique names ([`uniq`]).
 #![allow(dead_code)]
+use uuid::Uuid;
 
 #[path = "../../../src/test_db_guard.rs"]
 mod test_db_guard;
@@ -76,7 +77,16 @@ pub async fn test_db() -> &'static DatabaseConnection {
         let db = byteburrow::connect(&Config::get().database_url, 10)
             .await
             .expect("connect to test database");
-        Migrator::up(&db, None).await.expect("run migrations");
+        // The guarded `*_test` DB is disposable: recreate a pre-baseline
+        // (#93) schema instead of failing on it.
+        match byteburrow::migration::ensure_not_pre_baseline(&db).await {
+            Ok(()) => Migrator::up(&db, None).await.expect("run migrations"),
+            Err(sea_orm::DbErr::Migration(_)) => {
+                eprintln!("test database has a pre-baseline schema; recreating it (migrate fresh)");
+                Migrator::fresh(&db).await.expect("recreate test database");
+            }
+            Err(e) => panic!("check migration history: {e}"),
+        }
         db
     })
     .await
@@ -143,6 +153,57 @@ pub async fn make_storage(
     (stor, root)
 }
 
+/// A storage owned by `owner` with `default_group`, rooted in a fresh temp
+/// dir (share access resolves paths inside the root, so it must exist).
+pub async fn storage_for(
+    db: &DatabaseConnection,
+    owner: Uuid,
+    default_group: Uuid,
+) -> storage::Model {
+    let root = std::env::temp_dir().join(format!("byteburrow_it_{}", uniq()));
+    std::fs::create_dir_all(&root).expect("create storage root");
+    storage::ActiveModel {
+        name: Set(format!("it_storage_{}", uniq())),
+        description: Set(None),
+        path: Set(root.to_string_lossy().into_owned()),
+        default_user: Set(owner),
+        default_group: Set(default_group),
+        ignore_patterns: Set(String::new()),
+        ..Default::default()
+    }
+    .insert(db)
+    .await
+    .expect("insert storage")
+}
+
+/// A file entry row at a unique path (no file on disk), optionally hashed.
+pub async fn file_entry(
+    db: &DatabaseConnection,
+    stor: &storage::Model,
+    owner: Uuid,
+    group: Uuid,
+    hash: Option<Vec<u8>>,
+) -> entry::Model {
+    let now = Utc::now();
+    entry::ActiveModel {
+        storage_id: Set(stor.id),
+        user_id: Set(owner),
+        group_id: Set(group),
+        parent_id: Set(None),
+        path: Set(format!("it_entry_{}", uniq())),
+        hash: Set(hash),
+        entry_type: Set(EntryType::File),
+        notify: Set(false),
+        size: Set(0),
+        modified_at: Set(now),
+        created_at: Set(now),
+        ..Default::default()
+    }
+    .insert(db)
+    .await
+    .expect("insert entry")
+}
+
 /// Create a directory entry at `path` and share it with `recipient`.
 /// Returns the share id.
 pub async fn share_dir(
@@ -151,8 +212,8 @@ pub async fn share_dir(
     path: &str,
     recipient: &user::Model,
     can_write: bool,
-) -> i32 {
-    let now = Utc::now().naive_utc();
+) -> Uuid {
+    let now = Utc::now();
     let e = dir_entry(db, stor, path).await;
     shared::ActiveModel {
         path_id: Set(e.id),
@@ -182,7 +243,7 @@ pub async fn dir_entry(db: &DatabaseConnection, stor: &storage::Model, path: &st
     {
         return e;
     }
-    let now = Utc::now().naive_utc();
+    let now = Utc::now();
     entry::ActiveModel {
         storage_id: Set(stor.id),
         user_id: Set(stor.default_user),
@@ -218,7 +279,7 @@ pub async fn public_share(
         user_ids: Set(vec![]),
         group_ids: Set(vec![]),
         expires_at: Set(None),
-        created_at: Set(Utc::now().naive_utc()),
+        created_at: Set(Utc::now()),
         ..Default::default()
     }
     .insert(db)
@@ -321,4 +382,25 @@ pub async fn run_task(
         tokio::time::sleep(std::time::Duration::from_millis(50)).await;
     }
     panic!("task ({kind}, {params_key}) never finished");
+}
+
+/// A JSON id field (a UUID string, #93) as a `Uuid`; `None` when absent or
+/// not a UUID.
+pub fn json_uuid(v: &serde_json::Value) -> Option<uuid::Uuid> {
+    v.as_str()?.parse().ok()
+}
+
+/// A response body as text.
+pub async fn body_string(res: axum::response::Response) -> String {
+    let bytes = axum::body::to_bytes(res.into_body(), usize::MAX)
+        .await
+        .expect("read body");
+    String::from_utf8_lossy(&bytes).into_owned()
+}
+
+/// A JSON `{"tags": [...]}` request body of tag ids `ns` (as `Uuid::from_u128`;
+/// `meta.tags` holds ids without an FK, so no tag rows are needed).
+pub fn tags_body(ns: &[u128]) -> Body {
+    let tags: Vec<Uuid> = ns.iter().map(|&n| Uuid::from_u128(n)).collect();
+    Body::from(serde_json::json!({ "tags": tags }).to_string())
 }

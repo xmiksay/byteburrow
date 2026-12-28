@@ -953,16 +953,16 @@ export interface components {
         AppPasswordResponse: {
             /** Format: date-time */
             created_at: string;
-            /** Format: int32 */
-            id: number;
+            /** Format: uuid */
+            id: string;
             /** Format: date-time */
             last_used_at?: string | null;
             name: string;
         };
         /** @description Set/replace/clear a face's human label. `null` clears the assignment. */
         AssignFaceRequest: {
-            /** Format: int32 */
-            contact_id?: number | null;
+            /** Format: uuid */
+            contact_id?: string | null;
         };
         /** @description Change password request */
         ChangePasswordRequest: {
@@ -973,8 +973,8 @@ export interface components {
          *     call (`contact_id` overrides any existing assignment).
          */
         ConfirmFaceRequest: {
-            /** Format: int32 */
-            contact_id?: number | null;
+            /** Format: uuid */
+            contact_id?: string | null;
         };
         /** @description A named person faces can be matched to. */
         ContactResponse: {
@@ -983,8 +983,8 @@ export interface components {
              * @description Faces of this contact that are confirmed exemplars.
              */
             confirmed_faces: number;
-            /** Format: int32 */
-            id: number;
+            /** Format: uuid */
+            id: string;
             name: string;
             /**
              * Format: int64
@@ -1015,10 +1015,10 @@ export interface components {
         };
         /** @description Create storage request */
         CreateStorageRequest: {
-            /** Format: int32 */
-            default_group: number;
-            /** Format: int32 */
-            default_user: number;
+            /** Format: uuid */
+            default_group: string;
+            /** Format: uuid */
+            default_user: string;
             description?: string | null;
             ignore_patterns?: string | null;
             name: string;
@@ -1043,8 +1043,8 @@ export interface components {
         CreatedAppPasswordResponse: {
             /** Format: date-time */
             created_at: string;
-            /** Format: int32 */
-            id: number;
+            /** Format: uuid */
+            id: string;
             name: string;
             /** @description The app password. Shown once; store it in the client now. */
             token: string;
@@ -1053,27 +1053,27 @@ export interface components {
             /** Format: date-time */
             created_at: string;
             entry_type: components["schemas"]["EntryType"];
-            /** Format: int32 */
-            group_id?: number | null;
+            /** Format: uuid */
+            group_id?: string | null;
             hash?: number[] | null;
-            /** Format: int32 */
-            id?: number | null;
+            /** Format: uuid */
+            id?: string | null;
             /** Format: date-time */
             modified_at: string;
             notify: boolean;
-            /** Format: int32 */
-            parent_id?: number | null;
+            /** Format: uuid */
+            parent_id?: string | null;
             path: string;
             /** Format: int64 */
             size: number;
             /**
-             * Format: int32
+             * Format: uuid
              * @description `None` (with `user_id`, `group_id`, `id`, `parent_id`) only in a
              *     share-token holder's view, which must not reveal them.
              */
-            storage_id?: number | null;
-            /** Format: int32 */
-            user_id?: number | null;
+            storage_id?: string | null;
+            /** Format: uuid */
+            user_id?: string | null;
         };
         /** @description Directory listing response: the entries under a path. */
         DirectoryListingResponse: {
@@ -1081,11 +1081,11 @@ export interface components {
             /** @description Normalized (slash-trimmed) directory path, in the caller's view. */
             path: string;
             /**
-             * Format: int32
+             * Format: uuid
              * @description The storage; `null` for a share-token holder, who never learns it
              *     (nor the entries' ids or owners).
              */
-            storage_id?: number | null;
+            storage_id?: string | null;
         };
         /**
          * @description Entry type enum - File, Directory, or Symlink
@@ -1112,8 +1112,8 @@ export interface components {
             bbox_y: number;
             /** @description Exemplar: part of the matching pool. */
             confirmed: boolean;
-            /** Format: int32 */
-            contact_id?: number | null;
+            /** Format: uuid */
+            contact_id?: string | null;
             /** Format: int32 */
             dim: number;
             /**
@@ -1123,8 +1123,8 @@ export interface components {
             face_index: number;
             /** @description Hex-encoded content hash of the file the face was detected in. */
             hash: string;
-            /** Format: int32 */
-            id: number;
+            /** Format: uuid */
+            id: string;
             model_id: string;
             model_version: string;
             /** @description Human label that the re-match pass must not overwrite. */
@@ -1133,8 +1133,8 @@ export interface components {
         /** @description Group response */
         GroupResponse: {
             description?: string | null;
-            /** Format: int32 */
-            id: number;
+            /** Format: uuid */
+            id: string;
             name: string;
         };
         /** @description Health check response. */
@@ -1165,8 +1165,8 @@ export interface components {
         /** @description Current-user summary returned by `GET /api/user/me`. */
         MeResponse: {
             admin: boolean;
-            /** Format: int32 */
-            id: number;
+            /** Format: uuid */
+            id: string;
             name: string;
             username: string;
         };
@@ -1186,7 +1186,7 @@ export interface components {
             custom: unknown;
             hash: string;
             keywords: string[];
-            tags: number[];
+            tags: string[];
         };
         /**
          * @description A single page of results plus the metadata a client needs to walk the rest.
@@ -1197,8 +1197,8 @@ export interface components {
             items: {
                 /** Format: date-time */
                 created_at: string;
-                /** Format: int32 */
-                id: number;
+                /** Format: uuid */
+                id: string;
                 /** Format: date-time */
                 last_used_at?: string | null;
                 name: string;
@@ -1241,8 +1241,8 @@ export interface components {
                 bbox_y: number;
                 /** @description Exemplar: part of the matching pool. */
                 confirmed: boolean;
-                /** Format: int32 */
-                contact_id?: number | null;
+                /** Format: uuid */
+                contact_id?: string | null;
                 /** Format: int32 */
                 dim: number;
                 /**
@@ -1252,8 +1252,8 @@ export interface components {
                 face_index: number;
                 /** @description Hex-encoded content hash of the file the face was detected in. */
                 hash: string;
-                /** Format: int32 */
-                id: number;
+                /** Format: uuid */
+                id: string;
                 model_id: string;
                 model_version: string;
                 /** @description Human label that the re-match pass must not overwrite. */
@@ -1288,8 +1288,8 @@ export interface components {
             /** @description Items in this page. */
             items: {
                 description?: string | null;
-                /** Format: int32 */
-                id: number;
+                /** Format: uuid */
+                id: string;
                 name: string;
             }[];
             /**
@@ -1320,13 +1320,13 @@ export interface components {
         Page_StorageResponse: {
             /** @description Items in this page. */
             items: {
-                /** Format: int32 */
-                default_group: number;
-                /** Format: int32 */
-                default_user: number;
+                /** Format: uuid */
+                default_group: string;
+                /** Format: uuid */
+                default_user: string;
                 description?: string | null;
-                /** Format: int32 */
-                id: number;
+                /** Format: uuid */
+                id: string;
                 ignore_patterns: string;
                 name: string;
                 /** @description Filesystem root of the storage. */
@@ -1361,8 +1361,8 @@ export interface components {
             /** @description Items in this page. */
             items: {
                 description?: string | null;
-                /** Format: int32 */
-                id: number;
+                /** Format: uuid */
+                id: string;
                 name: string;
             }[];
             /**
@@ -1396,8 +1396,8 @@ export interface components {
                 admin: boolean;
                 description?: string | null;
                 enabled: boolean;
-                /** Format: int32 */
-                id: number;
+                /** Format: uuid */
+                id: string;
                 name: string;
                 username: string;
             }[];
@@ -1423,6 +1423,13 @@ export interface components {
             total_pages: number;
         };
         PhotoResponse: {
+            /**
+             * Format: date-time
+             * @description When the photo was taken (EXIF `DateTimeOriginal`), RFC 3339 in UTC
+             *     like every other API timestamp. Without an EXIF offset the civil time
+             *     is stored as UTC, so the UTC wall clock is the camera's; the year /
+             *     month / day listings bucket by UTC too.
+             */
             date?: string | null;
             hash: string;
             keywords: string[];
@@ -1437,8 +1444,8 @@ export interface components {
              *     provider is configured / resolves it.
              */
             place?: string | null;
-            /** Format: int32 */
-            storage_id?: number | null;
+            /** Format: uuid */
+            storage_id?: string | null;
         };
         /** @description Rename (move) entry request: the new path. */
         RenameEntryRequest: {
@@ -1466,9 +1473,9 @@ export interface components {
              *     absent means never on create and *keeps the current expiry* on update.
              */
             expires_in_days?: number | null;
-            group_ids: number[];
+            group_ids: string[];
             public_link: boolean;
-            user_ids: number[];
+            user_ids: string[];
         };
         /**
          * @description What a share-token holder may know about its share: never the share's
@@ -1500,27 +1507,27 @@ export interface components {
             entry_type: components["schemas"]["EntryType"];
             /** Format: date-time */
             expires_at?: string | null;
-            group_ids: number[];
+            group_ids: string[];
             has_public_link: boolean;
-            /** Format: int32 */
-            id: number;
-            /** Format: int32 */
-            owner_id: number;
+            /** Format: uuid */
+            id: string;
+            /** Format: uuid */
+            owner_id: string;
             path: string;
-            /** Format: int32 */
-            storage_id: number;
+            /** Format: uuid */
+            storage_id: string;
             token?: string | null;
-            user_ids: number[];
+            user_ids: string[];
         };
         /** @description Storage response */
         StorageResponse: {
-            /** Format: int32 */
-            default_group: number;
-            /** Format: int32 */
-            default_user: number;
+            /** Format: uuid */
+            default_group: string;
+            /** Format: uuid */
+            default_user: string;
             description?: string | null;
-            /** Format: int32 */
-            id: number;
+            /** Format: uuid */
+            id: string;
             ignore_patterns: string;
             name: string;
             /** @description Filesystem root of the storage. */
@@ -1529,8 +1536,8 @@ export interface components {
         /** @description Tag response */
         TagResponse: {
             description?: string | null;
-            /** Format: int32 */
-            id: number;
+            /** Format: uuid */
+            id: string;
             name: string;
         };
         /** @description Rename contact request */
@@ -1539,7 +1546,7 @@ export interface components {
         };
         /** @description Update entry tags request */
         UpdateEntryTagsRequest: {
-            tags: number[];
+            tags: string[];
         };
         /** @description Update group request */
         UpdateGroupRequest: {
@@ -1548,10 +1555,10 @@ export interface components {
         };
         /** @description Update storage request (all fields optional) */
         UpdateStorageRequest: {
-            /** Format: int32 */
-            default_group?: number | null;
-            /** Format: int32 */
-            default_user?: number | null;
+            /** Format: uuid */
+            default_group?: string | null;
+            /** Format: uuid */
+            default_user?: string | null;
             description?: string | null;
             ignore_patterns?: string | null;
             name?: string | null;
@@ -1576,8 +1583,8 @@ export interface components {
             admin: boolean;
             description?: string | null;
             enabled: boolean;
-            /** Format: int32 */
-            id: number;
+            /** Format: uuid */
+            id: string;
             name: string;
             username: string;
         };
@@ -1665,7 +1672,7 @@ export interface operations {
             header?: never;
             path: {
                 /** @description Contact ID */
-                id: number;
+                id: string;
             };
             cookie?: never;
         };
@@ -1719,7 +1726,7 @@ export interface operations {
             header?: never;
             path: {
                 /** @description Contact ID */
-                id: number;
+                id: string;
             };
             cookie?: never;
         };
@@ -1762,7 +1769,7 @@ export interface operations {
                 /** @description Items per page (default 50, capped at 200). */
                 per_page?: number;
                 /** @description Only faces labeled with this contact. */
-                contact_id?: number;
+                contact_id?: string;
                 /**
                  * @description Filter by exemplar state: `true` = confirmed exemplars only,
                  *     `false` = suggestions only.
@@ -1794,7 +1801,7 @@ export interface operations {
             header?: never;
             path: {
                 /** @description Face reference ID */
-                id: number;
+                id: string;
             };
             cookie?: never;
         };
@@ -1848,7 +1855,7 @@ export interface operations {
             header?: never;
             path: {
                 /** @description Face reference ID */
-                id: number;
+                id: string;
             };
             cookie?: never;
         };
@@ -1902,7 +1909,7 @@ export interface operations {
             header?: never;
             path: {
                 /** @description Face reference ID */
-                id: number;
+                id: string;
             };
             cookie?: never;
         };
@@ -2048,7 +2055,7 @@ export interface operations {
             header?: never;
             path: {
                 /** @description Group ID */
-                id: number;
+                id: string;
             };
             cookie?: never;
         };
@@ -2089,7 +2096,7 @@ export interface operations {
             header?: never;
             path: {
                 /** @description Group ID */
-                id: number;
+                id: string;
             };
             cookie?: never;
         };
@@ -2143,7 +2150,7 @@ export interface operations {
             header?: never;
             path: {
                 /** @description Group ID */
-                id: number;
+                id: string;
             };
             cookie?: never;
         };
@@ -2808,7 +2815,7 @@ export interface operations {
             header?: never;
             path: {
                 /** @description Share ID */
-                share_id: number;
+                share_id: string;
             };
             cookie?: never;
         };
@@ -2849,7 +2856,7 @@ export interface operations {
             header?: never;
             path: {
                 /** @description Share ID */
-                share_id: number;
+                share_id: string;
             };
             cookie?: never;
         };
@@ -2903,7 +2910,7 @@ export interface operations {
             header?: never;
             path: {
                 /** @description Share ID */
-                share_id: number;
+                share_id: string;
             };
             cookie?: never;
         };
@@ -3109,7 +3116,7 @@ export interface operations {
             header?: never;
             path: {
                 /** @description Storage ID */
-                id: number;
+                id: string;
             };
             cookie?: never;
         };
@@ -3150,7 +3157,7 @@ export interface operations {
             header?: never;
             path: {
                 /** @description Storage ID */
-                id: number;
+                id: string;
             };
             cookie?: never;
         };
@@ -3213,7 +3220,7 @@ export interface operations {
             header?: never;
             path: {
                 /** @description Storage ID */
-                id: number;
+                id: string;
             };
             cookie?: never;
         };
@@ -3264,7 +3271,7 @@ export interface operations {
             header?: never;
             path: {
                 /** @description Storage ID */
-                id: number;
+                id: string;
             };
             cookie?: never;
         };
@@ -3314,7 +3321,7 @@ export interface operations {
             header?: never;
             path: {
                 /** @description Storage ID */
-                id: number;
+                id: string;
             };
             cookie?: never;
         };
@@ -3362,7 +3369,7 @@ export interface operations {
             header?: never;
             path: {
                 /** @description Storage ID */
-                id: number;
+                id: string;
             };
             cookie?: never;
         };
@@ -3406,7 +3413,7 @@ export interface operations {
             header?: never;
             path: {
                 /** @description Storage ID */
-                id: number;
+                id: string;
             };
             cookie?: never;
         };
@@ -3454,7 +3461,7 @@ export interface operations {
             header?: never;
             path: {
                 /** @description Storage ID */
-                id: number;
+                id: string;
             };
             cookie?: never;
         };
@@ -3513,7 +3520,7 @@ export interface operations {
             header?: never;
             path: {
                 /** @description Storage ID */
-                id: number;
+                id: string;
             };
             cookie?: never;
         };
@@ -3539,7 +3546,7 @@ export interface operations {
             header?: never;
             path: {
                 /** @description Storage ID */
-                id: number;
+                id: string;
                 /** @description File path; every segment percent-encoded */
                 path: string;
             };
@@ -3592,7 +3599,7 @@ export interface operations {
             header?: never;
             path: {
                 /** @description Storage ID */
-                id: number;
+                id: string;
                 /** @description File path; every segment percent-encoded */
                 path: string;
             };
@@ -3639,7 +3646,7 @@ export interface operations {
             header?: never;
             path: {
                 /** @description Storage ID */
-                id: number;
+                id: string;
             };
             cookie?: never;
         };
@@ -3692,7 +3699,7 @@ export interface operations {
             header?: never;
             path: {
                 /** @description Storage ID */
-                id: number;
+                id: string;
             };
             cookie?: never;
         };
@@ -3718,7 +3725,7 @@ export interface operations {
             header?: never;
             path: {
                 /** @description Storage ID */
-                id: number;
+                id: string;
             };
             cookie?: never;
         };
@@ -3839,7 +3846,7 @@ export interface operations {
             header?: never;
             path: {
                 /** @description Tag ID */
-                id: number;
+                id: string;
             };
             cookie?: never;
         };
@@ -3871,7 +3878,7 @@ export interface operations {
             header?: never;
             path: {
                 /** @description Tag ID */
-                id: number;
+                id: string;
             };
             cookie?: never;
         };
@@ -3925,7 +3932,7 @@ export interface operations {
             header?: never;
             path: {
                 /** @description Tag ID */
-                id: number;
+                id: string;
             };
             cookie?: never;
         };
@@ -4223,7 +4230,7 @@ export interface operations {
             header?: never;
             path: {
                 /** @description App password ID */
-                id: number;
+                id: string;
             };
             cookie?: never;
         };
@@ -4273,7 +4280,7 @@ export interface operations {
             header?: never;
             path: {
                 /** @description User ID */
-                id: number;
+                id: string;
             };
             cookie?: never;
         };
@@ -4314,7 +4321,7 @@ export interface operations {
             header?: never;
             path: {
                 /** @description User ID */
-                id: number;
+                id: string;
             };
             cookie?: never;
         };
@@ -4368,7 +4375,7 @@ export interface operations {
             header?: never;
             path: {
                 /** @description User ID */
-                id: number;
+                id: string;
             };
             cookie?: never;
         };
@@ -4416,7 +4423,7 @@ export interface operations {
             header?: never;
             path: {
                 /** @description User ID */
-                id: number;
+                id: string;
             };
             cookie?: never;
         };

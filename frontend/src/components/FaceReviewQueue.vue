@@ -25,10 +25,10 @@ const totalPages = ref(1)
 const total = ref(0)
 const loading = ref(false)
 const error = ref<string | null>(null)
-const busyFaceId = ref<number | null>(null)
+const busyFaceId = ref<string | null>(null)
 
 const filters = reactive({
-  contactId: '' as '' | number,
+  contactId: '' as '' | string,
   confirmed: 'all' as 'all' | 'yes' | 'no',
   unassigned: false,
 })
@@ -71,7 +71,7 @@ watch(
   () => fetchFaces(),
 )
 
-const assign = async (face: FaceRef, contactId: number | null) => {
+const assign = async (face: FaceRef, contactId: string | null) => {
   try {
     busyFaceId.value = face.id
     await faceService.assignFace(face.id, { contact_id: contactId })
@@ -135,7 +135,7 @@ onMounted(fetchFaces)
       </label>
       <label class="filter">
         <span>Contact</span>
-        <select v-model.number="filters.contactId">
+        <select v-model="filters.contactId">
           <option value="">All</option>
           <option v-for="contact in contacts" :key="contact.id" :value="contact.id">
             {{ contact.name }}

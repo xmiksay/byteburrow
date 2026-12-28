@@ -1,4 +1,5 @@
 use super::*;
+use uuid::Uuid;
 
 fn io_err(kind: std::io::ErrorKind) -> anyhow::Error {
     std::io::Error::from(kind).into()
@@ -81,7 +82,7 @@ async fn task_row_by_hash(db: &DatabaseConnection, hash: &[u8]) -> task::Model {
         .expect("task row")
 }
 
-async fn task_status(db: &DatabaseConnection, id: i64) -> String {
+async fn task_status(db: &DatabaseConnection, id: Uuid) -> String {
     use sea_orm::EntityTrait;
     task::Entity::find_by_id(id)
         .one(db)

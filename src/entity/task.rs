@@ -8,22 +8,22 @@ use sea_orm::entity::prelude::*;
 #[derive(Clone, Debug, PartialEq, DeriveEntityModel)]
 #[sea_orm(table_name = "task")]
 pub struct Model {
-    #[sea_orm(primary_key)]
-    pub id: i64,
+    #[sea_orm(primary_key, auto_increment = false)]
+    pub id: Uuid,
     pub hash: Vec<u8>,
     pub kind: String,
     pub params: Json,
     pub params_key: String,
     /// `pending` | `leased` | `done` | `failed`.
     pub status: String,
-    pub lease_until: Option<DateTimeWithTimeZone>,
+    pub lease_until: Option<DateTimeUtc>,
     pub attempts: i32,
-    pub next_attempt_at: DateTimeWithTimeZone,
+    pub next_attempt_at: DateTimeUtc,
     pub last_error: Option<String>,
-    pub created_at: DateTimeWithTimeZone,
+    pub created_at: DateTimeUtc,
 }
 
 #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]
 pub enum Relation {}
 
-impl ActiveModelBehavior for ActiveModel {}
+super::uuid_pk_behavior!();

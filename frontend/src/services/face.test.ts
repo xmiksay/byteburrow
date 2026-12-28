@@ -2,6 +2,12 @@ import { describe, it, expect, afterEach, vi } from 'vitest'
 import { faceService } from './face'
 import { fetchCall, jsonResponse } from '../utils/fetchMock'
 
+const C7 = '0193f6a0-7c1e-7d2a-9b3c-000000000007'
+const F3 = '0193f6a0-7c1e-7d2a-9b3c-000000000003'
+const F4 = '0193f6a0-7c1e-7d2a-9b3c-000000000004'
+const C9 = '0193f6a0-7c1e-7d2a-9b3c-000000000009'
+const F12 = '0193f6a0-7c1e-7d2a-9b3c-000000000012'
+
 describe('faceService', () => {
   afterEach(() => {
     vi.restoreAllMocks()
@@ -28,10 +34,10 @@ describe('faceService', () => {
       .mockResolvedValue(jsonResponse({ items: [], page: 1, per_page: 50, total: 0, total_pages: 1 }))
     vi.stubGlobal('fetch', fetchMock)
 
-    await faceService.getRefs({ contact_id: 7, confirmed: true, unassigned: true }, 2, 25)
+    await faceService.getRefs({ contact_id: C7, confirmed: true, unassigned: true }, 2, 25)
 
     expect((await fetchCall(fetchMock.mock.calls[0])).url).toBe(
-      '/api/face/refs?page=2&per_page=25&contact_id=7&confirmed=true&unassigned=true',
+      `/api/face/refs?page=2&per_page=25&contact_id=${C7}&confirmed=true&unassigned=true`,
     )
   })
 
@@ -50,22 +56,22 @@ describe('faceService', () => {
     const fetchMock = vi.fn().mockImplementation(() => Promise.resolve(jsonResponse({ message: 'ok' })))
     vi.stubGlobal('fetch', fetchMock)
 
-    await faceService.confirmFace(3)
-    await faceService.confirmFace(4, 9)
+    await faceService.confirmFace(F3)
+    await faceService.confirmFace(F4, C9)
 
     const [first, second] = await Promise.all(fetchMock.mock.calls.map(fetchCall))
-    expect(first).toEqual({ url: '/api/face/refs/3/confirm', method: 'POST', body: {} })
-    expect(second).toEqual({ url: '/api/face/refs/4/confirm', method: 'POST', body: { contact_id: 9 } })
+    expect(first).toEqual({ url: `/api/face/refs/${F3}/confirm`, method: 'POST', body: {} })
+    expect(second).toEqual({ url: `/api/face/refs/${F4}/confirm`, method: 'POST', body: { contact_id: C9 } })
   })
 
   it('clears a label by assigning null', async () => {
-    const fetchMock = vi.fn().mockResolvedValue(jsonResponse({ id: 1 }))
+    const fetchMock = vi.fn().mockResolvedValue(jsonResponse({ id: F12 }))
     vi.stubGlobal('fetch', fetchMock)
 
-    await faceService.assignFace(12, { contact_id: null })
+    await faceService.assignFace(F12, { contact_id: null })
 
     expect(await fetchCall(fetchMock.mock.calls[0])).toEqual({
-      url: '/api/face/refs/12/assignment',
+      url: `/api/face/refs/${F12}/assignment`,
       method: 'PUT',
       body: { contact_id: null },
     })

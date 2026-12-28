@@ -21,11 +21,12 @@ use axum::{
 use sea_orm::{EntityTrait, Set};
 use std::sync::Arc;
 use tracing::instrument;
+use uuid::Uuid;
 
 /// Load a share and its entry, for the entry's owner.
 async fn owned_share(
     auth: &Auth,
-    share_id: i32,
+    share_id: Uuid,
     db: &sea_orm::DatabaseConnection,
 ) -> Result<(shared::Model, entry::Model), ApiError> {
     let share = shared::Entity::find_by_id(share_id)
@@ -46,7 +47,7 @@ async fn owned_share(
     get,
     path = "/api/shares/{share_id}",
     tag = "share",
-    params(("share_id" = i32, Path, description = "Share ID")),
+    params(("share_id" = Uuid, Path, description = "Share ID")),
     responses(
         (status = 200, description = "The share", body = ShareResponse),
         (status = 403, description = "Not the entry's owner", body = ErrorResponse),
@@ -57,7 +58,7 @@ async fn owned_share(
 #[instrument(skip_all)]
 pub(crate) async fn get_share_handler(
     auth: Auth,
-    Path(share_id): Path<i32>,
+    Path(share_id): Path<Uuid>,
     State(state): State<Arc<AppState>>,
 ) -> Result<Json<ShareResponse>, ApiError> {
     let (share, row) = owned_share(&auth, share_id, &state.db).await?;
@@ -72,7 +73,7 @@ pub(crate) async fn get_share_handler(
     put,
     path = "/api/shares/{share_id}",
     tag = "share",
-    params(("share_id" = i32, Path, description = "Share ID")),
+    params(("share_id" = Uuid, Path, description = "Share ID")),
     request_body = ShareEntryRequest,
     responses(
         (status = 200, description = "Share updated", body = ShareResponse),
@@ -85,7 +86,7 @@ pub(crate) async fn get_share_handler(
 #[instrument(skip_all)]
 pub(crate) async fn update_share_handler(
     auth: Auth,
-    Path(share_id): Path<i32>,
+    Path(share_id): Path<Uuid>,
     State(state): State<Arc<AppState>>,
     Json(payload): Json<ShareEntryRequest>,
 ) -> Result<Json<ShareResponse>, ApiError> {
@@ -117,7 +118,7 @@ pub(crate) async fn update_share_handler(
     delete,
     path = "/api/shares/{share_id}",
     tag = "share",
-    params(("share_id" = i32, Path, description = "Share ID")),
+    params(("share_id" = Uuid, Path, description = "Share ID")),
     responses(
         (status = 200, description = "Share deleted", body = MessageResponse),
         (status = 403, description = "Not the entry's owner, or an app password", body = ErrorResponse),
@@ -128,7 +129,7 @@ pub(crate) async fn update_share_handler(
 #[instrument(skip_all)]
 pub(crate) async fn delete_share_handler(
     auth: Auth,
-    Path(share_id): Path<i32>,
+    Path(share_id): Path<Uuid>,
     State(state): State<Arc<AppState>>,
 ) -> Result<Json<MessageResponse>, ApiError> {
     require_session(&auth)?;

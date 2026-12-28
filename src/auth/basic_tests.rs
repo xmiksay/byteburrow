@@ -51,12 +51,15 @@ fn dummy_hash_is_a_default_params_argon2id_hash() {
 #[test]
 fn cache_returns_fresh_entries_and_drops_expired() {
     let cache = CredentialCache::new(Duration::from_secs(60), 8);
-    cache.insert("k".into(), 1, "h".into());
+    cache.insert("k".into(), Uuid::from_u128(1), "h".into());
     let hit = cache.get("k").expect("hit");
-    assert_eq!((hit.user_id, hit.password_hash.as_str()), (1, "h"));
+    assert_eq!(
+        (hit.user_id, hit.password_hash.as_str()),
+        (Uuid::from_u128(1), "h")
+    );
 
     let expired = CredentialCache::new(Duration::ZERO, 8);
-    expired.insert("k".into(), 1, "h".into());
+    expired.insert("k".into(), Uuid::from_u128(1), "h".into());
     assert!(expired.get("k").is_none());
     assert_eq!(expired.len(), 0, "expired entry is removed on lookup");
 }
@@ -64,9 +67,9 @@ fn cache_returns_fresh_entries_and_drops_expired() {
 #[test]
 fn cache_is_bounded_and_evicts_oldest() {
     let cache = CredentialCache::new(Duration::from_secs(60), 2);
-    cache.insert("a".into(), 1, "h".into());
-    cache.insert("b".into(), 2, "h".into());
-    cache.insert("c".into(), 3, "h".into());
+    cache.insert("a".into(), Uuid::from_u128(1), "h".into());
+    cache.insert("b".into(), Uuid::from_u128(2), "h".into());
+    cache.insert("c".into(), Uuid::from_u128(3), "h".into());
     assert_eq!(cache.len(), 2);
     assert!(cache.get("a").is_none(), "oldest entry evicted");
     assert!(cache.get("b").is_some());

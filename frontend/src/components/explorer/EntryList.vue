@@ -9,7 +9,7 @@ import Thumb from '../Thumb.vue'
 export type EntryAction = 'rename' | 'delete' | 'tags' | 'hash' | 'share'
 
 const props = withDefaults(defineProps<{
-  storageId: number
+  storageId: string
   /** The filtered, sorted entries to show. */
   entries: DirectoryEntry[]
   /** Size of the unfiltered listing, to tell "empty" from "nothing matches". */
@@ -18,7 +18,7 @@ const props = withDefaults(defineProps<{
   showParent: boolean
   /** Row actions after View/Download, in display order. */
   actions: EntryAction[]
-  tagName: (tagId: number) => string
+  tagName: (tagId: string) => string
   actionsWidth?: string
 }>(), { actionsWidth: '140px' })
 

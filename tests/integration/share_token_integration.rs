@@ -229,17 +229,17 @@ fn recipients_use_storage_routes_from_with_me() {
             .as_array()
             .expect("array")
             .iter()
-            .find(|s| s["id"] == share_id)
+            .find(|s| s["id"] == share_id.to_string())
             .expect("share listed");
-        assert_eq!(mine["storage_id"], stor.id);
+        assert_eq!(mine["storage_id"], stor.id.to_string());
         assert_eq!(mine["path"], "shared");
         assert_eq!(mine["entry_type"], "Directory");
 
         let (s, body) = get(format!("/api/storage/{}/entries?path=shared", stor.id)).await;
         assert_eq!(s, StatusCode::OK);
         let listing: serde_json::Value = serde_json::from_str(&body).expect("json");
-        assert_eq!(listing["storage_id"], stor.id);
-        assert_eq!(listing["entries"][0]["storage_id"], stor.id);
+        assert_eq!(listing["storage_id"], stor.id.to_string());
+        assert_eq!(listing["entries"][0]["storage_id"], stor.id.to_string());
         let (s, body) = get(format!("/api/storage/{}/raw/shared/f.txt", stor.id)).await;
         assert_eq!((s, body.as_str()), (StatusCode::OK, "hi"));
         // The share-by-id routes are gone; the share id is management only.

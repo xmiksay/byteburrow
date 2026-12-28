@@ -3,7 +3,9 @@
 use crate::{auth::Auth, entity::user};
 use anyhow::{Context, anyhow, bail};
 use clap::{Args, Subcommand};
-use sea_orm::{ActiveModelTrait, ColumnTrait, DatabaseConnection, EntityTrait, QueryFilter, Set};
+use sea_orm::{
+    ActiveModelTrait, ColumnTrait, DatabaseConnection, EntityTrait, QueryFilter, QueryOrder, Set,
+};
 use secrecy::ExposeSecret;
 
 #[derive(Debug, Subcommand)]
@@ -124,6 +126,7 @@ async fn add(db: &DatabaseConnection, args: AddUserArgs) -> anyhow::Result<()> {
 
 async fn list(db: &DatabaseConnection) -> anyhow::Result<()> {
     let users = user::Entity::find()
+        .order_by_asc(user::Column::Id)
         .all(db)
         .await
         .context("listing users")?;
@@ -133,15 +136,15 @@ async fn list(db: &DatabaseConnection) -> anyhow::Result<()> {
     }
 
     println!(
-        "\n{:<6} {:<20} {:<30} {:<8} {:<8}",
+        "\n{:<36} {:<20} {:<30} {:<8} {:<8}",
         "ID", "Username", "Name", "Admin", "Enabled"
     );
-    println!("{}", "-".repeat(80));
+    println!("{}", "-".repeat(110));
     let yes_no = |b: bool| if b { "Yes" } else { "No" };
     for user in users {
         println!(
-            "{:<6} {:<20} {:<30} {:<8} {:<8}",
-            user.id,
+            "{:<36} {:<20} {:<30} {:<8} {:<8}",
+            user.id.to_string(),
             user.username,
             user.name,
             yes_no(user.admin),

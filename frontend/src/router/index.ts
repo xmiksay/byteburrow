@@ -27,7 +27,7 @@ const routes: RouteRecordRaw[] = [
         meta: { title: 'Files' }
     },
     {
-        path: '/shared/:shareId(\\d+)/:path(.*)?',
+        path: '/shared/:shareId([0-9a-fA-F-]{36})/:path(.*)?',
         name: 'shared',
         component: SharedWithMe,
         meta: { title: 'Shared with Me' }

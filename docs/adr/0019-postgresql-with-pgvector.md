@@ -41,3 +41,15 @@ cannot afford. `pgvector` does it in SQL with an HNSW index.
   (unlike the worker, whose absence only delays processing).
 - A DB host needs `pgvector` from its distribution or built for it.
 - Developers need `pgvector` in their local Postgres.
+
+## Note (2026-12-28): extension in the baseline
+
+#93 implemented decisions 1 and 5: the baseline migration
+(`src/migration/m20261228_000001_baseline.rs`) runs `CREATE EXTENSION IF NOT
+EXISTS vector` first and fails the migration (and so `serve`, which migrates
+on start) with "could not create the pgvector extension (ADR 0019)" when it
+is not installed or the role may not create it; its `down` keeps the extension. CI runs on
+`pgvector/pgvector:pg18`. No table uses a vector column yet — the face and
+embedding tables come with #94. Validated by
+`tests/integration/schema_baseline_integration.rs` (the extension exists
+after `up` on an empty database).

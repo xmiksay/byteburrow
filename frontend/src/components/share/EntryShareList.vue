@@ -6,12 +6,12 @@ import type { Shared } from '../../types'
 defineProps<{
   shares: Shared[]
   loading: boolean
-  editingShareId: number | null
+  editingShareId: string | null
   /** The recipients of a share, as display text. */
   targetNames: (share: Shared) => string
 }>()
 
-const emit = defineEmits<{ edit: [share: Shared]; delete: [shareId: number] }>()
+const emit = defineEmits<{ edit: [share: Shared]; delete: [shareId: string] }>()
 
 const formatDate = (dateStr?: string | null) => {
   if (!dateStr) return 'Never'

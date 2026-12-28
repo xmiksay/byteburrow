@@ -167,3 +167,8 @@ Two kinds of sharing, deliberately different:
   full re-match are admin-only); confirming a face adds it to the global
   exemplar pool, so a writable recipient's confirmation influences matching
   everywhere — accepted, like tags on the per-hash `meta` row.
+
+## Note (2026-12-28): UUID ids
+
+Since #93 every row id is a UUIDv7, so "access to a share by numeric id"
+above is access by its UUID; the scope rules are unchanged.

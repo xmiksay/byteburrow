@@ -3,7 +3,7 @@ import { ref } from 'vue'
 import { userService } from '../services/user'
 
 const props = defineProps<{
-  userId: number
+  userId: string
   userName: string
 }>()
 

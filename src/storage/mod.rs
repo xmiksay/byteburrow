@@ -1,13 +1,14 @@
 use crate::entity::entry::{self, EntryType};
 use crate::entity::storage;
 use anyhow::{Context, Result};
-use chrono::{DateTime, TimeZone, Utc};
+use chrono::{DateTime, Utc};
 use sea_orm::{ColumnTrait, EntityTrait, QueryFilter};
 use serde::{Deserialize, Serialize};
 use std::io;
 use std::path::PathBuf;
 use tokio::fs;
 use tracing::instrument;
+use uuid::Uuid;
 
 mod content_type;
 mod copy;
@@ -54,13 +55,13 @@ impl EntryStat {
 
 #[derive(Debug, Serialize, Deserialize, Clone, utoipa::ToSchema)]
 pub struct DirectoryEntry {
-    pub id: Option<i32>,
+    pub id: Option<Uuid>,
     /// `None` (with `user_id`, `group_id`, `id`, `parent_id`) only in a
     /// share-token holder's view, which must not reveal them.
-    pub storage_id: Option<i32>,
-    pub user_id: Option<i32>,
-    pub group_id: Option<i32>,
-    pub parent_id: Option<i32>,
+    pub storage_id: Option<Uuid>,
+    pub user_id: Option<Uuid>,
+    pub group_id: Option<Uuid>,
+    pub parent_id: Option<Uuid>,
     pub path: String,
     pub hash: Option<Vec<u8>>,
     pub entry_type: EntryType,
@@ -83,8 +84,8 @@ impl From<entry::Model> for DirectoryEntry {
             entry_type: model.entry_type,
             notify: model.notify,
             size: model.size,
-            modified_at: Utc.from_utc_datetime(&model.modified_at),
-            created_at: Utc.from_utc_datetime(&model.created_at),
+            modified_at: model.modified_at,
+            created_at: model.created_at,
         }
     }
 }
@@ -98,7 +99,7 @@ impl Storage {
     #[instrument(skip(db))]
     pub async fn find_by_id(
         db: &sea_orm::DatabaseConnection,
-        id: i32,
+        id: Uuid,
     ) -> Result<Self, sea_orm::DbErr> {
         let model = storage::Entity::find_by_id(id).one(db).await?;
         model.map(Self::new).ok_or_else(|| {

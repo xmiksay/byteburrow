@@ -5,6 +5,7 @@
 //! owner is unaffected.
 
 use crate::common;
+use uuid::Uuid;
 
 use axum::body::Body;
 use axum::http::{Method, Request, StatusCode, header};
@@ -14,7 +15,7 @@ use std::os::unix::fs::symlink;
 struct Fixture {
     db: sea_orm::DatabaseConnection,
     root: std::path::PathBuf,
-    sid: i32,
+    sid: Uuid,
     owner_cookie: String,
     /// Recipient of the writable share `album/`: Bearer, cookie, DAV Basic.
     bearer: String,

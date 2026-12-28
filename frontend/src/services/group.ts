@@ -12,11 +12,11 @@ export const groupService = {
     return unwrap(client.POST('/api/group', { body }))
   },
 
-  updateGroup(id: number, body: UpdateGroupRequest): Promise<Group> {
+  updateGroup(id: string, body: UpdateGroupRequest): Promise<Group> {
     return unwrap(client.PUT('/api/group/{id}', { params: { path: { id } }, body }))
   },
 
-  async deleteGroup(id: number): Promise<void> {
+  async deleteGroup(id: string): Promise<void> {
     await unwrap(client.DELETE('/api/group/{id}', { params: { path: { id } } }))
   },
 }

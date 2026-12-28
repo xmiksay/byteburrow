@@ -1,5 +1,6 @@
 use super::*;
 use std::sync::atomic::{AtomicU32, Ordering};
+use uuid::Uuid;
 
 static COUNTER: AtomicU32 = AtomicU32::new(0);
 
@@ -15,12 +16,12 @@ async fn temp_storage() -> Storage {
     fs::write(root.join("inside.txt"), b"inside").await.unwrap();
 
     Storage::new(storage::Model {
-        id: 1,
+        id: Uuid::from_u128(1),
         name: "test".to_string(),
         description: None,
         path: root.to_string_lossy().into_owned(),
-        default_user: 1,
-        default_group: 1,
+        default_user: Uuid::from_u128(1),
+        default_group: Uuid::from_u128(1),
         ignore_patterns: String::new(),
     })
 }
@@ -83,10 +84,10 @@ async fn resolve_safe_path_lexical_treats_leading_slash_as_relative() {
 /// Uses a caller-supplied `storage_id` so each DB-backed test isolates its
 /// rows from the others (all share one migrated test database).
 async fn temp_storage_with_tree() -> Storage {
-    temp_storage_with_tree_id(9001).await
+    temp_storage_with_tree_id(Uuid::from_u128(9001)).await
 }
 
-async fn temp_storage_with_tree_id(storage_id: i32) -> Storage {
+async fn temp_storage_with_tree_id(storage_id: Uuid) -> Storage {
     let n = COUNTER.fetch_add(1, Ordering::Relaxed);
     let root = std::env::temp_dir().join(format!(
         "byteburrow_storage_tree_{}_{}",
@@ -105,8 +106,8 @@ async fn temp_storage_with_tree_id(storage_id: i32) -> Storage {
         name: "test".to_string(),
         description: None,
         path: root.to_string_lossy().into_owned(),
-        default_user: 1,
-        default_group: 1,
+        default_user: Uuid::from_u128(1),
+        default_group: Uuid::from_u128(1),
         ignore_patterns: String::new(),
     })
 }

@@ -13,11 +13,14 @@ use axum::{
     extract::{Path, Query, State},
     routing::{get, post},
 };
-use sea_orm::{ActiveModelTrait, ColumnTrait, EntityTrait, PaginatorTrait, QueryFilter, Set};
+use sea_orm::{
+    ActiveModelTrait, ColumnTrait, EntityTrait, PaginatorTrait, QueryFilter, QueryOrder, Set,
+};
 use secrecy::{ExposeSecret, SecretString};
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 use utoipa::ToSchema;
+use uuid::Uuid;
 
 mod session;
 pub use session::*;
@@ -25,7 +28,7 @@ pub use session::*;
 /// User response (without password)
 #[derive(Debug, Serialize, ToSchema)]
 pub struct UserResponse {
-    pub id: i32,
+    pub id: Uuid,
     pub name: String,
     pub description: Option<String>,
     pub username: String,
@@ -110,7 +113,10 @@ async fn list_users_handler(
 ) -> Result<Json<Page<UserResponse>>, ApiError> {
     require_admin(&auth)?;
 
-    let paginator = user::Entity::find().paginate(&state.db, pagination.per_page());
+    // UUIDv7 ids are time-ordered: a stable insertion-order listing (#93).
+    let paginator = user::Entity::find()
+        .order_by_asc(user::Column::Id)
+        .paginate(&state.db, pagination.per_page());
     let total = paginator.num_items().await?;
     let users = paginator.fetch_page(pagination.page_index()).await?;
     let items = users.into_iter().map(UserResponse::from).collect();
@@ -124,7 +130,7 @@ async fn list_users_handler(
     get,
     path = "/api/user/{id}",
     tag = "user",
-    params(("id" = i32, Path, description = "User ID")),
+    params(("id" = Uuid, Path, description = "User ID")),
     responses(
         (status = 200, description = "User found", body = UserResponse),
         (status = 403, description = "Admin access required", body = ErrorResponse),
@@ -134,7 +140,7 @@ async fn list_users_handler(
 )]
 async fn get_user_handler(
     auth: Auth,
-    Path(user_id): Path<i32>,
+    Path(user_id): Path<Uuid>,
     State(state): State<Arc<AppState>>,
 ) -> Result<Json<UserResponse>, ApiError> {
     require_admin(&auth)?;
@@ -202,7 +208,7 @@ async fn create_user_handler(
     put,
     path = "/api/user/{id}",
     tag = "user",
-    params(("id" = i32, Path, description = "User ID")),
+    params(("id" = Uuid, Path, description = "User ID")),
     request_body = UpdateUserRequest,
     responses(
         (status = 200, description = "User updated", body = UserResponse),
@@ -214,7 +220,7 @@ async fn create_user_handler(
 )]
 async fn update_user_handler(
     auth: Auth,
-    Path(user_id): Path<i32>,
+    Path(user_id): Path<Uuid>,
     State(state): State<Arc<AppState>>,
     Json(payload): Json<UpdateUserRequest>,
 ) -> Result<Json<UserResponse>, ApiError> {
@@ -290,7 +296,7 @@ async fn update_user_handler(
     delete,
     path = "/api/user/{id}",
     tag = "user",
-    params(("id" = i32, Path, description = "User ID")),
+    params(("id" = Uuid, Path, description = "User ID")),
     responses(
         (status = 200, description = "User deleted"),
         (status = 400, description = "Cannot delete own account", body = ErrorResponse),
@@ -301,7 +307,7 @@ async fn update_user_handler(
 )]
 async fn delete_user_handler(
     auth: Auth,
-    Path(user_id): Path<i32>,
+    Path(user_id): Path<Uuid>,
     State(state): State<Arc<AppState>>,
 ) -> Result<Json<MessageResponse>, ApiError> {
     require_admin(&auth)?;

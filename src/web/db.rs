@@ -3,6 +3,7 @@
 
 use super::{ApiError, bad_request};
 use sea_orm::DatabaseConnection;
+use uuid::Uuid;
 
 // ---------------------------------------------------------------------------
 // Unique-name validation (DRY-2)
@@ -99,7 +100,7 @@ pub fn apply_optional<T>(field: &mut T, value: Option<T>) {
 }
 
 /// Helper function to verify a user exists by ID
-pub async fn require_user_exists(user_id: i32, db: &DatabaseConnection) -> Result<(), ApiError> {
+pub async fn require_user_exists(user_id: Uuid, db: &DatabaseConnection) -> Result<(), ApiError> {
     let exists = crate::auth::user_exists(user_id, db).await?;
     if !exists {
         return Err(bad_request(format!("User with id {user_id} not found")));
@@ -108,7 +109,7 @@ pub async fn require_user_exists(user_id: i32, db: &DatabaseConnection) -> Resul
 }
 
 /// Helper function to verify a group exists by ID
-pub async fn require_group_exists(group_id: i32, db: &DatabaseConnection) -> Result<(), ApiError> {
+pub async fn require_group_exists(group_id: Uuid, db: &DatabaseConnection) -> Result<(), ApiError> {
     let exists = crate::auth::group_exists(group_id, db).await?;
     if !exists {
         return Err(bad_request(format!("Group with id {group_id} not found")));
@@ -118,7 +119,7 @@ pub async fn require_group_exists(group_id: i32, db: &DatabaseConnection) -> Res
 
 /// Helper function to verify a face contact exists by ID (#26).
 pub async fn require_contact_exists(
-    contact_id: i32,
+    contact_id: Uuid,
     db: &DatabaseConnection,
 ) -> Result<(), ApiError> {
     use crate::entity::contact;

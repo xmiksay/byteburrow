@@ -5,13 +5,13 @@ import { groupService } from '../services/group'
 import type { Group } from '../types'
 
 const props = defineProps<{
-  modelValue: number | number[]
+  modelValue: string | string[]
   multiple?: boolean
   error?: string
 }>()
 
 const emit = defineEmits<{
-  (e: 'update:modelValue', value: number | number[]): void
+  (e: 'update:modelValue', value: string | string[]): void
 }>()
 
 const groups = ref<Group[]>([])
@@ -22,10 +22,10 @@ const dropdownRef = ref<HTMLElement | null>(null)
 
 const selectedGroups = computed(() => {
   if (props.multiple) {
-    const ids = props.modelValue as number[]
+    const ids = props.modelValue as string[]
     return groups.value.filter(g => ids.includes(g.id))
   } else {
-    const id = props.modelValue as number
+    const id = props.modelValue as string
     return groups.value.filter(g => g.id === id)
   }
 })
@@ -51,16 +51,16 @@ const fetchGroups = async () => {
   }
 }
 
-const isSelected = (groupId: number) => {
+const isSelected = (groupId: string) => {
   if (props.multiple) {
-    return (props.modelValue as number[]).includes(groupId)
+    return (props.modelValue as string[]).includes(groupId)
   }
   return props.modelValue === groupId
 }
 
 const selectGroup = (group: Group) => {
   if (props.multiple) {
-    const currentValues = [...(props.modelValue as number[])]
+    const currentValues = [...(props.modelValue as string[])]
     const index = currentValues.indexOf(group.id)
     if (index === -1) {
       currentValues.push(group.id)

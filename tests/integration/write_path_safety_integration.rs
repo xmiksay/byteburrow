@@ -5,6 +5,7 @@
 //! cleans up their tasks and per-hash data.
 
 use crate::common;
+use uuid::Uuid;
 
 use std::sync::Arc;
 
@@ -19,7 +20,7 @@ use common::{
 };
 use sea_orm::{ActiveModelTrait, ColumnTrait, DatabaseConnection, EntityTrait, QueryFilter, Set};
 
-async fn row(db: &DatabaseConnection, storage_id: i32, path: &str) -> Option<entry::Model> {
+async fn row(db: &DatabaseConnection, storage_id: Uuid, path: &str) -> Option<entry::Model> {
     entry::Entity::find()
         .filter(entry::Column::StorageId.eq(storage_id))
         .filter(entry::Column::Path.eq(path))
@@ -28,7 +29,7 @@ async fn row(db: &DatabaseConnection, storage_id: i32, path: &str) -> Option<ent
         .expect("query entry")
 }
 
-fn dav(method: &str, storage_id: i32, from: &str, to: &str, auth: &str) -> Request<Body> {
+fn dav(method: &str, storage_id: Uuid, from: &str, to: &str, auth: &str) -> Request<Body> {
     Request::builder()
         .method(method)
         .uri(format!("/dav/storage/{storage_id}/{from}"))

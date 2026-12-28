@@ -5,13 +5,13 @@ import { userService } from '../services/user'
 import type { User } from '../types'
 
 const props = defineProps<{
-  modelValue: number | number[]
+  modelValue: string | string[]
   multiple?: boolean
   error?: string
 }>()
 
 const emit = defineEmits<{
-  (e: 'update:modelValue', value: number | number[]): void
+  (e: 'update:modelValue', value: string | string[]): void
 }>()
 
 const users = ref<User[]>([])
@@ -22,10 +22,10 @@ const dropdownRef = ref<HTMLElement | null>(null)
 
 const selectedUsers = computed(() => {
   if (props.multiple) {
-    const ids = props.modelValue as number[]
+    const ids = props.modelValue as string[]
     return users.value.filter(u => ids.includes(u.id))
   } else {
-    const id = props.modelValue as number
+    const id = props.modelValue as string
     return users.value.filter(u => u.id === id)
   }
 })
@@ -52,16 +52,16 @@ const fetchUsers = async () => {
   }
 }
 
-const isSelected = (userId: number) => {
+const isSelected = (userId: string) => {
   if (props.multiple) {
-    return (props.modelValue as number[]).includes(userId)
+    return (props.modelValue as string[]).includes(userId)
   }
   return props.modelValue === userId
 }
 
 const selectUser = (user: User) => {
   if (props.multiple) {
-    const currentValues = [...(props.modelValue as number[])]
+    const currentValues = [...(props.modelValue as string[])]
     const index = currentValues.indexOf(user.id)
     if (index === -1) {
       currentValues.push(user.id)

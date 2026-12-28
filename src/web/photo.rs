@@ -12,11 +12,12 @@ use sea_orm::sea_query::Condition;
 use sea_orm::{ColumnTrait, EntityTrait, JoinType, QueryFilter, QueryOrder, QuerySelect};
 use serde::Serialize;
 use std::sync::Arc;
+use uuid::Uuid;
 
 #[derive(Debug, Serialize, utoipa::ToSchema)]
 pub struct PhotoResponse {
     pub hash: String,
-    pub storage_id: Option<i32>,
+    pub storage_id: Option<Uuid>,
     pub path: Option<String>,
     pub latitude: Option<f64>,
     pub longitude: Option<f64>,
@@ -24,7 +25,11 @@ pub struct PhotoResponse {
     /// reverse-geocoding provider seam (`crate::geo`, #2); `null` until a
     /// provider is configured / resolves it.
     pub place: Option<String>,
-    pub date: Option<String>,
+    /// When the photo was taken (EXIF `DateTimeOriginal`), RFC 3339 in UTC
+    /// like every other API timestamp. Without an EXIF offset the civil time
+    /// is stored as UTC, so the UTC wall clock is the camera's; the year /
+    /// month / day listings bucket by UTC too.
+    pub date: Option<chrono::DateTime<chrono::Utc>>,
     pub keywords: Vec<String>,
 }
 
@@ -86,7 +91,7 @@ async fn visible_photos(
             latitude: p.latitude,
             longitude: p.longitude,
             place: p.place,
-            date: p.date.map(|d| d.to_string()),
+            date: p.date,
             keywords: p.keywords,
         });
     }
@@ -96,8 +101,8 @@ async fn visible_photos(
 /// Photos taken in `[start, end)`.
 fn taken_between(start: NaiveDateTime, end: NaiveDateTime) -> Condition {
     Condition::all()
-        .add(photo::Column::Date.gte(start))
-        .add(photo::Column::Date.lt(end))
+        .add(photo::Column::Date.gte(start.and_utc()))
+        .add(photo::Column::Date.lt(end.and_utc()))
 }
 
 /// Compute the inclusive-start / exclusive-end `NaiveDateTime` range covering

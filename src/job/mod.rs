@@ -1,3 +1,4 @@
+use uuid::Uuid;
 mod exif;
 mod face;
 mod metadata;
@@ -30,7 +31,7 @@ const HEARTBEAT: Duration = Duration::from_secs(queue::LEASE_SECS as u64 / 3);
 /// concurrently and record each outcome. Returns how many were claimed.
 async fn run_batch(
     db: &DatabaseConnection,
-    ids: Option<&[i64]>,
+    ids: Option<&[Uuid]>,
     max: u64,
 ) -> anyhow::Result<usize> {
     let tasks = queue::claim(db, &queue::CORE_KINDS, ids, max).await?;
@@ -49,14 +50,14 @@ async fn run_claimed(db: &DatabaseConnection, tasks: Vec<task::Model>) -> usize 
             Ok(()) => queue::complete(db, &task).await,
             Err(e) => {
                 let retryable = is_transient(e);
-                warn!(task_id = task.id, kind = %task.kind, attempts = task.attempts,
+                warn!(task_id = %task.id, kind = %task.kind, attempts = task.attempts,
                       retryable, error = %format!("{e:#}"), "Task failed");
                 queue::fail(db, &task, &format!("{e:#}"), retryable).await
             }
         };
         if let Err(e) = recorded {
             // The lease expires and the task is claimed again.
-            error!(task_id = task.id, error = %e, "Task outcome not recorded");
+            error!(task_id = %task.id, error = %e, "Task outcome not recorded");
         }
     });
     futures_util::future::join_all(runs).await;
@@ -91,7 +92,7 @@ fn panic_message(panic: &(dyn std::any::Any + Send)) -> String {
 /// tasks.
 pub async fn run_tasks_until_settled(
     db: &DatabaseConnection,
-    ids: &[i64],
+    ids: &[Uuid],
 ) -> anyhow::Result<usize> {
     let mut total = 0;
     loop {
@@ -133,8 +134,8 @@ async fn execute_leased(
                 Ok(true) => {}
                 // Another claimer holds it now; finishing is harmless (the
                 // outcome is not recorded), the work is idempotent.
-                Ok(false) => warn!(task_id = task.id, "Task lease lost while running"),
-                Err(e) => warn!(task_id = task.id, error = %e, "Renewing a task lease failed"),
+                Ok(false) => warn!(task_id = %task.id, "Task lease lost while running"),
+                Err(e) => warn!(task_id = %task.id, error = %e, "Renewing a task lease failed"),
             }
         }
     };
@@ -147,8 +148,8 @@ async fn execute(db: &DatabaseConnection, task: &task::Model) -> anyhow::Result<
             let entry_id = task
                 .params
                 .get("entry_id")
-                .and_then(|v| v.as_i64())
-                .and_then(|v| i32::try_from(v).ok())
+                .and_then(|v| v.as_str())
+                .and_then(|v| Uuid::parse_str(v).ok())
                 .ok_or_else(|| anyhow::anyhow!("hash task without entry_id"))?;
             Storage::rehash_entry(db, entry_id).await?;
         }

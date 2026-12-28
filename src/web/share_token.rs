@@ -47,7 +47,7 @@ pub struct ShareInfoResponse {
     /// `File` or `Directory`.
     pub entry_type: entry::EntryType,
     pub can_write: bool,
-    pub expires_at: Option<chrono::NaiveDateTime>,
+    pub expires_at: Option<chrono::DateTime<chrono::Utc>>,
 }
 
 /// Info about the caller's share token

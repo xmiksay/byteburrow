@@ -7,6 +7,7 @@ use axum::{
     response::{IntoResponse, Response},
 };
 use std::sync::Arc;
+use uuid::Uuid;
 
 use crate::auth::Auth;
 use crate::storage::Storage;
@@ -116,7 +117,7 @@ fn parse_lock_owner(body: &Bytes) -> String {
 pub(super) async fn unlock_handler(
     auth: &Auth,
     state: &Arc<AppState>,
-    storage_id: i32,
+    storage_id: Uuid,
     path: &str,
     headers: &HeaderMap,
 ) -> Result<Response, ApiError> {
@@ -146,7 +147,7 @@ pub(super) async fn unlock_handler(
 /// Translates a blocking [`LockConflict`](super::lock::LockConflict) into an `ApiError::Locked` (→ 423)
 /// so handlers can use `?`. RFC 4918 §10.6 requires the lock token in the body.
 pub(super) fn enforce_lock_for_write(
-    storage_id: i32,
+    storage_id: Uuid,
     path: &str,
     auth: &Auth,
     if_header_tokens: &[String],

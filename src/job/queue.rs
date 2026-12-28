@@ -12,6 +12,7 @@
 
 use std::sync::LazyLock;
 use std::time::Duration;
+use uuid::Uuid;
 
 use chrono::{DateTime, Utc};
 use sea_orm::{ConnectionTrait, DbBackend, DbErr, FromQueryResult, Statement, Value};
@@ -105,7 +106,7 @@ pub async fn enqueue<C: ConnectionTrait>(
         OnExisting::RearmFailed => format!("{REARM} WHERE task.status = 'failed'"),
     };
     let sql = format!(
-        "INSERT INTO task (hash, kind, params, params_key) VALUES ($1, $2, $3, $4) \
+        "INSERT INTO task (id, hash, kind, params, params_key) VALUES ($5, $1, $2, $3, $4) \
          ON CONFLICT (hash, kind, params_key) {conflict}"
     );
     db.execute_raw(Statement::from_sql_and_values(
@@ -116,6 +117,7 @@ pub async fn enqueue<C: ConnectionTrait>(
             kind.into(),
             params.into(),
             params_key.into(),
+            crate::entity::new_id().into(),
         ],
     ))
     .await?;
@@ -128,7 +130,7 @@ pub async fn enqueue<C: ConnectionTrait>(
 /// unhashed file keeps the queued (or failed) task instead of resetting it.
 pub async fn enqueue_rehash<C: ConnectionTrait>(
     db: &C,
-    entry_id: i32,
+    entry_id: Uuid,
     size: u64,
     modified_at: DateTime<Utc>,
     on_existing: OnExisting,
@@ -144,7 +146,7 @@ pub async fn enqueue_rehash<C: ConnectionTrait>(
     .await
 }
 
-fn rehash_params(entry_id: i32, size: u64, modified_at: DateTime<Utc>) -> serde_json::Value {
+fn rehash_params(entry_id: Uuid, size: u64, modified_at: DateTime<Utc>) -> serde_json::Value {
     json!({ "entry_id": entry_id, "size": size, "mtime": modified_at.timestamp_micros() })
 }
 
@@ -229,16 +231,16 @@ pub fn rematch_scope(params: &serde_json::Value) -> Option<(String, String)> {
 pub async fn claim<C: ConnectionTrait>(
     db: &C,
     kinds: &[&str],
-    ids: Option<&[i64]>,
+    ids: Option<&[Uuid]>,
     max: u64,
 ) -> Result<Vec<task::Model>, DbErr> {
-    let ids = || Value::from(ids.map(<[i64]>::to_vec));
+    let ids = || Value::from(ids.map(<[Uuid]>::to_vec));
     db.execute_raw(Statement::from_sql_and_values(
         DbBackend::Postgres,
         "UPDATE task SET status = 'failed', lease_until = NULL, \
          last_error = coalesce(last_error, 'lease expired') \
          WHERE status = 'leased' AND lease_until < now() AND attempts >= $1 \
-           AND ($2::bigint[] IS NULL OR id = ANY($2))",
+           AND ($2::uuid[] IS NULL OR id = ANY($2))",
         [MAX_ATTEMPTS.into(), ids()],
     ))
     .await?;
@@ -249,7 +251,7 @@ pub async fn claim<C: ConnectionTrait>(
         "UPDATE task t SET status = 'leased', attempts = t.attempts + 1, \
              lease_until = now() + make_interval(secs => $3::double precision) \
          FROM (SELECT id FROM task \
-               WHERE kind = ANY($1) AND ($4::bigint[] IS NULL OR id = ANY($4)) \
+               WHERE kind = ANY($1) AND ($4::uuid[] IS NULL OR id = ANY($4)) \
                  AND ((status = 'pending' AND next_attempt_at <= now()) \
                       OR (status = 'leased' AND lease_until < now())) \
                ORDER BY next_attempt_at, id \
@@ -327,7 +329,7 @@ pub async fn fail<C: ConnectionTrait>(
 pub async fn renew<C: ConnectionTrait>(db: &C, task: &mut task::Model) -> Result<bool, DbErr> {
     #[derive(FromQueryResult)]
     struct Renewed {
-        lease_until: Option<DateTime<chrono::FixedOffset>>,
+        lease_until: Option<DateTime<Utc>>,
     }
     let renewed = Renewed::find_by_statement(Statement::from_sql_and_values(
         DbBackend::Postgres,
@@ -370,12 +372,12 @@ pub async fn delete_for_hashes<C: ConnectionTrait>(
 /// unique index.
 pub async fn delete_rehash_tasks<C: ConnectionTrait>(
     db: &C,
-    entry_ids: &[i32],
+    entry_ids: &[Uuid],
 ) -> Result<(), DbErr> {
     if entry_ids.is_empty() {
         return Ok(());
     }
-    let keys: Vec<String> = entry_ids.iter().map(i32::to_string).collect();
+    let keys: Vec<String> = entry_ids.iter().map(Uuid::to_string).collect();
     db.execute_raw(Statement::from_sql_and_values(
         DbBackend::Postgres,
         "DELETE FROM task WHERE hash = ''::bytea AND kind = $1 AND params_key = ANY($2)",

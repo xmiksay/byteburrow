@@ -3,6 +3,7 @@
 use super::{ApiError, access, app_password, content, forbidden, safe_path};
 use crate::auth::Auth;
 use sea_orm::DatabaseConnection;
+use uuid::Uuid;
 
 /// Admin only, and never through an app password (ADR 0014): an admin
 /// endpoint could otherwise persist a stolen device token's access.
@@ -15,7 +16,7 @@ pub fn require_admin(auth: &Auth) -> Result<(), ApiError> {
 }
 
 /// Load all group ids the given user belongs to.
-pub async fn user_group_ids(db: &DatabaseConnection, user_id: i32) -> Result<Vec<i32>, ApiError> {
+pub async fn user_group_ids(db: &DatabaseConnection, user_id: Uuid) -> Result<Vec<Uuid>, ApiError> {
     use crate::entity::group_user;
     use sea_orm::{ColumnTrait, EntityTrait, QueryFilter};
 
@@ -85,7 +86,7 @@ pub async fn require_storage_access(
 }
 
 /// The user is the storage's default owner.
-fn is_owner(storage: &crate::entity::storage::Model, user_id: i32) -> bool {
+fn is_owner(storage: &crate::entity::storage::Model, user_id: Uuid) -> bool {
     storage.default_user == user_id
 }
 
@@ -95,9 +96,9 @@ fn is_owner(storage: &crate::entity::storage::Model, user_id: i32) -> bool {
 /// 65535 bind parameters).
 async fn has_share_for_storage(
     db: &DatabaseConnection,
-    storage_id: i32,
-    user_id: i32,
-    groups: &[i32],
+    storage_id: Uuid,
+    user_id: Uuid,
+    groups: &[Uuid],
 ) -> Result<bool, ApiError> {
     use crate::entity::entry;
     use sea_orm::{ColumnTrait, QueryFilter};
@@ -224,10 +225,10 @@ fn path_prefixes(path: &str) -> Vec<String> {
 /// count.
 async fn share_roots_for_path(
     db: &DatabaseConnection,
-    storage_id: i32,
+    storage_id: Uuid,
     path: &str,
-    user_id: i32,
-    groups: &[i32],
+    user_id: Uuid,
+    groups: &[Uuid],
     require_write: bool,
 ) -> Result<Vec<String>, ApiError> {
     use crate::entity::{entry, shared};

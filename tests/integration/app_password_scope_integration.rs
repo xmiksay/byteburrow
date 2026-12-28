@@ -88,8 +88,14 @@ fn app_password_cannot_manage_app_passwords() {
             assert_eq!(status, StatusCode::FORBIDDEN, "create via {cred}");
             let (status, _) = call(db, Method::GET, uri, auth(&cred), None).await;
             assert_eq!(status, StatusCode::FORBIDDEN, "list via {cred}");
-            let (status, _) =
-                call(db, Method::DELETE, &format!("{uri}/1"), auth(&cred), None).await;
+            let (status, _) = call(
+                db,
+                Method::DELETE,
+                &format!("{uri}/{}", uuid::Uuid::now_v7()),
+                auth(&cred),
+                None,
+            )
+            .await;
             assert_eq!(status, StatusCode::FORBIDDEN, "delete via {cred}");
         }
         // Data access still works.

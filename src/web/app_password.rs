@@ -25,6 +25,7 @@ use secrecy::{ExposeSecret, SecretString};
 use serde::{Deserialize, Serialize, Serializer};
 use std::sync::Arc;
 use utoipa::{OpenApi, ToSchema};
+use uuid::Uuid;
 
 /// Longest accepted device name, in characters.
 const NAME_MAX_CHARS: usize = 100;
@@ -58,7 +59,7 @@ pub struct CreateAppPasswordRequest {
 /// An app password as listed — never the token or its hash.
 #[derive(Debug, Serialize, ToSchema)]
 pub struct AppPasswordResponse {
-    pub id: i32,
+    pub id: Uuid,
     pub name: String,
     pub created_at: DateTime<Utc>,
     pub last_used_at: Option<DateTime<Utc>>,
@@ -78,7 +79,7 @@ impl From<app_password::Model> for AppPasswordResponse {
 /// Create response: the only place the plaintext token is ever returned.
 #[derive(Debug, Serialize, ToSchema)]
 pub struct CreatedAppPasswordResponse {
-    pub id: i32,
+    pub id: Uuid,
     pub name: String,
     pub created_at: DateTime<Utc>,
     /// The app password. Shown once; store it in the client now.
@@ -206,7 +207,7 @@ async fn create_handler(
     delete,
     path = "/app-passwords/{id}",
     tag = "user",
-    params(("id" = i32, Path, description = "App password ID")),
+    params(("id" = Uuid, Path, description = "App password ID")),
     responses(
         (status = 200, description = "Revoked", body = MessageResponse),
         (status = 401, description = "Not authenticated", body = ErrorResponse),
@@ -217,7 +218,7 @@ async fn create_handler(
 )]
 async fn delete_handler(
     auth: Auth,
-    Path(id): Path<i32>,
+    Path(id): Path<Uuid>,
     State(state): State<Arc<AppState>>,
 ) -> Result<Json<MessageResponse>, ApiError> {
     require_session(&auth)?;
@@ -259,7 +260,7 @@ mod tests {
     #[test]
     fn session_is_required_unless_app_password() {
         let user = crate::entity::user::Model {
-            id: 1,
+            id: Uuid::from_u128(1),
             name: "n".into(),
             description: None,
             username: "u".into(),
@@ -276,7 +277,7 @@ mod tests {
     #[test]
     fn created_response_serializes_token_but_debug_redacts_it() {
         let resp = CreatedAppPasswordResponse {
-            id: 1,
+            id: Uuid::from_u128(1),
             name: "phone".into(),
             created_at: Utc::now(),
             token: SecretString::from("bbapp_secretvalue"),

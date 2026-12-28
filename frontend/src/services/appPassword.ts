@@ -14,7 +14,7 @@ export const appPasswordService = {
     return unwrap(client.POST('/api/user/me/app-passwords', { body: { name: name.trim() } }))
   },
 
-  revoke(id: number): Promise<{ message: string }> {
+  revoke(id: string): Promise<{ message: string }> {
     return unwrap(client.DELETE('/api/user/me/app-passwords/{id}', { params: { path: { id } } }))
   },
 }

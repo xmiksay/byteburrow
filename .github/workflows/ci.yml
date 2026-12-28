@@ -24,7 +24,8 @@ jobs:
       DATABASE_URL: postgres://user:password@localhost:5432/byteburrow_test
     services:
       postgres:
-        image: postgres:15
+        # pgvector is required (ADR 0019); the baseline creates the extension.
+        image: pgvector/pgvector:pg18
         env:
           POSTGRES_USER: user
           POSTGRES_PASSWORD: password

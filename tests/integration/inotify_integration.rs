@@ -4,6 +4,7 @@
 //! write debounce with its hashing queued; an external delete drops the rows.
 
 use crate::common;
+use uuid::Uuid;
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -15,7 +16,7 @@ use chrono::Utc;
 use common::{make_storage, make_user, runtime, test_db};
 use sea_orm::{ActiveModelTrait, ColumnTrait, DatabaseConnection, EntityTrait, QueryFilter, Set};
 
-async fn row(db: &DatabaseConnection, storage_id: i32, path: &str) -> Option<entry::Model> {
+async fn row(db: &DatabaseConnection, storage_id: Uuid, path: &str) -> Option<entry::Model> {
     entry::Entity::find()
         .filter(entry::Column::StorageId.eq(storage_id))
         .filter(entry::Column::Path.eq(path))
@@ -67,7 +68,7 @@ fn external_changes_are_reconciled_and_renames_keep_ids() {
             user_ids: Set(vec![]),
             group_ids: Set(vec![]),
             expires_at: Set(None),
-            created_at: Set(Utc::now().naive_utc()),
+            created_at: Set(Utc::now()),
             ..Default::default()
         }
         .insert(db)

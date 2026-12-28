@@ -20,6 +20,7 @@
 //! face list counts its `total` by the SQL rule, so a page may come back
 //! short.
 
+use uuid::Uuid;
 mod resolve;
 
 pub use resolve::RootCache;
@@ -37,8 +38,8 @@ use std::collections::{HashMap, HashSet};
 /// The unexpired shares `user_id` receives — named in `user_ids`, or one of
 /// `groups` in `group_ids` — joined to their shared `entry`. The one place
 /// that rule is written (content access and path access build on it).
-pub fn received_shares(user_id: i32, groups: &[i32]) -> Select<shared::Entity> {
-    let now = chrono::Utc::now().naive_utc();
+pub fn received_shares(user_id: Uuid, groups: &[Uuid]) -> Select<shared::Entity> {
+    let now = chrono::Utc::now();
     shared::Entity::find()
         .join(JoinType::InnerJoin, shared::Relation::Path.def())
         .filter(
@@ -57,7 +58,7 @@ pub fn received_shares(user_id: i32, groups: &[i32]) -> Select<shared::Entity> {
 }
 
 /// Storages `user_id` (in `groups`) reaches whole: owner or default group.
-fn whole_storages(user_id: i32, groups: &[i32]) -> Condition {
+fn whole_storages(user_id: Uuid, groups: &[Uuid]) -> Condition {
     Condition::any()
         .add(storage::Column::DefaultUser.eq(user_id))
         .add(storage::Column::DefaultGroup.is_in(groups.to_vec()))
@@ -67,7 +68,7 @@ fn whole_storages(user_id: i32, groups: &[i32]) -> Condition {
 /// whole.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ShareRoot {
-    pub storage_id: i32,
+    pub storage_id: Uuid,
     /// Storage path of the shared entry, slash-trimmed (`""` = whole storage).
     pub path: String,
     pub can_write: bool,
@@ -80,7 +81,7 @@ pub enum ContentAccess {
     All,
     /// Whole storages (owner, default group) plus share subtrees elsewhere.
     Scoped {
-        full: Vec<i32>,
+        full: Vec<Uuid>,
         roots: Vec<ShareRoot>,
         /// Share roots resolved so far in this request.
         resolved: RootCache,
@@ -98,18 +99,18 @@ impl ContentAccess {
     }
 
     async fn load_scoped(
-        user_id: i32,
-        groups: &[i32],
+        user_id: Uuid,
+        groups: &[Uuid],
         db: &DatabaseConnection,
     ) -> Result<Self, ApiError> {
-        let full: Vec<i32> = storage::Entity::find()
+        let full: Vec<Uuid> = storage::Entity::find()
             .filter(whole_storages(user_id, groups))
             .select_only()
             .column(storage::Column::Id)
             .into_tuple()
             .all(db)
             .await?;
-        let shares: Vec<(i32, String, bool)> = received_shares(user_id, groups)
+        let shares: Vec<(Uuid, String, bool)> = received_shares(user_id, groups)
             .select_only()
             .column(entry::Column::StorageId)
             .column(entry::Column::Path)
@@ -153,10 +154,10 @@ impl ContentAccess {
             return None;
         };
         let roots: Vec<&ShareRoot> = self.roots(write).collect();
-        let sids: Vec<i32> = roots.iter().map(|r| r.storage_id).collect();
+        let sids: Vec<Uuid> = roots.iter().map(|r| r.storage_id).collect();
         let paths: Vec<String> = roots.iter().map(|r| r.path.clone()).collect();
         let pats: Vec<String> = roots.iter().map(|r| like_prefix(&r.path)).collect();
-        let sql = r#"("entry"."storage_id" = ANY($1) OR EXISTS (SELECT 1 FROM unnest($2::int4[], $3::text[], $4::text[]) AS r(sid, root, pat) WHERE "entry"."storage_id" = r.sid AND (r.root = '' OR "entry"."path" = r.root OR "entry"."path" LIKE r.pat)))"#;
+        let sql = r#"("entry"."storage_id" = ANY($1) OR EXISTS (SELECT 1 FROM unnest($2::uuid[], $3::text[], $4::text[]) AS r(sid, root, pat) WHERE "entry"."storage_id" = r.sid AND (r.root = '' OR "entry"."path" = r.root OR "entry"."path" LIKE r.pat)))"#;
         Some((
             sql.to_string(),
             vec![full.clone().into(), sids.into(), paths.into(), pats.into()],

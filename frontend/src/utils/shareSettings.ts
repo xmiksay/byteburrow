@@ -4,8 +4,8 @@ import { expiresInDaysPayload, isInvalidExpiry } from './shareExpiry'
 /** What the share editor edits: recipients, public link, write access, expiry field. */
 export interface ShareSettings {
   publicLink: boolean
-  userIds: number[]
-  groupIds: number[]
+  userIds: string[]
+  groupIds: string[]
   canWrite: boolean
   /** The "Expiration (days)" field; `null` keeps the current expiry on update. */
   expiresInDays: number | string | null

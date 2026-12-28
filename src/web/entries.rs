@@ -25,6 +25,7 @@ use sea_orm::{ColumnTrait, EntityTrait, QueryFilter, Set};
 use serde::Deserialize;
 use std::sync::Arc;
 use tracing::instrument;
+use uuid::Uuid;
 
 /// `?path=` of the JSON entry routes; empty = the scope's root.
 #[derive(Debug, Deserialize, utoipa::IntoParams)]
@@ -63,7 +64,7 @@ pub struct RenameEntryRequest {
 /// Update entry tags request
 #[derive(Debug, Deserialize, utoipa::ToSchema)]
 pub struct UpdateEntryTagsRequest {
-    pub tags: Vec<i32>,
+    pub tags: Vec<Uuid>,
 }
 
 /// Directory listing response: the entries under a path.
@@ -71,7 +72,7 @@ pub struct UpdateEntryTagsRequest {
 pub struct DirectoryListingResponse {
     /// The storage; `null` for a share-token holder, who never learns it
     /// (nor the entries' ids or owners).
-    pub storage_id: Option<i32>,
+    pub storage_id: Option<Uuid>,
     /// Normalized (slash-trimmed) directory path, in the caller's view.
     pub path: String,
     pub entries: Vec<DirectoryEntry>,
@@ -94,7 +95,7 @@ pub(crate) fn write_err(e: WriteError) -> ApiError {
     get,
     path = "/api/storage/{id}/entries",
     tag = "entry",
-    params(("id" = i32, Path, description = "Storage ID"), PathQuery),
+    params(("id" = Uuid, Path, description = "Storage ID"), PathQuery),
     responses(
         (status = 200, description = "Directory listing", body = DirectoryListingResponse),
         (status = 400, description = "Not a directory or invalid path", body = ErrorResponse),
@@ -134,7 +135,7 @@ pub(crate) async fn list_entries_handler(
     post,
     path = "/api/storage/{id}/entries",
     tag = "entry",
-    params(("id" = i32, Path, description = "Storage ID")),
+    params(("id" = Uuid, Path, description = "Storage ID")),
     request_body = CreateEntryRequest,
     responses(
         (status = 200, description = "Entry created", body = MessageResponse),
@@ -183,7 +184,7 @@ pub(crate) async fn create_entry_handler(
     patch,
     path = "/api/storage/{id}/entries",
     tag = "entry",
-    params(("id" = i32, Path, description = "Storage ID"), PathQuery),
+    params(("id" = Uuid, Path, description = "Storage ID"), PathQuery),
     request_body = RenameEntryRequest,
     responses(
         (status = 200, description = "Entry renamed", body = MessageResponse),
@@ -215,7 +216,7 @@ pub(crate) async fn rename_entry_handler(
     delete,
     path = "/api/storage/{id}/entries",
     tag = "entry",
-    params(("id" = i32, Path, description = "Storage ID"), PathQuery),
+    params(("id" = Uuid, Path, description = "Storage ID"), PathQuery),
     responses(
         (status = 200, description = "Entry removed", body = MessageResponse),
         (status = 403, description = "Write access denied", body = ErrorResponse),
@@ -244,7 +245,7 @@ pub(crate) async fn remove_entry_handler(
     put,
     path = "/api/storage/{id}/entries/tags",
     tag = "entry",
-    params(("id" = i32, Path, description = "Storage ID"), PathQuery),
+    params(("id" = Uuid, Path, description = "Storage ID"), PathQuery),
     request_body = UpdateEntryTagsRequest,
     responses(
         (status = 200, description = "Tags updated", body = MessageResponse),
@@ -284,7 +285,7 @@ pub(crate) async fn update_entry_tags_handler(
 async fn set_entry_tags(
     db: &sea_orm::DatabaseConnection,
     row: &entry::Model,
-    tags: Vec<i32>,
+    tags: Vec<Uuid>,
 ) -> Result<(), ApiError> {
     let hash = row
         .hash
@@ -318,7 +319,7 @@ async fn set_entry_tags(
     path = "/api/storage/{id}/raw/{path}",
     tag = "file",
     params(
-        ("id" = i32, Path, description = "Storage ID"),
+        ("id" = Uuid, Path, description = "Storage ID"),
         ("path" = String, Path, description = "File path; every segment percent-encoded"),
         RawQuery,
     ),
@@ -352,7 +353,7 @@ pub(crate) async fn get_raw_handler(
     path = "/api/storage/{id}/raw/{path}",
     tag = "file",
     params(
-        ("id" = i32, Path, description = "Storage ID"),
+        ("id" = Uuid, Path, description = "Storage ID"),
         ("path" = String, Path, description = "File path; every segment percent-encoded"),
     ),
     request_body(content = Vec<u8>, content_type = "application/octet-stream"),

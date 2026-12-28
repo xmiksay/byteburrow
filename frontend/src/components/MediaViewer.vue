@@ -32,7 +32,7 @@ const showMeta = ref(false)
 const { getTagName, fetchTags } = useTags()
 const showTagsModal = ref(false)
 
-const handleTagsUpdated = (newTags: number[]) => {
+const handleTagsUpdated = (newTags: string[]) => {
   props.entry.tags = newTags
 }
 

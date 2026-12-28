@@ -50,7 +50,7 @@ export type CreateAppPasswordRequest = Schemas['CreateAppPasswordRequest']
 // the `meta` row keyed by the entry hash. The file browser still reads
 // `entry.tags`, so it stays a client-side optional field here rather than being
 // invented back onto the server type. Tracked as drift bug B7.
-export type DirectoryEntry = Schemas['DirectoryEntry'] & { tags?: number[] }
+export type DirectoryEntry = Schemas['DirectoryEntry'] & { tags?: string[] }
 
 export type DirectoryListingResponse = Omit<
   Schemas['DirectoryListingResponse'],

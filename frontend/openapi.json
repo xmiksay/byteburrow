@@ -109,8 +109,8 @@
             "description": "Contact ID",
             "required": true,
             "schema": {
-              "type": "integer",
-              "format": "int32"
+              "type": "string",
+              "format": "uuid"
             }
           }
         ],
@@ -185,8 +185,8 @@
             "description": "Contact ID",
             "required": true,
             "schema": {
-              "type": "integer",
-              "format": "int32"
+              "type": "string",
+              "format": "uuid"
             }
           }
         ],
@@ -265,8 +265,8 @@
             "description": "Only faces labeled with this contact.",
             "required": false,
             "schema": {
-              "type": "integer",
-              "format": "int32"
+              "type": "string",
+              "format": "uuid"
             }
           },
           {
@@ -321,8 +321,8 @@
             "description": "Face reference ID",
             "required": true,
             "schema": {
-              "type": "integer",
-              "format": "int32"
+              "type": "string",
+              "format": "uuid"
             }
           }
         ],
@@ -399,8 +399,8 @@
             "description": "Face reference ID",
             "required": true,
             "schema": {
-              "type": "integer",
-              "format": "int32"
+              "type": "string",
+              "format": "uuid"
             }
           }
         ],
@@ -475,8 +475,8 @@
             "description": "Face reference ID",
             "required": true,
             "schema": {
-              "type": "integer",
-              "format": "int32"
+              "type": "string",
+              "format": "uuid"
             }
           }
         ],
@@ -683,8 +683,8 @@
             "description": "Group ID",
             "required": true,
             "schema": {
-              "type": "integer",
-              "format": "int32"
+              "type": "string",
+              "format": "uuid"
             }
           }
         ],
@@ -739,8 +739,8 @@
             "description": "Group ID",
             "required": true,
             "schema": {
-              "type": "integer",
-              "format": "int32"
+              "type": "string",
+              "format": "uuid"
             }
           }
         ],
@@ -815,8 +815,8 @@
             "description": "Group ID",
             "required": true,
             "schema": {
-              "type": "integer",
-              "format": "int32"
+              "type": "string",
+              "format": "uuid"
             }
           }
         ],
@@ -1735,8 +1735,8 @@
             "description": "Share ID",
             "required": true,
             "schema": {
-              "type": "integer",
-              "format": "int32"
+              "type": "string",
+              "format": "uuid"
             }
           }
         ],
@@ -1791,8 +1791,8 @@
             "description": "Share ID",
             "required": true,
             "schema": {
-              "type": "integer",
-              "format": "int32"
+              "type": "string",
+              "format": "uuid"
             }
           }
         ],
@@ -1867,8 +1867,8 @@
             "description": "Share ID",
             "required": true,
             "schema": {
-              "type": "integer",
-              "format": "int32"
+              "type": "string",
+              "format": "uuid"
             }
           }
         ],
@@ -2154,8 +2154,8 @@
             "description": "Storage ID",
             "required": true,
             "schema": {
-              "type": "integer",
-              "format": "int32"
+              "type": "string",
+              "format": "uuid"
             }
           }
         ],
@@ -2210,8 +2210,8 @@
             "description": "Storage ID",
             "required": true,
             "schema": {
-              "type": "integer",
-              "format": "int32"
+              "type": "string",
+              "format": "uuid"
             }
           }
         ],
@@ -2296,8 +2296,8 @@
             "description": "Storage ID",
             "required": true,
             "schema": {
-              "type": "integer",
-              "format": "int32"
+              "type": "string",
+              "format": "uuid"
             }
           }
         ],
@@ -2357,8 +2357,8 @@
             "description": "Storage ID",
             "required": true,
             "schema": {
-              "type": "integer",
-              "format": "int32"
+              "type": "string",
+              "format": "uuid"
             }
           },
           {
@@ -2432,8 +2432,8 @@
             "description": "Storage ID",
             "required": true,
             "schema": {
-              "type": "integer",
-              "format": "int32"
+              "type": "string",
+              "format": "uuid"
             }
           }
         ],
@@ -2498,8 +2498,8 @@
             "description": "Storage ID",
             "required": true,
             "schema": {
-              "type": "integer",
-              "format": "int32"
+              "type": "string",
+              "format": "uuid"
             }
           },
           {
@@ -2563,8 +2563,8 @@
             "description": "Storage ID",
             "required": true,
             "schema": {
-              "type": "integer",
-              "format": "int32"
+              "type": "string",
+              "format": "uuid"
             }
           },
           {
@@ -2640,8 +2640,8 @@
             "description": "Storage ID",
             "required": true,
             "schema": {
-              "type": "integer",
-              "format": "int32"
+              "type": "string",
+              "format": "uuid"
             }
           },
           {
@@ -2727,8 +2727,8 @@
             "description": "Storage ID",
             "required": true,
             "schema": {
-              "type": "integer",
-              "format": "int32"
+              "type": "string",
+              "format": "uuid"
             }
           },
           {
@@ -2783,8 +2783,8 @@
             "description": "Storage ID",
             "required": true,
             "schema": {
-              "type": "integer",
-              "format": "int32"
+              "type": "string",
+              "format": "uuid"
             }
           },
           {
@@ -2849,8 +2849,8 @@
             "description": "Storage ID",
             "required": true,
             "schema": {
-              "type": "integer",
-              "format": "int32"
+              "type": "string",
+              "format": "uuid"
             }
           },
           {
@@ -2932,8 +2932,8 @@
             "description": "Storage ID",
             "required": true,
             "schema": {
-              "type": "integer",
-              "format": "int32"
+              "type": "string",
+              "format": "uuid"
             }
           }
         ],
@@ -3000,8 +3000,8 @@
             "description": "Storage ID",
             "required": true,
             "schema": {
-              "type": "integer",
-              "format": "int32"
+              "type": "string",
+              "format": "uuid"
             }
           },
           {
@@ -3048,8 +3048,8 @@
             "description": "Storage ID",
             "required": true,
             "schema": {
-              "type": "integer",
-              "format": "int32"
+              "type": "string",
+              "format": "uuid"
             }
           },
           {
@@ -3234,8 +3234,8 @@
             "description": "Tag ID",
             "required": true,
             "schema": {
-              "type": "integer",
-              "format": "int32"
+              "type": "string",
+              "format": "uuid"
             }
           }
         ],
@@ -3275,8 +3275,8 @@
             "description": "Tag ID",
             "required": true,
             "schema": {
-              "type": "integer",
-              "format": "int32"
+              "type": "string",
+              "format": "uuid"
             }
           }
         ],
@@ -3351,8 +3351,8 @@
             "description": "Tag ID",
             "required": true,
             "schema": {
-              "type": "integer",
-              "format": "int32"
+              "type": "string",
+              "format": "uuid"
             }
           }
         ],
@@ -3751,8 +3751,8 @@
             "description": "App password ID",
             "required": true,
             "schema": {
-              "type": "integer",
-              "format": "int32"
+              "type": "string",
+              "format": "uuid"
             }
           }
         ],
@@ -3819,8 +3819,8 @@
             "description": "User ID",
             "required": true,
             "schema": {
-              "type": "integer",
-              "format": "int32"
+              "type": "string",
+              "format": "uuid"
             }
           }
         ],
@@ -3875,8 +3875,8 @@
             "description": "User ID",
             "required": true,
             "schema": {
-              "type": "integer",
-              "format": "int32"
+              "type": "string",
+              "format": "uuid"
             }
           }
         ],
@@ -3951,8 +3951,8 @@
             "description": "User ID",
             "required": true,
             "schema": {
-              "type": "integer",
-              "format": "int32"
+              "type": "string",
+              "format": "uuid"
             }
           }
         ],
@@ -4012,8 +4012,8 @@
             "description": "User ID",
             "required": true,
             "schema": {
-              "type": "integer",
-              "format": "int32"
+              "type": "string",
+              "format": "uuid"
             }
           }
         ],
@@ -4107,8 +4107,8 @@
             "format": "date-time"
           },
           "id": {
-            "type": "integer",
-            "format": "int32"
+            "type": "string",
+            "format": "uuid"
           },
           "last_used_at": {
             "type": [
@@ -4128,10 +4128,10 @@
         "properties": {
           "contact_id": {
             "type": [
-              "integer",
+              "string",
               "null"
             ],
-            "format": "int32"
+            "format": "uuid"
           }
         }
       },
@@ -4153,10 +4153,10 @@
         "properties": {
           "contact_id": {
             "type": [
-              "integer",
+              "string",
               "null"
             ],
-            "format": "int32"
+            "format": "uuid"
           }
         }
       },
@@ -4176,8 +4176,8 @@
             "description": "Faces of this contact that are confirmed exemplars."
           },
           "id": {
-            "type": "integer",
-            "format": "int32"
+            "type": "string",
+            "format": "uuid"
           },
           "name": {
             "type": "string"
@@ -4262,12 +4262,12 @@
         ],
         "properties": {
           "default_group": {
-            "type": "integer",
-            "format": "int32"
+            "type": "string",
+            "format": "uuid"
           },
           "default_user": {
-            "type": "integer",
-            "format": "int32"
+            "type": "string",
+            "format": "uuid"
           },
           "description": {
             "type": [
@@ -4361,8 +4361,8 @@
             "format": "date-time"
           },
           "id": {
-            "type": "integer",
-            "format": "int32"
+            "type": "string",
+            "format": "uuid"
           },
           "name": {
             "type": "string"
@@ -4393,10 +4393,10 @@
           },
           "group_id": {
             "type": [
-              "integer",
+              "string",
               "null"
             ],
-            "format": "int32"
+            "format": "uuid"
           },
           "hash": {
             "type": [
@@ -4411,10 +4411,10 @@
           },
           "id": {
             "type": [
-              "integer",
+              "string",
               "null"
             ],
-            "format": "int32"
+            "format": "uuid"
           },
           "modified_at": {
             "type": "string",
@@ -4425,10 +4425,10 @@
           },
           "parent_id": {
             "type": [
-              "integer",
+              "string",
               "null"
             ],
-            "format": "int32"
+            "format": "uuid"
           },
           "path": {
             "type": "string"
@@ -4439,18 +4439,18 @@
           },
           "storage_id": {
             "type": [
-              "integer",
+              "string",
               "null"
             ],
-            "format": "int32",
+            "format": "uuid",
             "description": "`None` (with `user_id`, `group_id`, `id`, `parent_id`) only in a\nshare-token holder's view, which must not reveal them."
           },
           "user_id": {
             "type": [
-              "integer",
+              "string",
               "null"
             ],
-            "format": "int32"
+            "format": "uuid"
           }
         }
       },
@@ -4474,10 +4474,10 @@
           },
           "storage_id": {
             "type": [
-              "integer",
+              "string",
               "null"
             ],
-            "format": "int32",
+            "format": "uuid",
             "description": "The storage; `null` for a share-token holder, who never learns it\n(nor the entries' ids or owners)."
           }
         }
@@ -4543,10 +4543,10 @@
           },
           "contact_id": {
             "type": [
-              "integer",
+              "string",
               "null"
             ],
-            "format": "int32"
+            "format": "uuid"
           },
           "dim": {
             "type": "integer",
@@ -4562,8 +4562,8 @@
             "description": "Hex-encoded content hash of the file the face was detected in."
           },
           "id": {
-            "type": "integer",
-            "format": "int32"
+            "type": "string",
+            "format": "uuid"
           },
           "model_id": {
             "type": "string"
@@ -4592,8 +4592,8 @@
             ]
           },
           "id": {
-            "type": "integer",
-            "format": "int32"
+            "type": "string",
+            "format": "uuid"
           },
           "name": {
             "type": "string"
@@ -4666,8 +4666,8 @@
             "type": "boolean"
           },
           "id": {
-            "type": "integer",
-            "format": "int32"
+            "type": "string",
+            "format": "uuid"
           },
           "name": {
             "type": "string"
@@ -4712,8 +4712,8 @@
           "tags": {
             "type": "array",
             "items": {
-              "type": "integer",
-              "format": "int32"
+              "type": "string",
+              "format": "uuid"
             }
           }
         }
@@ -4745,8 +4745,8 @@
                   "format": "date-time"
                 },
                 "id": {
-                  "type": "integer",
-                  "format": "int32"
+                  "type": "string",
+                  "format": "uuid"
                 },
                 "last_used_at": {
                   "type": [
@@ -4841,10 +4841,10 @@
                 },
                 "contact_id": {
                   "type": [
-                    "integer",
+                    "string",
                     "null"
                   ],
-                  "format": "int32"
+                  "format": "uuid"
                 },
                 "dim": {
                   "type": "integer",
@@ -4860,8 +4860,8 @@
                   "description": "Hex-encoded content hash of the file the face was detected in."
                 },
                 "id": {
-                  "type": "integer",
-                  "format": "int32"
+                  "type": "string",
+                  "format": "uuid"
                 },
                 "model_id": {
                   "type": "string"
@@ -4931,8 +4931,8 @@
                   ]
                 },
                 "id": {
-                  "type": "integer",
-                  "format": "int32"
+                  "type": "string",
+                  "format": "uuid"
                 },
                 "name": {
                   "type": "string"
@@ -4993,12 +4993,12 @@
               ],
               "properties": {
                 "default_group": {
-                  "type": "integer",
-                  "format": "int32"
+                  "type": "string",
+                  "format": "uuid"
                 },
                 "default_user": {
-                  "type": "integer",
-                  "format": "int32"
+                  "type": "string",
+                  "format": "uuid"
                 },
                 "description": {
                   "type": [
@@ -5007,8 +5007,8 @@
                   ]
                 },
                 "id": {
-                  "type": "integer",
-                  "format": "int32"
+                  "type": "string",
+                  "format": "uuid"
                 },
                 "ignore_patterns": {
                   "type": "string"
@@ -5078,8 +5078,8 @@
                   ]
                 },
                 "id": {
-                  "type": "integer",
-                  "format": "int32"
+                  "type": "string",
+                  "format": "uuid"
                 },
                 "name": {
                   "type": "string"
@@ -5151,8 +5151,8 @@
                   "type": "boolean"
                 },
                 "id": {
-                  "type": "integer",
-                  "format": "int32"
+                  "type": "string",
+                  "format": "uuid"
                 },
                 "name": {
                   "type": "string"
@@ -5201,7 +5201,9 @@
             "type": [
               "string",
               "null"
-            ]
+            ],
+            "format": "date-time",
+            "description": "When the photo was taken (EXIF `DateTimeOriginal`), RFC 3339 in UTC\nlike every other API timestamp. Without an EXIF offset the civil time\nis stored as UTC, so the UTC wall clock is the camera's; the year /\nmonth / day listings bucket by UTC too."
           },
           "hash": {
             "type": "string"
@@ -5241,10 +5243,10 @@
           },
           "storage_id": {
             "type": [
-              "integer",
+              "string",
               "null"
             ],
-            "format": "int32"
+            "format": "uuid"
           }
         }
       },
@@ -5306,8 +5308,8 @@
           "group_ids": {
             "type": "array",
             "items": {
-              "type": "integer",
-              "format": "int32"
+              "type": "string",
+              "format": "uuid"
             }
           },
           "public_link": {
@@ -5316,8 +5318,8 @@
           "user_ids": {
             "type": "array",
             "items": {
-              "type": "integer",
-              "format": "int32"
+              "type": "string",
+              "format": "uuid"
             }
           }
         }
@@ -5388,27 +5390,27 @@
           "group_ids": {
             "type": "array",
             "items": {
-              "type": "integer",
-              "format": "int32"
+              "type": "string",
+              "format": "uuid"
             }
           },
           "has_public_link": {
             "type": "boolean"
           },
           "id": {
-            "type": "integer",
-            "format": "int32"
+            "type": "string",
+            "format": "uuid"
           },
           "owner_id": {
-            "type": "integer",
-            "format": "int32"
+            "type": "string",
+            "format": "uuid"
           },
           "path": {
             "type": "string"
           },
           "storage_id": {
-            "type": "integer",
-            "format": "int32"
+            "type": "string",
+            "format": "uuid"
           },
           "token": {
             "type": [
@@ -5419,8 +5421,8 @@
           "user_ids": {
             "type": "array",
             "items": {
-              "type": "integer",
-              "format": "int32"
+              "type": "string",
+              "format": "uuid"
             }
           }
         }
@@ -5438,12 +5440,12 @@
         ],
         "properties": {
           "default_group": {
-            "type": "integer",
-            "format": "int32"
+            "type": "string",
+            "format": "uuid"
           },
           "default_user": {
-            "type": "integer",
-            "format": "int32"
+            "type": "string",
+            "format": "uuid"
           },
           "description": {
             "type": [
@@ -5452,8 +5454,8 @@
             ]
           },
           "id": {
-            "type": "integer",
-            "format": "int32"
+            "type": "string",
+            "format": "uuid"
           },
           "ignore_patterns": {
             "type": "string"
@@ -5482,8 +5484,8 @@
             ]
           },
           "id": {
-            "type": "integer",
-            "format": "int32"
+            "type": "string",
+            "format": "uuid"
           },
           "name": {
             "type": "string"
@@ -5512,8 +5514,8 @@
           "tags": {
             "type": "array",
             "items": {
-              "type": "integer",
-              "format": "int32"
+              "type": "string",
+              "format": "uuid"
             }
           }
         }
@@ -5542,17 +5544,17 @@
         "properties": {
           "default_group": {
             "type": [
-              "integer",
+              "string",
               "null"
             ],
-            "format": "int32"
+            "format": "uuid"
           },
           "default_user": {
             "type": [
-              "integer",
+              "string",
               "null"
             ],
-            "format": "int32"
+            "format": "uuid"
           },
           "description": {
             "type": [
@@ -5664,8 +5666,8 @@
             "type": "boolean"
           },
           "id": {
-            "type": "integer",
-            "format": "int32"
+            "type": "string",
+            "format": "uuid"
           },
           "name": {
             "type": "string"

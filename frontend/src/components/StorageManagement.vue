@@ -16,14 +16,14 @@ const groups = ref<Group[]>([])
 const loading = ref(true)
 const error = ref<string | null>(null)
 const success = ref<string | null>(null)
-const scanningId = ref<number | null>(null)
+const scanningId = ref<string | null>(null)
 
 const dialog = useEditDialog(() => ({
   name: '',
   description: '',
   path: '',
-  default_user: 1,
-  default_group: 1,
+  default_user: '',
+  default_group: '',
 }))
 const { form: formData, errors: formErrors, submitting } = dialog
 
@@ -46,12 +46,12 @@ const fetchData = async () => {
   }
 }
 
-const getUserName = (id: number) => {
+const getUserName = (id: string) => {
   const user = users.value.find(u => u.id === id)
   return user ? user.name : `ID: ${id}`
 }
 
-const getGroupName = (id: number) => {
+const getGroupName = (id: string) => {
   const group = groups.value.find(g => g.id === id)
   return group ? group.name : `ID: ${id}`
 }
@@ -61,8 +61,8 @@ const openCreateModal = () =>
     name: '',
     description: '',
     path: '',
-    default_user: users.value[0]?.id || 1,
-    default_group: groups.value[0]?.id || 1,
+    default_user: users.value[0]?.id ?? '',
+    default_group: groups.value[0]?.id ?? '',
   })
 
 const openEditModal = (storage: Storage) =>
@@ -79,8 +79,8 @@ const handleSubmit = async () => {
   const valid = dialog.validate([
     ['name', !!f.name.trim(), 'Name is required'],
     ['path', !!f.path.trim(), 'Path is required'],
-    ['default_user', f.default_user >= 1, 'Default user is required'],
-    ['default_group', f.default_group >= 1, 'Default group is required'],
+    ['default_user', !!f.default_user, 'Default user is required'],
+    ['default_group', !!f.default_group, 'Default group is required'],
   ])
   if (!valid) return
 
@@ -113,7 +113,7 @@ const handleSubmit = async () => {
   }
 }
 
-const deleteStorage = async (storageId: number, name: string) => {
+const deleteStorage = async (storageId: string, name: string) => {
   if (!confirm(`Are you sure you want to delete storage "${name}"?`)) {
     return
   }
@@ -129,7 +129,7 @@ const deleteStorage = async (storageId: number, name: string) => {
 
 // POST /api/storage/{id}/scan — discover files and queue hashing/metadata extraction
 // (listings are side-effect free, so discovery is an explicit action now).
-const scanStorage = async (storageId: number) => {
+const scanStorage = async (storageId: string) => {
   try {
     scanningId.value = storageId
     error.value = null

@@ -86,7 +86,7 @@ The `frontend-*` and `test-frontend` targets handle the frontend's `nvm use` ste
 ### Testing & CI
 
 - **Unit tests** sit next to the code they cover: an inline `mod tests`, or a sibling `x/tests.rs` (`#[cfg(test)] mod tests;` — see `src/auth/tests.rs`, `src/job/exif/tests.rs`) when the file would otherwise pass the 400-line cap on production files (`make file-size-check`); a few (`src/test_support.rs`) use the test database.
-- **Integration tests** are one test binary, `tests/integration/main.rs`, with a module per suite (e.g. `tests/integration/auth_integration.rs`) and the shared harness in `tests/integration/common/`; they exercise real DB round trips against a local Postgres test database. Set `TEST_DATABASE_URL` in `.env` (e.g. `postgres:///byteburrow_test?host=/run/postgresql`); `make test-unit` / `make test-integration` export it as `DATABASE_URL` via `scripts/test-db.sh`, which refuses any database whose name does not end in `_test`. CI sets `DATABASE_URL` directly.
+- **Integration tests** are one test binary, `tests/integration/main.rs`, with a module per suite (e.g. `tests/integration/auth_integration.rs`) and the shared harness in `tests/integration/common/`; they exercise real DB round trips against a local Postgres test database. Set `TEST_DATABASE_URL` in `.env` (e.g. `postgres:///byteburrow_test?host=/run/postgresql`); `make test-unit` / `make test-integration` export it as `DATABASE_URL` via `scripts/test-db.sh`, which refuses any database whose name does not end in `_test`. CI sets `DATABASE_URL` directly. The test role needs `CREATEDB` (the baseline test creates and drops a `bb_baseline_*_test` scratch database) and must be allowed to create the `vector` extension, which is not a trusted extension: a superuser role, or run `CREATE EXTENSION vector` once as a superuser in `template1` (scratch databases inherit it) and in `byteburrow_test`. CI's `POSTGRES_USER` is a superuser.
 - **Frontend tests** use [Vitest](https://vitest.dev/) + `@vue/test-utils` and live next to the code they cover as `*.test.ts` (e.g. `frontend/src/utils/file.test.ts`, `frontend/src/composables/useAuth.test.ts`). Run them with `make test-frontend`. Frontend linting uses ESLint (flat config, Vue 3 + TS) via `make frontend-lint`.
 - Run `make install-hooks` once per clone to enable a `pre-push` git hook (`.githooks/pre-push`) that runs `make test-unit` before every push.
 - GitHub Actions: `.github/workflows/ci.yml` runs `fmt-check` + `clippy` + `openapi-check` + `file-size-check` + `test-unit`/`test-integration` and the frontend lint/typecheck/Vitest on every push to `main` and every PR; `.github/workflows/release.yml` builds the static musl binaries (x86_64 and ARMv7 via `cross`) on a `v*` tag — the tag must equal the Cargo version — and publishes them as a GitHub Release with `SHA256SUMS` (a manual run only builds them). Coverage is local: `make coverage`.
@@ -95,7 +95,7 @@ The `frontend-*` and `test-frontend` targets handle the frontend's `nvm use` ste
 
 ### Prerequisites
 - Rust 1.101.0, edition 2024 — pinned in `rust-toolchain.toml` (rustup installs it automatically; CI uses the same pin)
-- PostgreSQL
+- PostgreSQL with the [`pgvector`](https://github.com/pgvector/pgvector) extension available (required, ADR 0019 — the baseline migration runs `CREATE EXTENSION IF NOT EXISTS vector`; CI uses `pgvector/pgvector:pg18`)
 - Node.js 26 & npm (pinned in `frontend/.nvmrc`; `make frontend-*` targets run `nvm use` for you)
 
 ### Backend Configuration
@@ -133,6 +133,7 @@ BYTEBURROW__TRUST_FORWARDED_HEADERS=false
 ```bash
 cargo run -- migrate up
 ```
+   The schema is one baseline migration (#93) with UUIDv7 ids; a database created by the earlier migrations cannot be upgraded — recreate it with `cargo run -- fixtures --yes` (drops every table, re-migrates, seeds `admin`).
 3. Start the server:
 ```bash
 cargo run            # same as: cargo run -- serve

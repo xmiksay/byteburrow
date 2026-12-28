@@ -11,11 +11,11 @@ use serde::{Deserialize, Serialize};
 #[derive(Clone, Debug, PartialEq, DeriveEntityModel, Serialize, Deserialize)]
 #[sea_orm(table_name = "dav_lock")]
 pub struct Model {
-    #[sea_orm(primary_key, auto_increment = true)]
-    pub id: i32,
+    #[sea_orm(primary_key, auto_increment = false)]
+    pub id: Uuid,
     /// RFC 4918 lock token, e.g. `opaquelocktoken:<uuid>`. Unique.
     pub token: String,
-    pub storage_id: i32,
+    pub storage_id: Uuid,
     /// Locked path within the storage (root-relative, no leading slash).
     pub path: String,
     /// `0` or `255` (infinity) — matches the in-memory `Lock::depth` (u8).
@@ -24,7 +24,7 @@ pub struct Model {
     pub owner: String,
     /// The user that holds the lock — enforces token ownership on UNLOCK and
     /// write enforcement (C4 Part A).
-    pub user_id: i32,
+    pub user_id: Uuid,
     pub expires_at: DateTimeUtc,
 }
 
@@ -56,4 +56,4 @@ impl Related<super::user::Entity> for Entity {
     }
 }
 
-impl ActiveModelBehavior for ActiveModel {}
+super::uuid_pk_behavior!();

@@ -6,6 +6,7 @@ use sea_orm::{
     ColumnTrait, ConnectionTrait, DatabaseConnection, DbBackend, DbErr, EntityTrait,
     FromQueryResult, QueryFilter, Statement, TransactionTrait,
 };
+use uuid::Uuid;
 
 use crate::entity::{entry, face_reference, meta, photo, storage};
 
@@ -106,10 +107,10 @@ pub(crate) async fn remove_thumbnails(hashes: &[Vec<u8>]) {
 /// Delete storage `storage_id` with all of its entry rows, garbage-collecting
 /// the content only it referenced (the DB-level cascade alone would skip
 /// that). Returns whether the storage existed.
-pub async fn purge_storage(db: &DatabaseConnection, storage_id: i32) -> Result<bool, DbErr> {
+pub async fn purge_storage(db: &DatabaseConnection, storage_id: Uuid) -> Result<bool, DbErr> {
     #[derive(FromQueryResult)]
     struct Deleted {
-        id: i32,
+        id: Uuid,
         hash: Option<Vec<u8>>,
     }
     let txn = db.begin().await?;
@@ -120,7 +121,7 @@ pub async fn purge_storage(db: &DatabaseConnection, storage_id: i32) -> Result<b
     ))
     .all(&txn)
     .await?;
-    let ids: Vec<i32> = rows.iter().map(|r| r.id).collect();
+    let ids: Vec<Uuid> = rows.iter().map(|r| r.id).collect();
     crate::job::queue::delete_rehash_tasks(&txn, &ids).await?;
     let orphans = gc_hashes(&txn, rows.into_iter().filter_map(|r| r.hash).collect()).await?;
     let deleted = storage::Entity::delete_by_id(storage_id)

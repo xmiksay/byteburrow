@@ -9,14 +9,15 @@ use axum::{
     extract::{Path, Query, State},
     routing::get,
 };
-use sea_orm::{ActiveModelTrait, EntityTrait, PaginatorTrait, Set};
+use sea_orm::{ActiveModelTrait, EntityTrait, PaginatorTrait, QueryOrder, Set};
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
+use uuid::Uuid;
 
 /// Group response
 #[derive(Debug, Serialize, utoipa::ToSchema)]
 pub struct GroupResponse {
-    pub id: i32,
+    pub id: Uuid,
     pub name: String,
     pub description: Option<String>,
 }
@@ -77,7 +78,10 @@ async fn list_groups_handler(
 ) -> Result<Json<Page<GroupResponse>>, ApiError> {
     require_admin(&auth)?;
 
-    let paginator = group::Entity::find().paginate(&state.db, pagination.per_page());
+    // UUIDv7 ids are time-ordered: a stable insertion-order listing (#93).
+    let paginator = group::Entity::find()
+        .order_by_asc(group::Column::Id)
+        .paginate(&state.db, pagination.per_page());
     let total = paginator.num_items().await?;
     let groups = paginator.fetch_page(pagination.page_index()).await?;
     let items = groups.into_iter().map(GroupResponse::from).collect();
@@ -91,7 +95,7 @@ async fn list_groups_handler(
     get,
     path = "/api/group/{id}",
     tag = "group",
-    params(("id" = i32, Path, description = "Group ID")),
+    params(("id" = Uuid, Path, description = "Group ID")),
     responses(
         (status = 200, description = "Group found", body = GroupResponse),
         (status = 403, description = "Admin access required", body = ErrorResponse),
@@ -101,7 +105,7 @@ async fn list_groups_handler(
 )]
 async fn get_group_handler(
     auth: Auth,
-    Path(group_id): Path<i32>,
+    Path(group_id): Path<Uuid>,
     State(state): State<Arc<AppState>>,
 ) -> Result<Json<GroupResponse>, ApiError> {
     require_admin(&auth)?;
@@ -159,7 +163,7 @@ async fn create_group_handler(
     put,
     path = "/api/group/{id}",
     tag = "group",
-    params(("id" = i32, Path, description = "Group ID")),
+    params(("id" = Uuid, Path, description = "Group ID")),
     request_body = UpdateGroupRequest,
     responses(
         (status = 200, description = "Group updated", body = GroupResponse),
@@ -171,7 +175,7 @@ async fn create_group_handler(
 )]
 async fn update_group_handler(
     auth: Auth,
-    Path(group_id): Path<i32>,
+    Path(group_id): Path<Uuid>,
     State(state): State<Arc<AppState>>,
     Json(payload): Json<UpdateGroupRequest>,
 ) -> Result<Json<GroupResponse>, ApiError> {
@@ -212,7 +216,7 @@ async fn update_group_handler(
     delete,
     path = "/api/group/{id}",
     tag = "group",
-    params(("id" = i32, Path, description = "Group ID")),
+    params(("id" = Uuid, Path, description = "Group ID")),
     responses(
         (status = 200, description = "Group deleted"),
         (status = 403, description = "Admin access required", body = ErrorResponse),
@@ -223,7 +227,7 @@ async fn update_group_handler(
 )]
 async fn delete_group_handler(
     auth: Auth,
-    Path(group_id): Path<i32>,
+    Path(group_id): Path<Uuid>,
     State(state): State<Arc<AppState>>,
 ) -> Result<Json<MessageResponse>, ApiError> {
     require_admin(&auth)?;

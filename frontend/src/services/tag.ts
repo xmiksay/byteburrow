@@ -12,11 +12,11 @@ export const tagService = {
     return unwrap(client.POST('/api/tag', { body }))
   },
 
-  updateTag(id: number, body: UpdateTagRequest): Promise<Tag> {
+  updateTag(id: string, body: UpdateTagRequest): Promise<Tag> {
     return unwrap(client.PUT('/api/tag/{id}', { params: { path: { id } }, body }))
   },
 
-  async deleteTag(id: number): Promise<void> {
+  async deleteTag(id: string): Promise<void> {
     await unwrap(client.DELETE('/api/tag/{id}', { params: { path: { id } } }))
   },
 }

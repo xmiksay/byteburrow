@@ -12,13 +12,14 @@
 //! where two people are almost equally close.
 
 use std::collections::HashMap;
+use uuid::Uuid;
 
 /// A confirmed exemplar embedding belonging to a known contact.
 ///
 /// Borrows its embedding and model identity so callers can decode the stored
 /// references once and reuse the slice across many query faces.
 pub struct Exemplar<'a> {
-    pub contact_id: i32,
+    pub contact_id: Uuid,
     pub model_id: &'a str,
     pub model_version: &'a str,
     pub embedding: &'a [f32],
@@ -39,7 +40,7 @@ pub struct MatchParams {
 /// A positive, unambiguous match.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct FaceMatch {
-    pub contact_id: i32,
+    pub contact_id: Uuid,
     /// Best cosine similarity between the query and the matched contact.
     pub similarity: f32,
     /// Best similarity to any *other* contact, or `None` when only one contact
@@ -74,7 +75,7 @@ pub fn match_embedding(
 ) -> MatchOutcome {
     // Best (max) similarity per contact — single nearest neighbour, grouped so
     // the margin guard can compare the winner against a *different* person.
-    let mut per_contact: HashMap<i32, f32> = HashMap::new();
+    let mut per_contact: HashMap<Uuid, f32> = HashMap::new();
     let mut skipped_cross_model = 0usize;
 
     for ex in exemplars {
@@ -95,7 +96,7 @@ pub fn match_embedding(
         }
     }
 
-    let mut ranked: Vec<(i32, f32)> = per_contact.into_iter().collect();
+    let mut ranked: Vec<(Uuid, f32)> = per_contact.into_iter().collect();
     ranked.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
 
     let best = ranked
@@ -169,7 +170,7 @@ mod tests {
     const MODEL: &str = "test-model";
     const VER: &str = "1";
 
-    fn ex<'a>(contact_id: i32, embedding: &'a [f32]) -> Exemplar<'a> {
+    fn ex<'a>(contact_id: Uuid, embedding: &'a [f32]) -> Exemplar<'a> {
         Exemplar {
             contact_id,
             model_id: MODEL,
@@ -220,12 +221,12 @@ mod tests {
     fn matches_nearest_contact_above_threshold() {
         let alice = [1.0f32, 0.0, 0.0];
         let bob = [0.0f32, 1.0, 0.0];
-        let exemplars = [ex(1, &alice), ex(2, &bob)];
+        let exemplars = [ex(Uuid::from_u128(1), &alice), ex(Uuid::from_u128(2), &bob)];
         let query = [0.98f32, 0.02, 0.0];
 
         let out = match_embedding(&query, MODEL, VER, &exemplars, params(0.8, 0.05));
         let m = out.best.expect("should match");
-        assert_eq!(m.contact_id, 1);
+        assert_eq!(m.contact_id, Uuid::from_u128(1));
         assert!(m.similarity > 0.8);
         assert_eq!(out.skipped_cross_model, 0);
     }
@@ -233,7 +234,7 @@ mod tests {
     #[test]
     fn rejects_below_threshold() {
         let alice = [1.0f32, 0.0];
-        let exemplars = [ex(1, &alice)];
+        let exemplars = [ex(Uuid::from_u128(1), &alice)];
         // ~45° away ⇒ ~0.707 similarity, under a 0.8 threshold.
         let query = [1.0f32, 1.0];
 
@@ -247,7 +248,7 @@ mod tests {
         // point of the margin guard. Nearest alone would (wrongly) pick one.
         let alice = [1.0f32, 0.0];
         let bob = [0.9998f32, 0.02];
-        let exemplars = [ex(1, &alice), ex(2, &bob)];
+        let exemplars = [ex(Uuid::from_u128(1), &alice), ex(Uuid::from_u128(2), &bob)];
         let query = [0.999f32, 0.01];
 
         // Without a margin the nearest wins.
@@ -263,23 +264,23 @@ mod tests {
     fn margin_allows_clear_winner() {
         let alice = [1.0f32, 0.0];
         let bob = [0.0f32, 1.0];
-        let exemplars = [ex(1, &alice), ex(2, &bob)];
+        let exemplars = [ex(Uuid::from_u128(1), &alice), ex(Uuid::from_u128(2), &bob)];
         let query = [0.99f32, 0.01];
 
         let out = match_embedding(&query, MODEL, VER, &exemplars, params(0.8, 0.1));
         let m = out.best.expect("clear winner should pass the margin");
-        assert_eq!(m.contact_id, 1);
+        assert_eq!(m.contact_id, Uuid::from_u128(1));
         assert!(m.runner_up.unwrap() < m.similarity);
     }
 
     #[test]
     fn single_contact_needs_no_margin() {
         let alice = [1.0f32, 0.0];
-        let exemplars = [ex(1, &alice)];
+        let exemplars = [ex(Uuid::from_u128(1), &alice)];
         let query = [0.99f32, 0.01];
 
         let out = match_embedding(&query, MODEL, VER, &exemplars, params(0.8, 0.5));
-        assert_eq!(out.best.unwrap().contact_id, 1);
+        assert_eq!(out.best.unwrap().contact_id, Uuid::from_u128(1));
         assert!(out.best.unwrap().runner_up.is_none());
     }
 
@@ -289,14 +290,14 @@ mod tests {
         // exemplar of the SAME person never counts as an ambiguous runner-up.
         let far = [0.0f32, 1.0];
         let near = [1.0f32, 0.0];
-        let exemplars = [ex(1, &far), ex(1, &near)];
+        let exemplars = [ex(Uuid::from_u128(1), &far), ex(Uuid::from_u128(1), &near)];
         let query = [0.99f32, 0.01];
 
         let out = match_embedding(&query, MODEL, VER, &exemplars, params(0.8, 0.5));
         let m = out
             .best
             .expect("same-person second exemplar must not block");
-        assert_eq!(m.contact_id, 1);
+        assert_eq!(m.contact_id, Uuid::from_u128(1));
         assert!(m.runner_up.is_none());
     }
 
@@ -306,17 +307,17 @@ mod tests {
         let other = [1.0f32, 0.0];
         let exemplars = [
             Exemplar {
-                contact_id: 1,
+                contact_id: Uuid::from_u128(1),
                 model_id: "other-model",
                 model_version: VER,
                 embedding: &other,
             },
-            ex(2, &alice),
+            ex(Uuid::from_u128(2), &alice),
         ];
         let query = [0.99f32, 0.01];
 
         let out = match_embedding(&query, MODEL, VER, &exemplars, params(0.8, 0.0));
         assert_eq!(out.skipped_cross_model, 1);
-        assert_eq!(out.best.unwrap().contact_id, 2);
+        assert_eq!(out.best.unwrap().contact_id, Uuid::from_u128(2));
     }
 }

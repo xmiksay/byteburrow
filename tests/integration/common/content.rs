@@ -15,6 +15,7 @@
 use super::*;
 use byteburrow::entity::{contact, face_reference, group_user, meta, photo};
 use std::collections::{BTreeSet, HashMap};
+use uuid::Uuid;
 
 /// Content key per file path.
 pub const FILES: [(&str, &str); 9] = [
@@ -40,7 +41,7 @@ pub struct Content {
     /// Content key → hash.
     pub hashes: HashMap<&'static str, Vec<u8>>,
     /// Content key → face id.
-    pub faces: HashMap<&'static str, i32>,
+    pub faces: HashMap<&'static str, Uuid>,
 }
 
 pub async fn content() -> Content {
@@ -126,7 +127,7 @@ pub async fn content() -> Content {
 }
 
 async fn file_entry(db: &DatabaseConnection, stor: &storage::Model, path: &str, hash: Vec<u8>) {
-    let now = Utc::now().naive_utc();
+    let now = Utc::now();
     entry::ActiveModel {
         storage_id: Set(stor.id),
         user_id: Set(stor.default_user),
@@ -146,7 +147,7 @@ async fn file_entry(db: &DatabaseConnection, stor: &storage::Model, path: &str, 
     .expect("file entry");
 }
 
-pub async fn add_to_group(db: &DatabaseConnection, user: &user::Model, group_id: i32) {
+pub async fn add_to_group(db: &DatabaseConnection, user: &user::Model, group_id: Uuid) {
     group_user::ActiveModel {
         user_id: Set(user.id),
         group_id: Set(group_id),
@@ -163,10 +164,10 @@ impl Content {
     pub async fn share(
         &self,
         path: &str,
-        users: &[i32],
-        groups: &[i32],
+        users: &[Uuid],
+        groups: &[Uuid],
         can_write: bool,
-        expires_at: Option<chrono::NaiveDateTime>,
+        expires_at: Option<chrono::DateTime<chrono::Utc>>,
     ) {
         let e = entry::Entity::find()
             .filter(entry::Column::StorageId.eq(self.stor.id))
@@ -183,7 +184,7 @@ impl Content {
             user_ids: Set(users.to_vec()),
             group_ids: Set(groups.to_vec()),
             expires_at: Set(expires_at),
-            created_at: Set(Utc::now().naive_utc()),
+            created_at: Set(Utc::now()),
             ..Default::default()
         }
         .insert(&self.db)

@@ -35,9 +35,9 @@ describe('currentExpiry', () => {
     expect(currentExpiry(null, now)).toEqual({ text: 'Never', expired: false })
   })
 
-  it('reads the zone-less server timestamp as UTC and flags a past one', () => {
-    expect(currentExpiry('2026-06-01T11:59:00', now).expired).toBe(true)
-    expect(currentExpiry('2026-06-01T12:01:00', now).expired).toBe(false)
+  it('reads the RFC 3339 server timestamp and flags a past one', () => {
     expect(currentExpiry('2026-06-01T11:59:00Z', now).expired).toBe(true)
+    expect(currentExpiry('2026-06-01T12:01:00Z', now).expired).toBe(false)
+    expect(currentExpiry('2026-06-01T13:59:00+02:00', now).expired).toBe(true)
   })
 })

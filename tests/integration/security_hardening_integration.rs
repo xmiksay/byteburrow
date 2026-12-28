@@ -8,6 +8,7 @@
 
 use crate::common;
 use common::{runtime, test_db};
+use uuid::Uuid;
 
 use axum::Router;
 use axum::body::Body;
@@ -57,7 +58,7 @@ async fn make_group(db: &DatabaseConnection) -> group::Model {
     .expect("insert group")
 }
 
-async fn make_storage(db: &DatabaseConnection, owner: i32, default_group: i32) -> storage::Model {
+async fn make_storage(db: &DatabaseConnection, owner: Uuid, default_group: Uuid) -> storage::Model {
     storage::ActiveModel {
         name: Set(format!("sh_storage_{}", uniq())),
         description: Set(None),
@@ -74,12 +75,12 @@ async fn make_storage(db: &DatabaseConnection, owner: i32, default_group: i32) -
 
 async fn make_entry(
     db: &DatabaseConnection,
-    storage_id: i32,
-    owner: i32,
-    owning_group: i32,
+    storage_id: Uuid,
+    owner: Uuid,
+    owning_group: Uuid,
     hash: Option<Vec<u8>>,
 ) -> entry::Model {
-    let now = chrono::Utc::now().naive_utc();
+    let now = chrono::Utc::now();
     entry::ActiveModel {
         storage_id: Set(storage_id),
         user_id: Set(owner),
@@ -161,7 +162,11 @@ fn creating_a_public_share_stores_the_token_plain() {
         let token = body["token"]
             .as_str()
             .expect("token in the create response");
-        let share_id = body["id"].as_i64().unwrap() as i32;
+        let share_id = body["id"]
+            .as_str()
+            .unwrap()
+            .parse::<Uuid>()
+            .expect("uuid id");
         let stored = shared::Entity::find_by_id(share_id)
             .one(&db)
             .await
@@ -193,7 +198,7 @@ fn owners_read_the_link_back_recipients_do_not() {
             user_ids: Set(vec![recipient.id]),
             group_ids: Set(vec![]),
             expires_at: Set(None),
-            created_at: Set(chrono::Utc::now().naive_utc()),
+            created_at: Set(chrono::Utc::now()),
             ..Default::default()
         }
         .insert(&db)

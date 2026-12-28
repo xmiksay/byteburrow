@@ -18,6 +18,7 @@
 
 use crate::common;
 use common::{runtime, test_db};
+use uuid::Uuid;
 
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
@@ -78,8 +79,8 @@ async fn make_group(db: &DatabaseConnection) -> group::Model {
 /// Returns the storage row and its tempdir root (removed by the caller).
 async fn make_storage_with_tree(
     db: &DatabaseConnection,
-    owner: i32,
-    default_group: i32,
+    owner: Uuid,
+    default_group: Uuid,
 ) -> (storage::Model, std::path::PathBuf) {
     let root = std::env::temp_dir().join(format!(
         "byteburrow_scan_test_{}_{}",
@@ -137,7 +138,7 @@ async fn body_json(res: axum::response::Response) -> serde_json::Value {
     serde_json::from_slice(&bytes).expect("parse JSON body")
 }
 
-async fn count_entries(db: &DatabaseConnection, storage_id: i32) -> u64 {
+async fn count_entries(db: &DatabaseConnection, storage_id: Uuid) -> u64 {
     entry::Entity::find()
         .filter(entry::Column::StorageId.eq(storage_id))
         .count(db)

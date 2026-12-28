@@ -27,6 +27,7 @@ use axum::http::request::Parts;
 use axum::response::{IntoResponse, Response};
 use sea_orm::{ColumnTrait, DatabaseConnection, EntityTrait, QueryFilter};
 use std::sync::Arc;
+use uuid::Uuid;
 
 /// Header carrying a public share token on `/api/share/…` (never a cookie, so
 /// there is no CSRF surface).
@@ -61,7 +62,7 @@ impl Scope {
     /// Scope of a logged-in caller on storage `storage_id`.
     pub async fn for_user(
         auth: Auth,
-        storage_id: i32,
+        storage_id: Uuid,
         db: &DatabaseConnection,
     ) -> Result<Self, ApiError> {
         let storage = Storage::find_by_id(db, storage_id)
@@ -82,7 +83,7 @@ impl Scope {
             .one(db)
             .await?
             .ok_or_else(|| not_found_msg("Share not found"))?;
-        if share.is_expired(chrono::Utc::now().naive_utc()) {
+        if share.is_expired(chrono::Utc::now()) {
             return Err(ApiError::Gone {
                 msg: "Share has expired".to_string(),
             });
@@ -268,7 +269,7 @@ impl Scope {
     }
 
     /// The storage id, for a logged-in caller only.
-    pub fn storage_id(&self) -> Option<i32> {
+    pub fn storage_id(&self) -> Option<Uuid> {
         self.auth().map(|_| self.storage.model.id)
     }
 }
@@ -286,7 +287,7 @@ impl FromRequestParts<Arc<AppState>> for Scope {
             .await
             .map_err(IntoResponse::into_response)?;
         if let Some((_, id)) = params.iter().find(|(k, _)| *k == "id") {
-            let id: i32 = id
+            let id: Uuid = id
                 .parse()
                 .map_err(|_| bad_request("Invalid storage id").into_response())?;
             let auth = Auth::from_request_parts(parts, state)
@@ -316,22 +317,22 @@ mod tests {
     use crate::entity::storage;
 
     fn token_scope(root: &str) -> Scope {
-        let now = chrono::Utc::now().naive_utc();
+        let now = chrono::Utc::now();
         Scope {
             storage: Storage::new(storage::Model {
-                id: 1,
+                id: Uuid::from_u128(1),
                 name: "s".into(),
                 description: None,
                 path: "/srv".into(),
-                default_user: 1,
-                default_group: 1,
+                default_user: Uuid::from_u128(1),
+                default_group: Uuid::from_u128(1),
                 ignore_patterns: String::new(),
             }),
             kind: Kind::Token {
                 share: shared::Model {
-                    id: 1,
-                    path_id: 1,
-                    owner_id: 1,
+                    id: Uuid::from_u128(1),
+                    path_id: Uuid::from_u128(1),
+                    owner_id: Uuid::from_u128(1),
                     token: None,
                     can_write: false,
                     user_ids: vec![],

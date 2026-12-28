@@ -54,7 +54,7 @@ fn app_passwords_never_read_a_share_token() {
             .find(|s| s["token"] == token.as_str())
             .cloned()
             .expect("the session reads the link");
-        let id = share["id"].as_i64().expect("id");
+        let id = common::json_uuid(&share["id"]).expect("id");
 
         for uri in [
             "/api/shares".to_string(),
@@ -87,7 +87,7 @@ fn editing_a_share_keeps_its_expiry_unless_changed() {
         let auth = bearer(&db, &owner).await;
         let h = [(header::AUTHORIZATION, auth.as_str()), (header::CONTENT_TYPE, "application/json")];
         let share = |extra: &str| {
-            format!(r#"{{"can_write":false,"public_link":false,"user_ids":[{}],"group_ids":[]{extra}}}"#, peer.id)
+            format!(r#"{{"can_write":false,"public_link":false,"user_ids":["{}"],"group_ids":[]{extra}}}"#, peer.id)
         };
 
         let uri = format!("/api/storage/{}/shares?path=dir", stor.id);
@@ -98,7 +98,7 @@ fn editing_a_share_keeps_its_expiry_unless_changed() {
         assert!(expires.is_string(), "{body}");
 
         // No `expires_in_days`: only the write flag changes.
-        let uri = format!("/api/shares/{}", created["id"]);
+        let uri = format!("/api/shares/{}", created["id"].as_str().expect("id"));
         let edit = share("").replace(r#""can_write":false"#, r#""can_write":true"#);
         let (s, _, body) = call(&db, Method::PUT, &uri, &h, edit).await;
         assert_eq!(s, StatusCode::OK, "{body}");

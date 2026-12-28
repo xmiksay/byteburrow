@@ -5,6 +5,7 @@
 //! does not drop the moved row.
 
 use crate::common;
+use uuid::Uuid;
 
 use std::os::unix::fs::PermissionsExt;
 use std::sync::Arc;
@@ -21,7 +22,7 @@ use sea_orm::{
     Set,
 };
 
-async fn rows_at(db: &DatabaseConnection, storage_id: i32, path: &str) -> Vec<entry::Model> {
+async fn rows_at(db: &DatabaseConnection, storage_id: Uuid, path: &str) -> Vec<entry::Model> {
     entry::Entity::find()
         .filter(entry::Column::StorageId.eq(storage_id))
         .filter(entry::Column::Path.eq(path))
@@ -30,7 +31,7 @@ async fn rows_at(db: &DatabaseConnection, storage_id: i32, path: &str) -> Vec<en
         .expect("query entry")
 }
 
-async fn rehash_task(db: &DatabaseConnection, entry_id: i32) -> Option<task::Model> {
+async fn rehash_task(db: &DatabaseConnection, entry_id: Uuid) -> Option<task::Model> {
     task::Entity::find()
         .filter(task::Column::Kind.eq(queue::KIND_HASH))
         .filter(task::Column::ParamsKey.eq(entry_id.to_string()))
@@ -60,7 +61,7 @@ fn stale_row_at_destination_does_not_block_a_rename() {
             user_ids: Set(vec![]),
             group_ids: Set(vec![]),
             expires_at: Set(None),
-            created_at: Set(Utc::now().naive_utc()),
+            created_at: Set(Utc::now()),
             ..Default::default()
         }
         .insert(db)
@@ -171,7 +172,7 @@ fn rescan_keeps_a_failing_rehash_task_until_the_file_changes() {
             status: Set("pending".into()),
             attempts: Set(3),
             last_error: Set(Some("permission denied".into())),
-            next_attempt_at: Set((Utc::now() + chrono::Duration::hours(1)).into()),
+            next_attempt_at: Set(Utc::now() + chrono::Duration::hours(1)),
             ..Default::default()
         };
         claimed.update(db).await.unwrap();

@@ -6,6 +6,7 @@ use super::photo::PhotoCommand;
 use super::user::UserCommand;
 use super::*;
 use clap::CommandFactory;
+use uuid::Uuid;
 
 fn parse(args: &[&str]) -> Result<Cli, clap::Error> {
     Cli::try_parse_from(std::iter::once("byteburrow").chain(args.iter().copied()))
@@ -165,14 +166,22 @@ fn face_subcommands_parse() {
         }
     ));
     assert!(matches!(
-        command(&["face", "match", "7", "-t", "0.9", "--margin", "0.1"]),
+        command(&[
+            "face",
+            "match",
+            "00000000-0000-0000-0000-000000000007",
+            "-t",
+            "0.9",
+            "--margin",
+            "0.1"
+        ]),
         Command::Face {
             command: FaceCommand::Match {
-                contact_id: 7,
+                contact_id,
                 threshold: Some(t),
                 margin: Some(m),
             }
-        } if t == 0.9 && m == 0.1
+        } if contact_id == Uuid::from_u128(7) && t == 0.9 && m == 0.1
     ));
     assert!(matches!(
         command(&["face", "rematch"]),

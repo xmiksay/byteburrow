@@ -1,10 +1,14 @@
 import type { Photo } from '../types'
 
-/** Photos grouped by the day part of their `date` ("Unknown" without one), in input order. */
+/**
+ * Photos grouped by the UTC day of their `date` ("Unknown" without one), in input order.
+ * `date` is RFC 3339 in UTC (`2024-05-02T10:00:00Z`), so its first ten characters are the day
+ * the server's year / month / day listings bucket it under.
+ */
 export const groupPhotosByDate = (photos: Photo[]): { date: string; photos: Photo[] }[] => {
   const map = new Map<string, Photo[]>()
   for (const p of photos) {
-    const key = p.date ? p.date.split(' ')[0] : 'Unknown'
+    const key = p.date ? p.date.slice(0, 10) : 'Unknown'
     if (!map.has(key)) {
       map.set(key, [])
     }
@@ -32,6 +36,13 @@ export const photoYears = (photos: Photo[]) => dateParts(photos, 0).sort((a, b) 
 
 /** Months (1–12) the photos were taken in, ascending. */
 export const photoMonths = (photos: Photo[]) => dateParts(photos, 1).sort((a, b) => a - b)
+
+/**
+ * When a photo was taken, for display. Shown in UTC: without an EXIF offset the server stores the
+ * camera's civil time as UTC, so the UTC wall clock is what the camera showed.
+ */
+export const formatPhotoDate = (date: string): string =>
+  new Date(date).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short', timeZone: 'UTC' })
 
 export const monthName = (m: number) =>
   new Date(2000, m - 1).toLocaleDateString('en-US', { month: 'short' })

@@ -22,7 +22,7 @@ export function isInvalidExpiry(days: number | string | null): boolean {
 }
 
 /**
- * A share's current `expires_at` (a UTC timestamp without a zone) for
+ * A share's current `expires_at` (an RFC 3339 UTC timestamp) for
  * display: "Never" when unset, and whether it has already passed.
  */
 export function currentExpiry(
@@ -30,8 +30,7 @@ export function currentExpiry(
   now: Date = new Date(),
 ): { text: string; expired: boolean } {
   if (!expiresAt) return { text: 'Never', expired: false }
-  const utc = /(Z|[+-]\d\d:?\d\d)$/.test(expiresAt) ? expiresAt : `${expiresAt}Z`
-  const at = new Date(utc)
+  const at = new Date(expiresAt)
   return {
     text: at.toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' }),
     expired: at <= now,

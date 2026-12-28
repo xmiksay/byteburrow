@@ -22,7 +22,7 @@ const shares = ref<Shared[]>([])
 const loading = ref(true)
 const submitting = ref(false)
 const settings = ref(newShareSettings())
-const editingShareId = ref<number | null>(null)
+const editingShareId = ref<string | null>(null)
 const allUsers = ref<User[]>([])
 const allGroups = ref<Group[]>([])
 // The expiry of the share being edited, shown next to the field.
@@ -78,7 +78,7 @@ const handleShareOrUpdate = async () => {
   }
 }
 
-const deleteShare = async (shareId: number) => {
+const deleteShare = async (shareId: string) => {
   try {
     await storageService.deleteShare(shareId)
     await fetchShares()

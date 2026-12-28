@@ -3,6 +3,7 @@
 
 use std::panic::AssertUnwindSafe;
 use std::time::Duration;
+use uuid::Uuid;
 
 use anyhow::Context;
 use sea_orm::DatabaseConnection;
@@ -41,7 +42,7 @@ pub struct TaskRunner {
     concurrency: u64,
     /// Claim only these task ids (tests sharing the queue); `None` claims
     /// every due core task.
-    only: Option<Vec<i64>>,
+    only: Option<Vec<Uuid>>,
 }
 
 /// The running runner: [`Self::exited`] reports its death, dropping the
@@ -91,7 +92,7 @@ impl TaskRunner {
     }
 
     /// Restrict the runner to the task ids `ids` (tests sharing the queue).
-    pub fn only(mut self, ids: Vec<i64>) -> Self {
+    pub fn only(mut self, ids: Vec<Uuid>) -> Self {
         self.only = Some(ids);
         self
     }
@@ -175,7 +176,7 @@ impl TaskRunner {
 }
 
 /// Claim and run due tasks forever.
-async fn claim_loop(db: &DatabaseConnection, concurrency: u64, only: Option<&[i64]>) {
+async fn claim_loop(db: &DatabaseConnection, concurrency: u64, only: Option<&[Uuid]>) {
     loop {
         match run_batch(db, only, concurrency).await {
             Ok(0) => queue::wait_for_work(IDLE_POLL).await,

@@ -3,6 +3,7 @@ import { computed, onMounted, onUnmounted } from 'vue'
 import { ChevronLeft, ChevronRight, MapPin, X, Image as ImageIcon } from '@lucide/vue'
 import type { Photo } from '../../types'
 import { getBasename } from '../../utils/file'
+import { formatPhotoDate } from '../../utils/photo'
 import { rawUrl, thumbnailUrl } from '../../utils/url'
 import Thumb from '../Thumb.vue'
 
@@ -72,7 +73,7 @@ onUnmounted(() => window.removeEventListener('keydown', onKeydown))
     </div>
     <div class="lightbox-info glass-panel">
       <p v-if="photo.path" class="lightbox-name">{{ getBasename(photo.path) }}</p>
-      <p v-if="photo.date" class="lightbox-date">{{ photo.date }}</p>
+      <p v-if="photo.date" class="lightbox-date">{{ formatPhotoDate(photo.date) }}</p>
       <p v-if="photo.latitude && photo.longitude" class="lightbox-gps">
         <MapPin :size="12" />
         {{ photo.latitude.toFixed(4) }}, {{ photo.longitude.toFixed(4) }}

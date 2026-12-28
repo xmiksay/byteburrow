@@ -82,11 +82,11 @@ const rowActions = computed<EntryAction[]>(() =>
 
 // FileViewer, MediaViewer and TagDialog address the file by storage id only.
 const shareStorage = computed<Storage>(() => ({
-  id: selectedShare.value?.storage_id ?? 0,
+  id: selectedShare.value?.storage_id ?? '',
   name: '',
   path: '',
-  default_user: 0,
-  default_group: 0,
+  default_user: '',
+  default_group: '',
   ignore_patterns: ''
 }))
 
@@ -128,7 +128,7 @@ const handleAction = (action: EntryAction, entry: DirectoryEntry) => {
 
 // Reflect tag changes made inside FileViewer back into the entries list and
 // the currently-selected file ref (which FileViewer renders).
-const handleViewerTagsUpdated = (newTags: number[]) => {
+const handleViewerTagsUpdated = (newTags: string[]) => {
   if (!selectedFile.value) return
   const path = selectedFile.value.path
   selectedFile.value.tags = newTags
@@ -191,7 +191,7 @@ const handleDelete = async () => {
   }
 }
 
-const handleTagsUpdated = (newTags: number[]) => {
+const handleTagsUpdated = (newTags: string[]) => {
   if (entryForTags.value) {
     entryForTags.value.tags = newTags
   }
@@ -243,7 +243,7 @@ onMounted(() => {
 
     <EntryList
       v-else
-      :storage-id="selectedShare?.storage_id ?? 0"
+      :storage-id="selectedShare?.storage_id ?? ''"
       :entries="visibleEntries"
       :total-count="entries.length"
       :loading="loading"

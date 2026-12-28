@@ -4,11 +4,11 @@ import type { Tag } from '../../types'
 
 defineProps<{
   allTags: Tag[]
-  activeTags: number[]
+  activeTags: string[]
 }>()
 
 const name = defineModel<string>('name', { required: true })
-const emit = defineEmits<{ toggleTag: [tagId: number] }>()
+const emit = defineEmits<{ toggleTag: [tagId: string] }>()
 </script>
 
 <template>

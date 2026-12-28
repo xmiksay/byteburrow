@@ -5,9 +5,9 @@ import { getBasename, sortEntries } from '../utils/file'
 /** Name + tag filter over a directory listing; the result is sorted for display. */
 export function useEntryFilter(entries: Ref<DirectoryEntry[]>) {
   const filterName = ref('')
-  const filterTags = ref<number[]>([])
+  const filterTags = ref<string[]>([])
 
-  const toggleFilterTag = (tagId: number) => {
+  const toggleFilterTag = (tagId: string) => {
     const idx = filterTags.value.indexOf(tagId)
     if (idx === -1) {
       filterTags.value.push(tagId)

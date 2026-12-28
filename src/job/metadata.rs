@@ -134,7 +134,7 @@ async fn persist_photo<C: ConnectionTrait>(
 
     let date = exif
         .date_unix
-        .and_then(|ts| chrono::DateTime::from_timestamp(ts, 0).map(|dt| dt.naive_utc()));
+        .and_then(|ts| chrono::DateTime::from_timestamp(ts, 0));
 
     db.execute_raw(Statement::from_sql_and_values(
         DbBackend::Postgres,
@@ -159,6 +159,7 @@ mod tests {
     use crate::entity::meta;
     use crate::test_support::{runtime, test_db};
     use sea_orm::{ActiveModelTrait, Set};
+    use uuid::Uuid;
 
     /// Regression test for issue #6: an unreadable file must surface a read
     /// error instead of being silently classified as empty data.
@@ -171,12 +172,12 @@ mod tests {
                 // A local storage whose root does not exist: the bounded
                 // header read must fail rather than treat it as empty.
                 &Storage::new(crate::entity::storage::Model {
-                    id: 1,
+                    id: Uuid::from_u128(1),
                     name: "unreadable".to_string(),
                     description: None,
                     path: "/nonexistent/unreadable-root".to_string(),
-                    default_user: 1,
-                    default_group: 1,
+                    default_user: Uuid::from_u128(1),
+                    default_group: Uuid::from_u128(1),
                     ignore_patterns: String::new(),
                 }),
                 "does-not-exist.jpg",

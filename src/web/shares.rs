@@ -27,6 +27,7 @@ use sea_orm::{
 use serde::Deserialize;
 use std::sync::Arc;
 use tracing::instrument;
+use uuid::Uuid;
 
 /// `/api/shares` (login required).
 pub fn router() -> Router<Arc<AppState>> {
@@ -54,8 +55,8 @@ pub struct ShareEntryRequest {
     #[schema(minimum = 0, maximum = 36500)]
     pub expires_in_days: Option<u64>,
     pub public_link: bool,
-    pub user_ids: Vec<i32>,
-    pub group_ids: Vec<i32>,
+    pub user_ids: Vec<Uuid>,
+    pub group_ids: Vec<Uuid>,
 }
 
 /// Share response
@@ -67,19 +68,19 @@ pub struct ShareEntryRequest {
 /// recipients browse it with the `/api/storage/{storage_id}/…` routes.
 #[derive(Debug, serde::Serialize, utoipa::ToSchema)]
 pub struct ShareResponse {
-    pub id: i32,
-    pub storage_id: i32,
+    pub id: Uuid,
+    pub storage_id: Uuid,
     pub path: String,
     /// `File` or `Directory`.
     pub entry_type: entry::EntryType,
-    pub owner_id: i32,
+    pub owner_id: Uuid,
     pub token: Option<String>,
     pub has_public_link: bool,
     pub can_write: bool,
-    pub user_ids: Vec<i32>,
-    pub group_ids: Vec<i32>,
-    pub expires_at: Option<chrono::NaiveDateTime>,
-    pub created_at: chrono::NaiveDateTime,
+    pub user_ids: Vec<Uuid>,
+    pub group_ids: Vec<Uuid>,
+    pub expires_at: Option<chrono::DateTime<chrono::Utc>>,
+    pub created_at: chrono::DateTime<chrono::Utc>,
 }
 
 impl ShareResponse {
@@ -122,14 +123,14 @@ pub(crate) const MAX_EXPIRES_IN_DAYS: u64 = 36_500;
 /// [`MAX_EXPIRES_IN_DAYS`] is a 400, never an overflow panic.
 pub(crate) fn resolve_share_expiry(
     expires_in_days: Option<u64>,
-) -> Result<Option<chrono::NaiveDateTime>, ApiError> {
+) -> Result<Option<chrono::DateTime<chrono::Utc>>, ApiError> {
     match expires_in_days {
         None | Some(0) => Ok(None),
         Some(days) if days > MAX_EXPIRES_IN_DAYS => Err(bad_request(format!(
             "expires_in_days must be at most {MAX_EXPIRES_IN_DAYS}"
         ))),
         Some(days) => Ok(Some(
-            chrono::Utc::now().naive_utc() + chrono::Duration::days(days.cast_signed()),
+            chrono::Utc::now() + chrono::Duration::days(days.cast_signed()),
         )),
     }
 }
@@ -142,7 +143,7 @@ pub(crate) fn generate_share_token() -> String {
 
 async fn entry_at(
     db: &sea_orm::DatabaseConnection,
-    storage_id: i32,
+    storage_id: Uuid,
     path: &str,
 ) -> Result<Option<entry::Model>, ApiError> {
     Ok(entry::Entity::find()
@@ -158,14 +159,14 @@ async fn entry_at(
     get,
     path = "/api/storage/{id}/shares",
     tag = "share",
-    params(("id" = i32, Path, description = "Storage ID"), PathQuery),
+    params(("id" = Uuid, Path, description = "Storage ID"), PathQuery),
     responses((status = 200, description = "Shares of the entry", body = Vec<ShareResponse>)),
     security(("bearer" = []))
 )]
 #[instrument(skip_all, fields(path = %q.path))]
 pub(crate) async fn list_entry_shares_handler(
     auth: Auth,
-    Path(id): Path<i32>,
+    Path(id): Path<Uuid>,
     Query(q): Query<PathQuery>,
     State(state): State<Arc<AppState>>,
 ) -> Result<Json<Vec<ShareResponse>>, ApiError> {
@@ -196,7 +197,7 @@ pub(crate) async fn list_entry_shares_handler(
     post,
     path = "/api/storage/{id}/shares",
     tag = "share",
-    params(("id" = i32, Path, description = "Storage ID"), PathQuery),
+    params(("id" = Uuid, Path, description = "Storage ID"), PathQuery),
     request_body = ShareEntryRequest,
     responses(
         (status = 200, description = "Share created", body = ShareResponse),
@@ -209,7 +210,7 @@ pub(crate) async fn list_entry_shares_handler(
 #[instrument(skip_all, fields(path = %q.path))]
 pub(crate) async fn create_share_handler(
     auth: Auth,
-    Path(id): Path<i32>,
+    Path(id): Path<Uuid>,
     Query(q): Query<PathQuery>,
     State(state): State<Arc<AppState>>,
     Json(payload): Json<ShareEntryRequest>,
@@ -247,7 +248,7 @@ pub(crate) async fn create_share_handler(
         user_ids: Set(payload.user_ids),
         group_ids: Set(payload.group_ids),
         expires_at: Set(expires_at),
-        created_at: Set(chrono::Utc::now().naive_utc()),
+        created_at: Set(chrono::Utc::now()),
         ..Default::default()
     }
     .insert(&state.db)
@@ -299,7 +300,7 @@ pub(crate) async fn list_shares_with_me_handler(
 ) -> Result<Json<Vec<ShareResponse>>, ApiError> {
     let user_id = auth.user.id;
     let groups = user_group_ids(&state.db, user_id).await?;
-    let now = chrono::Utc::now().naive_utc();
+    let now = chrono::Utc::now();
     let rows = shared::Entity::find()
         .find_also_related(entry::Entity)
         .filter(
@@ -326,7 +327,7 @@ mod tests {
     // Issue #9 / B8: create and update share one expiry contract.
     #[test]
     fn positive_days_sets_future_expiry() {
-        let before = chrono::Utc::now().naive_utc();
+        let before = chrono::Utc::now();
         let expiry = resolve_share_expiry(Some(7))
             .expect("in range")
             .expect("positive days must yield an expiry");

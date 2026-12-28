@@ -9,14 +9,15 @@ use axum::{
     extract::{Path, Query, State},
     routing::get,
 };
-use sea_orm::{ActiveModelTrait, EntityTrait, PaginatorTrait, Set};
+use sea_orm::{ActiveModelTrait, EntityTrait, PaginatorTrait, QueryOrder, Set};
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
+use uuid::Uuid;
 
 /// Tag response
 #[derive(Debug, Serialize, utoipa::ToSchema)]
 pub struct TagResponse {
-    pub id: i32,
+    pub id: Uuid,
     pub name: String,
     pub description: Option<String>,
 }
@@ -73,7 +74,10 @@ async fn list_tags_handler(
     Query(pagination): Query<Pagination>,
     State(state): State<Arc<AppState>>,
 ) -> Result<Json<Page<TagResponse>>, ApiError> {
-    let paginator = tag::Entity::find().paginate(&state.db, pagination.per_page());
+    // UUIDv7 ids are time-ordered: a stable insertion-order listing (#93).
+    let paginator = tag::Entity::find()
+        .order_by_asc(tag::Column::Id)
+        .paginate(&state.db, pagination.per_page());
     let total = paginator.num_items().await?;
     let tags = paginator.fetch_page(pagination.page_index()).await?;
     let items = tags.into_iter().map(TagResponse::from).collect();
@@ -87,7 +91,7 @@ async fn list_tags_handler(
     get,
     path = "/api/tag/{id}",
     tag = "tag",
-    params(("id" = i32, Path, description = "Tag ID")),
+    params(("id" = Uuid, Path, description = "Tag ID")),
     responses(
         (status = 200, description = "Tag found", body = TagResponse),
         (status = 404, description = "Tag not found", body = ErrorResponse),
@@ -95,7 +99,7 @@ async fn list_tags_handler(
 )]
 async fn get_tag_handler(
     _auth: Option<Auth>,
-    Path(tag_id): Path<i32>,
+    Path(tag_id): Path<Uuid>,
     State(state): State<Arc<AppState>>,
 ) -> Result<Json<TagResponse>, ApiError> {
     let tag = tag::Entity::find_by_id(tag_id)
@@ -151,7 +155,7 @@ async fn create_tag_handler(
     put,
     path = "/api/tag/{id}",
     tag = "tag",
-    params(("id" = i32, Path, description = "Tag ID")),
+    params(("id" = Uuid, Path, description = "Tag ID")),
     request_body = UpdateTagRequest,
     responses(
         (status = 200, description = "Tag updated", body = TagResponse),
@@ -163,7 +167,7 @@ async fn create_tag_handler(
 )]
 async fn update_tag_handler(
     auth: Auth,
-    Path(tag_id): Path<i32>,
+    Path(tag_id): Path<Uuid>,
     State(state): State<Arc<AppState>>,
     Json(payload): Json<UpdateTagRequest>,
 ) -> Result<Json<TagResponse>, ApiError> {
@@ -204,7 +208,7 @@ async fn update_tag_handler(
     delete,
     path = "/api/tag/{id}",
     tag = "tag",
-    params(("id" = i32, Path, description = "Tag ID")),
+    params(("id" = Uuid, Path, description = "Tag ID")),
     responses(
         (status = 200, description = "Tag deleted"),
         (status = 403, description = "Admin access required", body = ErrorResponse),
@@ -214,7 +218,7 @@ async fn update_tag_handler(
 )]
 async fn delete_tag_handler(
     auth: Auth,
-    Path(tag_id): Path<i32>,
+    Path(tag_id): Path<Uuid>,
     State(state): State<Arc<AppState>>,
 ) -> Result<Json<MessageResponse>, ApiError> {
     require_admin(&auth)?;
