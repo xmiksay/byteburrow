@@ -130,8 +130,12 @@ recorded as a decision, and the code does not hold it together:
   contradicted by it; unrecognised bytes → extension (`mime_guess`);
   nothing → `application/octet-stream`. Listings, the read API's
   `Storage::stat_stored` (raw downloads, index, DAV GET), PROPFIND and the
-  thumbnail queueing read the stored value; only a file without a row (or
-  not hashed yet: `NULL`) falls back to its name.
+  thumbnail queueing read the stored value while the row's size + mtime
+  match the disk; a file without a row, not hashed yet (`NULL`) or changed
+  on disk with its re-hash pending falls back to its name (the raw/DAV
+  stat detects from its bytes). A hashed file without a type (indexed
+  before the column existed) counts as changed for reconciliation, so the
+  next scan or inotify event re-hashes and types it.
 - GC and writers serialize per hash on a transaction-scoped advisory lock
   (`queue::lock_hash`): a collection never deletes the completion record of
   content a concurrent upload is adding — the upload's task is re-inserted

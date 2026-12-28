@@ -39,10 +39,16 @@ pub(crate) fn descendants_pattern(path: &str) -> String {
 /// (and rounds), so mtimes within 1 µs count as equal.
 pub(crate) fn same_stat(row: &entry::Model, stat: &EntryStat) -> bool {
     row.entry_type == stat.entry_type
-        && row.size == stat.size as i64
-        && (row.modified_at - stat.modified_at)
-            .num_microseconds()
-            .is_some_and(|d| d.abs() <= 1)
+        && same_version(
+            (row.size, row.modified_at),
+            (stat.size as i64, stat.modified_at),
+        )
+}
+
+/// Whether two `(size, mtime)` pairs describe the same file version, the
+/// mtimes within the DB's microsecond rounding.
+pub(crate) fn same_version(a: (i64, DateTime<Utc>), b: (i64, DateTime<Utc>)) -> bool {
+    a.0 == b.0 && (a.1 - b.1).num_microseconds().is_some_and(|d| d.abs() <= 1)
 }
 
 fn entry_type_str(t: EntryType) -> &'static str {

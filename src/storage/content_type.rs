@@ -101,11 +101,15 @@ fn refine(ext: Option<&str>, family: &[&str]) -> Option<&'static str> {
 fn by_bytes(data: &[u8], ext: Option<&str>) -> Option<&'static str> {
     let at = |offset: usize, sig: &[u8]| data.get(offset..offset + sig.len()) == Some(sig);
     let t = match data {
+        // Before the weaker ICO header an ftyp box of 256 bytes would match.
+        _ if at(4, b"ftyp") => return iso_bmff(data, ext),
         [0xFF, 0xD8, 0xFF, ..] => "image/jpeg",
         [0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A, ..] => "image/png",
         _ if data.starts_with(b"GIF87a") || data.starts_with(b"GIF89a") => "image/gif",
         [b'B', b'M', ..] if has_dib_header(data) => "image/bmp",
-        [0x00, 0x00, 0x01, 0x00, ..] => "image/x-icon",
+        // Reserved 0, type 1, at least one image, a zero reserved byte in
+        // the first directory entry.
+        [0, 0, 1, 0, c0, c1, _, _, _, 0, ..] if (*c0, *c1) != (0, 0) => "image/x-icon",
         _ if data.starts_with(b"II*\0") || data.starts_with(b"MM\0*") => tiff(data, ext),
         _ if data.starts_with(b"IIRO")
             || data.starts_with(b"IIRS")
@@ -114,7 +118,6 @@ fn by_bytes(data: &[u8], ext: Option<&str>) -> Option<&'static str> {
             "image/x-olympus-orf"
         }
         _ if data.starts_with(b"IIU\0") => "image/x-panasonic-rw2",
-        _ if at(4, b"ftyp") => return iso_bmff(data, ext),
         _ if data.starts_with(b"RIFF") && at(8, b"WEBP") => "image/webp",
         _ if data.starts_with(b"RIFF") && at(8, b"WAVE") => "audio/wav",
         _ if data.starts_with(b"RIFF") && at(8, b"AVI ") => "video/x-msvideo",
@@ -131,11 +134,11 @@ fn by_bytes(data: &[u8], ext: Option<&str>) -> Option<&'static str> {
         [0x1A, 0x45, 0xDF, 0xA3, ..] => matroska(data, ext),
         _ if data.starts_with(b"OggS") => refine(ext, &["ogv"]).unwrap_or("audio/ogg"),
         _ if data.starts_with(b"fLaC") => "audio/flac",
-        _ if data.starts_with(b"ID3") => "audio/mpeg",
+        _ if is_id3(data) => "audio/mpeg",
         [0xFF, 0xFB | 0xF3 | 0xF2, ..] => "audio/mpeg",
         _ if data.starts_with(b"Rar!\x1A\x07") => "application/vnd.rar",
         [0x1F, 0x8B, ..] => "application/gzip",
-        _ if data.starts_with(b"BZh") => "application/x-bzip2",
+        _ if is_bzip2(data) => "application/x-bzip2",
         _ if data.starts_with(b"\xFD7zXZ\0") => "application/x-xz",
         _ if data.starts_with(b"7z\xBC\xAF\x27\x1C") => "application/x-7z-compressed",
         _ if data.starts_with(b"\x7FELF") => "application/x-executable",
@@ -224,6 +227,24 @@ fn has_dib_header(data: &[u8]) -> bool {
     data.get(14..18)
         .and_then(|b| <[u8; 4]>::try_from(b).ok())
         .is_some_and(|b| matches!(u32::from_le_bytes(b), 12 | 40 | 52 | 56 | 64 | 108 | 124))
+}
+
+/// An ID3v2 tag: "ID3", major version 2–4, revision 0, flags, then a
+/// syncsafe size (every byte < 0x80) — "ID3" alone is printable text.
+fn is_id3(data: &[u8]) -> bool {
+    matches!(data, [b'I', b'D', b'3', 2..=4, 0, _, s0, s1, s2, s3, ..]
+        if [s0, s1, s2, s3].iter().all(|b| **b < 0x80))
+}
+
+/// A bzip2 stream: "BZh", a block size `1`–`9`, then the block magic (π)
+/// or, for an empty stream, the end-of-stream magic (√π) — "BZh" alone is
+/// printable text.
+fn is_bzip2(data: &[u8]) -> bool {
+    matches!(data, [b'B', b'Z', b'h', b'1'..=b'9', ..])
+        && matches!(
+            data.get(4..10),
+            Some(b"\x31\x41\x59\x26\x53\x59" | b"\x17\x72\x45\x38\x50\x90")
+        )
 }
 
 #[cfg(test)]

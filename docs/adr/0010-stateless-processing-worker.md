@@ -380,15 +380,18 @@ icons meanwhile).
    musl release builds it). Sizes `mini` 128, `small` 384, `large` 1280 px
    on the long edge (`api::THUMBNAIL_SIZES`), aspect kept, EXIF orientation
    applied, never upscaled — a small image yields its own size, so every
-   size always exists. Images over `THUMBNAIL_MAX_PIXELS` (default 100 MP)
-   or the decoder's allocation limit fail permanently before their pixels
-   are allocated (`task.last_error` says why a real image has none).
+   size always exists; quality `THUMBNAIL_QUALITY` (default 80). Images
+   over `THUMBNAIL_MAX_PIXELS` (default 100 MP) or the decoder's
+   allocation limit fail permanently before their pixels are allocated
+   (`task.last_error` says why a real image has none).
    Content that does not decode at all — typed by an image extension over
    unrecognised bytes — is the safety net's case: the worker posts the JSON
    result `{"v":1,"kind":"thumbnails","none":true}` (`TaskResult::Thumbnails`),
    core completes the task (fenced like any result) and records no
-   `thumbnail` row — done, not failed; quality `THUMBNAIL_QUALITY` (default 80). Core's dependency
-   tree gains no image crate: it never decodes or encodes an image.
+   `thumbnail` row — done, not failed. The worker logs the decoder's error
+   (info, in the task's span), so a corrupt real image can be told from a
+   non-image. Core's dependency tree gains no image crate: it never
+   decodes or encodes an image.
 3. **Result = one `multipart/form-data` POST** to the result endpoint, one
    `image/webp` part per size, named by the size (`api::thumbnail_multipart`;
    the JSON path stays for `metadata`). Core (`src/web/worker/thumbnails.rs`)

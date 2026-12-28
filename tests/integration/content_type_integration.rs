@@ -279,3 +279,64 @@ fn an_undecodable_image_completes_with_no_thumbnails() {
         std::fs::remove_dir_all(root).ok();
     });
 }
+
+#[test]
+fn a_hashed_file_without_a_type_is_retyped_by_the_next_scan() {
+    runtime().block_on(async {
+        let db = test_db().await;
+        let owner = make_user(db, "ctnull", "pw").await;
+        let (stor, root) = make_storage(db, &owner).await;
+        let storage = Storage::new(stor);
+        let jpeg = [jpeg_with_exif(), uniq().into()].concat();
+        storage.put_bytes(db, "old.txt", &jpeg).await.expect("put");
+        // A row indexed before `entry.content_type` existed.
+        let mut am: entry::ActiveModel = row(db, &storage, "old.txt").await.into();
+        am.content_type = Set(None);
+        let untyped = am.update(db).await.expect("null the type");
+
+        let summary = storage.scan(db, "").await.expect("scan");
+        assert_eq!(summary.queued, 1, "an untyped file counts as changed");
+        run_task(db, &[], queue::KIND_HASH, &untyped.id.to_string()).await;
+        let typed = row(db, &storage, "old.txt").await;
+        assert_eq!(typed.content_type.as_deref(), Some("image/jpeg"));
+        assert_eq!(storage.scan(db, "").await.expect("scan").queued, 0);
+        std::fs::remove_dir_all(root).ok();
+    });
+}
+
+#[test]
+fn a_file_changed_on_disk_is_not_shown_with_its_old_type() {
+    runtime().block_on(async {
+        let db = test_db().await;
+        let owner = make_user(db, "ctstale", "pw").await;
+        let (stor, root) = make_storage(db, &owner).await;
+        let id = stor.id;
+        let storage = Storage::new(stor);
+        let jpeg = [jpeg_with_exif(), uniq().into()].concat();
+        storage.put_bytes(db, "d/x.txt", &jpeg).await.expect("put");
+        // Rewritten outside ByteBurrow; its re-hash has not run yet.
+        std::fs::write(root.join("d/x.txt"), b"plain text now").expect("write");
+
+        let auth = [(header::AUTHORIZATION, bearer(db, &owner).await)];
+        let list = format!("/api/storage/{id}/entries?path=d");
+        let (status, _, body) = call(db, "GET", &list, &auth, Vec::new()).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let listing: serde_json::Value = serde_json::from_str(&body).expect("json");
+        assert_eq!(
+            listing["entries"][0]["content_type"], "text/plain",
+            "{body}"
+        );
+
+        let raw = format!("/api/storage/{id}/raw/d/x.txt");
+        let (status, headers, _) = call(db, "GET", &raw, &auth, Vec::new()).await;
+        assert_eq!(status, StatusCode::OK);
+        assert!(
+            headers[header::CONTENT_TYPE]
+                .to_str()
+                .expect("ascii")
+                .starts_with("text/plain"),
+            "{headers:?}"
+        );
+        std::fs::remove_dir_all(root).ok();
+    });
+}

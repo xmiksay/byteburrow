@@ -50,7 +50,14 @@ fn specific_magic_bytes_win_over_any_name() {
         ("x.gif", b"RIFF\x10\0\0\0WEBPVP8 ", "image/webp"),
         ("report.docx", b"%PDF-1.7\n", "application/pdf"),
         ("a.mp3", b"fLaC\0\0\0\x22", "audio/flac"),
-        ("a.flac", b"ID3\x04\0", "audio/mpeg"),
+        ("a.flac", b"ID3\x04\0\0\0\0\x01\x7F", "audio/mpeg"),
+        ("a.txt", b"BZh91AY&SY\0", "application/x-bzip2"),
+        (
+            "empty.bz2",
+            b"BZh9\x17\x72\x45\x38\x50\x90",
+            "application/x-bzip2",
+        ),
+        ("x.png", b"\0\0\x01\0\x01\0\x10\x10\0\0", "image/x-icon"),
         ("a.zip", b"\x1F\x8B\x08\0", "application/gzip"),
         ("a", b"\x7FELF\x02\x01", "application/x-executable"),
     ]);
@@ -65,7 +72,20 @@ fn weak_signatures_are_not_enough() {
         ("gift", b"GIFT list", OCTET_STREAM),
         ("x.txt", b"PK is a nice name", "text/plain"),
         ("x.txt", b"%PDF", "text/plain"),
+        ("notes.txt", b"ID3 tags of the album", "text/plain"),
+        ("notes.txt", b"ID3\x04\0\0\x80\0\0\0", "text/plain"),
+        ("notes.txt", b"BZh, said the bee", "text/plain"),
+        ("notes.txt", b"BZh9 and more text", "text/plain"),
+        ("x", b"\0\0\x01\0\0\0\x10\x10\0\0", OCTET_STREAM),
+        ("x", b"\0\0\x01\0\x01\0\x10\x10\0\x05", OCTET_STREAM),
     ]);
+}
+
+#[test]
+fn an_ftyp_box_of_256_bytes_is_not_an_icon() {
+    let mut mp4 = ftyp(b"mp42", &[b"mp42", b"isom"]);
+    mp4[0..4].copy_from_slice(&256u32.to_be_bytes());
+    check(&[("clip.mp4", &mp4, "video/mp4"), ("clip", &mp4, "video/mp4")]);
 }
 
 #[test]

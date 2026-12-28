@@ -3,6 +3,7 @@
 
 use sea_orm::{ColumnTrait, EntityTrait, QueryFilter};
 
+use super::rows::same_version;
 use super::{DirectoryEntry, Storage, thumbnail};
 use crate::entity::entry;
 
@@ -92,7 +93,15 @@ impl Storage {
                 fs_entry.notify = db_entry.notify;
                 fs_entry.user_id = db_entry.user_id;
                 fs_entry.group_id = db_entry.group_id;
-                if fs_entry.entry_type == db_entry.entry_type {
+                // The stored type describes the row's version: a file
+                // changed on disk since (its re-hash still pending) keeps
+                // the name-only guess until it is re-typed.
+                if fs_entry.entry_type == db_entry.entry_type
+                    && same_version(
+                        (fs_entry.size, fs_entry.modified_at),
+                        (db_entry.size, db_entry.modified_at),
+                    )
+                {
                     fs_entry.content_type = db_entry.content_type;
                 }
 

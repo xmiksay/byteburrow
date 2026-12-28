@@ -11,7 +11,7 @@
 //! are streamed — a FIFO, socket or device node is `NotFound`, never opened.
 
 use super::{DirectoryEntry, SNIFF_LEN, Storage, detect, is_temp_name};
-use crate::entity::entry::EntryType;
+use crate::entity::entry::{self, EntryType};
 use bytes::Bytes;
 use chrono::{DateTime, Utc};
 use futures_util::Stream;
@@ -68,22 +68,24 @@ impl Storage {
     }
 
     /// [`Self::stat`] with the content type stored in the path's `entry`
-    /// row; detected only when there is no row or it has no type yet.
+    /// row; detected only when there is no row, it has no type yet, or the
+    /// file changed on disk since the row was written (re-hash pending).
     pub async fn stat_stored(
         &self,
         db: &sea_orm::DatabaseConnection,
         path: &str,
     ) -> io::Result<ObjectStat> {
-        let stored = super::rows::find_row(db, self.model.id, super::rows::norm(path))
+        let row = super::rows::find_row(db, self.model.id, super::rows::norm(path))
             .await
-            .map_err(io::Error::other)?
-            .filter(|row| row.is_file())
-            .and_then(|row| row.content_type);
-        self.stat_typed(path, stored).await
+            .map_err(io::Error::other)?;
+        self.stat_typed(path, row).await
     }
 
-    async fn stat_typed(&self, path: &str, stored: Option<String>) -> io::Result<ObjectStat> {
+    async fn stat_typed(&self, path: &str, row: Option<entry::Model>) -> io::Result<ObjectStat> {
         let (_, stat) = self.resolve_entry(path).await?;
+        let stored = row
+            .filter(|row| super::rows::same_stat(row, &stat))
+            .and_then(|row| row.content_type);
         let content_type = match (stat.entry_type, stored) {
             (EntryType::File, Some(stored)) => stored,
             (EntryType::File, None) => {

@@ -53,6 +53,7 @@ impl Op for Thumbnails {
             )));
         }
         let data = core.content(task.task_id, None, MAX_FULL_BYTES)?;
+        let _span = tracing::info_span!("thumbnails", task_id = %task.task_id).entered();
         Ok(match render(&data, &self.0)? {
             Some(parts) => Output::Thumbnails(parts),
             None => Output::Json(TaskResult::Thumbnails { none: true }),
@@ -108,7 +109,11 @@ fn decode_image(data: &[u8], max_pixels: u64) -> Result<DynamicImage, Option<OpE
         image::ImageError::Limits(e) => Some(OpError::permanent(format!(
             "the image is over the worker's decoding limit: {e}"
         ))),
-        _ => None,
+        // Logged so a corrupt real image can be told from a non-image.
+        e => {
+            tracing::info!(error = %e, "the content does not decode, no thumbnails");
+            None
+        }
     };
     let mut reader = ImageReader::new(Cursor::new(data))
         .with_guessed_format()
