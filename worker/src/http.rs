@@ -9,8 +9,10 @@ use std::time::Duration;
 use secrecy::{ExposeSecret, SecretString};
 use uuid::Uuid;
 
-use crate::api::{Envelope, TaskResult, content_path, result_path};
-use crate::ops::{CoreData, OpError};
+use crate::api::{
+    Envelope, content_path, multipart_content_type, result_path, thumbnail_multipart,
+};
+use crate::ops::{CoreData, OpError, Output};
 
 /// Per-request timeout: a large original over a slow link must still fit.
 const TIMEOUT: Duration = Duration::from_secs(600);
@@ -39,14 +41,21 @@ impl CoreHttp {
     /// Post a task's result. A 404 means the lease is gone (cancelled,
     /// expired, the connection dropped): the result is discarded
     /// ([`OpError::lease_lost`], no failure is reported).
-    pub fn post_result(&self, task_id: Uuid, result: &TaskResult) -> Result<(), OpError> {
+    pub fn post_result(&self, task_id: Uuid, output: &Output) -> Result<(), OpError> {
         let url = format!("{}{}", self.base, result_path(task_id));
-        self.agent
+        let request = self
+            .agent
             .post(&url)
-            .header("Authorization", self.bearer.expose_secret())
-            .send_json(Envelope::new(result))
-            .map(|_| ())
-            .map_err(|e| request_error("posting the result", e))
+            .header("Authorization", self.bearer.expose_secret());
+        match output {
+            Output::Json(result) => request.send_json(Envelope::new(result)),
+            Output::Thumbnails(parts) => {
+                let (content_type, body) = multipart(parts);
+                request.header("Content-Type", content_type).send(&body[..])
+            }
+        }
+        .map(|_| ())
+        .map_err(|e| request_error("posting the result", e))
     }
 }
 
@@ -83,6 +92,26 @@ impl CoreData for CoreHttp {
     }
 }
 
+/// The `Content-Type` and body of a thumbnails result, with a random
+/// boundary that occurs in no part.
+fn multipart(parts: &[(&'static str, Vec<u8>)]) -> (String, Vec<u8>) {
+    let parts: Vec<(&str, &[u8])> = parts.iter().map(|(n, d)| (*n, d.as_slice())).collect();
+    let boundary = loop {
+        let candidate = format!("bbthumb{}", Uuid::new_v4().simple());
+        let needle = candidate.as_bytes();
+        if !parts
+            .iter()
+            .any(|(_, d)| d.windows(needle.len()).any(|w| w == needle))
+        {
+            break candidate;
+        }
+    };
+    (
+        multipart_content_type(&boundary),
+        thumbnail_multipart(&boundary, &parts),
+    )
+}
+
 /// 404: the task is no longer this worker's (or its content was
 /// garbage-collected and core completed it). 409 (content being re-hashed),
 /// 408, 429, 5xx and transport errors may heal; any other 4xx will not.
@@ -112,6 +141,18 @@ mod tests {
         assert!(request_error("x", ureq::Error::StatusCode(429)).retryable);
         assert!(request_error("x", ureq::Error::StatusCode(503)).retryable);
         assert!(request_error("x", ureq::Error::ConnectionFailed).retryable);
+    }
+
+    #[test]
+    fn thumbnails_go_as_one_multipart_body() {
+        let (content_type, body) = multipart(&[("mini", b"RIFF0000WEBP".to_vec())]);
+        let boundary = content_type
+            .strip_prefix("multipart/form-data; boundary=")
+            .expect("multipart");
+        let text = String::from_utf8(body).expect("utf8");
+        assert!(text.starts_with(&format!("--{boundary}\r\n")), "{text}");
+        assert!(text.contains("name=\"mini\""), "{text}");
+        assert!(text.ends_with(&format!("--{boundary}--\r\n")), "{text}");
     }
 
     #[test]

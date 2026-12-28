@@ -201,7 +201,7 @@ impl Storage {
             )
             .await?;
         let orphans = gc_hashes(&txn, stale).await?;
-        queue::enqueue_content(&txn, &hash).await?;
+        queue::enqueue_content(&txn, &hash, rel).await?;
         fs::rename(tmp.path(), full).await?;
         tmp.disarm();
         txn.commit().await?;

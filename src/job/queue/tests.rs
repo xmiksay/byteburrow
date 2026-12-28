@@ -59,4 +59,27 @@ fn core_defers_only_the_worker_kinds_a_live_worker_serves() {
     for kind in [KIND_HASH, KIND_FACE_REMATCH, KIND_GEOCODE] {
         assert!(deferred.contains(&kind), "{kind} always stays in core");
     }
+    // Thumbnails are a worker's only, worker or not (ADR 0010 decision 4).
+    assert!(WORKER_KINDS.contains(&KIND_THUMBNAILS));
+    assert!(!claimable_core_kinds(&[]).contains(&KIND_THUMBNAILS));
+}
+
+#[test]
+fn thumbnails_are_wanted_for_common_image_extensions_only() {
+    for path in [
+        "a.jpg",
+        "b.JPEG",
+        "dir/c.png",
+        "d.webp",
+        "e.gif",
+        "f.tif",
+        "g.bmp",
+    ] {
+        assert!(wants_thumbnails(path), "{path}");
+    }
+    for path in [
+        "h.heic", "i.cr2", "j.mp4", "k.pdf", "l.txt", "noext", "m.svg",
+    ] {
+        assert!(!wants_thumbnails(path), "{path}");
+    }
 }

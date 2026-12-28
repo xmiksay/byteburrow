@@ -1,5 +1,4 @@
-//! Storage CRUD, scan and hash triggers, content-addressed meta/thumbnail
-//! lookups, and the `/api/storage` router. Entry and file handlers live in
+//! Storage CRUD, scan and hash triggers, content-addressed meta lookups, and the `/api/storage` router. Entry and file handlers live in
 //! `entries.rs` (served to owners, recipients and token holders through
 //! `Scope`), share management in `shares.rs`, the browsable index in
 //! `index.rs` (ADR 0016).
@@ -75,7 +74,6 @@ pub fn router() -> Router<Arc<AppState>> {
         )
         .route("/{id}/hash", post(trigger_hash_handler))
         .route("/{id}/scan", post(scan_storage_handler))
-        .route("/thumbnail/{hash}/{size}", get(thumbnail_handler))
         .route("/meta/{hash}", get(get_meta_handler))
         .layer(axum::middleware::from_fn(safe_path::reject_unsafe_paths))
 }

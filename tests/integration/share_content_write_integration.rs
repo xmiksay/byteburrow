@@ -136,7 +136,6 @@ fn a_share_token_reaches_no_face_contact_photo_or_meta() {
             ("GET", "/api/face/refs".to_string()),
             ("GET", "/api/face/contacts".to_string()),
             ("GET", format!("/api/storage/meta/{a}")),
-            ("GET", format!("/api/storage/thumbnail/{a}/small")),
             ("POST", format!("/api/face/refs/{face}/confirm")),
         ] {
             let (s, body) = c.call(method, &uri, &h, None).await;

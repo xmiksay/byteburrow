@@ -66,7 +66,7 @@ describe('getThumbnailUrl', () => {
 
   it('hex-encodes the hash into the thumbnail path', () => {
     expect(getThumbnailUrl(entry({ hash: [0, 15, 255] }), 'large')).toBe(
-      '/api/storage/thumbnail/000fff/large',
+      '/thumbnail/000fff/large',
     )
   })
 })

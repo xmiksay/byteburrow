@@ -1,6 +1,6 @@
 //! Garbage collection of per-content data (ADR 0011 decision 6): when the
-//! last entry referencing a hash goes away, its meta, photo, faces and tasks
-//! go in the same transaction, its thumbnails after commit.
+//! last entry referencing a hash goes away, its meta, photo, faces, tasks and
+//! thumbnail row go in the same transaction, its thumbnail files after commit.
 
 use sea_orm::{
     ColumnTrait, ConnectionTrait, DatabaseConnection, DbBackend, DbErr, EntityTrait,
@@ -8,10 +8,10 @@ use sea_orm::{
 };
 use uuid::Uuid;
 
-use crate::entity::{entry, face_reference, meta, photo, storage};
+use crate::entity::{entry, face_reference, meta, photo, storage, thumbnail};
 
 /// Of `hashes`, delete the per-content data (meta, photo, face_reference,
-/// tasks) of those no entry references any more, in the caller's
+/// thumbnail, tasks) of those no entry references any more, in the caller's
 /// transaction (ADR 0011 decision 6). Returns the orphaned hashes so their
 /// thumbnails can be removed after commit ([`remove_thumbnails`]).
 pub(crate) async fn gc_hashes<C: ConnectionTrait>(
@@ -40,6 +40,10 @@ pub(crate) async fn gc_hashes<C: ConnectionTrait>(
         .await?;
     face_reference::Entity::delete_many()
         .filter(face_reference::Column::Hash.is_in(orphans.clone()))
+        .exec(db)
+        .await?;
+    thumbnail::Entity::delete_many()
+        .filter(thumbnail::Column::Hash.is_in(orphans.clone()))
         .exec(db)
         .await?;
     crate::job::queue::delete_for_hashes(db, &orphans).await?;
@@ -91,6 +95,10 @@ pub(crate) async fn remove_thumbnails(hashes: &[Vec<u8>]) {
     let dir = std::path::PathBuf::from(&crate::config::Config::get().thumbnail_storage);
     for hash in hashes {
         let hex = hex::encode(hash);
+        // Only SHA-256 content can have thumbnails (`thumbnail::store`).
+        if !super::thumbnail::is_hex_hash(&hex) {
+            continue;
+        }
         for size in super::thumbnail::SIZES {
             let path = super::thumbnail::get_thumbnail_path(&dir, &hex, size);
             match tokio::fs::remove_file(&path).await {

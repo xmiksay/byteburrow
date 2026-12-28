@@ -8,6 +8,7 @@ use anyhow::{Context, bail};
 use secrecy::{ExposeSecret, SecretString};
 
 use crate::api::{TOKEN_PREFIX, WS_PATH};
+use crate::ops::ThumbnailSettings;
 
 const PREFIX: &str = "BYTEBURROW_WORKER__";
 
@@ -30,6 +31,10 @@ pub struct WorkerConfig {
     /// Reconnect backoff: doubles from `min` up to `max`.
     pub reconnect_min: Duration,
     pub reconnect_max: Duration,
+    /// The `thumbnails` op's pixel limit and WebP quality
+    /// (`THUMBNAIL_MAX_PIXELS`, default 100 000 000; `THUMBNAIL_QUALITY`,
+    /// 1–100, default 80).
+    pub thumbnails: ThumbnailSettings,
 }
 
 impl std::fmt::Debug for WorkerConfig {
@@ -41,6 +46,7 @@ impl std::fmt::Debug for WorkerConfig {
             .field("capacity", &self.capacity)
             .field("reconnect_min", &self.reconnect_min)
             .field("reconnect_max", &self.reconnect_max)
+            .field("thumbnails", &self.thumbnails)
             .finish()
     }
 }
@@ -59,6 +65,8 @@ impl WorkerConfig {
         let mut capacity = DEFAULT_CAPACITY;
         let mut min = DEFAULT_RECONNECT_MIN_SECS;
         let mut max = DEFAULT_RECONNECT_MAX_SECS;
+        let mut thumbnails = ThumbnailSettings::default();
+        let mut quality = thumbnails.quality as u32;
         for (key, value) in vars {
             let Some(name) = key.strip_prefix(PREFIX) else {
                 continue;
@@ -69,6 +77,8 @@ impl WorkerConfig {
                 "CAPACITY" => capacity = number(name, &value)?,
                 "RECONNECT_MIN_SECS" => min = number(name, &value)?,
                 "RECONNECT_MAX_SECS" => max = number(name, &value)?,
+                "THUMBNAIL_MAX_PIXELS" => thumbnails.max_pixels = number(name, &value)?,
+                "THUMBNAIL_QUALITY" => quality = number(name, &value)?,
                 // The value is not echoed: it could be a misplaced secret.
                 _ => bail!("unknown setting {PREFIX}{name}"),
             }
@@ -84,6 +94,13 @@ impl WorkerConfig {
         if min == 0 || max < min {
             bail!("{PREFIX}RECONNECT_MIN_SECS must be ≥ 1 and ≤ RECONNECT_MAX_SECS");
         }
+        if thumbnails.max_pixels == 0 {
+            bail!("{PREFIX}THUMBNAIL_MAX_PIXELS must be ≥ 1");
+        }
+        if !(1..=100).contains(&quality) {
+            bail!("{PREFIX}THUMBNAIL_QUALITY must be 1–100");
+        }
+        thumbnails.quality = quality as f32;
         let (ws_url, http_base) = urls(&core_url)?;
         Ok(Self {
             ws_url,
@@ -92,6 +109,7 @@ impl WorkerConfig {
             capacity,
             reconnect_min: Duration::from_secs(min),
             reconnect_max: Duration::from_secs(max),
+            thumbnails,
         })
     }
 }
@@ -159,6 +177,14 @@ mod tests {
         assert_eq!(c.capacity, DEFAULT_CAPACITY);
         assert_eq!(c.reconnect_min, Duration::from_secs(1));
         assert_eq!(c.reconnect_max, Duration::from_secs(60));
+        assert_eq!(c.thumbnails, ThumbnailSettings::default());
+        let tuned = WorkerConfig::from_vars(vars(&[
+            ("THUMBNAIL_MAX_PIXELS", "4000000"),
+            ("THUMBNAIL_QUALITY", "65"),
+        ]))
+        .unwrap();
+        assert_eq!(tuned.thumbnails.max_pixels, 4_000_000);
+        assert_eq!(tuned.thumbnails.quality, 65.0);
     }
 
     #[test]
@@ -184,6 +210,9 @@ mod tests {
             vars(&[("RECONNECT_MIN_SECS", "0")]),
             vars(&[("RECONNECT_MIN_SECS", "10"), ("RECONNECT_MAX_SECS", "5")]),
             vars(&[("TOKN", "typo")]),
+            vars(&[("THUMBNAIL_MAX_PIXELS", "0")]),
+            vars(&[("THUMBNAIL_QUALITY", "0")]),
+            vars(&[("THUMBNAIL_QUALITY", "101")]),
             vars(&[("TOKEN", "bbapp_not-a-worker-token")]),
         ] {
             assert!(WorkerConfig::from_vars(bad).is_err());

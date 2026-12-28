@@ -23,6 +23,7 @@ mod temp;
 pub mod thumbnail;
 mod write;
 pub use content_type::determine_content_type;
+pub(crate) use content_type::listed_content_type;
 pub use gc::purge_storage;
 pub use read::{ByteStream, ObjectStat, etag};
 pub use reconcile::{Reconciled, ScanSummary};
@@ -69,23 +70,32 @@ pub struct DirectoryEntry {
     pub size: i64,
     pub modified_at: chrono::DateTime<chrono::Utc>,
     pub created_at: chrono::DateTime<chrono::Utc>,
+    /// A file's content type, from its extension (`null` for a directory).
+    pub content_type: Option<String>,
+    /// Stored thumbnails exist for the content (`/thumbnail/{hash}/{size}`,
+    /// every size): `true` only in a DB-merged listing.
+    #[serde(default)]
+    pub has_thumbnail: bool,
 }
 
 impl From<entry::Model> for DirectoryEntry {
     fn from(model: entry::Model) -> Self {
+        let content_type = listed_content_type(&model.path, model.entry_type);
         Self {
             id: Some(model.id),
             storage_id: Some(model.storage_id),
             user_id: Some(model.user_id),
             group_id: Some(model.group_id),
             parent_id: model.parent_id,
-            path: model.path,
             hash: model.hash,
             entry_type: model.entry_type,
             notify: model.notify,
             size: model.size,
             modified_at: model.modified_at,
             created_at: model.created_at,
+            content_type,
+            has_thumbnail: false,
+            path: model.path,
         }
     }
 }
@@ -143,6 +153,8 @@ impl Storage {
             };
 
             entries.push(DirectoryEntry {
+                content_type: listed_content_type(&relative_path, entry_type),
+                has_thumbnail: false,
                 id: None,
                 storage_id: Some(self.model.id),
                 user_id: Some(self.model.default_user),
@@ -209,7 +221,8 @@ impl Storage {
     }
 
     /// [`Self::list_visible`] (bounded by storage path `within`) merged with
-    /// the entries' DB rows (ids, hash, owner).
+    /// the entries' DB rows (ids, hash, owner) and thumbnail presence (one
+    /// query for the whole listing).
     pub async fn list_directory(
         &self,
         db: &sea_orm::DatabaseConnection,
@@ -220,7 +233,17 @@ impl Storage {
             .list_visible(sub_path, within)
             .await
             .map_err(|e| sea_orm::DbErr::Custom(format!("Filesystem error: {}", e)))?;
+        self.with_rows(db, sub_path, fs_entries).await
+    }
 
+    /// Merge the filesystem listing `fs_entries` of `sub_path` with the
+    /// entries' DB rows and thumbnail presence (see [`Self::list_directory`]).
+    pub async fn with_rows(
+        &self,
+        db: &sea_orm::DatabaseConnection,
+        sub_path: &str,
+        fs_entries: Vec<DirectoryEntry>,
+    ) -> Result<Vec<DirectoryEntry>, sea_orm::DbErr> {
         let db_entries = self.list_directory_db(db, sub_path).await?;
 
         let mut db_map: std::collections::HashMap<String, DirectoryEntry> = db_entries
@@ -252,6 +275,11 @@ impl Storage {
             tracing::info!("Extra file in DB (not in FS): {}", path);
         }
 
+        let with_thumbs =
+            thumbnail::present(db, result.iter().filter_map(|e| e.hash.clone()).collect()).await?;
+        for entry in &mut result {
+            entry.has_thumbnail = entry.hash.as_ref().is_some_and(|h| with_thumbs.contains(h));
+        }
         Ok(result)
     }
 

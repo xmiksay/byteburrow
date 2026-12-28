@@ -3,7 +3,7 @@
 //! name, params — never the path, the storage or the hash. Tasks that need
 //! no worker after all are settled by core right away.
 
-use byteburrow_worker::api::{Assignment, KIND_METADATA};
+use byteburrow_worker::api::{Assignment, KIND_METADATA, KIND_THUMBNAILS, is_thumbnailable};
 use sea_orm::DatabaseConnection;
 
 use crate::entity::task;
@@ -13,19 +13,25 @@ use crate::job::metadata::{Source, locate, stale};
 pub(super) enum Prepared {
     /// Send it to the worker.
     Assign(Assignment),
-    /// Nothing for a worker to do (content gone, not an image): complete it.
+    /// Nothing for a worker to do (content gone, not a type the op takes):
+    /// complete it.
     Done,
     /// It cannot run now: record a failed attempt.
     Failed { error: String, retryable: bool },
 }
 
 pub(super) async fn prepare(db: &DatabaseConnection, task: &task::Model) -> Prepared {
-    if task.kind != KIND_METADATA {
-        return Prepared::Failed {
-            error: format!("no worker preparation for kind {}", task.kind),
-            retryable: false,
-        };
-    }
+    // Which content the kind's op takes; anything else needs no worker.
+    let wanted: fn(&str) -> bool = match task.kind.as_str() {
+        KIND_METADATA => |content_type| content_type.starts_with("image/"),
+        KIND_THUMBNAILS => is_thumbnailable,
+        _ => {
+            return Prepared::Failed {
+                error: format!("no worker preparation for kind {}", task.kind),
+                retryable: false,
+            };
+        }
+    };
     match locate(db, &task.hash).await {
         Ok(Source::Gone) => Prepared::Done,
         Ok(Source::Stale) => Prepared::Failed {
@@ -38,7 +44,7 @@ pub(super) async fn prepare(db: &DatabaseConnection, task: &task::Model) -> Prep
             content_type,
             ..
         }) => {
-            if !content_type.starts_with("image/") {
+            if !wanted(content_type) {
                 return Prepared::Done;
             }
             Prepared::Assign(Assignment {

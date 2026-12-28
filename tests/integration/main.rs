@@ -42,6 +42,7 @@ mod storage_scan_integration;
 mod storage_share_scope_integration;
 mod storage_tags_integration;
 mod task_queue_integration;
+mod thumbnail_integration;
 mod worker_api_integration;
 mod worker_grace_integration;
 mod worker_ws_integration;

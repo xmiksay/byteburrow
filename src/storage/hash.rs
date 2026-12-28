@@ -70,7 +70,7 @@ impl Storage {
             .exec(&txn)
             .await?;
         let orphans = gc_hashes(&txn, stale).await?;
-        queue::enqueue_content(&txn, &hash).await?;
+        queue::enqueue_content(&txn, &hash, &row.path).await?;
         txn.commit().await?;
         remove_thumbnails(&orphans).await;
         queue::wake();

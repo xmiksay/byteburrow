@@ -10,15 +10,16 @@ use std::sync::Arc;
 
 use axum::Json;
 use axum::body::Bytes;
-use axum::extract::{Path, State};
-use axum::http::{HeaderMap, Method, header};
-use axum::response::Response;
+use axum::extract::{FromRequest, Multipart, Path, Request, State};
+use axum::http::{HeaderMap, Method, StatusCode, header};
+use axum::response::{IntoResponse, Response};
 use byteburrow_worker::api::{Envelope, PROTOCOL_VERSION, TaskResult};
 use uuid::Uuid;
 
 use super::WorkerAuth;
 use crate::job::metadata::{self, Source};
 use crate::job::queue;
+use crate::storage::thumbnail;
 use crate::web::{
     ApiError, AppState, MessageResponse, bad_request, conflict, content, internal, message,
     not_found, not_found_msg,
@@ -62,41 +63,70 @@ pub(super) async fn content_handler(
     }
 }
 
-/// `POST /api/worker/tasks/{id}/result`: a JSON [`TaskResult`] (binary
-/// results — thumbnails, #119 — will arrive as `multipart/form-data` here).
-/// Validated, stored in the typed tables and the task completed in one
-/// transaction, fenced on this worker holding the task.
+/// `POST /api/worker/tasks/{id}/result`: a JSON [`TaskResult`], or for a
+/// `thumbnails` task a `multipart/form-data` body of WebP renditions
+/// ([`super::thumbnails`]). Validated, stored and the task completed in one
+/// transaction, fenced on this worker holding the task — a result for a
+/// task it no longer holds stores nothing (404).
 pub(super) async fn result_handler(
     WorkerAuth(worker): WorkerAuth,
     Path(id): Path<Uuid>,
-    headers: HeaderMap,
     State(state): State<Arc<AppState>>,
-    body: Bytes,
+    request: Request,
 ) -> Result<Json<MessageResponse>, ApiError> {
-    let is_json = headers
+    let content_type = request
+        .headers()
         .get(header::CONTENT_TYPE)
         .and_then(|v| v.to_str().ok())
-        .is_some_and(|v| v.starts_with("application/json"));
-    if !is_json {
-        return Err(bad_request("Expected an application/json result"));
+        .unwrap_or_default()
+        .to_string();
+    let multipart = content_type.starts_with("multipart/form-data");
+    if !multipart && !content_type.starts_with("application/json") {
+        return Err(bad_request(
+            "Expected an application/json or multipart/form-data result",
+        ));
     }
     let task = queue::leased_to(&state.db, id, worker.id)
         .await?
         .ok_or_else(|| not_found("Task", id))?;
-    let result = parse_result(&body)?;
-    let stored = match result {
-        TaskResult::Metadata(exif) => {
-            if task.kind != queue::KIND_METADATA {
-                return Err(bad_request(format!(
-                    "A metadata result for a {} task",
-                    task.kind
-                )));
-            }
-            exif.validate().map_err(bad_request)?;
-            metadata::store(&state.db, &task.hash, &exif, Some((id, worker.id)))
-                .await
-                .map_err(|e| internal(format!("storing a worker result: {e:#}")))?
-        }
+    let expected = if multipart {
+        queue::KIND_THUMBNAILS
+    } else {
+        queue::KIND_METADATA
+    };
+    if task.kind != expected {
+        return Err(bad_request(format!(
+            "A {expected} result for a {} task",
+            task.kind
+        )));
+    }
+    let stored = if multipart {
+        let body = Multipart::from_request(request, &state)
+            .await
+            .map_err(|e| bad_request(e.body_text()))?;
+        let parts = super::thumbnails::read_parts(body).await?;
+        let dir = std::path::Path::new(&state.config.thumbnail_storage);
+        thumbnail::store(&state.db, dir, &task.hash, &parts, (id, worker.id))
+            .await
+            .map_err(|e| internal(format!("storing worker thumbnails: {e:#}")))?
+    } else {
+        let body = Bytes::from_request(request, &state)
+            .await
+            .map_err(IntoResponse::into_response)
+            .map_err(|r| {
+                if r.status() == StatusCode::PAYLOAD_TOO_LARGE {
+                    ApiError::TooLarge {
+                        msg: "Result body too large".into(),
+                    }
+                } else {
+                    bad_request("Unreadable result body")
+                }
+            })?;
+        let TaskResult::Metadata(exif) = parse_result(&body)?;
+        exif.validate().map_err(bad_request)?;
+        metadata::store(&state.db, &task.hash, &exif, Some((id, worker.id)))
+            .await
+            .map_err(|e| internal(format!("storing a worker result: {e:#}")))?
     };
     if !stored {
         return Err(not_found("Task", id));

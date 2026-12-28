@@ -27,18 +27,20 @@ client = [
     "dep:anyhow",
     "dep:dotenvy",
     "dep:futures-util",
+    "dep:image",
     "dep:rustls",
     "dep:secrecy",
     "dep:tokio",
     "dep:tokio-tungstenite",
     "dep:tracing-subscriber",
     "dep:ureq",
+    "dep:webp",
 ]
 
 [dependencies]
 serde = { workspace = true, features = ["derive"], optional = true }
 serde_json = { workspace = true, optional = true }
-uuid = { workspace = true, features = ["serde"], optional = true }
+uuid = { workspace = true, features = ["serde", "v4"], optional = true }
 kamadak-exif = { workspace = true, optional = true }
 chrono = { workspace = true, optional = true }
 tracing = { workspace = true, optional = true }
@@ -46,9 +48,14 @@ tracing = { workspace = true, optional = true }
 anyhow = { version = "1", optional = true }
 dotenvy = { workspace = true, optional = true }
 futures-util = { version = "0.3", optional = true }
+# Thumbnails (#119): pure-Rust decoders for the common formats only…
+image = { version = "0.25", default-features = false, features = ["bmp", "gif", "jpeg", "png", "tiff", "webp"], optional = true }
 rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "std", "tls12"], optional = true }
 secrecy = { version = "0.10", optional = true }
 tokio = { workspace = true, features = ["rt-multi-thread", "macros", "time", "sync", "net"], optional = true }
 tokio-tungstenite = { version = "0.29", features = ["rustls-tls-webpki-roots"], optional = true }
 tracing-subscriber = { workspace = true, features = ["env-filter"], optional = true }
 ureq = { version = "3", features = ["json"], optional = true }
+# …and lossy WebP output via libwebp, built from its bundled C sources and
+# linked statically (no system library — the musl release builds it too).
+webp = { version = "0.3", default-features = false, optional = true }

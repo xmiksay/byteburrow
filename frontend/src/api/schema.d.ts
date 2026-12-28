@@ -543,27 +543,6 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/api/storage/thumbnail/{hash}/{size}": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        /**
-         * Thumbnail endpoint - serves thumbnail by entry hash (requires access to a
-         *     storage entry with this content hash, same gate as `get_meta_handler`)
-         *     GET /api/storage/thumbnail/{hash}/{size}
-         */
-        get: operations["thumbnail_handler"];
-        put?: never;
-        post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
     "/api/storage/{id}": {
         parameters: {
             query?: never;
@@ -1099,11 +1078,18 @@ export interface components {
             token: string;
         };
         DirectoryEntry: {
+            /** @description A file's content type, from its extension (`null` for a directory). */
+            content_type?: string | null;
             /** Format: date-time */
             created_at: string;
             entry_type: components["schemas"]["EntryType"];
             /** Format: uuid */
             group_id?: string | null;
+            /**
+             * @description Stored thumbnails exist for the content (`/thumbnail/{hash}/{size}`,
+             *     every size): `true` only in a DB-merged listing.
+             */
+            has_thumbnail?: boolean;
             hash?: number[] | null;
             /** Format: uuid */
             id?: string | null;
@@ -1523,6 +1509,8 @@ export interface components {
              *     month / day listings bucket by UTC too.
              */
             date?: string | null;
+            /** @description Stored thumbnails exist (`/thumbnail/{hash}/{size}`, every size). */
+            has_thumbnail: boolean;
             hash: string;
             keywords: string[];
             /** Format: double */
@@ -3321,54 +3309,6 @@ export interface operations {
                 content: {
                     "application/json": components["schemas"]["ErrorResponse"];
                 };
-            };
-        };
-    };
-    thumbnail_handler: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                /** @description Entry hash */
-                hash: string;
-                /** @description Thumbnail size (small, large, mini) */
-                size: string;
-            };
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Thumbnail image */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "image/png": unknown;
-                };
-            };
-            /** @description Invalid hash or size */
-            400: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content?: never;
-            };
-            /** @description Access denied to this content */
-            403: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ErrorResponse"];
-                };
-            };
-            /** @description Thumbnail not found */
-            404: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content?: never;
             };
         };
     };

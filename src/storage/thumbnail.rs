@@ -1,60 +1,167 @@
+//! Stored thumbnails (#119): WebP renditions a processing worker rendered,
+//! one file per size under `THUMBNAIL_STORAGE`, plus a `thumbnail` row per
+//! hash that listings join ([`present`]). Core only validates, stores, serves
+//! and garbage-collects them — it never decodes or encodes an image.
+
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
-/// Every thumbnail size that may exist for a hash.
-pub const SIZES: [&str; 3] = ["mini", "small", "large"];
+use anyhow::Context;
+use byteburrow_worker::api::THUMBNAIL_SIZES;
+use sea_orm::{ColumnTrait, ConnectionTrait, DatabaseConnection, EntityTrait, QueryFilter};
+use sea_orm::{DbBackend, DbErr, Statement, TransactionTrait};
+use uuid::Uuid;
 
-/// Returns the path to a thumbnail based on its hash and size
-/// Structure: {thumbnail_dir}/{first_4_chars}/{next_2_chars}/{rest_of_hash}_{size}.png
-pub fn get_thumbnail_path(thumbnail_dir: &Path, hash: &str, size: &str) -> PathBuf {
-    if hash.len() < 6 {
-        // Fallback for short hashes, though they shouldn't happen with hex-encoded hashes
-        return thumbnail_dir.join(format!("{}_{}.png", hash, size));
+use crate::entity::thumbnail;
+
+/// Every thumbnail size name, smallest first.
+pub const SIZES: [&str; THUMBNAIL_SIZES.len()] = {
+    let mut names = [""; THUMBNAIL_SIZES.len()];
+    let mut i = 0;
+    while i < names.len() {
+        names[i] = THUMBNAIL_SIZES[i].0;
+        i += 1;
     }
+    names
+};
 
-    let part1 = &hash[0..4];
-    let part2 = &hash[4..6];
-    let rest = &hash[6..];
+/// The size name of `s`, if it is one.
+pub fn parse_size(s: &str) -> Option<&'static str> {
+    SIZES.into_iter().find(|size| *size == s)
+}
 
+/// A content hash as the public route and the file names take it: exactly
+/// 64 lowercase hex digits (SHA-256).
+pub fn is_hex_hash(s: &str) -> bool {
+    s.len() == 64 && s.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+}
+
+/// `{dir}/{h[0..4]}/{h[4..6]}/{h[6..]}_{size}.webp` for a [`is_hex_hash`]
+/// hash.
+pub fn get_thumbnail_path(thumbnail_dir: &Path, hash: &str, size: &str) -> PathBuf {
     thumbnail_dir
-        .join(part1)
-        .join(part2)
-        .join(format!("{}_{}.png", rest, size))
+        .join(&hash[0..4])
+        .join(&hash[4..6])
+        .join(format!("{}_{size}.webp", &hash[6..]))
+}
+
+/// The hashes of `hashes` that have stored thumbnails — one query.
+pub async fn present<C: ConnectionTrait>(
+    db: &C,
+    hashes: Vec<Vec<u8>>,
+) -> Result<HashSet<Vec<u8>>, DbErr> {
+    if hashes.is_empty() {
+        return Ok(HashSet::new());
+    }
+    Ok(thumbnail::Entity::find()
+        .filter(thumbnail::Column::Hash.is_in(hashes))
+        .all(db)
+        .await?
+        .into_iter()
+        .map(|row| row.hash)
+        .collect())
+}
+
+/// Store a worker's validated renditions of `hash` (one per [`SIZES`]
+/// name) and complete its task, in one transaction fenced like a metadata
+/// result: under the hash lock, files only while an entry still references
+/// the content (a GC takes the same lock and removes the files after its
+/// commit), and nothing at all once `worker_id` no longer holds `task_id`
+/// (`false`). Each file is written to a temp name and renamed into place.
+pub async fn store(
+    db: &DatabaseConnection,
+    dir: &Path,
+    hash: &[u8],
+    parts: &[(&'static str, Vec<u8>)],
+    (task_id, worker_id): (Uuid, Uuid),
+) -> anyhow::Result<bool> {
+    anyhow::ensure!(hash.len() == 32, "not a SHA-256 content hash");
+    let txn = db.begin().await?;
+    // The hash lock before the task row, in the order a GC takes them.
+    let referenced = super::lock_referenced(&txn, hash).await?;
+    // Fenced before any file is written: a lost lease writes nothing.
+    if !crate::job::queue::complete_for_worker(&txn, task_id, worker_id).await? {
+        return Ok(false);
+    }
+    if referenced {
+        let hex = hex::encode(hash);
+        for (size, data) in parts {
+            write_atomic(&get_thumbnail_path(dir, &hex, size), data)
+                .await
+                .with_context(|| format!("writing thumbnail {hex}/{size}"))?;
+        }
+        txn.execute_raw(Statement::from_sql_and_values(
+            DbBackend::Postgres,
+            "INSERT INTO thumbnail (hash) VALUES ($1) \
+             ON CONFLICT (hash) DO UPDATE SET created_at = now()",
+            [hash.to_vec().into()],
+        ))
+        .await?;
+    }
+    txn.commit().await?;
+    Ok(true)
+}
+
+/// Write `data` to `path` through a temp file in the same directory, so a
+/// reader never sees a half-written thumbnail.
+async fn write_atomic(path: &Path, data: &[u8]) -> std::io::Result<()> {
+    let parent = path
+        .parent()
+        .ok_or_else(|| std::io::Error::other("thumbnail path has no parent"))?;
+    tokio::fs::create_dir_all(parent).await?;
+    let tmp = parent.join(format!(".tmp-{}", Uuid::new_v4()));
+    if let Err(e) = tokio::fs::write(&tmp, data).await {
+        let _ = tokio::fs::remove_file(&tmp).await;
+        return Err(e);
+    }
+    tokio::fs::rename(&tmp, path).await.inspect_err(|_| {
+        let _ = std::fs::remove_file(&tmp);
+    })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    const HASH: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+
     #[test]
-    fn long_hash_is_sharded_into_two_level_dirs() {
-        // {dir}/{first4}/{next2}/{rest}_{size}.png
-        let dir = Path::new("/thumbs");
-        // 16-char hash, first 4 and next 2 are stripped, rest + size in filename.
-        let hash = "0123456789abcdef";
-        let p = get_thumbnail_path(dir, hash, "small");
-        assert_eq!(p, Path::new("/thumbs/0123/45/6789abcdef_small.png"));
+    fn paths_are_sharded_webp_files() {
+        let p = get_thumbnail_path(Path::new("/thumbs"), HASH, "small");
+        assert_eq!(
+            p,
+            Path::new(
+                "/thumbs/0123/45/6789abcdef0123456789abcdef0123456789abcdef0123456789abcdef_small.webp"
+            )
+        );
     }
 
     #[test]
-    fn long_hash_keeps_all_three_components_distinct() {
-        let dir = Path::new("/t");
-        let p = get_thumbnail_path(dir, "aabbccdd", "mini");
-        assert_eq!(p, Path::new("/t/aabb/cc/dd_mini.png"));
+    fn only_full_lowercase_hex_hashes_and_known_sizes_pass() {
+        assert!(is_hex_hash(HASH));
+        assert!(!is_hex_hash(&HASH.to_uppercase()));
+        assert!(!is_hex_hash(&HASH[1..]));
+        assert!(!is_hex_hash(&format!("{}0", HASH)));
+        assert!(!is_hex_hash(&format!("../{}", &HASH[3..])));
+        assert_eq!(SIZES, ["mini", "small", "large"]);
+        assert_eq!(parse_size("large"), Some("large"));
+        assert_eq!(parse_size("huge"), None);
+        assert_eq!(parse_size("../mini"), None);
     }
 
-    #[test]
-    fn short_hash_falls_back_to_flat_path() {
-        // Hashes shorter than 6 chars can't shard; fall back to a flat name.
-        let dir = Path::new("/thumbs");
-        let p = get_thumbnail_path(dir, "abc", "large");
-        assert_eq!(p, Path::new("/thumbs/abc_large.png"));
-    }
-
-    #[test]
-    fn exactly_six_char_hash_uses_sharded_path() {
-        // 6 chars: 4 + 2 + empty rest → filename is just "_{size}.png".
-        let dir = Path::new("/thumbs");
-        let p = get_thumbnail_path(dir, "abcdef", "small");
-        assert_eq!(p, Path::new("/thumbs/abcd/ef/_small.png"));
+    #[tokio::test]
+    async fn atomic_writes_replace_the_file_and_leave_no_temp() {
+        let dir = std::env::current_exe()
+            .expect("exe")
+            .with_file_name(format!("thumb-write-{}", Uuid::new_v4()));
+        let path = get_thumbnail_path(&dir, HASH, "mini");
+        write_atomic(&path, b"one").await.expect("write");
+        write_atomic(&path, b"two").await.expect("rewrite");
+        assert_eq!(std::fs::read(&path).expect("read"), b"two");
+        let siblings = std::fs::read_dir(path.parent().expect("parent"))
+            .expect("list")
+            .count();
+        assert_eq!(siblings, 1, "no temp file left behind");
+        std::fs::remove_dir_all(&dir).expect("cleanup");
     }
 }

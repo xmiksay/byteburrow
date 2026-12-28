@@ -9,6 +9,7 @@ mod error;
 pub mod face;
 mod frontend;
 pub mod group;
+pub mod icons;
 pub mod index;
 mod meta;
 mod openapi;
@@ -25,6 +26,7 @@ pub mod share_token;
 pub mod shares;
 pub mod storage;
 pub mod tag;
+pub mod thumbnail;
 pub mod user;
 pub mod worker;
 pub mod ws;
@@ -125,6 +127,8 @@ pub fn routes() -> Router<Arc<AppState>> {
         .merge(dav::router())
         // Public share links: the plain HTML index or file bytes (ADR 0016).
         .merge(share_public::router())
+        // Public thumbnails by content hash and the file-type icons (#119).
+        .merge(thumbnail::router())
         .merge(
             SwaggerUi::new("/api/docs/").url("/api/docs/openapi.json", openapi::ApiDoc::openapi()),
         )

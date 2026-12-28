@@ -3,7 +3,8 @@
 //! browsers), and file bytes for a file path. One renderer serves the storage
 //! index `GET /api/storage/{id}/index[/{*path}]`, public share links
 //! `GET /s/{token}/[{*path}]` (`share_public.rs`) and DAV collection GETs. The
-//! page links the base stylesheet the SPA shares (`/base.css`).
+//! page links the base stylesheet the SPA shares (`/base.css`); each row
+//! shows its mini thumbnail (`/thumbnail/…`) or its type icon (`/icons/…`).
 //!
 //! Index auth: Basic with an **app password** or the web session cookie;
 //! account-password Basic and Bearer session tokens are refused. The route is
@@ -15,7 +16,7 @@ use crate::storage::{DirectoryEntry, Storage, format_size};
 use crate::web::content::{read_err, stat_response};
 use crate::web::safe_path::Wildcard;
 use crate::web::scope::Scope;
-use crate::web::{ApiError, AppState, internal, not_found_msg};
+use crate::web::{ApiError, AppState, icons, internal, not_found_msg};
 use axum::{
     extract::{OriginalUri, State},
     http::{HeaderMap, HeaderValue, Method, StatusCode, header},
@@ -79,6 +80,20 @@ struct Row {
     is_dir: bool,
     size: i64,
     modified: String,
+    /// `/thumbnail/{hash}/mini` when stored, else `/icons/{category}.svg`.
+    image: String,
+}
+
+/// The small picture of a listing row: its mini thumbnail when stored,
+/// otherwise its type icon.
+fn row_image(e: &DirectoryEntry, is_dir: bool) -> String {
+    match e.hash.as_ref().filter(|_| e.has_thumbnail) {
+        Some(hash) => format!("/thumbnail/{}/mini", hex::encode(hash)),
+        None => format!(
+            "/icons/{}.svg",
+            icons::category(e.content_type.as_deref(), is_dir)
+        ),
+    }
 }
 
 /// Render the listing of `entries` (directories first, then by name).
@@ -90,11 +105,15 @@ pub fn render_listing(
 ) -> Result<Response, ApiError> {
     let mut rows: Vec<Row> = entries
         .iter()
-        .map(|e| Row {
-            name: e.path.rsplit('/').next().unwrap_or(&e.path).to_string(),
-            is_dir: e.entry_type == EntryType::Directory,
-            size: e.size,
-            modified: e.modified_at.format("%Y-%m-%d %H:%M").to_string(),
+        .map(|e| {
+            let is_dir = e.entry_type == EntryType::Directory;
+            Row {
+                name: e.path.rsplit('/').next().unwrap_or(&e.path).to_string(),
+                is_dir,
+                size: e.size,
+                modified: e.modified_at.format("%Y-%m-%d %H:%M").to_string(),
+                image: row_image(e, is_dir),
+            }
         })
         .collect();
     rows.sort_by(|a, b| b.is_dir.cmp(&a.is_dir).then_with(|| a.name.cmp(&b.name)));
@@ -130,11 +149,12 @@ pub async fn browse(
             Ok(Redirect::permanent(&format!("{uri_path}/")).into_response())
         }
         EntryType::Directory => {
-            let entries = scope
+            let listed = scope
                 .storage
                 .list_visible(&path, &within)
                 .await
                 .map_err(read_err)?;
+            let entries = scope.storage.with_rows(&state.db, &path, listed).await?;
             let client = scope.client_path(&path);
             let title = format!("Index of {}/{client}", scope.label());
             render_listing(&state.jinja, &title, !client.is_empty(), &entries)
@@ -215,7 +235,8 @@ pub async fn dav_listing(
     path: &str,
     within: &str,
 ) -> Result<Response, ApiError> {
-    let entries = storage.list_visible(path, within).await.map_err(read_err)?;
+    let listed = storage.list_visible(path, within).await.map_err(read_err)?;
+    let entries = storage.with_rows(&state.db, path, listed).await?;
     let title = format!("Index of {}/{path}", storage.model.name);
     render_listing(&state.jinja, &title, !path.is_empty(), &entries)
 }
@@ -243,6 +264,15 @@ mod tests {
             size: 2048,
             modified_at: chrono::Utc::now(),
             created_at: chrono::Utc::now(),
+            content_type: crate::storage::listed_content_type(
+                path,
+                if dir {
+                    EntryType::Directory
+                } else {
+                    EntryType::File
+                },
+            ),
+            has_thumbnail: false,
         }
     }
 
@@ -284,6 +314,35 @@ mod tests {
         assert!(html.contains("2.0 KB"), "{html}");
         // Directories come first.
         assert!(html.find("z%20dir").expect("dir") < html.find("evil%22").expect("file"));
+    }
+
+    #[tokio::test]
+    async fn rows_show_the_mini_thumbnail_or_the_type_icon() {
+        let jinja = build_jinja().expect("jinja");
+        let mut photo = entry("p/cat.jpg", false);
+        photo.hash = Some(vec![0xab; 32]);
+        photo.has_thumbnail = true;
+        let mut pending = entry("p/dog.jpg", false);
+        pending.hash = Some(vec![0xcd; 32]);
+        let entries = [
+            photo,
+            pending,
+            entry("p/notes.pdf", false),
+            entry("p/sub", true),
+        ];
+        let html = body(render_listing(&jinja, "Index", false, &entries).expect("render")).await;
+        let mini = format!("src=\"/thumbnail/{}/mini\"", "ab".repeat(32));
+        assert!(html.contains(&mini), "{html}");
+        assert!(
+            !html.contains(&"cd".repeat(32)),
+            "no thumbnail URL known to 404: {html}"
+        );
+        for icon in ["image", "pdf", "folder"] {
+            assert!(
+                html.contains(&format!("src=\"/icons/{icon}.svg\"")),
+                "{icon}: {html}"
+            );
+        }
     }
 
     #[tokio::test]

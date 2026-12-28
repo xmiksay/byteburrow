@@ -1,6 +1,7 @@
 //! Integration tests for the A7 security-hardening bundle (issue #10):
 //! - share tokens are stored plain and returned to the owner (ADR 0016)
-//! - `GET /api/storage/thumbnail/:hash/:size` requires auth + hash access
+//! - the old authenticated `GET /api/storage/thumbnail/:hash/:size` is gone
+//!   (thumbnails are public by hash since #119, `thumbnail_integration.rs`)
 //! - `GET /api/ws` requires auth
 //!
 //! Shares the process-lifetime runtime/DB setup pattern with
@@ -307,48 +308,25 @@ fn public_share_is_reachable_via_its_plaintext_token() {
     });
 }
 
-/// `GET /api/storage/thumbnail/:hash/:size` used to be fully unauthenticated
-/// and ungated; it must now require `Auth` and the same `require_hash_access`
-/// check as `get_meta_handler`.
+/// The authenticated thumbnail route was replaced by the public
+/// `/thumbnail/{hash}/{size}` (#119): under `/api` it is an unknown route.
 #[test]
-fn thumbnail_endpoint_requires_auth_and_hash_access() {
+fn the_authenticated_thumbnail_route_is_gone() {
     runtime().block_on(async {
         let db = test_db().await.clone();
         let owner = make_user(&db, "owner", false).await;
-        let stranger = make_user(&db, "stranger", false).await;
         let grp = make_group(&db).await;
         let stor = make_storage(&db, owner.id, grp.id).await;
         let hash = vec![0xabu8; 32];
         let _ent = make_entry(&db, stor.id, owner.id, grp.id, Some(hash.clone())).await;
-        let hash_hex = hex::encode(&hash);
-
-        let owner_token = bearer_token(&db, owner.clone()).await;
-        let stranger_token = bearer_token(&db, stranger).await;
+        let owner_token = bearer_token(&db, owner).await;
 
         let app = byteburrow::web::routes().with_state(make_app_state(db.clone()));
-
-        // No credentials at all: must be rejected before any file lookup.
         let req = Request::builder()
-            .uri(format!("/api/storage/thumbnail/{hash_hex}/small"))
-            .body(Body::empty())
-            .unwrap();
-        let res = app.clone().oneshot(req).await.unwrap();
-        assert_eq!(res.status(), StatusCode::UNAUTHORIZED);
-
-        // Authenticated but with no access to any storage holding this hash.
-        let req = Request::builder()
-            .uri(format!("/api/storage/thumbnail/{hash_hex}/small"))
-            .header("Authorization", format!("Bearer {stranger_token}"))
-            .body(Body::empty())
-            .unwrap();
-        let res = app.clone().oneshot(req).await.unwrap();
-        assert_eq!(res.status(), StatusCode::FORBIDDEN);
-
-        // The owner passes the access gate; no thumbnail file exists on disk
-        // for this test, so the handler reaches the (expected) 404 for the
-        // *file*, proving the auth/access check itself let the request through.
-        let req = Request::builder()
-            .uri(format!("/api/storage/thumbnail/{hash_hex}/small"))
+            .uri(format!(
+                "/api/storage/thumbnail/{}/small",
+                hex::encode(&hash)
+            ))
             .header("Authorization", format!("Bearer {owner_token}"))
             .body(Body::empty())
             .unwrap();

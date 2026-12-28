@@ -56,16 +56,28 @@ pub fn ensure_config() {
     };
     static CONFIG_INIT: Once = Once::new();
     CONFIG_INIT.call_once(|| {
+        let thumbnails = thumbnail_dir();
         let config = Config::from_vars([
             ("BYTEBURROW__DATABASE_URL", database_url.as_str()),
             (
                 "BYTEBURROW__SECRET_KEY",
                 byteburrow::config::TEST_SECRET_KEY,
             ),
+            ("BYTEBURROW__THUMBNAIL_STORAGE", thumbnails.as_str()),
         ])
         .expect("test config");
         Config::set(Arc::new(config));
     });
+}
+
+/// Where the suites' thumbnails go: next to the test binary (never `/tmp`),
+/// keyed by content hash like everything else, so suites share it safely.
+pub fn thumbnail_dir() -> String {
+    std::env::current_exe()
+        .expect("test binary path")
+        .with_file_name("integration-thumbnails")
+        .to_string_lossy()
+        .into_owned()
 }
 
 pub async fn test_db() -> &'static DatabaseConnection {

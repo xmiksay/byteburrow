@@ -7,6 +7,7 @@ use std::sync::Arc;
 
 use axum::{
     Router,
+    extract::DefaultBodyLimit,
     extract::FromRequestParts,
     http::request::Parts,
     routing::{get, post},
@@ -20,6 +21,7 @@ pub mod admin;
 mod assign;
 mod data;
 pub mod hub;
+mod thumbnails;
 mod ws;
 
 pub use hub::WorkerHub;
@@ -29,7 +31,10 @@ pub fn router() -> Router<Arc<AppState>> {
     Router::new()
         .route("/ws", get(ws::ws_handler))
         .route("/tasks/{id}/content", get(data::content_handler))
-        .route("/tasks/{id}/result", post(data::result_handler))
+        .route(
+            "/tasks/{id}/result",
+            post(data::result_handler).layer(DefaultBodyLimit::max(thumbnails::RESULT_BODY_LIMIT)),
+        )
 }
 
 /// A request authenticated with a worker token — the only credential

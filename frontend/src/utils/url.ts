@@ -21,9 +21,9 @@ export function rawUrl(storageId: string, path: string, opts: { download?: boole
   return opts.download ? `${url}?download=1` : url
 }
 
-/** A stored thumbnail of content `hexHash` (`small`, `large` or `mini`). */
+/** The public thumbnail of content `hexHash` (`small`, `large` or `mini`, #119). */
 export function thumbnailUrl(hexHash: string, size: string): string {
-  return `/api/storage/thumbnail/${encodeURIComponent(hexHash)}/${encodeURIComponent(size)}`
+  return `/thumbnail/${encodeURIComponent(hexHash)}/${encodeURIComponent(size)}`
 }
 
 /** The public link of a share token: the server-rendered index, or the file's bytes. */

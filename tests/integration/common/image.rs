@@ -58,3 +58,34 @@ pub fn jpeg_with_exif() -> Vec<u8> {
     jpeg.extend_from_slice(&[0xFF, 0xD9]);
     jpeg
 }
+
+/// A real, decodable 24-bit BMP of `w`×`h` whose pixels start with `salt`
+/// (so every call can make unique content); the format needs no encoder.
+pub fn bmp(w: u32, h: u32, salt: &[u8]) -> Vec<u8> {
+    let row = (w * 3).div_ceil(4) * 4;
+    let data_len = row * h;
+    let mut b = Vec::with_capacity(54 + data_len as usize);
+    b.extend_from_slice(b"BM");
+    b.extend_from_slice(&(54 + data_len).to_le_bytes());
+    b.extend_from_slice(&[0; 4]);
+    b.extend_from_slice(&54u32.to_le_bytes());
+    b.extend_from_slice(&40u32.to_le_bytes());
+    b.extend_from_slice(&(w as i32).to_le_bytes());
+    b.extend_from_slice(&(h as i32).to_le_bytes());
+    b.extend_from_slice(&1u16.to_le_bytes());
+    b.extend_from_slice(&24u16.to_le_bytes());
+    b.extend_from_slice(&[0; 4]);
+    b.extend_from_slice(&data_len.to_le_bytes());
+    b.extend_from_slice(&2835i32.to_le_bytes());
+    b.extend_from_slice(&2835i32.to_le_bytes());
+    b.extend_from_slice(&[0; 8]);
+    let mut salt = salt.iter().copied();
+    for y in 0..h {
+        for x in 0..w {
+            let blue = salt.next().unwrap_or((x * 7) as u8);
+            b.extend_from_slice(&[blue, (y * 5) as u8, 128]);
+        }
+        b.resize(b.len() + (row - w * 3) as usize, 0);
+    }
+    b
+}

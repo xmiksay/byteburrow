@@ -258,7 +258,9 @@ mod tests {
         runtime().block_on(async {
             let db = test_db().await;
             let hash = format!("metadata-fence-{}", Uuid::new_v4()).into_bytes();
-            queue::enqueue_content(db, &hash).await.expect("enqueue");
+            queue::enqueue_content(db, &hash, "fence.bin")
+                .await
+                .expect("enqueue");
             let id = crate::entity::task::Entity::find()
                 .filter(crate::entity::task::Column::Hash.eq(hash.clone()))
                 .one(db)

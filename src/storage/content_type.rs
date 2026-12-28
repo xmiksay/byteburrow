@@ -24,6 +24,16 @@ pub fn determine_content_type(path: &Path, data: &[u8]) -> &'static str {
     magic_bytes(data)
 }
 
+/// A file's content type by its extension alone (no bytes read; `None` for
+/// a directory) — what listings report.
+pub(crate) fn listed_content_type(
+    path: &str,
+    entry_type: crate::entity::entry::EntryType,
+) -> Option<String> {
+    (entry_type != crate::entity::entry::EntryType::Directory)
+        .then(|| determine_content_type(Path::new(path), &[]).to_string())
+}
+
 /// Match common binary file signatures. Returns `application/octet-stream` when
 /// no signature is recognised.
 fn magic_bytes(data: &[u8]) -> &'static str {
