@@ -33,7 +33,8 @@ Deep reference for ByteBurrow's module layout, request flow, and key patterns. S
     through the same `Auth` extractor (Basic auth works for native clients)
     and `require_storage_path_access` / `require_storage_path_write_access`
     authorization as the REST API. `webdav.rs` dispatches the core HTTP
-    method surface and answers OPTIONS and LOCK/UNLOCK; `methods.rs` holds
+    method surface and answers OPTIONS; `lock_methods.rs` answers LOCK/UNLOCK
+    and holds the lock check every write method runs; `methods.rs` holds
     GET/HEAD/PUT, MKCOL, DELETE, COPY, MOVE and PROPPATCH (GET/HEAD of a file go through the shared
     read-API response builder `content.rs`, a collection GET renders the
     shared index page); `propfind.rs` lists within the caller's bound

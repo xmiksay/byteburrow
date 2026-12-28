@@ -1,6 +1,6 @@
 //! The WebDAV methods that read or change content: GET/HEAD, PUT, DELETE,
-//! MKCOL, COPY/MOVE and PROPPATCH. Dispatch, OPTIONS and LOCK/UNLOCK are in
-//! `webdav.rs`.
+//! MKCOL, COPY/MOVE and PROPPATCH. Dispatch and OPTIONS are in `webdav.rs`,
+//! LOCK/UNLOCK in `lock_methods.rs`.
 
 use axum::{
     body::{Body, Bytes},
@@ -19,6 +19,7 @@ use crate::web::{
 };
 
 use super::lock::if_header_tokens;
+use super::lock_methods::enforce_lock_for_write;
 use super::util::{DavResponse, multistatus};
 use super::webdav::*;
 
