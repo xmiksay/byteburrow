@@ -15,7 +15,7 @@ make run              # Build and run everything (frontend + server) in release 
 make dev              # Run the server in debug mode (no frontend build)
 make build            # Build everything for release
 make frontend-dev     # Frontend dev server with hot reload
-make lint             # cargo fmt --check + clippy -D warnings + openapi drift check + frontend typecheck
+make lint             # cargo fmt --check + clippy -D warnings + 400-line file cap + openapi drift check + frontend typecheck/lint
 make test             # full gate: test-guard + test-unit + test-integration + test-frontend
 make test-backend     # unit + integration only (also test-unit, test-integration, test-frontend)
 make test-list        # list every Rust test without running it
@@ -26,6 +26,8 @@ make migrate-up       # Apply pending database migrations (also runs automatical
 ```
 
 The frontend API client (types) is **generated from the OpenAPI spec**, not hand-written — see the "Generated TypeScript client" section in [docs/architecture.md](docs/architecture.md). After changing an API type, run `make openapi-generate` and commit both `frontend/openapi.json` and `frontend/src/api/schema.d.ts`; `make lint` fails if the committed spec drifts from the Rust code.
+
+**400-line file cap** (#91): `make lint` runs `scripts/check-file-size.sh`, which fails on any file over 400 lines in `src/` or `frontend/src/`. Exempt by rule: generated `frontend/src/api/schema.d.ts`, `src/migration/`, unit-test files (`tests.rs`, `*_tests.rs`, `*.spec.ts`, `*.test.ts`) and `tests/`. Inline `#[cfg(test)] mod tests { … }` counts — move it to a sibling `x/tests.rs` (`#[cfg(test)] mod tests;`). Split an oversized file by responsibility; an allowlist entry in the script needs a one-line reason and should stay rare.
 
 Toolchain: Rust **1.101.0** pinned in `rust-toolchain.toml` (edition 2024, resolver 3; CI installs the same pin), Node **26** pinned in `frontend/.nvmrc`. Key backend crates: axum 0.8 (route captures are `{id}` / `{*path}`), SeaORM 2.0 (with `postgres-use-serial-pk` so the existing migrations keep emitting `serial`), utoipa 6. Frontend: Vue 3.5, Vite 8, vue-router 5, TypeScript 5.9 (typescript-eslint does not support 7.x yet).
 

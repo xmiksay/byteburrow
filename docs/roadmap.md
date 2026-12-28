@@ -65,6 +65,10 @@ implements it lands with the tests it names.
    `byteburrow` (default `serve`) carries `migrate`, `user`, `face`, `photo`,
    `db`, `openapi` and `fixtures`; destructive commands need `--yes`.
 7. #91 **Module split**: files over 400 lines (`web/storage.rs`, `web/mod.rs`, …).
+   Backend done — every `src/` file is within 400 lines (inline unit tests
+   moved to sibling `tests.rs`), enforced by `scripts/check-file-size.sh` in
+   `make lint`; the frontend components are still allowlisted there, pending
+   their split.
 8. #92 **Omnia slimming**: one Tokio runtime, small DB pool (ADR 0012), release
    profile, static musl build checked in CI.
    #105 **Release binaries on tag**: static x86_64 musl + armv7 musleabihf via

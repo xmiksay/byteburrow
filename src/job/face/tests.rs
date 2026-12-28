@@ -1,4 +1,3 @@
-
 use super::*;
 use crate::entity::contact;
 use crate::face_match::floats_to_bytes;

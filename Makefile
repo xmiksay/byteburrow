@@ -2,7 +2,7 @@ export CARGO_BUILD_JOBS ?= 4
 
 .DEFAULT_GOAL := help
 .PHONY: help build run dev frontend-install frontend-dev frontend-build frontend-dist-stub \
-        check fmt fmt-check clippy lint frontend-typecheck frontend-lint \
+        check fmt fmt-check clippy file-size-check lint frontend-typecheck frontend-lint \
         test test-guard test-unit test-integration test-backend test-frontend frontend-test test-list verify coverage install-hooks \
         openapi-spec openapi-generate openapi-check \
         migrate-up migrate-down clean
@@ -75,7 +75,10 @@ frontend-typecheck: frontend-install ## Type-check the frontend (vue-tsc --noEmi
 frontend-lint: frontend-install ## Lint the frontend (ESLint, flat config)
 	cd frontend && . "$$NVM_DIR/nvm.sh" && nvm use && npm run lint
 
-lint: fmt-check clippy openapi-check frontend-typecheck frontend-lint ## fmt-check + clippy + openapi drift check + frontend typecheck + frontend lint
+file-size-check: ## Fail on a source file over 400 lines (src/, frontend/src/; exemptions in the script)
+	scripts/check-file-size.sh
+
+lint: fmt-check clippy file-size-check openapi-check frontend-typecheck frontend-lint ## fmt-check + clippy + file-size cap + openapi drift check + frontend typecheck + frontend lint
 
 ## --- Tests ---
 

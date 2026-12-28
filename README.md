@@ -63,7 +63,8 @@ Common commands are wrapped in the root `Makefile` (`make help` for the full lis
 | `make clippy` | Lint the whole workspace (`-D warnings`) |
 | `make frontend-typecheck` | Type-check the frontend (`vue-tsc --noEmit`) |
 | `make frontend-lint` | Lint the frontend (ESLint flat config, Vue 3 + TS) |
-| `make lint` | `fmt-check` + `clippy` + `frontend-typecheck` + `frontend-lint` |
+| `make file-size-check` | Fail on a source file over 400 lines (`src/`, `frontend/src/`; exemptions in `scripts/check-file-size.sh`) |
+| `make lint` | `fmt-check` + `clippy` + `file-size-check` + `openapi-check` + `frontend-typecheck` + `frontend-lint` |
 | `make test-unit` | Lib unit tests (`--lib`; DB-backed ones use `TEST_DATABASE_URL`) |
 | `make test-integration` | Integration tests — the one `tests/integration` binary, run against `TEST_DATABASE_URL` (migrations run automatically) |
 | `make test-backend` | Unit + integration tests in one cargo run, no frontend |
