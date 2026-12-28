@@ -21,10 +21,13 @@ pub(super) enum Prepared {
 }
 
 pub(super) async fn prepare(db: &DatabaseConnection, task: &task::Model) -> Prepared {
-    // Which content the kind's op takes; anything else needs no worker.
-    let wanted: fn(&str) -> bool = match task.kind.as_str() {
-        KIND_METADATA => |content_type| content_type.starts_with("image/"),
-        KIND_THUMBNAILS => is_thumbnailable,
+    // Which content the kind's op takes (by the type it is given); anything
+    // else needs no worker. Thumbnails go by the magic bytes alone: the
+    // entry found need not be the one that queued the task, and its name
+    // may not say image while the content is one (or the other way round).
+    let (wanted, by_content): (fn(&str) -> bool, bool) = match task.kind.as_str() {
+        KIND_METADATA => (|content_type| content_type.starts_with("image/"), false),
+        KIND_THUMBNAILS => (is_thumbnailable, true),
         _ => {
             return Prepared::Failed {
                 error: format!("no worker preparation for kind {}", task.kind),
@@ -42,8 +45,10 @@ pub(super) async fn prepare(db: &DatabaseConnection, task: &task::Model) -> Prep
             path,
             size,
             content_type,
+            sniffed,
             ..
         }) => {
+            let content_type = if by_content { sniffed } else { content_type };
             if !wanted(content_type) {
                 return Prepared::Done;
             }

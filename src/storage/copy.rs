@@ -105,7 +105,7 @@ impl Storage {
                 .await?;
             if !stat.is_dir() {
                 match &hash {
-                    Some(h) => queue::enqueue_content(&txn, h, &dst_rel).await?,
+                    Some(h) => queue::enqueue_content(&txn, h, &dst_rel, &[]).await?,
                     None => {
                         queue::enqueue_rehash(
                             &txn,

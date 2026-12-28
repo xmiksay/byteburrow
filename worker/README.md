@@ -50,6 +50,13 @@ Environment variables (a `.env` file in the working directory is read too):
 | `BYTEBURROW_WORKER__THUMBNAIL_MAX_PIXELS` | No | `100000000` | Largest image (width × height) the `thumbnails` op decodes; a larger one fails permanently before its pixels are allocated. Decoding takes up to 8 bytes per pixel of memory per running task |
 | `BYTEBURROW_WORKER__THUMBNAIL_QUALITY` | No | `80` | Lossy WebP quality of the thumbnails, 1–100 |
 
+Memory: a running `thumbnails` task holds the whole original (up to the
+256 MiB read limit), its decoded pixels (3–8 bytes per pixel, so up to
+`THUMBNAIL_MAX_PIXELS` × 8) and the copies the resize and encode make on
+top of that — the peak multiplies with `CAPACITY`. Tune `CAPACITY` and
+`THUMBNAIL_MAX_PIXELS` together for the host's RAM (e.g. the defaults
+allow roughly 2 × ~1.2 GB for two 100 MP images at once).
+
 An unknown `BYTEBURROW_WORKER__*` variable is an error (a typo must not go
 unnoticed). TLS (`https://`/`wss://`) trusts the public webpki roots only:
 core must present a publicly trusted certificate — there is no custom-CA

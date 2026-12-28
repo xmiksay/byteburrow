@@ -1,4 +1,5 @@
-//! Storage CRUD, scan and hash triggers, content-addressed meta lookups, and the `/api/storage` router. Entry and file handlers live in
+//! Storage CRUD, scan and hash triggers, content-addressed meta lookups,
+//! and the `/api/storage` router. Entry and file handlers live in
 //! `entries.rs` (served to owners, recipients and token holders through
 //! `Scope`), share management in `shares.rs`, the browsable index in
 //! `index.rs` (ADR 0016).

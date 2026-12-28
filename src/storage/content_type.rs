@@ -21,7 +21,7 @@ pub fn determine_content_type(path: &Path, data: &[u8]) -> &'static str {
     }
 
     // 2. Magic-byte fallback for binary formats.
-    magic_bytes(data)
+    sniff_content_type(data)
 }
 
 /// A file's content type by its extension alone (no bytes read; `None` for
@@ -34,9 +34,15 @@ pub(crate) fn listed_content_type(
         .then(|| determine_content_type(Path::new(path), &[]).to_string())
 }
 
-/// Match common binary file signatures. Returns `application/octet-stream` when
-/// no signature is recognised.
-fn magic_bytes(data: &[u8]) -> &'static str {
+/// How many leading bytes to read for [`sniff_content_type`]: signatures
+/// need at most 12, and large media is never loaded just to sniff it.
+pub(crate) const SNIFF_LEN: u64 = 64;
+
+/// A file's content type by its leading bytes alone, ignoring its name (a
+/// misnamed or extension-less image still sniffs as one). Matches common
+/// binary file signatures; `application/octet-stream` when none is
+/// recognised.
+pub(crate) fn sniff_content_type(data: &[u8]) -> &'static str {
     if data.len() >= 4 {
         match &data[0..4] {
             // Images

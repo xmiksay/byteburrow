@@ -28,7 +28,7 @@ async fn status(db: &DatabaseConnection, hash: &[u8]) -> String {
 /// completes.
 async fn enqueue(db: &DatabaseConnection) -> (Vec<u8>, Uuid) {
     let hash = format!("grace-{}", uniq()).into_bytes();
-    queue::enqueue_content(db, &hash, "a.bin")
+    queue::enqueue_content(db, &hash, "a.bin", &[])
         .await
         .expect("enqueue");
     let id = task::Entity::find()

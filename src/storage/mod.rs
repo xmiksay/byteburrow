@@ -5,7 +5,7 @@ use chrono::{DateTime, Utc};
 use sea_orm::EntityTrait;
 use serde::{Deserialize, Serialize};
 use std::io;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use tokio::fs;
 use tracing::instrument;
 use uuid::Uuid;
@@ -24,7 +24,7 @@ mod temp;
 pub mod thumbnail;
 mod write;
 pub use content_type::determine_content_type;
-pub(crate) use content_type::listed_content_type;
+pub(crate) use content_type::{SNIFF_LEN, listed_content_type, sniff_content_type};
 pub use gc::purge_storage;
 pub use read::{ByteStream, ObjectStat, etag};
 pub use reconcile::{Reconciled, ScanSummary};
@@ -212,15 +212,19 @@ impl Storage {
     /// Read at most `max_len` leading bytes of a file.
     #[instrument(skip_all)]
     pub async fn read_file_prefix(&self, sub_path: &str, max_len: u64) -> io::Result<Vec<u8>> {
-        use tokio::io::AsyncReadExt;
-
         let full_path = self.resolve_safe_path(sub_path).await?;
-        let file = fs::File::open(&full_path).await?;
-        let mut buf = Vec::with_capacity(max_len as usize);
-        let mut limited = file.take(max_len);
-        limited.read_to_end(&mut buf).await?;
-        Ok(buf)
+        read_prefix(&full_path, max_len).await
     }
+}
+
+/// Read at most `max_len` leading bytes of the file at `full_path`.
+pub(crate) async fn read_prefix(full_path: &Path, max_len: u64) -> io::Result<Vec<u8>> {
+    use tokio::io::AsyncReadExt;
+
+    let file = fs::File::open(full_path).await?;
+    let mut buf = Vec::with_capacity(max_len as usize);
+    file.take(max_len).read_to_end(&mut buf).await?;
+    Ok(buf)
 }
 
 /// [`EntryStat`] of `fs::metadata` output.

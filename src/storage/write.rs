@@ -176,6 +176,7 @@ impl Storage {
         hash: Vec<u8>,
     ) -> Result<entry::Model, WriteError> {
         let stat = super::entry_stat(&fs::metadata(tmp.path()).await?);
+        let header = super::read_prefix(tmp.path(), super::SNIFF_LEN).await?;
         let txn = db.begin().await?;
         let parent_id = self.ensure_ancestors(&txn, rel).await?;
         let old = lock_path_row(&txn, self.model.id, rel).await?;
@@ -201,7 +202,7 @@ impl Storage {
             )
             .await?;
         let orphans = gc_hashes(&txn, stale).await?;
-        queue::enqueue_content(&txn, &hash, rel).await?;
+        queue::enqueue_content(&txn, &hash, rel, &header).await?;
         fs::rename(tmp.path(), full).await?;
         tmp.disarm();
         txn.commit().await?;

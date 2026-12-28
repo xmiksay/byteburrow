@@ -77,7 +77,12 @@ pub(super) async fn trigger_hash_handler(
             )
             .await?;
             if let (true, Some(hash)) = (mode == "force", &row.hash) {
-                crate::storage::requeue_content(&state.db, hash, &row.path).await?;
+                // Best effort: an unreadable header leaves the name to decide.
+                let header = storage
+                    .read_file_prefix(rel, crate::storage::SNIFF_LEN)
+                    .await
+                    .unwrap_or_default();
+                crate::storage::requeue_content(&state.db, hash, &row.path, &header).await?;
             }
             queue::wake();
         }

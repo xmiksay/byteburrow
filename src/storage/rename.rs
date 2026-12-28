@@ -73,9 +73,14 @@ impl Storage {
                     let mut hashes: Vec<&[u8]> = stale.iter().map(Vec::as_slice).collect();
                     hashes.push(hash);
                     queue::lock_hashes(&txn, &hashes).await?;
-                    queued =
-                        queue::enqueue_thumbnails(&txn, hash, to, queue::OnExisting::RearmFailed)
-                            .await?;
+                    queued = queue::enqueue_thumbnails(
+                        &txn,
+                        hash,
+                        to,
+                        &[],
+                        queue::OnExisting::RearmFailed,
+                    )
+                    .await?;
                 }
             }
             // Untracked source: index the destination like a new path. Rows

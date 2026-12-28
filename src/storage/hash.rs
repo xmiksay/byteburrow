@@ -30,6 +30,9 @@ impl Storage {
         let storage = Storage::find_by_id(db, row.storage_id).await?;
         let before = storage.stat_entry(&row.path).await?;
         let hash = storage.hash_file(&row.path).await?;
+        let header = storage
+            .read_file_prefix(&row.path, super::SNIFF_LEN)
+            .await?;
         let after = storage.stat_entry(&row.path).await?;
         if before != after {
             return Err(io::Error::other("file changed while hashing").into());
@@ -70,7 +73,7 @@ impl Storage {
             .exec(&txn)
             .await?;
         let orphans = gc_hashes(&txn, stale).await?;
-        queue::enqueue_content(&txn, &hash, &row.path).await?;
+        queue::enqueue_content(&txn, &hash, &row.path, &header).await?;
         txn.commit().await?;
         remove_thumbnails(db, &orphans).await;
         queue::wake();

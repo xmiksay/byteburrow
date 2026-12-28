@@ -65,7 +65,7 @@ fn core_defers_only_the_worker_kinds_a_live_worker_serves() {
 }
 
 #[test]
-fn thumbnails_are_wanted_for_common_image_extensions_only() {
+fn thumbnails_are_wanted_for_common_images_by_name_or_bytes() {
     for path in [
         "a.jpg",
         "b.JPEG",
@@ -75,11 +75,17 @@ fn thumbnails_are_wanted_for_common_image_extensions_only() {
         "f.tif",
         "g.bmp",
     ] {
-        assert!(wants_thumbnails(path), "{path}");
+        assert!(wants_thumbnails(path, &[]), "{path}");
     }
     for path in [
         "h.heic", "i.cr2", "j.mp4", "k.pdf", "l.txt", "noext", "m.svg",
     ] {
-        assert!(!wants_thumbnails(path), "{path}");
+        assert!(!wants_thumbnails(path, &[]), "{path}");
+        assert!(!wants_thumbnails(path, b"plain text"), "{path}");
     }
+    // Misnamed or extension-less: the magic bytes decide.
+    let png = b"\x89PNG\r\n\x1a\n";
+    let jpeg = b"\xff\xd8\xff\xe0";
+    assert!(wants_thumbnails("noext", png) && wants_thumbnails("scan.dat", jpeg));
+    assert!(!wants_thumbnails("noext", b"%PDF-1.7"));
 }

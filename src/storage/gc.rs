@@ -77,14 +77,15 @@ pub(crate) async fn lock_referenced<C: ConnectionTrait>(
 }
 
 /// Re-run the per-content processing of `hash`, referenced at `path`
-/// (force mode of the per-file hash endpoint): `metadata`, and `thumbnails`
-/// when the path wants them. Re-armed under [`lock_referenced`], so a GC
+/// (force mode of the per-file hash endpoint; `header`: its leading bytes):
+/// `metadata`, and `thumbnails` when path and header want them. Re-armed under [`lock_referenced`], so a GC
 /// that dropped the last reference meanwhile does not leave a task for gone
 /// content.
 pub(crate) async fn requeue_content(
     db: &DatabaseConnection,
     hash: &[u8],
     path: &str,
+    header: &[u8],
 ) -> Result<(), DbErr> {
     use crate::job::queue::{self, OnExisting};
     let txn = db.begin().await?;
@@ -99,7 +100,7 @@ pub(crate) async fn requeue_content(
             OnExisting::Rearm,
         )
         .await?;
-        queue::enqueue_thumbnails(&txn, hash, path, OnExisting::Rearm).await?;
+        queue::enqueue_thumbnails(&txn, hash, path, header, OnExisting::Rearm).await?;
     }
     txn.commit().await
 }

@@ -1,5 +1,5 @@
 //! #119 review: a `thumbnails` task also follows content that gets an
-//! image name by a rename, and the force mode of the per-file hash
+//! image name by a rename or has image bytes under another name, and the force mode of the per-file hash
 //! endpoint re-arms a failed one.
 
 use crate::common;
@@ -33,12 +33,13 @@ fn renaming_content_to_an_image_name_queues_its_thumbnails() {
         let owner = make_user(db, "thren", "pw").await;
         let (stor, root) = make_storage(db, &owner).await;
         let storage = Storage::new(stor);
+        // Bytes with no image signature: only a name can make it one.
         let row = storage
-            .put_bytes(db, "upload.bin", &unique_image())
+            .put_bytes(db, "upload.bin", uniq().as_bytes())
             .await
             .expect("put");
         let hash = row.hash.expect("hashed");
-        assert!(thumbnails_task(db, &hash).await.is_none(), "no image name");
+        assert!(thumbnails_task(db, &hash).await.is_none(), "no image");
 
         storage
             .rename(db, "upload.bin", "notes.txt", false)
@@ -54,6 +55,14 @@ fn renaming_content_to_an_image_name_queues_its_thumbnails() {
             thumbnails_task(db, &hash).await.is_some(),
             "the image name queues thumbnails"
         );
+
+        // Image bytes under a name that does not say so are queued too.
+        let misnamed = storage
+            .put_bytes(db, "scan.dat", &unique_image())
+            .await
+            .expect("put misnamed");
+        let misnamed = misnamed.hash.expect("hashed");
+        assert!(thumbnails_task(db, &misnamed).await.is_some(), "by bytes");
         std::fs::remove_dir_all(root).ok();
     });
 }

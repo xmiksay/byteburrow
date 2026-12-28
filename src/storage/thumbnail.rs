@@ -91,9 +91,8 @@ pub async fn store(
 
 /// Write `parts` into place, upsert the `thumbnail` row and commit `txn`
 /// (which holds the hash lock). Every size is staged to a temp file first
-/// and renamed into place only once all are staged. If a rename or the
-/// commit fails, a first set is removed again, so no partial set is left
-/// without a row; a re-store over an existing row (force re-queue, retry)
+/// and renamed into place only once all are staged. If a rename fails, a
+/// first set is removed again, so no partial set is left without a row; a re-store over an existing row (force re-queue, retry)
 /// keeps what it renamed — the new renditions are as valid as the ones they
 /// replaced, and the row the rollback keeps still claims them.
 async fn place(
@@ -133,17 +132,22 @@ async fn place(
                 .with_context(|| format!("placing thumbnail {}", path.display()))?;
             placed.push(path);
         }
-        txn.commit().await?;
         anyhow::Ok(())
     }
     .await;
-    if outcome.is_err() {
+    if let Err(e) = outcome {
         discard(staged.iter().map(|(tmp, _)| tmp)).await;
         if !existed {
             discard(placed.into_iter()).await;
         }
+        return Err(e);
     }
-    outcome
+    // A failed commit keeps the placed files: the commit may have landed
+    // (a connection lost after COMMIT), and a row claiming missing files
+    // would never be re-rendered, while files without a row are only
+    // orphans until the retried task stores them again.
+    txn.commit().await?;
+    Ok(())
 }
 
 /// Write `data` to a temp file next to `path` (creating its directory) and

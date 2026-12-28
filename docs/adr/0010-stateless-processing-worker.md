@@ -359,11 +359,14 @@ icons meanwhile).
    in `CORE_KINDS`, so core's runner never claims it — not even with no
    worker (it is not part of amendment 5's grace-window fallback). It is
    queued with `metadata` by `queue::enqueue_content` (the write path, copy,
-   the re-hash of a scan/inotify change) for content whose extension names
-   one of `api::THUMBNAIL_TYPES` — JPEG, PNG, WebP, GIF (first frame), TIFF,
-   BMP — deduplicated per hash like every content kind. HEIC, RAW, video,
-   PDF and extension-less files get no task (an icon). Assignment settles a
-   task whose sniffed content type is not one of these.
+   the re-hash of a scan/inotify change) for content whose extension or
+   leading magic bytes (`queue::wants_thumbnails`; the write path and the
+   re-hash read the header) name one of `api::THUMBNAIL_TYPES` — JPEG, PNG,
+   WebP, GIF (first frame), TIFF, BMP — deduplicated per hash like every
+   content kind; a rename to an image name queues it too. HEIC, RAW, video,
+   PDF and other content get no task (an icon). Assignment goes by the
+   magic bytes alone (whichever entry it reads, whatever its name) and
+   settles a task whose content is not one of these.
 2. **Rendering** (`worker/src/ops/thumbnails.rs`): the `image` crate (those
    six decoders only) and lossy WebP through libwebp (`webp` crate, built
    from bundled C sources and linked statically — no system library, the

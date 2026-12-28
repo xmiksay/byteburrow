@@ -186,14 +186,15 @@ fn rehash_params(entry_id: Uuid, size: u64, modified_at: DateTime<Utc>) -> serde
 /// Queue the per-content processing for `hash`, now referenced at `path`,
 /// unless it already ran (or is queued/running); a `failed` one is
 /// re-armed. `metadata` always (its run skips non-images), `thumbnails`
-/// only when the content type the path's extension names is one the worker
-/// renders. Call it in the transaction that makes an entry reference
+/// only when [`wants_thumbnails`] holds for `path` and `header` (the
+/// content's leading bytes, empty when not at hand). Call it in the transaction that makes an entry reference
 /// `hash`: the hash lock orders it against a concurrent garbage collection
 /// of the same content.
 pub async fn enqueue_content<C: ConnectionTrait>(
     db: &C,
     hash: &[u8],
     path: &str,
+    header: &[u8],
 ) -> Result<(), DbErr> {
     lock_hash(db, hash).await?;
     enqueue(
@@ -205,21 +206,23 @@ pub async fn enqueue_content<C: ConnectionTrait>(
         OnExisting::RearmFailed,
     )
     .await?;
-    enqueue_thumbnails(db, hash, path, OnExisting::RearmFailed).await?;
+    enqueue_thumbnails(db, hash, path, header, OnExisting::RearmFailed).await?;
     Ok(())
 }
 
-/// Queue `thumbnails` for `hash`, now referenced at `path`, when
-/// [`wants_thumbnails`] holds (`true` when it does). Like
+/// Queue `thumbnails` for `hash`, now referenced at `path` (`header`: its
+/// leading bytes, if read), when [`wants_thumbnails`] holds (`true` when
+/// it does). Like
 /// [`enqueue_content`], call it in the transaction that references `hash`
 /// — also when a rename gives existing content an image name.
 pub async fn enqueue_thumbnails<C: ConnectionTrait>(
     db: &C,
     hash: &[u8],
     path: &str,
+    header: &[u8],
     on_existing: OnExisting,
 ) -> Result<bool, DbErr> {
-    if !wants_thumbnails(path) {
+    if !wants_thumbnails(path, header) {
         return Ok(false);
     }
     lock_hash(db, hash).await?;
@@ -227,12 +230,15 @@ pub async fn enqueue_thumbnails<C: ConnectionTrait>(
     Ok(true)
 }
 
-/// Whether content stored at `path` gets a `thumbnails` task: by the
-/// extension only (no bytes are read at enqueue time; an extension-less
-/// image gets an icon).
-pub fn wants_thumbnails(path: &str) -> bool {
-    let content_type = crate::storage::determine_content_type(std::path::Path::new(path), &[]);
-    byteburrow_worker::api::is_thumbnailable(content_type)
+/// Whether content stored at `path` gets a `thumbnails` task: its
+/// extension or the magic bytes of its leading `header` (empty when not at
+/// hand, e.g. on a rename) name a type the worker renders — a misnamed or
+/// extension-less image qualifies. The worker's assignment re-checks the
+/// bytes, so a non-image with an image name is settled without rendering.
+pub fn wants_thumbnails(path: &str, header: &[u8]) -> bool {
+    use byteburrow_worker::api::is_thumbnailable;
+    let by_name = crate::storage::determine_content_type(std::path::Path::new(path), &[]);
+    is_thumbnailable(by_name) || is_thumbnailable(crate::storage::sniff_content_type(header))
 }
 
 /// [`lock_hash`] every hash a transaction is about to touch, once each and in

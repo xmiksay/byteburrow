@@ -324,6 +324,9 @@ fn a_real_worker_renders_thumbnails_that_the_listings_then_show() {
         let storage = Storage::new(stor);
         let hash = put(&db, &storage, "pics/photo.bmp", &unique_bmp(300, 200)).await;
         put(&db, &storage, "pics/notes.txt", uniq().as_bytes()).await;
+        // Queued by name or by bytes; the assignment goes by the bytes.
+        let misnamed = put(&db, &storage, "pics/scan.dat", &unique_bmp(8, 8)).await;
+        let fake = put(&db, &storage, "pics/fake.jpg", uniq().as_bytes()).await;
         let auth = [(header::AUTHORIZATION, bearer(&db, &owner).await)];
         let list_uri = format!("/api/storage/{storage_id}/entries?path=pics");
         let list = || async {
@@ -352,12 +355,18 @@ fn a_real_worker_renders_thumbnails_that_the_listings_then_show() {
             byteburrow_worker::ops::all(Default::default()),
         ));
         eventually("the worker to render the thumbnails", || async {
-            task_of(&db, &hash, queue::KIND_THUMBNAILS)
-                .await
-                .is_some_and(|t| t.status == "done")
+            let mut done = true;
+            for h in [&hash, &misnamed, &fake] {
+                done &= task_of(&db, h, queue::KIND_THUMBNAILS)
+                    .await
+                    .is_some_and(|t| t.status == "done");
+            }
+            done
         })
         .await;
         client.abort();
+        assert!(has_row(&db, &misnamed).await, "image bytes are rendered");
+        assert!(!has_row(&db, &fake).await, "a non-image settles unrendered");
 
         for file in files(&hash) {
             let data = std::fs::read(&file).expect("stored thumbnail");
@@ -388,6 +397,7 @@ fn a_real_worker_renders_thumbnails_that_the_listings_then_show() {
 
         storage.remove(&db, "pics/photo.bmp").await.expect("remove");
         assert!(files(&hash).iter().all(|f| !Path::new(f).exists()));
+        storage.remove(&db, "pics/scan.dat").await.expect("remove");
         std::fs::remove_dir_all(root).ok();
         db.close().await.expect("close scratch db");
     });
