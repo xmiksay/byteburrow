@@ -178,7 +178,7 @@ All API endpoints are annotated with `#[utoipa::path(...)]` and grouped by tags.
 2. Register the handler in `ApiDoc`'s `paths(...)` in `src/web/openapi.rs`
 3. Register any new request/response schemas in `components(schemas(...))`
 4. If introducing a new tag, add it to the `tags(...)` list
-5. Make the handler `pub(crate)` so the macro can reference it
+5. Make the handler reachable from `src/web/openapi.rs`: `pub(crate)` in a top-level route module, or `pub(super)` in a submodule its parent re-exports with `pub use`
 6. Run `make openapi-generate` to refresh `frontend/openapi.json` and the generated
    TypeScript types, then commit both — `make lint` runs `openapi-check`, which fails
    the build if the committed spec has drifted from the Rust code

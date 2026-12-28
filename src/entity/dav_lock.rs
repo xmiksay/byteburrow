@@ -2,7 +2,7 @@ use sea_orm::entity::prelude::*;
 use serde::{Deserialize, Serialize};
 
 /// A persisted WebDAV lock token (C4 Part C). Mirrors the in-memory `Lock`
-/// in [`crate::web::dav::util`] so locks survive a process restart.
+/// in [`crate::web::dav::lock`] so locks survive a process restart.
 ///
 /// This table is a durability shadow of the in-process lock map: writes go to
 /// both, reads at request time hit the in-memory map, and the table is

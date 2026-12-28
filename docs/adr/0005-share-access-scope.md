@@ -97,7 +97,7 @@ The model (share ⇒ subtree of the shared entry) is the right design and stays.
   `/api/storage/:id/...` routes. `tests/integration/share_traversal_integration.rs` covers
   only the share-token routes, which normalize via `normalize_lexical`.
 - WebDAV MOVE authorizes only **read** on the source
-  (`src/web/dav/webdav.rs`), so content can be moved out of a read-only share.
+  (`src/web/dav/methods.rs`), so content can be moved out of a read-only share.
 
 Required for this ADR to count as validated: paths are validated once at the
 request boundary (any `.`/`..` segment, NUL or control character → 400) so no
