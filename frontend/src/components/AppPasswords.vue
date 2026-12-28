@@ -1,9 +1,10 @@
 <script setup lang="ts">
 import { ref, onMounted } from 'vue'
-import { KeyRound, Plus, Trash, Copy, Check, TriangleExclamationPoint } from '@lucide/vue'
+import { KeyRound, Plus, Trash } from '@lucide/vue'
 import { appPasswordService } from '../services/appPassword'
 import { errorMessage } from '../utils/errors'
 import type { AppPassword, CreatedAppPassword } from '../types'
+import OneTimeToken from './OneTimeToken.vue'
 
 const items = ref<AppPassword[]>([])
 const loading = ref(false)
@@ -12,7 +13,6 @@ const error = ref<string | null>(null)
 const newName = ref('')
 const creating = ref(false)
 const created = ref<CreatedAppPassword | null>(null)
-const copied = ref(false)
 
 const fetchItems = async () => {
   try {
@@ -32,23 +32,12 @@ const createPassword = async () => {
     creating.value = true
     error.value = null
     created.value = await appPasswordService.create(newName.value)
-    copied.value = false
     newName.value = ''
     await fetchItems()
   } catch (err: unknown) {
     error.value = 'Failed to create app password: ' + errorMessage(err)
   } finally {
     creating.value = false
-  }
-}
-
-const copyToken = async () => {
-  if (!created.value) return
-  try {
-    await navigator.clipboard.writeText(created.value.token)
-    copied.value = true
-  } catch {
-    error.value = 'Copy failed — select the password and copy it manually.'
   }
 }
 
@@ -95,22 +84,13 @@ onMounted(fetchItems)
       </button>
     </form>
 
-    <div v-if="created" class="token-panel glass-panel" role="alert">
-      <div class="token-warning">
-        <TriangleExclamationPoint :size="18" />
-        <span>
-          Copy the password for <strong>{{ created.name }}</strong> now — it will not be shown again.
-        </span>
-      </div>
-      <div class="token-row">
-        <code class="token">{{ created.token }}</code>
-        <button class="btn-primary" type="button" @click="copyToken">
-          <component :is="copied ? Check : Copy" :size="16" />
-          <span>{{ copied ? 'Copied' : 'Copy' }}</span>
-        </button>
-      </div>
-      <button class="btn-secondary done" type="button" @click="created = null">Done</button>
-    </div>
+    <OneTimeToken
+      v-if="created"
+      label="password"
+      :name="created.name"
+      :token="created.token"
+      @done="created = null"
+    />
 
     <div v-if="error" class="error-state glass-panel">
       <p>{{ error }}</p>
@@ -170,43 +150,6 @@ onMounted(fetchItems)
   border-radius: 8px;
   color: var(--text-primary);
   outline: none;
-}
-
-.token-panel {
-  display: flex;
-  flex-direction: column;
-  gap: 12px;
-  padding: 16px;
-  border-color: var(--accent-color);
-}
-
-.token-warning {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  color: #f5b642;
-}
-
-.token-row {
-  display: flex;
-  gap: 12px;
-  align-items: center;
-  flex-wrap: wrap;
-}
-
-.token {
-  flex: 1;
-  min-width: 0;
-  padding: 10px 12px;
-  border-radius: 8px;
-  background: rgba(0, 0, 0, 0.3);
-  font-family: ui-monospace, monospace;
-  overflow-wrap: anywhere;
-  user-select: all;
-}
-
-.done {
-  align-self: flex-end;
 }
 
 .error-state {

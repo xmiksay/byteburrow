@@ -52,6 +52,7 @@ pub async fn run(config: crate::config::Config) -> anyhow::Result<()> {
         config.task_pool_size(),
         config.task_concurrency,
     )
+    .worker_grace(std::time::Duration::from_secs(config.worker_grace_secs))
     .spawn()
     .await?;
 

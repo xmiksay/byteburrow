@@ -19,8 +19,8 @@ pub enum PhotoCommand {
 pub async fn run(command: PhotoCommand) -> anyhow::Result<()> {
     let PhotoCommand::Geocode { limit } = command;
     let config = super::load_config()?;
-    // New photos are resolved inline during metadata extraction; this exists
-    // for existing libraries and provider re-configurations.
+    // New photos get a queued `geocode` task when their metadata is stored;
+    // this exists for existing libraries and provider re-configurations.
     if config.reverse_geocode_url.is_empty() {
         bail!("Reverse geocoding is disabled (BYTEBURROW__REVERSE_GEOCODE_URL is empty).");
     }

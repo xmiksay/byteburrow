@@ -3,8 +3,8 @@
 //!
 //! Each command loads only the configuration it needs: `openapi` none at
 //! all (it runs in the frontend build), `migrate`, `db`, `user` and
-//! `fixtures` only `BYTEBURROW__DATABASE_URL`, `serve`, `face` and `photo`
-//! the full [`crate::config::Config`].
+//! `fixtures` only `BYTEBURROW__DATABASE_URL`, `serve`, `face`, `photo` and
+//! `worker` the full [`crate::config::Config`].
 
 use anyhow::Context;
 use clap::{Parser, Subcommand};
@@ -16,6 +16,7 @@ mod migrate;
 mod photo;
 mod serve;
 mod user;
+mod worker;
 
 pub use confirm::Confirm;
 
@@ -55,6 +56,11 @@ pub enum Command {
     Photo {
         #[command(subcommand)]
         command: photo::PhotoCommand,
+    },
+    /// Processing-worker credentials
+    Worker {
+        #[command(subcommand)]
+        command: worker::WorkerCommand,
     },
     /// Database checks
     Db {
@@ -104,6 +110,7 @@ async fn run(command: Command) -> anyhow::Result<()> {
         Command::User { command } => user::run(command).await,
         Command::Face { command } => face::run(command).await,
         Command::Photo { command } => photo::run(command).await,
+        Command::Worker { command } => worker::run(command).await,
         Command::Db { command } => db::run(command).await,
         Command::Openapi => {
             println!("{}", crate::web::openapi_json());
@@ -115,7 +122,8 @@ async fn run(command: Command) -> anyhow::Result<()> {
 
 impl Command {
     /// The single list of commands that need `--yes` (or a typed `yes` on a
-    /// terminal): `fixtures` and the data-dropping migrations. Returns the
+    /// terminal): `fixtures`, the data-dropping migrations and `worker
+    /// revoke`. Returns the
     /// gate and a description of what it guards.
     pub(crate) fn destructive(&self) -> Option<(&Confirm, String)> {
         match self {
@@ -124,6 +132,7 @@ impl Command {
                 "drop every table and reseed the database with fixtures".into(),
             )),
             Self::Migrate { command: Some(m) } => m.destructive(),
+            Self::Worker { command } => command.destructive(),
             _ => None,
         }
     }

@@ -94,11 +94,15 @@ Phase 2 is complete.
 
 ## Phase 3 — extend
 
-1. #94 **Worker** `byteburrow-worker` (ADR 0010): pulls tasks from core's
-   `/api/worker/…` API with a worker token; thumbnails, faces, colours,
-   keywords via llama.cpp.
-   **Face recognition on pgvector** (ADR 0019/0020): `pgvector` required, `halfvec` embeddings, SQL kNN matching, rematch and
-   unknown-face clustering; CI/test Postgres with `pgvector`.
+1. #94 **Worker** `byteburrow-worker` (ADR 0010), in four steps:
+   1. ~~#118 worker crate (`worker/`, shared `api` feature), WebSocket
+      control + HTTP data API, worker tokens (admin page, CLI), EXIF on the
+      worker with a core fallback (ADR 0010 amendment 2026-12-28).~~ Done.
+   2. #119 thumbnails and type icons (stored by core, served publicly).
+   3. #120 **face recognition on pgvector** (ADR 0019/0020): `halfvec`
+      embeddings, SQL kNN matching, rematch and unknown-face clustering;
+      `services/face-embed` merged into the worker.
+   4. #121 colours and keywords (llama.cpp).
 2. #95 **Nextcloud-compatible photo-sync endpoint** (ADR 0017).
 3. #96 **FTP for scanners** (ADR 0018).
 4. #97 **S3 storage backend** (new ADR; credentials encrypted per ADR 0009).

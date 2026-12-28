@@ -4,6 +4,7 @@
 //! every FK column).
 
 use crate::common;
+use common::scratch::scratch_db;
 use common::{make_storage, make_user, runtime, test_db, uniq};
 
 use byteburrow::entity::{contact, face_reference, group_user, storage, tag};
@@ -11,15 +12,10 @@ use byteburrow::job::queue;
 use byteburrow::migration::Migrator;
 use byteburrow::storage::Storage;
 use byteburrow::web::dav::lock::persist_lock;
-use sea_orm::sqlx::postgres::{PgConnectOptions, PgPoolOptions};
-use sea_orm::{
-    ActiveModelTrait, ConnectionTrait, DatabaseConnection, EntityTrait, FromQueryResult, Set,
-    SqlxPostgresConnector, Statement,
-};
+use sea_orm::{ActiveModelTrait, ConnectionTrait, EntityTrait, FromQueryResult, Set, Statement};
 use sea_orm_migration::MigratorTrait;
-use std::str::FromStr;
 
-const TABLES: [&str; 15] = [
+const TABLES: [&str; 16] = [
     "app_password",
     "contact",
     "dav_lock",
@@ -35,6 +31,7 @@ const TABLES: [&str; 15] = [
     "task",
     "token",
     "user",
+    "worker",
 ];
 
 async fn strings(db: &impl ConnectionTrait, sql: &str) -> Vec<String> {
@@ -78,59 +75,6 @@ async fn has_vector(db: &impl ConnectionTrait) -> bool {
     )
     .await
     .is_empty()
-}
-
-/// A fresh scratch database (name ends in `_test`, like the guard requires).
-/// The returned guard drops it again, also when an assertion panics.
-async fn scratch_db(admin: &DatabaseConnection) -> (ScratchDb, DatabaseConnection) {
-    let name = format!("bb_baseline_{}_test", uniq());
-    admin
-        .execute_unprepared(&format!("CREATE DATABASE \"{name}\""))
-        .await
-        .expect("create scratch database");
-    let guard = ScratchDb(name.clone());
-    let opts = PgConnectOptions::from_str(&common::test_database_url())
-        .expect("test url")
-        .database(&name);
-    let pool = PgPoolOptions::new()
-        .max_connections(1)
-        .connect_with(opts)
-        .await
-        .expect("connect scratch database");
-    (guard, SqlxPostgresConnector::from_sqlx_postgres_pool(pool))
-}
-
-/// Drops the scratch database on scope exit. `Drop` runs inside the test's
-/// `block_on` (or while unwinding from it), so it uses its own thread and
-/// runtime; `WITH (FORCE)` ends the scratch connection still open on a panic.
-struct ScratchDb(String);
-
-impl Drop for ScratchDb {
-    fn drop(&mut self) {
-        let sql = format!("DROP DATABASE IF EXISTS \"{}\" WITH (FORCE)", self.0);
-        let dropped = std::thread::spawn(move || {
-            let rt = tokio::runtime::Builder::new_current_thread()
-                .enable_all()
-                .build()
-                .expect("build drop runtime");
-            rt.block_on(async {
-                let pool = PgPoolOptions::new()
-                    .max_connections(1)
-                    .connect(&common::test_database_url())
-                    .await
-                    .map_err(|e| e.to_string())?;
-                SqlxPostgresConnector::from_sqlx_postgres_pool(pool)
-                    .execute_unprepared(&sql)
-                    .await
-                    .map(|_| ())
-                    .map_err(|e| e.to_string())
-            })
-        })
-        .join();
-        if !matches!(dropped, Ok(Ok(()))) {
-            eprintln!("could not drop scratch database {}: {dropped:?}", self.0);
-        }
-    }
 }
 
 /// `up` on an empty database creates the whole schema (tables, the entry
@@ -197,6 +141,9 @@ fn every_id_is_a_rust_generated_uuid_v7() {
         Storage::new(stor.clone()).scan(db, "").await.expect("scan");
         common::share_dir(db, &stor, "v7dir", &owner, false).await;
         common::app_password_basic(db, &owner).await;
+        byteburrow::auth::worker::create(db, format!("v7-worker-{}", uniq()), Some(owner.id))
+            .await
+            .expect("create worker");
         queue::enqueue_content(db, format!("uuidv7-{}", uniq()).as_bytes())
             .await
             .expect("enqueue");

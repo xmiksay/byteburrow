@@ -1,29 +1,83 @@
-use std::io::BufReader;
+//! EXIF extraction shared by core's fallback path and the worker's
+//! `metadata` op (ADR 0010 amendment, #118): one parser, so both produce
+//! identical results. Moved here from core's `job::exif` (issue #20).
+
+use std::io::{BufRead, BufReader, Seek};
 use std::path::Path;
 
 use chrono::{FixedOffset, NaiveDate, TimeZone};
+use serde::{Deserialize, Serialize};
 use tracing::warn;
 
 /// Key under which EXIF camera metadata is nested in `meta.custom`.
 ///
 /// Identical to the key the (removed, issue #20) `exif-classifier` plugin
 /// emitted, so rows written before the consolidation keep working unchanged.
-const EXIF_CUSTOM_KEY: &str = "exif";
+pub const EXIF_CUSTOM_KEY: &str = "exif";
+
+/// Largest serialized `custom` map core accepts from a worker.
+pub const MAX_CUSTOM_BYTES: usize = 16 * 1024;
+
+/// The `date_unix` range core accepts from a worker: years 1–9999, well
+/// inside what both chrono and Postgres `timestamptz` hold.
+pub const DATE_UNIX_RANGE: std::ops::RangeInclusive<i64> = -62_135_596_800..=253_402_300_799;
+
+/// Longest ASCII value (make, model, software) kept, in bytes: even fully
+/// `\u00XX`-escaped, the three stay well under [`MAX_CUSTOM_BYTES`].
+const MAX_ASCII_BYTES: usize = 512;
+
+/// A finite coordinate within ±`max` degrees.
+fn coord_ok(v: f64, max: f64) -> bool {
+    v.is_finite() && v.abs() <= max
+}
 
 /// What EXIF extraction yields for one image: the structured `photo` fields
 /// plus the `meta.custom` keys (camera metadata under [`EXIF_CUSTOM_KEY`]).
-#[derive(Debug, Default)]
-pub(super) struct ExifMetadata {
+/// It is also the worker's `metadata` result on the wire.
+#[derive(Debug, Default, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ExifMetadata {
+    #[serde(default)]
     pub custom: serde_json::Map<String, serde_json::Value>,
     pub latitude: Option<f64>,
     pub longitude: Option<f64>,
     pub date_unix: Option<i64>,
 }
 
-/// Host-native EXIF extraction (issue #20). Sole caller:
-/// `metadata::extract_metadata`. Unreadable files and images without
-/// (parseable) EXIF yield an empty result rather than an error.
-pub(super) fn extract_exif(full_path: &Path) -> ExifMetadata {
+impl ExifMetadata {
+    /// Check a result received from a worker before core stores it: only the
+    /// [`EXIF_CUSTOM_KEY`] object in `custom`, bounded in size, coordinates
+    /// in range and finite, the date within [`DATE_UNIX_RANGE`].
+    pub fn validate(&self) -> Result<(), String> {
+        if let Some(key) = self.custom.keys().find(|k| *k != EXIF_CUSTOM_KEY) {
+            return Err(format!("unexpected custom key {key:?}"));
+        }
+        if let Some(v) = self.custom.get(EXIF_CUSTOM_KEY)
+            && !v.is_object()
+        {
+            return Err("custom.exif must be an object".into());
+        }
+        let size = serde_json::to_vec(&self.custom).map_or(usize::MAX, |v| v.len());
+        if size > MAX_CUSTOM_BYTES {
+            return Err(format!("custom is {size} bytes (max {MAX_CUSTOM_BYTES})"));
+        }
+        let in_range = |v: Option<f64>, max: f64| v.is_none_or(|v| coord_ok(v, max));
+        if !in_range(self.latitude, 90.0) || !in_range(self.longitude, 180.0) {
+            return Err("coordinates out of range".into());
+        }
+        if self
+            .date_unix
+            .is_some_and(|d| !DATE_UNIX_RANGE.contains(&d))
+        {
+            return Err("date_unix out of range".into());
+        }
+        Ok(())
+    }
+}
+
+/// EXIF of the file at `full_path` (core's fallback path). Unreadable files
+/// and images without (parseable) EXIF yield an empty result rather than an
+/// error.
+pub fn extract_exif(full_path: &Path) -> ExifMetadata {
     let file = match std::fs::File::open(full_path) {
         Ok(f) => f,
         Err(e) => {
@@ -31,30 +85,39 @@ pub(super) fn extract_exif(full_path: &Path) -> ExifMetadata {
             return ExifMetadata::default();
         }
     };
+    try_extract(&mut BufReader::new(file)).unwrap_or_else(|e| {
+        // Not an error — many images simply carry no (or unparseable) EXIF.
+        warn!(error = %e, "Failed to parse EXIF data");
+        ExifMetadata::default()
+    })
+}
 
-    let exif_data = match exif::Reader::new().read_from_container(&mut BufReader::new(file)) {
-        Ok(data) => data,
-        Err(e) => {
-            // Not an error — many images simply carry no (or unparseable) EXIF.
-            warn!(error = %e, "Failed to parse EXIF data");
-            return ExifMetadata::default();
-        }
-    };
-
-    parse_exif(&exif_data)
+/// EXIF of an image container read from `reader`. An error means no
+/// (complete) EXIF block was found — the worker uses it to decide whether a
+/// truncated head of the file was enough.
+pub fn try_extract<R: BufRead + Seek>(reader: &mut R) -> Result<ExifMetadata, exif::Error> {
+    exif::Reader::new()
+        .read_from_container(reader)
+        .map(|data| parse_exif(&data))
 }
 
 /// Pure field extraction from already-parsed EXIF data — split from the file
 /// I/O above so tests can drive it with in-memory fixtures.
+///
+/// Malformed values are dropped (coordinates out of range, dates outside
+/// [`DATE_UNIX_RANGE`]) or truncated (ASCII fields), so every result passes
+/// [`ExifMetadata::validate`]: core's fallback and the worker store the same.
 fn parse_exif(exif_data: &exif::Exif) -> ExifMetadata {
     // GPS. Each coordinate is extracted independently: a file with only one
     // of the two tags still yields the one it has.
-    let latitude = extract_gps_coord(exif_data, exif::Tag::GPSLatitude, exif::Tag::GPSLatitudeRef);
+    let latitude = extract_gps_coord(exif_data, exif::Tag::GPSLatitude, exif::Tag::GPSLatitudeRef)
+        .filter(|v| coord_ok(*v, 90.0));
     let longitude = extract_gps_coord(
         exif_data,
         exif::Tag::GPSLongitude,
         exif::Tag::GPSLongitudeRef,
-    );
+    )
+    .filter(|v| coord_ok(*v, 180.0));
 
     // Date. EXIF `DateTimeOriginal` carries no zone; `OffsetTimeOriginal`
     // (0x9011), when present, supplies it. Without it the civil time is
@@ -67,18 +130,19 @@ fn parse_exif(exif_data: &exif::Exif) -> ExifMetadata {
             }
             dt
         })
-        .and_then(|dt| datetime_to_unix(&dt));
+        .and_then(|dt| datetime_to_unix(&dt))
+        .filter(|d| DATE_UNIX_RANGE.contains(d));
 
     // Camera metadata, nested under custom["exif"].
     let mut exif_map = serde_json::Map::new();
     if let Some(val) = get_ascii_str(exif_data, exif::Tag::Make) {
-        exif_map.insert("make".into(), val.into());
+        exif_map.insert("make".into(), truncated(val).into());
     }
     if let Some(val) = get_ascii_str(exif_data, exif::Tag::Model) {
-        exif_map.insert("model".into(), val.into());
+        exif_map.insert("model".into(), truncated(val).into());
     }
     if let Some(val) = get_ascii_str(exif_data, exif::Tag::Software) {
-        exif_map.insert("software".into(), val.into());
+        exif_map.insert("software".into(), truncated(val).into());
     }
     if let Some(val) = get_rational_field(exif_data, exif::Tag::FocalLength) {
         exif_map.insert("focal_length".into(), val.into());
@@ -201,6 +265,18 @@ fn get_ascii_str(exif_data: &exif::Exif, tag: exif::Tag) -> Option<String> {
     let bytes = get_ascii_bytes(exif_data, tag)?;
     let end = bytes.iter().position(|&b| b == 0).unwrap_or(bytes.len());
     std::str::from_utf8(&bytes[..end]).ok().map(str::to_string)
+}
+
+/// `s` cut to at most [`MAX_ASCII_BYTES`] on a character boundary.
+fn truncated(mut s: String) -> String {
+    if s.len() > MAX_ASCII_BYTES {
+        let end = (0..=MAX_ASCII_BYTES)
+            .rev()
+            .find(|&i| s.is_char_boundary(i))
+            .unwrap_or(0);
+        s.truncate(end);
+    }
+    s
 }
 
 fn get_rational_field(exif_data: &exif::Exif, tag: exif::Tag) -> Option<f64> {

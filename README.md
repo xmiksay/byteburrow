@@ -25,11 +25,11 @@ A modern, high-performance personal cloud storage and file management system bui
 
 ### 🧠 Photo Metadata
 New and changed photos are processed in the background:
-- **EXIF extraction**: GPS, capture date, camera info.
+- **EXIF extraction**: GPS, capture date, camera info — on the processing worker (`byteburrow-worker`), or in core while no worker is connected.
 - **Reverse geocoding**: EXIF coordinates resolved into a place name.
 - **Face contacts**: label and confirm stored faces; confirmations re-match the rest.
 
-Face detection, keyword and colour classification, and thumbnail generation return with the stateless processing worker ([ADR 0010](docs/adr/0010-stateless-processing-worker.md)).
+Face detection, keyword and colour classification, and thumbnail generation return as further ops of the stateless processing worker ([ADR 0010](docs/adr/0010-stateless-processing-worker.md), [`worker/README.md`](worker/README.md)).
 
 ## 🛠️ Tech Stack
 
@@ -63,7 +63,7 @@ Common commands are wrapped in the root `Makefile` (`make help` for the full lis
 | `make clippy` | Lint the whole workspace (`-D warnings`) |
 | `make frontend-typecheck` | Type-check the frontend (`vue-tsc --noEmit`) |
 | `make frontend-lint` | Lint the frontend (ESLint flat config, Vue 3 + TS) |
-| `make file-size-check` | Fail on a source file over 400 lines (`src/`, `frontend/src/`; exemptions in `scripts/check-file-size.sh`) |
+| `make file-size-check` | Fail on a source file over 400 lines (`src/`, `worker/src/`, `frontend/src/`; exemptions in `scripts/check-file-size.sh`) |
 | `make lint` | `fmt-check` + `clippy` + `file-size-check` + `openapi-check` + `frontend-typecheck` + `frontend-lint` |
 | `make test-unit` | Lib unit tests (`--lib`; DB-backed ones use `TEST_DATABASE_URL`) |
 | `make test-integration` | Integration tests — the one `tests/integration` binary, run against `TEST_DATABASE_URL` (migrations run automatically) |
@@ -77,6 +77,8 @@ Common commands are wrapped in the root `Makefile` (`make help` for the full lis
 | `make migrate-up` / `make migrate-down` | Apply / roll back database migrations |
 | `make build-musl` / `make build-armv7` | Static x86_64 / ARMv7 (Turris Omnia) musl release binary via `cross` (docker), frontend embedded |
 | `make cross-build TARGET=<triple>` | The same for any target, using an already built `frontend/dist` |
+| `make worker-build` / `make worker-run` / `make worker-test` | Build (release) / run (debug) / unit-test the processing worker `byteburrow-worker` (`worker/`) |
+| `make build-worker-musl` / `make cross-build-worker TARGET=<triple>` | Static worker binary via `cross` (x86_64 musl by default) |
 | `make clean` | Remove build artifacts |
 
 Every cargo test target (`test-unit`, `test-integration`, `test-backend`, `test-list`) takes an optional `T=<filter>` passed to `cargo test` as the test-name filter, e.g. `make test-integration T=dav`, `make test-unit T=rate_limit`, `make test-backend T=share_`.
@@ -85,11 +87,11 @@ The `frontend-*` and `test-frontend` targets handle the frontend's `nvm use` ste
 
 ### Testing & CI
 
-- **Unit tests** sit next to the code they cover: an inline `mod tests`, or a sibling `x/tests.rs` (`#[cfg(test)] mod tests;` — see `src/auth/tests.rs`, `src/job/exif/tests.rs`) when the file would otherwise pass the 400-line cap on production files (`make file-size-check`); a few (`src/test_support.rs`) use the test database.
-- **Integration tests** are one test binary, `tests/integration/main.rs`, with a module per suite (e.g. `tests/integration/auth_integration.rs`) and the shared harness in `tests/integration/common/`; they exercise real DB round trips against a local Postgres test database. Set `TEST_DATABASE_URL` in `.env` (e.g. `postgres:///byteburrow_test?host=/run/postgresql`); `make test-unit` / `make test-integration` export it as `DATABASE_URL` via `scripts/test-db.sh`, which refuses any database whose name does not end in `_test`. CI sets `DATABASE_URL` directly. The test role needs `CREATEDB` (the baseline test creates and drops a `bb_baseline_*_test` scratch database) and must be allowed to create the `vector` extension, which is not a trusted extension: a superuser role, or run `CREATE EXTENSION vector` once as a superuser in `template1` (scratch databases inherit it) and in `byteburrow_test`. CI's `POSTGRES_USER` is a superuser.
+- **Unit tests** sit next to the code they cover: an inline `mod tests`, or a sibling `x/tests.rs` (`#[cfg(test)] mod tests;` — see `src/auth/tests.rs`, `worker/src/exif/tests.rs`) when the file would otherwise pass the 400-line cap on production files (`make file-size-check`); a few (`src/test_support.rs`) use the test database.
+- **Integration tests** are one test binary, `tests/integration/main.rs`, with a module per suite (e.g. `tests/integration/auth_integration.rs`) and the shared harness in `tests/integration/common/`; they exercise real DB round trips against a local Postgres test database. Set `TEST_DATABASE_URL` in `.env` (e.g. `postgres:///byteburrow_test?host=/run/postgresql`); `make test-unit` / `make test-integration` export it as `DATABASE_URL` via `scripts/test-db.sh`, which refuses any database whose name does not end in `_test`. CI sets `DATABASE_URL` directly. The test role needs `CREATEDB` (the baseline and worker round-trip tests create and drop `bb_scratch_*_test` scratch databases) and must be allowed to create the `vector` extension, which is not a trusted extension: a superuser role, or run `CREATE EXTENSION vector` once as a superuser in `template1` (scratch databases inherit it) and in `byteburrow_test`. CI's `POSTGRES_USER` is a superuser.
 - **Frontend tests** use [Vitest](https://vitest.dev/) + `@vue/test-utils` and live next to the code they cover as `*.test.ts` (e.g. `frontend/src/utils/file.test.ts`, `frontend/src/composables/useAuth.test.ts`). Run them with `make test-frontend`. Frontend linting uses ESLint (flat config, Vue 3 + TS) via `make frontend-lint`.
 - Run `make install-hooks` once per clone to enable a `pre-push` git hook (`.githooks/pre-push`) that runs `make test-unit` before every push.
-- GitHub Actions: `.github/workflows/ci.yml` runs `fmt-check` + `clippy` + `openapi-check` + `file-size-check` + `test-unit`/`test-integration` and the frontend lint/typecheck/Vitest on every push to `main` and every PR; `.github/workflows/release.yml` builds the static musl binaries (x86_64 and ARMv7 via `cross`) on a `v*` tag — the tag must equal the Cargo version — and publishes them as a GitHub Release with `SHA256SUMS` (a manual run only builds them). Coverage is local: `make coverage`.
+- GitHub Actions: `.github/workflows/ci.yml` runs `fmt-check` + `clippy` + `openapi-check` + `file-size-check` + `test-unit`/`test-integration` and the frontend lint/typecheck/Vitest on every push to `main` and every PR; `.github/workflows/release.yml` builds the static musl binaries (core for x86_64 and ARMv7, the worker for x86_64, via `cross`) on a `v*` tag — the tag must equal the Cargo version — and publishes them as a GitHub Release with `SHA256SUMS` (a manual run only builds them). Coverage is local: `make coverage`.
 
 ## 📦 Installation & Setup
 
@@ -129,6 +131,7 @@ BYTEBURROW__TRUST_FORWARDED_HEADERS=false
 | `BYTEBURROW__TASK_CONCURRENCY` | No | `1` | How many queued tasks the low-priority task runner runs at once |
 | `BYTEBURROW__DB_MAX_CONNECTIONS` | No | `4` | Size cap of the one DB pool (ADR 0012); must exceed `TASK_CONCURRENCY` |
 | `BYTEBURROW__WORKER_THREADS` | No | CPU count | Worker threads of the web runtime |
+| `BYTEBURROW__WORKER_GRACE_SECS` | No | `120` | Core leaves EXIF extraction to processing workers while one serving it was connected within this many seconds; `0` never waits, otherwise at least `60` |
 2. Run migrations (the server also applies pending ones on startup):
 ```bash
 cargo run -- migrate up
@@ -139,10 +142,20 @@ cargo run -- migrate up
 cargo run            # same as: cargo run -- serve
 ```
 
-`byteburrow` is the only binary; `byteburrow --help` lists the subcommands
-(`serve`, `migrate`, `user`, `face`, `photo`, `db`, `openapi`, `fixtures`).
-Commands that drop data (`fixtures`, `migrate down|fresh|refresh|reset`) need
-`--yes`, or a typed `yes` when run on a terminal.
+`byteburrow` is the server binary; `byteburrow --help` lists the subcommands
+(`serve`, `migrate`, `user`, `face`, `photo`, `worker`, `db`, `openapi`,
+`fixtures`). Commands that drop data (`fixtures`, `migrate
+down|fresh|refresh|reset`) and `worker revoke` need `--yes`, or a typed `yes`
+when run on a terminal.
+
+### Processing worker (optional)
+`byteburrow-worker` (`worker/`) runs on another machine (or the same one),
+connects to core over a WebSocket and does the content analysis — EXIF today,
+thumbnails, faces, colours and keywords next. Create its token as an admin
+(`byteburrow worker add <name>`, printed once), then run it with
+`BYTEBURROW_WORKER__CORE_URL=https://core.example` and
+`BYTEBURROW_WORKER__TOKEN=bbwrk_…` — see [`worker/README.md`](worker/README.md).
+Without a worker, core extracts EXIF itself.
 
 ### Frontend Setup
 1. Navigate to the `frontend` directory:
@@ -185,6 +198,7 @@ All endpoints are grouped by resource tags:
 | `share` | Sharing (create, list, update, delete, share-based file access) |
 | `thumbnail` | Thumbnail serving (stored thumbnails only) and hash calculation |
 | `photo` | Photo listing by date |
+| `worker` | Processing-worker credentials (admin: create, list, revoke) |
 
 ## 🏗️ Architecture
 
@@ -192,7 +206,8 @@ The system is designed with a clear separation of concerns:
 - **`src/web/`**: Axum routers and handlers for users, groups, and storage.
 - **`src/storage/`**: Core logic for filesystem interaction, including `StorageWrapper` for atomic operations.
 - **`src/entity/`**: Database models and shared types.
-- **`src/job/`**: background runner — hashing, EXIF extraction, reverse geocoding, face re-match.
+- **`src/job/`**: durable task queue and core's background runner — hashing, reverse geocoding, face re-match, and EXIF extraction while no worker is connected.
+- **`worker/`**: the processing worker crate (`byteburrow-worker`); its `api` feature (worker contract + EXIF extraction) is shared with core.
 - **`services/face-embed/`**: standalone face-embedding service for the future processing worker (not part of the workspace).
 - **`frontend/src/components/`**: Vue components (FileExplorer, FileViewer, UserSelect, etc.), with the pieces of larger views in `explorer/`, `viewer/`, `share/`, `photos/` and `layout/`; logic shared between views lives in `frontend/src/composables/`.
 

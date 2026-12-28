@@ -15,6 +15,8 @@ env:
 
 jobs:
   # ── Rust: fmt + clippy + OpenAPI drift + unit + integration tests ───
+  # Every make target here covers the whole workspace: core and the
+  # processing worker crate (worker/, #118).
   # Single job so the workspace is compiled only once. (A per-job cache is
   # only restored on the *next* run — sibling jobs running concurrently on
   # this run would each rebuild from scratch.)
@@ -51,6 +53,7 @@ jobs:
       - run: make file-size-check
       - run: make test-unit
       - run: make test-integration
+      - run: cargo build --locked -p byteburrow-worker  # links the worker binary (debug)
 
   # ── Frontend: lint + typecheck + tests ──────────────────────────────
   frontend:

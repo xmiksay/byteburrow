@@ -1,0 +1,298 @@
+//! The control loop: connect to core's WebSocket, say hello, run what core
+//! assigns (on blocking threads, at most `capacity` at once — core never
+//! sends more), heartbeat running tasks and report failures. On any
+//! disconnect (or 90 s without a frame from core, which pings every 30 s)
+//! it reconnects with exponential backoff; core has released the leases of
+//! the old connection by then, so nothing needs resuming.
+//!
+//! `capacity` bounds the ops actually running in the process, not only the
+//! tasks of one connection: an op that outlives its task (cancelled, or its
+//! connection dropped) keeps its permit until it returns, and newly
+//! assigned tasks wait for one — heartbeated meanwhile.
+
+use std::collections::HashSet;
+use std::sync::Arc;
+use std::time::Duration;
+
+use anyhow::{Context, bail};
+use futures_util::{SinkExt, StreamExt};
+use secrecy::ExposeSecret;
+use tokio::sync::{Semaphore, mpsc};
+use tokio::time::Instant;
+use tokio_tungstenite::tungstenite::{Message, client::IntoClientRequest, http::HeaderValue};
+use tracing::{info, warn};
+use uuid::Uuid;
+
+use crate::api::{Assignment, CoreMessage, Envelope, PROTOCOL_VERSION, WorkerMessage};
+use crate::config::WorkerConfig;
+use crate::http::CoreHttp;
+use crate::ops::{Op, OpError};
+
+/// How long core gets to answer the hello.
+const WELCOME_TIMEOUT: Duration = Duration::from_secs(10);
+/// Core pings every 30 s; this long without any frame means the connection
+/// is dead (a crashed host, a NAT that dropped the flow).
+const SILENT_LIMIT: Duration = Duration::from_secs(90);
+
+/// Run forever: one session per connection, reconnecting with backoff.
+pub async fn run(config: WorkerConfig, ops: Vec<Arc<dyn Op>>) {
+    let http = Arc::new(CoreHttp::new(&config.http_base, &config.token));
+    let permits = Arc::new(Semaphore::new(config.capacity as usize));
+    let mut backoff = config.reconnect_min;
+    loop {
+        let mut welcomed = false;
+        match session(&config, &ops, &http, &permits, &mut welcomed).await {
+            Ok(()) => info!("Disconnected from core"),
+            Err(e) => warn!(error = %format!("{e:#}"), "Worker session failed"),
+        }
+        // A session that got going ends an outage however it ended (a core
+        // restart or a network blip is an error): start the backoff over.
+        if welcomed {
+            backoff = config.reconnect_min;
+        }
+        tokio::time::sleep(backoff).await;
+        backoff = next_backoff(backoff, config.reconnect_max);
+    }
+}
+
+fn next_backoff(current: Duration, max: Duration) -> Duration {
+    current.saturating_mul(2).min(max)
+}
+
+type Socket =
+    tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>;
+
+/// One connection. `Ok` when core closed it after a welcome, `Err` when it
+/// could not be established or broke; `welcomed` is set once core accepted
+/// the hello.
+async fn session(
+    config: &WorkerConfig,
+    ops: &[Arc<dyn Op>],
+    http: &Arc<CoreHttp>,
+    permits: &Arc<Semaphore>,
+    welcomed: &mut bool,
+) -> anyhow::Result<()> {
+    let mut request = config
+        .ws_url
+        .as_str()
+        .into_client_request()
+        .context("invalid core URL")?;
+    let mut auth = HeaderValue::from_str(&format!("Bearer {}", config.token.expose_secret()))
+        .context("the worker token is not a valid header value")?;
+    auth.set_sensitive(true);
+    request.headers_mut().insert("authorization", auth);
+    let (mut socket, _) = tokio_tungstenite::connect_async(request)
+        .await
+        .with_context(|| format!("connecting to {}", config.ws_url))?;
+
+    send(
+        &mut socket,
+        WorkerMessage::Hello {
+            ops: ops.iter().map(|op| op.kind().to_string()).collect(),
+            capacity: config.capacity,
+            worker_version: env!("CARGO_PKG_VERSION").to_string(),
+            models: None,
+        },
+    )
+    .await?;
+    let heartbeat = tokio::time::timeout(WELCOME_TIMEOUT, welcome(&mut socket))
+        .await
+        .context("core did not answer the hello")??;
+    *welcomed = true;
+    info!(url = %config.ws_url, capacity = config.capacity, "Connected to core");
+
+    let (done_tx, mut done_rx) = mpsc::unbounded_channel::<(Uuid, Result<(), OpError>)>();
+    // Running tasks; a cancelled one is removed and its outcome ignored.
+    let mut running: HashSet<Uuid> = HashSet::new();
+    let mut beat = tokio::time::interval(heartbeat);
+    beat.tick().await;
+    let mut heard = Instant::now();
+    loop {
+        tokio::select! {
+            () = tokio::time::sleep_until(heard + SILENT_LIMIT) => {
+                bail!("core silent for {}s", SILENT_LIMIT.as_secs());
+            }
+            frame = socket.next() => {
+                heard = Instant::now();
+                let text = match frame {
+                    None | Some(Ok(Message::Close(_))) => return Ok(()),
+                    Some(Err(e)) => return Err(e).context("control channel broke"),
+                    Some(Ok(Message::Text(text))) => text,
+                    Some(Ok(_)) => continue,
+                };
+                match parse(&text)? {
+                    CoreMessage::Assign(task) => {
+                        let task_id = task.task_id;
+                        let op = ops.iter().find(|op| op.kind() == task.kind);
+                        match (admit(&running, config.capacity, task_id, op.is_some()), op) {
+                            (Admit::Run, Some(op)) => {
+                                running.insert(task_id);
+                                spawn(op.clone(), task, http.clone(), permits.clone(), done_tx.clone());
+                            }
+                            (Admit::Refuse(error), _) => {
+                                send(&mut socket, fail(task_id, &OpError::retryable(error))).await?;
+                            }
+                            (Admit::Run | Admit::Duplicate, _) => {}
+                        }
+                    }
+                    CoreMessage::Cancel { task_id } => {
+                        running.remove(&task_id);
+                    }
+                    CoreMessage::Welcome { .. } => {}
+                }
+            }
+            Some((task_id, outcome)) = done_rx.recv() => {
+                if running.remove(&task_id)
+                    && let Err(e) = outcome
+                {
+                    if e.lease_lost {
+                        info!(%task_id, error = %e, "Task no longer leased to this worker, dropped");
+                    } else {
+                        warn!(%task_id, error = %e, retryable = e.retryable, "Task failed");
+                        send(&mut socket, fail(task_id, &e)).await?;
+                    }
+                }
+            }
+            _ = beat.tick() => {
+                for task_id in running.iter().copied().collect::<Vec<_>>() {
+                    send(&mut socket, WorkerMessage::Heartbeat { task_id }).await?;
+                }
+            }
+        }
+    }
+}
+
+#[derive(Debug, PartialEq)]
+enum Admit {
+    Run,
+    /// Already running: core re-claimed a task whose lease lapsed under
+    /// this worker. The next heartbeat renews the new lease and the running
+    /// op's result completes it, so the second assign is ignored.
+    Duplicate,
+    Refuse(&'static str),
+}
+
+fn admit(running: &HashSet<Uuid>, capacity: u32, task_id: Uuid, supported: bool) -> Admit {
+    if running.contains(&task_id) {
+        Admit::Duplicate
+    } else if !supported {
+        Admit::Refuse("unsupported kind")
+    } else if running.len() >= capacity as usize {
+        Admit::Refuse("over capacity")
+    } else {
+        Admit::Run
+    }
+}
+
+/// Once a permit is free, run `op` on a blocking thread and post its
+/// result; the permit is held until the op returns.
+fn spawn(
+    op: Arc<dyn Op>,
+    task: Assignment,
+    http: Arc<CoreHttp>,
+    permits: Arc<Semaphore>,
+    done: mpsc::UnboundedSender<(Uuid, Result<(), OpError>)>,
+) {
+    tokio::spawn(async move {
+        let task_id = task.task_id;
+        // The semaphore is never closed; should it be, report a retry.
+        let Ok(permit) = permits.acquire_owned().await else {
+            let _ = done.send((task_id, Err(OpError::retryable("worker shutting down"))));
+            return;
+        };
+        let joined = tokio::task::spawn_blocking(move || {
+            let _permit = permit;
+            op.run(&task, http.as_ref())
+                .and_then(|result| http.post_result(task.task_id, &result))
+        })
+        .await;
+        let outcome = joined.unwrap_or_else(|_| Err(OpError::retryable("the op panicked")));
+        let _ = done.send((task_id, outcome));
+    });
+}
+
+fn fail(task_id: Uuid, e: &OpError) -> WorkerMessage {
+    WorkerMessage::Fail {
+        task_id,
+        error: e.message.clone(),
+        retryable: e.retryable,
+    }
+}
+
+/// Wait for core's welcome; returns the heartbeat interval.
+async fn welcome(socket: &mut Socket) -> anyhow::Result<Duration> {
+    while let Some(frame) = socket.next().await {
+        match frame.context("control channel broke")? {
+            Message::Text(text) => match parse(&text)? {
+                CoreMessage::Welcome { heartbeat_secs } => {
+                    return Ok(Duration::from_secs(heartbeat_secs.max(1)));
+                }
+                other => bail!("expected a welcome, got {other:?}"),
+            },
+            Message::Close(frame) => bail!("core refused the hello: {frame:?}"),
+            _ => {}
+        }
+    }
+    bail!("core closed the connection before the welcome")
+}
+
+fn parse(text: &str) -> anyhow::Result<CoreMessage> {
+    let envelope: Envelope<CoreMessage> =
+        serde_json::from_str(text).context("unreadable message from core")?;
+    if envelope.v != PROTOCOL_VERSION {
+        bail!(
+            "core speaks protocol v{}, this worker v{PROTOCOL_VERSION}",
+            envelope.v
+        );
+    }
+    Ok(envelope.msg)
+}
+
+async fn send(socket: &mut Socket, msg: WorkerMessage) -> anyhow::Result<()> {
+    let text = serde_json::to_string(&Envelope::new(msg)).context("encoding a message")?;
+    socket
+        .send(Message::Text(text.into()))
+        .await
+        .context("sending to core")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn backoff_doubles_up_to_the_cap() {
+        let max = Duration::from_secs(60);
+        assert_eq!(
+            next_backoff(Duration::from_secs(1), max),
+            Duration::from_secs(2)
+        );
+        assert_eq!(next_backoff(Duration::from_secs(40), max), max);
+    }
+
+    #[test]
+    fn a_reassigned_running_task_is_ignored_not_refused() {
+        let running_id = Uuid::from_u128(1);
+        let running = HashSet::from([running_id]);
+        // Capacity 1 is full, yet the duplicate must not fail the new lease.
+        assert_eq!(admit(&running, 1, running_id, true), Admit::Duplicate);
+        assert_eq!(
+            admit(&running, 1, Uuid::from_u128(2), true),
+            Admit::Refuse("over capacity")
+        );
+        assert_eq!(
+            admit(&running, 2, Uuid::from_u128(2), false),
+            Admit::Refuse("unsupported kind")
+        );
+        assert_eq!(admit(&running, 2, Uuid::from_u128(2), true), Admit::Run);
+    }
+
+    #[test]
+    fn messages_of_another_version_are_refused() {
+        assert!(parse(r#"{"v":2,"type":"welcome","heartbeat_secs":5}"#).is_err());
+        assert_eq!(
+            parse(r#"{"v":1,"type":"welcome","heartbeat_secs":5}"#).unwrap(),
+            CoreMessage::Welcome { heartbeat_secs: 5 }
+        );
+    }
+}

@@ -2,13 +2,17 @@ use sea_orm_migration::prelude::*;
 use sea_orm_migration::sea_orm::{ConnectionTrait, Statement};
 
 mod m20261228_000001_baseline;
+mod m20261228_000002_worker;
 
 pub struct Migrator;
 
 #[async_trait::async_trait]
 impl MigratorTrait for Migrator {
     fn migrations() -> Vec<Box<dyn MigrationTrait>> {
-        vec![Box::new(m20261228_000001_baseline::Migration)]
+        vec![
+            Box::new(m20261228_000001_baseline::Migration),
+            Box::new(m20261228_000002_worker::Migration),
+        ]
     }
 }
 

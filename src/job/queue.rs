@@ -4,8 +4,8 @@
 //! A task is unique per `(hash, kind, params_key)` and its row is also the
 //! completion record: enqueueing content that already has a `done` task of
 //! that kind is a no-op, so an unchanged re-scan costs nothing. Core's runner
-//! claims due tasks exactly like the future worker will — `FOR UPDATE SKIP
-//! LOCKED` plus a lease; an expired lease puts the task back in the queue, a
+//! and the worker connections claim due tasks the same way (`lease.rs`,
+//! `worker.rs`) — `FOR UPDATE SKIP LOCKED` plus a lease; an expired lease puts the task back in the queue, a
 //! failure schedules a retry with exponential backoff, and after
 //! [`MAX_ATTEMPTS`] the task stays `failed`. A running task's holder renews
 //! its lease ([`renew`]), so only a dead holder's lease expires.
@@ -15,11 +15,9 @@ use std::time::Duration;
 use uuid::Uuid;
 
 use chrono::{DateTime, Utc};
-use sea_orm::{ConnectionTrait, DbBackend, DbErr, FromQueryResult, Statement, Value};
+use sea_orm::{ConnectionTrait, DbBackend, DbErr, Statement, Value};
 use serde_json::json;
-use tokio::sync::Notify;
-
-use crate::entity::task;
+use tokio::sync::watch;
 
 /// Re-hash one entry whose file changed outside ByteBurrow (`params.entry_id`;
 /// `hash` empty). Keyed by entry id, so a pending re-hash survives renames.
@@ -30,8 +28,27 @@ pub const KIND_METADATA: &str = "metadata";
 /// the optional embedding-model scope.
 pub const KIND_FACE_REMATCH: &str = "face_rematch";
 
-/// The kinds core executes itself (worker kinds arrive with #94).
-pub const CORE_KINDS: [&str; 3] = [KIND_HASH, KIND_METADATA, KIND_FACE_REMATCH];
+/// Reverse-geocode one photo's EXIF coordinates (per content hash). Queued
+/// whenever metadata with coordinates is stored; always core's (the API key
+/// stays in core).
+pub const KIND_GEOCODE: &str = "geocode";
+
+/// The kinds core executes itself. `metadata` is also a worker kind: the
+/// runner leaves it to workers while one serving it is alive
+/// ([`claimable_core_kinds`]).
+pub const CORE_KINDS: [&str; 4] = [KIND_HASH, KIND_METADATA, KIND_FACE_REMATCH, KIND_GEOCODE];
+
+/// The kinds a worker may be assigned (intersected with its `hello.ops`).
+pub const WORKER_KINDS: [&str; 1] = [KIND_METADATA];
+
+/// The kinds core's runner claims: all of [`CORE_KINDS`], minus the worker
+/// kinds a live worker serves (`served` — [`served_kinds`]).
+pub fn claimable_core_kinds(served: &[String]) -> Vec<&'static str> {
+    CORE_KINDS
+        .into_iter()
+        .filter(|kind| !WORKER_KINDS.contains(kind) || !served.iter().any(|s| s == kind))
+        .collect()
+}
 
 /// Attempts (claims) a task gets before it is left `failed`.
 pub const MAX_ATTEMPTS: i32 = 5;
@@ -41,16 +58,26 @@ pub const LEASE_SECS: i64 = 600;
 const BACKOFF_BASE_SECS: i64 = 30;
 const BACKOFF_CAP_SECS: i64 = 3600;
 
-static WAKE: LazyLock<Notify> = LazyLock::new(Notify::new);
+/// A counter every [`wake`] bumps. A `watch` rather than a `Notify`: the
+/// runner and every connected worker wait on it, each through its own
+/// receiver, so no waiter misses a wake that happened while it was busy.
+static WAKE: LazyLock<watch::Sender<u64>> = LazyLock::new(|| watch::channel(0).0);
 
-/// Nudge the runner after a committed enqueue (it also polls periodically).
+/// Nudge the runner and the worker connections after a committed enqueue
+/// (they also poll periodically).
 pub fn wake() {
-    WAKE.notify_one();
+    WAKE.send_modify(|n| *n = n.wrapping_add(1));
 }
 
-/// Wait for [`wake`] or `max`, whichever comes first.
-pub async fn wait_for_work(max: Duration) {
-    let _ = tokio::time::timeout(max, WAKE.notified()).await;
+/// A receiver for [`wait_for_work`]; keep it across waits.
+pub fn subscribe() -> watch::Receiver<u64> {
+    WAKE.subscribe()
+}
+
+/// Wait for a [`wake`] since `rx` last saw one, or `max`, whichever comes
+/// first.
+pub async fn wait_for_work(rx: &mut watch::Receiver<u64>, max: Duration) {
+    let _ = tokio::time::timeout(max, rx.changed()).await;
 }
 
 /// Delay before the next attempt after the `attempts`-th failed one:
@@ -219,136 +246,6 @@ pub fn rematch_scope(params: &serde_json::Value) -> Option<(String, String)> {
     Some((model_id.to_string(), model_version.to_string()))
 }
 
-/// Claim up to `max` due tasks of `kinds`: pending ones whose
-/// `next_attempt_at` has passed and leased ones whose lease expired. Each
-/// claim counts as an attempt; expired leases that already used up
-/// [`MAX_ATTEMPTS`] are failed instead of re-claimed.
-///
-/// `ids` restricts both steps to those tasks — for tests and one-off tooling
-/// ([`crate::job::run_tasks_until_settled`]) that share the queue with other
-/// callers and must never claim (or fail) a task someone else watches. The
-/// runner passes `None`.
-pub async fn claim<C: ConnectionTrait>(
-    db: &C,
-    kinds: &[&str],
-    ids: Option<&[Uuid]>,
-    max: u64,
-) -> Result<Vec<task::Model>, DbErr> {
-    let ids = || Value::from(ids.map(<[Uuid]>::to_vec));
-    db.execute_raw(Statement::from_sql_and_values(
-        DbBackend::Postgres,
-        "UPDATE task SET status = 'failed', lease_until = NULL, \
-         last_error = coalesce(last_error, 'lease expired') \
-         WHERE status = 'leased' AND lease_until < now() AND attempts >= $1 \
-           AND ($2::uuid[] IS NULL OR id = ANY($2))",
-        [MAX_ATTEMPTS.into(), ids()],
-    ))
-    .await?;
-
-    let kinds: Vec<String> = kinds.iter().map(|k| k.to_string()).collect();
-    task::Model::find_by_statement(Statement::from_sql_and_values(
-        DbBackend::Postgres,
-        "UPDATE task t SET status = 'leased', attempts = t.attempts + 1, \
-             lease_until = now() + make_interval(secs => $3::double precision) \
-         FROM (SELECT id FROM task \
-               WHERE kind = ANY($1) AND ($4::uuid[] IS NULL OR id = ANY($4)) \
-                 AND ((status = 'pending' AND next_attempt_at <= now()) \
-                      OR (status = 'leased' AND lease_until < now())) \
-               ORDER BY next_attempt_at, id \
-               LIMIT $2 \
-               FOR UPDATE SKIP LOCKED) due \
-         WHERE t.id = due.id \
-         RETURNING t.*",
-        [
-            Value::from(kinds),
-            (max as i64).into(),
-            LEASE_SECS.into(),
-            ids(),
-        ],
-    ))
-    .all(db)
-    .await
-}
-
-/// Mark a claimed task done — or `pending` again when it was re-armed while
-/// running ([`OnExisting::Rearm`]). A no-op when the lease was lost (expired
-/// and re-claimed).
-pub async fn complete<C: ConnectionTrait>(db: &C, task: &task::Model) -> Result<(), DbErr> {
-    db.execute_raw(Statement::from_sql_and_values(
-        DbBackend::Postgres,
-        "UPDATE task SET \
-             status = CASE WHEN attempts = $3 THEN 'done' ELSE 'pending' END, \
-             next_attempt_at = CASE WHEN attempts = $3 THEN next_attempt_at ELSE now() END, \
-             lease_until = NULL, last_error = NULL \
-         WHERE id = $1 AND status = 'leased' AND lease_until = $2",
-        [
-            task.id.into(),
-            task.lease_until.into(),
-            task.attempts.into(),
-        ],
-    ))
-    .await?;
-    Ok(())
-}
-
-/// Record a failed attempt: back to `pending` after [`backoff_secs`] when
-/// `retryable` and attempts remain, otherwise `failed`. A task re-armed
-/// while running is `pending` again at once (the failure was on old input).
-pub async fn fail<C: ConnectionTrait>(
-    db: &C,
-    task: &task::Model,
-    error: &str,
-    retryable: bool,
-) -> Result<(), DbErr> {
-    db.execute_raw(Statement::from_sql_and_values(
-        DbBackend::Postgres,
-        "UPDATE task SET \
-             status = CASE WHEN attempts <> $7 OR ($3 AND attempts < $4) \
-                 THEN 'pending' ELSE 'failed' END, \
-             next_attempt_at = CASE WHEN attempts <> $7 THEN now() \
-                 ELSE now() + make_interval(secs => $5::double precision) END, \
-             lease_until = NULL, last_error = $2 \
-         WHERE id = $1 AND status = 'leased' AND lease_until = $6",
-        [
-            task.id.into(),
-            error.into(),
-            retryable.into(),
-            MAX_ATTEMPTS.into(),
-            backoff_secs(task.attempts).into(),
-            task.lease_until.into(),
-            task.attempts.into(),
-        ],
-    ))
-    .await?;
-    Ok(())
-}
-
-/// Extend a held lease by [`LEASE_SECS`] from now; on success `task` carries
-/// the new `lease_until` (which [`complete`]/[`fail`] match on). Returns
-/// `false` when the lease was lost meanwhile.
-pub async fn renew<C: ConnectionTrait>(db: &C, task: &mut task::Model) -> Result<bool, DbErr> {
-    #[derive(FromQueryResult)]
-    struct Renewed {
-        lease_until: Option<DateTime<Utc>>,
-    }
-    let renewed = Renewed::find_by_statement(Statement::from_sql_and_values(
-        DbBackend::Postgres,
-        "UPDATE task SET lease_until = now() + make_interval(secs => $3::double precision) \
-         WHERE id = $1 AND status = 'leased' AND lease_until = $2 \
-         RETURNING lease_until",
-        [task.id.into(), task.lease_until.into(), LEASE_SECS.into()],
-    ))
-    .one(db)
-    .await?;
-    Ok(match renewed {
-        Some(r) => {
-            task.lease_until = r.lease_until;
-            true
-        }
-        None => false,
-    })
-}
-
 /// Delete every task of the given content hashes (GC, ADR 0011 decision 6).
 pub async fn delete_for_hashes<C: ConnectionTrait>(
     db: &C,
@@ -386,6 +283,21 @@ pub async fn delete_rehash_tasks<C: ConnectionTrait>(
     .await?;
     Ok(())
 }
+
+/// Queue reverse geocoding of `hash`'s photo coordinates (re-armed: new
+/// coordinates must be looked up again; a photo that already has a place is
+/// a no-op for the task).
+pub async fn enqueue_geocode<C: ConnectionTrait>(db: &C, hash: &[u8]) -> Result<(), DbErr> {
+    enqueue(db, hash, KIND_GEOCODE, json!({}), "", OnExisting::Rearm).await
+}
+
+mod lease;
+mod worker;
+pub use lease::{claim, complete, fail, renew};
+pub use worker::{
+    claim_for_worker, complete_for_worker, count_leased, leased_to, release_worker,
+    renew_for_worker, served_kinds,
+};
 
 #[cfg(test)]
 mod tests;

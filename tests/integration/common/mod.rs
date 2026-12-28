@@ -29,6 +29,8 @@ use tokio::sync::OnceCell;
 use tower::ServiceExt;
 
 pub mod content;
+pub mod image;
+pub mod scratch;
 
 static RUNTIME: OnceLock<tokio::runtime::Runtime> = OnceLock::new();
 static DB: OnceCell<DatabaseConnection> = OnceCell::const_new();
@@ -319,6 +321,7 @@ pub fn make_state(db: DatabaseConnection) -> Arc<AppState> {
         config: Config::get().as_ref().clone(),
         jinja: byteburrow::web::build_jinja().expect("compile templates"),
         notify_reload: Arc::new(tokio::sync::Notify::new()),
+        workers: Default::default(),
     })
 }
 

@@ -26,6 +26,7 @@ pub mod shares;
 pub mod storage;
 pub mod tag;
 pub mod user;
+pub mod worker;
 pub mod ws;
 
 pub use authz::*;
@@ -53,6 +54,8 @@ pub struct AppState {
     /// be reloaded immediately (H12 — avoids up to a 60s delay before a newly
     /// watched directory is actually watched).
     pub notify_reload: Arc<tokio::sync::Notify>,
+    /// Live worker connections (`/api/worker/ws`, #118).
+    pub workers: Arc<worker::WorkerHub>,
 }
 
 pub async fn run(
@@ -68,6 +71,7 @@ pub async fn run(
         config: config.clone(),
         jinja,
         notify_reload: notify_reload.clone(),
+        workers: Arc::default(),
     });
 
     let app = request_id::apply(
@@ -108,6 +112,9 @@ pub fn routes() -> Router<Arc<AppState>> {
         .nest("/tag", tag::router())
         .nest("/photo", photo::router())
         .nest("/face", face::router())
+        .nest("/admin", worker::admin::router())
+        // Worker tokens only (`worker::WorkerAuth`).
+        .nest("/worker", worker::router())
         // An unknown `/api/…` route is a JSON 404, never the SPA's index.html.
         .fallback(|| async { not_found_msg("No such API route") });
 

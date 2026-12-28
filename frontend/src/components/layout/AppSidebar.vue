@@ -3,7 +3,7 @@ import { computed, type Component } from 'vue'
 import { useRoute } from 'vue-router'
 import {
   Cloud, Database, Settings, Users, Activity, Folder, Tag as TagIcon,
-  ChevronLeft, ChevronRight, Share2, Camera, ScanFace,
+  ChevronLeft, ChevronRight, Share2, Camera, ScanFace, Cpu,
 } from '@lucide/vue'
 import { useAuth } from '../../composables/useAuth'
 
@@ -22,6 +22,7 @@ const NAV: { name: string; to: string; label: string; icon: Component; admin?: b
   { name: 'tags', to: '/tags', label: 'Tags', icon: TagIcon },
   { name: 'faces', to: '/faces', label: 'Faces', icon: ScanFace },
   { name: 'shares', to: '/shares', label: 'Shares', icon: Share2 },
+  { name: 'workers', to: '/workers', label: 'Workers', icon: Cpu, admin: true },
   { name: 'monitoring', to: '/monitoring', label: 'Monitoring', icon: Activity },
 ]
 

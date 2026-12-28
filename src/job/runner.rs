@@ -43,6 +43,9 @@ pub struct TaskRunner {
     /// Claim only these task ids (tests sharing the queue); `None` claims
     /// every due core task.
     only: Option<Vec<Uuid>>,
+    /// Leave the worker kinds (`metadata`) to workers seen within this
+    /// window; zero (the default) never defers.
+    worker_grace: Duration,
 }
 
 /// The running runner: [`Self::exited`] reports its death, dropping the
@@ -88,7 +91,15 @@ impl TaskRunner {
             pool_size,
             concurrency: concurrency as u64,
             only: None,
+            worker_grace: Duration::ZERO,
         }
+    }
+
+    /// Leave `metadata` to the workers while one was seen within `grace`
+    /// (`BYTEBURROW__WORKER_GRACE_SECS`, ADR 0010 amendment).
+    pub fn worker_grace(mut self, grace: Duration) -> Self {
+        self.worker_grace = grace;
+        self
     }
 
     /// Restrict the runner to the task ids `ids` (tests sharing the queue).
@@ -146,6 +157,7 @@ impl TaskRunner {
             pool_size,
             concurrency,
             only,
+            worker_grace,
         } = self;
         let started = runtime().and_then(|runtime| {
             let db = runtime
@@ -165,7 +177,7 @@ impl TaskRunner {
             info!("Task runner started");
             tokio::select! {
                 _ = stop => {}
-                _ = claim_loop(&db, concurrency, only.as_deref()) => {}
+                _ = claim_loop(&db, concurrency, only.as_deref(), worker_grace) => {}
             }
             if let Err(e) = db.close().await {
                 warn!(error = %e, "Closing the task runner's pool failed");
@@ -175,11 +187,22 @@ impl TaskRunner {
     }
 }
 
-/// Claim and run due tasks forever.
-async fn claim_loop(db: &DatabaseConnection, concurrency: u64, only: Option<&[Uuid]>) {
+/// Claim and run due tasks forever; a worker kind only while no worker
+/// serving it was seen within `worker_grace`.
+async fn claim_loop(
+    db: &DatabaseConnection,
+    concurrency: u64,
+    only: Option<&[Uuid]>,
+    worker_grace: Duration,
+) {
+    let mut wake = queue::subscribe();
     loop {
-        match run_batch(db, only, concurrency).await {
-            Ok(0) => queue::wait_for_work(IDLE_POLL).await,
+        let batch = async {
+            let served = queue::served_kinds(db, worker_grace).await?;
+            run_batch(db, &queue::claimable_core_kinds(&served), only, concurrency).await
+        };
+        match batch.await {
+            Ok(0) => queue::wait_for_work(&mut wake, IDLE_POLL).await,
             Ok(_) => {}
             Err(e) => {
                 error!(error = %e, "Task runner: claiming failed");

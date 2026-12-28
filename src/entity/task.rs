@@ -21,6 +21,11 @@ pub struct Model {
     pub next_attempt_at: DateTimeUtc,
     pub last_error: Option<String>,
     pub created_at: DateTimeUtc,
+    /// The worker that last claimed the task (`None` when core's runner
+    /// did, or after a release). Kept on `done`/`failed` rows as a record;
+    /// it authorizes a worker's data requests only together with
+    /// `status = 'leased'` and an unexpired lease.
+    pub worker_id: Option<Uuid>,
 }
 
 #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]
