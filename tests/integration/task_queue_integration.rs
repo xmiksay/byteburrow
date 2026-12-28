@@ -50,11 +50,14 @@ fn failed_task_is_retried_after_backoff() {
 
         let row = storage.ensure_entry(db, "locked.bin").await.expect("track");
         let key = row.id.to_string();
-        // Wait until some runner tried it. The queue is shared, so the
-        // runner may execute other tests' tasks too, which is harmless.
+        // Run only this test's task until it failed once.
+        let id = find_task(db, queue::KIND_HASH, &key)
+            .await
+            .expect("task")
+            .id;
         let mut failed = None;
         for _ in 0..200 {
-            byteburrow::job::run_until_idle(db).await.unwrap();
+            byteburrow::job::run_until_idle(db, &[id]).await.unwrap();
             let t = find_task(db, queue::KIND_HASH, &key).await.expect("task");
             assert_ne!(t.status, "done", "the unreadable file was hashed: {t:?}");
             if t.attempts >= 1 && t.status == "pending" {

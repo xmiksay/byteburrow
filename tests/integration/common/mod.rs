@@ -43,7 +43,13 @@ pub fn runtime() -> &'static tokio::runtime::Runtime {
 pub fn ensure_config() {
     static CONFIG_INIT: Once = Once::new();
     CONFIG_INIT.call_once(|| {
-        let database_url = test_database_url();
+        // Pure middleware suites (rate limit, security headers) need a config
+        // but no database, so they also run without DATABASE_URL on a stub
+        // URL nothing connects to; `test_db` itself requires the guarded URL.
+        let database_url = match std::env::var_os("DATABASE_URL") {
+            Some(_) => test_database_url(),
+            None => "postgres://unused".to_string(),
+        };
         let config = Config::from_vars([
             ("BYTEBURROW__DATABASE_URL", database_url.as_str()),
             (
@@ -58,6 +64,7 @@ pub fn ensure_config() {
 
 pub async fn test_db() -> &'static DatabaseConnection {
     DB.get_or_init(|| async {
+        test_database_url();
         ensure_config();
         let db = byteburrow::db_connect(&Config::get())
             .await
@@ -275,9 +282,10 @@ pub async fn send(app: Router, req: Request<Body>) -> (StatusCode, axum::http::H
     )
 }
 
-/// Run the durable task queue until the task `(hash, kind, params_key)`
-/// reached a final state (`done` / `failed`) and return it. Other tests'
-/// tasks may run too — the queue is shared — which is harmless.
+/// Run the task `(hash, kind, params_key)` until it reached a final state
+/// (`done` / `failed`) and return it. Only that task is claimed: the queue is
+/// shared by every test in this binary, and claiming another test's task
+/// would race its assertions on attempts/status.
 pub async fn run_task(
     db: &DatabaseConnection,
     hash: &[u8],
@@ -285,9 +293,6 @@ pub async fn run_task(
     params_key: &str,
 ) -> task::Model {
     for _ in 0..200 {
-        byteburrow::job::run_until_idle(db)
-            .await
-            .expect("run task queue");
         let found = task::Entity::find()
             .filter(task::Column::Hash.eq(hash.to_vec()))
             .filter(task::Column::Kind.eq(kind))
@@ -295,10 +300,16 @@ pub async fn run_task(
             .one(db)
             .await
             .expect("query task");
-        if let Some(t) = found
-            && (t.status == "done" || t.status == "failed")
-        {
-            return t;
+        if let Some(t) = found {
+            if t.status == "done" || t.status == "failed" {
+                return t;
+            }
+            let ran = byteburrow::job::run_until_idle(db, &[t.id])
+                .await
+                .expect("run task queue");
+            if ran > 0 {
+                continue;
+            }
         }
         tokio::time::sleep(std::time::Duration::from_millis(50)).await;
     }
