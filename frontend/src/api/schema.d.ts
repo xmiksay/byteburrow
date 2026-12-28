@@ -12,10 +12,10 @@ export interface paths {
             cookie?: never;
         };
         /** List the workers */
-        get: operations["list_handler"];
+        get: operations["list_workers_handler"];
         put?: never;
         /** Create a worker and its token */
-        post: operations["create_handler"];
+        post: operations["create_worker_handler"];
         delete?: never;
         options?: never;
         head?: never;
@@ -33,7 +33,7 @@ export interface paths {
         put?: never;
         post?: never;
         /** Revoke a worker */
-        delete: operations["delete_handler"];
+        delete: operations["revoke_worker_handler"];
         options?: never;
         head?: never;
         patch?: never;
@@ -1713,7 +1713,7 @@ export interface components {
 }
 export type $defs = Record<string, never>;
 export interface operations {
-    list_handler: {
+    list_workers_handler: {
         parameters: {
             query?: {
                 /** @description 1-based page number (default 1). */
@@ -1756,7 +1756,7 @@ export interface operations {
             };
         };
     };
-    create_handler: {
+    create_worker_handler: {
         parameters: {
             query?: never;
             header?: never;
@@ -1816,7 +1816,7 @@ export interface operations {
             };
         };
     };
-    delete_handler: {
+    revoke_worker_handler: {
         parameters: {
             query?: never;
             header?: never;

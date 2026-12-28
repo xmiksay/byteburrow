@@ -31,14 +31,17 @@ use crate::web::{
 /// Routes, nested under `/api/admin`.
 pub fn router() -> Router<Arc<AppState>> {
     Router::new()
-        .route("/workers", get(list_handler).post(create_handler))
-        .route("/workers/{id}", delete(delete_handler))
+        .route(
+            "/workers",
+            get(list_workers_handler).post(create_worker_handler),
+        )
+        .route("/workers/{id}", delete(revoke_worker_handler))
 }
 
 /// OpenAPI fragment, nested into the main `ApiDoc` under `/api/admin`.
 #[derive(OpenApi)]
 #[openapi(
-    paths(list_handler, create_handler, delete_handler),
+    paths(list_workers_handler, create_worker_handler, revoke_worker_handler),
     components(schemas(
         CreateWorkerRequest,
         WorkerResponse,
@@ -92,7 +95,7 @@ pub struct CreatedWorkerResponse {
     ),
     security(("bearer" = []))
 )]
-async fn list_handler(
+async fn list_workers_handler(
     auth: Auth,
     Query(pagination): Query<Pagination>,
     State(state): State<Arc<AppState>>,
@@ -133,7 +136,7 @@ async fn list_handler(
     ),
     security(("bearer" = []))
 )]
-async fn create_handler(
+async fn create_worker_handler(
     auth: Auth,
     State(state): State<Arc<AppState>>,
     Json(payload): Json<CreateWorkerRequest>,
@@ -181,7 +184,7 @@ async fn create_handler(
     ),
     security(("bearer" = []))
 )]
-async fn delete_handler(
+async fn revoke_worker_handler(
     auth: Auth,
     Path(id): Path<Uuid>,
     State(state): State<Arc<AppState>>,

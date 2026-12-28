@@ -186,3 +186,39 @@ impl Modify for SecurityAddon {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::HashSet;
+
+    /// openapi-typescript keys `operations` by operationId, so a duplicate
+    /// silently gives one endpoint another's request/response types.
+    #[test]
+    fn operation_ids_are_unique() {
+        let spec = ApiDoc::openapi();
+        let mut seen = HashSet::new();
+        for (path, item) in &spec.paths.paths {
+            for op in [
+                &item.get,
+                &item.put,
+                &item.post,
+                &item.delete,
+                &item.patch,
+                &item.head,
+                &item.options,
+                &item.trace,
+            ]
+            .into_iter()
+            .flatten()
+            {
+                if let Some(id) = &op.operation_id {
+                    assert!(
+                        seen.insert(id.clone()),
+                        "duplicate operationId {id} ({path})"
+                    );
+                }
+            }
+        }
+    }
+}

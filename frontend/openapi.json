@@ -18,7 +18,7 @@
           "worker"
         ],
         "summary": "List the workers",
-        "operationId": "list_handler",
+        "operationId": "list_workers_handler",
         "parameters": [
           {
             "name": "page",
@@ -86,7 +86,7 @@
           "worker"
         ],
         "summary": "Create a worker and its token",
-        "operationId": "create_handler",
+        "operationId": "create_worker_handler",
         "requestBody": {
           "content": {
             "application/json": {
@@ -162,7 +162,7 @@
           "worker"
         ],
         "summary": "Revoke a worker",
-        "operationId": "delete_handler",
+        "operationId": "revoke_worker_handler",
         "parameters": [
           {
             "name": "id",
