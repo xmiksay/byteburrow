@@ -34,7 +34,7 @@ is reachable through a share. Three authorization surfaces enforce this, each
 matched to what it exposes:
 
 1. **Content — `require_storage_path_access` /
-   `require_storage_path_write_access`** (`src/web/mod.rs`). The check that
+   `require_storage_path_write_access`** (`src/web/authz.rs`). The check that
    guards every endpoint that reads or mutates content at a concrete path
    (REST storage handlers, the Kodi directory index, and the
    WebDAV/CalDAV/CardDAV gateways). Admins and the storage's default
@@ -50,7 +50,7 @@ matched to what it exposes:
    requests are rooted at the shared entry, so they are subtree-scoped by
    construction.
 
-3. **Storage metadata — `require_storage_access`** (`src/web/mod.rs`). A
+3. **Storage metadata — `require_storage_access`** (`src/web/authz.rs`). A
    deliberately retained, narrower exception. It gates only the two endpoints
    that expose storage *metadata* and no content: `GET /api/storage/:id`
    (`get_storage_handler`) and `GET /api/storage` (`list_storages_handler`).
@@ -91,7 +91,7 @@ The model (share ⇒ subtree of the shared entry) is the right design and stays.
 **The enforcement does not fully hold:**
 
 - `require_storage_path_access` authorizes the **raw** request path.
-  `path_prefixes` (`src/web/mod.rs`) does not collapse `..`, and
+  `path_prefixes` (`src/web/authz.rs`) does not collapse `..`, and
   `resolve_safe_path` only confines to the *storage* root. A share recipient of
   `shared/` can therefore reach `shared/../private/x` through the generic
   `/api/storage/:id/...` routes. `tests/integration/share_traversal_integration.rs` covers
@@ -122,7 +122,7 @@ symlinks) inside the canonical share root (`Storage::resolves_within`), so a
 symlink inside the share pointing elsewhere in the storage does not widen
 it. The same resolve check applies to surface 1 when a logged-in caller's
 access comes only from a share (`storage_path_access` → `PathAccess::Share`,
-`src/web/mod.rs`): REST, the index and every DAV verb, and every listing
+`src/web/authz.rs`): REST, the index and every DAV verb, and every listing
 (index, JSON entries, PROPFIND) lists only within the share root. An expired
 share grants its recipients nothing. The token identifies
 the share (a capability link stored plain, ADR 0016), not a secret. The

@@ -32,6 +32,12 @@ clippy:
   script:
     - make clippy
 
+file-size-check:
+  stage: lint
+  image: rust:1.101.0-bookworm
+  script:
+    - make file-size-check
+
 .frontend: &frontend
   image: node:26-bookworm
   cache:

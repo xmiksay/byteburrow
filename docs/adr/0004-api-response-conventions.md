@@ -76,7 +76,7 @@ Code matches: `MessageResponse`, typed responses and `Page<T>` are in use
 states: photo lists and filesystem directory/share listings. Good design for
 the target — bounded payloads matter more on the router than elsewhere.
 Internal-error bodies are not yet covered by the convention: `ApiError::Internal`
-returns raw DB/I/O error text to clients (`src/web/mod.rs`); the fix (generic
+returns raw DB/I/O error text to clients (`src/web/error.rs`); the fix (generic
 message + `x-request-id`, details only in logs) extends this ADR's single
 error shape.
 
