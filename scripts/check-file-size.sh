@@ -19,7 +19,6 @@ ALLOWLIST='
 frontend/src/App.vue  split pending in #91 (frontend step)
 frontend/src/components/FileViewer.vue  split pending in #91 (frontend step)
 frontend/src/components/MediaViewer.vue  split pending in #91 (frontend step)
-frontend/src/components/PhotoLibrary.vue  split pending in #91 (frontend step)
 frontend/src/components/ShareDialog.vue  split pending in #91 (frontend step)
 '
 
