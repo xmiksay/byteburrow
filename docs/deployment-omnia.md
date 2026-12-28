@@ -93,8 +93,11 @@ barely changes RSS, only the thread count. PostgreSQL is not included.
    chown -R byteburrow /srv/byteburrow
    ```
 
-3. **Environment file** `/etc/byteburrow.env` (`chmod 600`, owned by root —
-   it holds the database password and the master key):
+3. **Environment file** `/etc/byteburrow.env` — it holds the database
+   password and the master key, so only root and the service user may read
+   it (procd drops to `byteburrow` before the file is sourced):
+   `chown root:byteburrow /etc/byteburrow.env && chmod 640 /etc/byteburrow.env`
+   (no `byteburrow` group? `chown byteburrow` and `chmod 600`):
 
    ```sh
    BYTEBURROW__DATABASE_URL=postgres://byteburrow:<password>@127.0.0.1:5432/byteburrow
@@ -201,9 +204,9 @@ Run it while doing what you want to measure, e.g. from another machine:
 # idle: just watch it for a minute after startup
 # large upload (streamed REST PUT; cookie jar from POST /api/user/login)
 curl -b jar -H 'Sec-Fetch-Site: same-origin' -T big.iso \
-  https://turris:3000/api/storage/1/raw/big.iso
+  http://turris:3000/api/storage/1/raw/big.iso
 # big directory listing
-curl -u user:pass -X PROPFIND -H 'Depth: 1' https://turris:3000/dav/storage/1/photos/
+curl -u user:pass -X PROPFIND -H 'Depth: 1' http://turris:3000/dav/storage/1/photos/
 ```
 
 PostgreSQL's share is `ps -o rss,args | grep [p]ostgres` (sum the backends;

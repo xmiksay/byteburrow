@@ -38,7 +38,13 @@ const HEARTBEAT: Duration = Duration::from_secs(queue::LEASE_SECS as u64 / 3);
 /// its own OS thread, so it never competes with the web runtime's workers
 /// beyond that one (`nice`d) thread. With `concurrency > 1` the claimed
 /// tasks run concurrently on it (they are I/O-bound; CPU-heavy steps such
-/// as EXIF parsing are in `spawn_blocking`). It claims tasks exactly as an
+/// as EXIF parsing are in `spawn_blocking`, long loops yield).
+///
+/// Coupling to the web runtime: the pool is shared, and a connection the
+/// runner opened is registered with *this* runtime's I/O driver, so web
+/// queries that later reuse it are woken only when this (`nice`d) thread
+/// polls its driver. Hence no task may run long without an `.await` that
+/// yields, and the runner is slowed, never the web workers' CPU. It claims tasks exactly as an
 /// external worker will (lease + `SKIP LOCKED`), so nothing is lost on
 /// restart: an interrupted task's lease expires and it is claimed again.
 pub struct TaskRunner {
@@ -58,8 +64,8 @@ impl TaskRunner {
 
         let runtime = tokio::runtime::Builder::new_current_thread()
             .thread_name("byteburrow-job")
-            // Blocking-pool threads (`spawn_blocking`) are lowered too; the
-            // runtime's own thread is lowered in `run`.
+            // Blocking-pool threads (`spawn_blocking`) get the same absolute
+            // priority; the runtime's own thread is lowered in `run`.
             .on_thread_start(lower_priority)
             .enable_all()
             .build()
@@ -97,12 +103,19 @@ impl TaskRunner {
     }
 }
 
-/// Lower the calling thread's scheduling priority so the web server (normal
-/// priority) is always preferred. On Linux `nice` applies to the calling
+/// Set the calling thread's nice value to [`JOB_THREAD_NICE`] so the web
+/// server (normal priority) is always preferred. Absolute, not `nice()`'s
+/// increment: threads inherit their creator's nice value, so blocking-pool
+/// threads spawned from the (already lowered) runner thread would otherwise
+/// end up at 19. On Linux `PRIO_PROCESS` with a thread id applies to that
 /// thread only. Failure only costs priority, so it is logged, not fatal.
 fn lower_priority() {
-    // SAFETY: `nice` has no memory-safety preconditions.
-    if unsafe { libc::nice(JOB_THREAD_NICE) } == -1 {
+    // SAFETY: `gettid` and `setpriority` have no memory-safety preconditions.
+    let rc = unsafe {
+        let tid = libc::syscall(libc::SYS_gettid) as libc::id_t;
+        libc::setpriority(libc::PRIO_PROCESS as _, tid, JOB_THREAD_NICE)
+    };
+    if rc == -1 {
         let err = std::io::Error::last_os_error();
         warn!(error = %err, "Could not lower the task runner's priority");
     }
@@ -244,6 +257,35 @@ mod tests {
 
     fn io_err(kind: std::io::ErrorKind) -> anyhow::Error {
         std::io::Error::from(kind).into()
+    }
+
+    fn thread_nice() -> i32 {
+        // SAFETY: plain syscalls on the calling thread's own id.
+        unsafe {
+            let tid = libc::syscall(libc::SYS_gettid) as libc::id_t;
+            libc::getpriority(libc::PRIO_PROCESS as _, tid)
+        }
+    }
+
+    #[test]
+    fn lower_priority_is_absolute_and_inherited_threads_stay_at_ten() {
+        std::thread::spawn(|| {
+            if thread_nice() > JOB_THREAD_NICE {
+                return; // already lower than 10: raising needs privileges
+            }
+            lower_priority();
+            assert_eq!(thread_nice(), JOB_THREAD_NICE);
+            // A thread spawned from the lowered one (a blocking-pool thread)
+            // inherits 10; lowering it again must not stack to 19.
+            std::thread::spawn(|| {
+                lower_priority();
+                assert_eq!(thread_nice(), JOB_THREAD_NICE);
+            })
+            .join()
+            .expect("child thread");
+        })
+        .join()
+        .expect("test thread");
     }
 
     #[test]

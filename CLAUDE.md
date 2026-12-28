@@ -60,7 +60,7 @@ Config is read from the environment (a `.env` file in the project root is loaded
 - `BYTEBURROW__REVERSE_GEOCODE_API_KEY` (optional): Key substituted into `{key}`. Google requires one; keyless templates ignore it. When the template contains `{key}` and this is empty, lookups are skipped
 - `BYTEBURROW__REVERSE_GEOCODE_TIMEOUT` (optional): Defaults to `10` seconds per reverse-geocode request
 - `BYTEBURROW__TASK_CONCURRENCY` (optional): Defaults to `1`. How many queued tasks (re-hashing, metadata extraction, face re-match) core runs at once (concurrently on the runner's single thread)
-- `BYTEBURROW__DB_MAX_CONNECTIONS` (optional): Defaults to `4` (ADR 0012). Size cap of the process's one DB pool (`crate::connect`; idle connections close after 5 min); must exceed `TASK_CONCURRENCY` or startup fails. Admin CLI commands use a pool of 2, the test harnesses 10
+- `BYTEBURROW__DB_MAX_CONNECTIONS` (optional): Defaults to `4` (ADR 0012). Size cap of the process's one DB pool (`crate::connect`; idle connections close after 5 min); must exceed `TASK_CONCURRENCY` or startup fails (headroom for the web server, not a guarantee: the pool is shared and a running task can hold two connections). Admin CLI commands use a pool of 2, the test harnesses 10
 - `BYTEBURROW__WORKER_THREADS` (optional): Worker threads of the web runtime; defaults to the number of CPUs. Must be at least 1
 - `BYTEBURROW__MAX_UPLOAD_BYTES` (optional): Defaults to `4294967296` (4 GiB). Largest file body an upload (REST update, share update, WebDAV PUT) may stream; a larger one is refused with 413 and its temp file removed
 

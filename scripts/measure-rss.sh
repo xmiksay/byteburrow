@@ -11,7 +11,7 @@
 # upload, a big directory listing).
 set -eu
 
-pid="${1:-$(pidof -s byteburrow 2>/dev/null || pgrep -o -x byteburrow)}"
+pid="${1:-$(pidof -s byteburrow 2>/dev/null || pgrep -o -x byteburrow || true)}"
 interval="${2:-1}"
 samples="${3:-0}"
 [ -n "$pid" ] && [ -r "/proc/$pid/status" ] || {

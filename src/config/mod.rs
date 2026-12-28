@@ -205,7 +205,7 @@ impl Config {
         if (self.db_max_connections as usize) <= tasks {
             anyhow::bail!(
                 "invalid configuration: db_max_connections ({}) must exceed task_concurrency ({tasks}) \
-                 so the web server always has a connection",
+                 to leave headroom for the web server",
                 self.db_max_connections
             );
         }

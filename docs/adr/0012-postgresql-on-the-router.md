@@ -38,7 +38,8 @@ the small pool stand.
 
 #92 implemented the pool knob: `crate::connect` caps the process's one pool
 at `BYTEBURROW__DB_MAX_CONNECTIONS` (default 4; idle connections close after
-5 min), startup refuses a cap not larger than `TASK_CONCURRENCY`, and the
+5 min), startup refuses a cap not larger than `TASK_CONCURRENCY` (headroom for the
+web server, not a reservation — the pool is shared), and the
 admin CLI commands use a pool of 2. Validated by
 `tests/integration/db_pool_integration.rs` (a capped pool queues instead of
 opening a connection) and the `config` unit tests. The low-memory

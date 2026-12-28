@@ -40,7 +40,8 @@ pub async fn run(config: crate::config::Config) -> anyhow::Result<()> {
 
     // Run the task runner on a dedicated OS thread — it owns its own
     // low-priority current-thread tokio runtime and claims tasks from the
-    // durable queue, so a busy runner never holds up a web worker.
+    // durable queue, so a busy runner never occupies a web worker (it must
+    // still yield often: see the pool coupling in `TaskRunner`).
     std::thread::Builder::new()
         .name("job-runner".into())
         .spawn(move || task_runner.run())
