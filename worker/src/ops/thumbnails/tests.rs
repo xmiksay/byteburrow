@@ -191,7 +191,8 @@ fn the_op_fetches_the_content_and_returns_every_size() {
         .expect_err("too big to fetch");
     assert!(!err.retryable);
 
-    // Text that was named like an image: done, with no thumbnails.
+    // Content whose image signature does not decode (corrupt or
+    // truncated): done, with no thumbnails.
     let text = b"just text named photo.jpg".to_vec();
     let out = op
         .run(&assignment(text.len() as u64), &Whole(text))

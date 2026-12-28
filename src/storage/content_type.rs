@@ -10,12 +10,16 @@
 //!    by bytes, `.nef`/`.dng`/`.arw`/… by name) else `image/tiff`;
 //!    ISO-BMFF → by `ftyp` brand (a known brand is never overridden);
 //!    ZIP → office document/package by name, else `application/zip`; OLE
-//!    → legacy Office by name; RIFF → WebP/WAVE/AVI.
+//!    → legacy Office by name; RIFF → WebP/WAVE/AVI; an ID3v2 tag → the
+//!    audio format its name says (FLAC, AAC, MP3), else `audio/mpeg`.
 //! 3. Bytes recognising nothing (text, unknown) → by extension, but only
 //!    for a type without a signature (text, JSON, SVG, source code, …):
-//!    every format [`by_bytes`] knows always starts with its magic bytes,
-//!    so their absence proves the file is not one, whatever its name — a
-//!    text named `fake.jpg` or an empty `x.nef` is no image.
+//!    every format in [`SIGNED`] or a container family always starts with
+//!    magic bytes [`by_bytes`] knows, so their absence proves the file is
+//!    not one, whatever its name — a text named `fake.jpg` or an empty
+//!    `x.nef` is no image. PDF and MPEG audio are not in [`SIGNED`]: their
+//!    signature may sit after leading bytes (junk before `%PDF-`, padding
+//!    before an MP3 frame), so a missing one proves nothing.
 //! 4. Nothing → `application/octet-stream`.
 
 use std::path::Path;
@@ -38,13 +42,11 @@ pub fn detect(name: &str, header: &[u8]) -> &'static str {
         .unwrap_or(OCTET_STREAM)
 }
 
-/// A guess by `name` alone, for a file whose bytes were never read (not
+/// What `name` alone says, for a file whose bytes were never read (not
 /// indexed yet) — never stored, the next write or re-hash [`detect`]s it.
+/// [`detect`] with no bytes: a name never claims a format with a signature.
 pub(crate) fn guess_by_name(name: &str) -> &'static str {
-    extension(name)
-        .as_deref()
-        .and_then(by_extension)
-        .unwrap_or(OCTET_STREAM)
+    detect(name, &[])
 }
 
 /// A listing's content type: the stored detection when there is one, else
@@ -103,10 +105,10 @@ fn has_signature(ext: &str) -> bool {
         || by_extension(ext).is_some_and(|t| SIGNED.contains(&t))
 }
 
-/// The specific types [`by_bytes`] names by a signature of their own.
-const SIGNED: [&str; 28] = [
+/// The specific types [`by_bytes`] names by a signature of their own that
+/// every such file starts with.
+const SIGNED: [&str; 26] = [
     "application/gzip",
-    "application/pdf",
     "application/vnd.rar",
     "application/wasm",
     "application/x-7z-compressed",
@@ -115,7 +117,6 @@ const SIGNED: [&str; 28] = [
     "application/x-xz",
     "application/zip",
     "audio/flac",
-    "audio/mpeg",
     "audio/ogg",
     "audio/wav",
     "audio/x-matroska",
@@ -153,6 +154,10 @@ const ZIP_BASED: [&str; 31] = [
 /// Formats stored in an OLE compound file (legacy Office).
 const OLE_BASED: [&str; 4] = ["doc", "msg", "ppt", "xls"];
 
+/// Audio formats an ID3v2 tag may precede: the tag is a container, not a
+/// format of its own.
+const ID3_TAGGED: [&str; 3] = ["aac", "flac", "mp3"];
+
 /// Formats stored in an ISO-BMFF (QuickTime) container.
 const ISO_BMFF: [&str; 14] = [
     "3g2", "3gp", "avif", "cr3", "heic", "heif", "m4a", "m4b", "m4p", "m4v", "mj2", "mov", "mp4",
@@ -187,7 +192,13 @@ fn by_bytes(data: &[u8], ext: Option<&str>) -> Option<&'static str> {
         // Reserved 0, type 1, at least one image, a zero reserved byte in
         // the first directory entry.
         [0, 0, 1, 0, c0, c1, _, _, _, 0, ..] if (*c0, *c1) != (0, 0) => "image/x-icon",
-        _ if data.starts_with(b"II*\0") || data.starts_with(b"MM\0*") => tiff(data, ext),
+        // Classic TIFF, then BigTIFF.
+        _ if [b"II*\0", b"MM\0*", b"II+\0", b"MM\0+"]
+            .iter()
+            .any(|m| data.starts_with(*m)) =>
+        {
+            tiff(data, ext)
+        }
         _ if data.starts_with(b"IIRO")
             || data.starts_with(b"IIRS")
             || data.starts_with(b"MMOR") =>
@@ -196,8 +207,9 @@ fn by_bytes(data: &[u8], ext: Option<&str>) -> Option<&'static str> {
         }
         _ if data.starts_with(b"IIU\0") => "image/x-panasonic-rw2",
         _ if data.starts_with(b"RIFF") && at(8, b"WEBP") => "image/webp",
-        _ if data.starts_with(b"RIFF") && at(8, b"WAVE") => "audio/wav",
-        _ if data.starts_with(b"RIFF") && at(8, b"AVI ") => "video/x-msvideo",
+        // RIFF, its big-endian RIFX and its 64-bit RF64.
+        _ if is_riff(data) && at(8, b"WAVE") => "audio/wav",
+        _ if is_riff(data) && at(8, b"AVI ") => "video/x-msvideo",
         _ if data.starts_with(b"%PDF-") => "application/pdf",
         [0xD0, 0xCF, 0x11, 0xE0, 0xA1, 0xB1, 0x1A, 0xE1, ..] => {
             refine(ext, &OLE_BASED).unwrap_or("application/x-ole-storage")
@@ -211,7 +223,7 @@ fn by_bytes(data: &[u8], ext: Option<&str>) -> Option<&'static str> {
         [0x1A, 0x45, 0xDF, 0xA3, ..] => matroska(data, ext),
         _ if data.starts_with(b"OggS") => refine(ext, &["ogv"]).unwrap_or("audio/ogg"),
         _ if data.starts_with(b"fLaC") => "audio/flac",
-        _ if is_id3(data) => "audio/mpeg",
+        _ if is_id3(data) => refine(ext, &ID3_TAGGED).unwrap_or("audio/mpeg"),
         // An MPEG audio layer II/III frame sync (MPEG-1, -2, -2.5 for III).
         [
             0xFF,
@@ -311,6 +323,12 @@ fn has_dib_header(data: &[u8]) -> bool {
 fn is_id3(data: &[u8]) -> bool {
     matches!(data, [b'I', b'D', b'3', 2..=4, 0, _, s0, s1, s2, s3, ..]
         if [s0, s1, s2, s3].iter().all(|b| **b < 0x80))
+}
+
+fn is_riff(data: &[u8]) -> bool {
+    [b"RIFF", b"RIFX", b"RF64"]
+        .iter()
+        .any(|m| data.starts_with(*m))
 }
 
 /// A bzip2 stream: "BZh", a block size `1`–`9`, then the block magic (π)

@@ -348,3 +348,38 @@ fn a_file_changed_on_disk_is_not_shown_with_its_old_type() {
         std::fs::remove_dir_all(root).ok();
     });
 }
+
+#[test]
+fn an_unindexed_file_is_never_listed_as_a_signed_format_by_name() {
+    runtime().block_on(async {
+        let db = test_db().await;
+        let owner = make_user(db, "ctunidx", "pw").await;
+        let (stor, root) = make_storage(db, &owner).await;
+        let id = stor.id;
+        // Written outside ByteBurrow and never scanned: no row, no bytes read.
+        std::fs::create_dir_all(root.join("u")).expect("mkdir");
+        std::fs::write(root.join("u/fake.jpg"), b"plain text").expect("write");
+        std::fs::write(root.join("u/notes.txt"), b"plain text").expect("write");
+
+        let auth = [(header::AUTHORIZATION, bearer(db, &owner).await)];
+        let list = format!("/api/storage/{id}/entries?path=u");
+        let (status, _, body) = call(db, "GET", &list, &auth, Vec::new()).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let listing: serde_json::Value = serde_json::from_str(&body).expect("json");
+        let type_of = |name: &str| {
+            listing["entries"]
+                .as_array()
+                .expect("entries")
+                .iter()
+                .find(|e| e["path"].as_str().is_some_and(|p| p.ends_with(name)))
+                .map(|e| e["content_type"].clone())
+        };
+        assert_eq!(
+            type_of("fake.jpg"),
+            Some("application/octet-stream".into()),
+            "{body}"
+        );
+        assert_eq!(type_of("notes.txt"), Some("text/plain".into()), "{body}");
+        std::fs::remove_dir_all(root).ok();
+    });
+}

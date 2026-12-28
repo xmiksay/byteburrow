@@ -128,6 +128,9 @@ pub(super) async fn result_handler(
                 if !none {
                     return Err(bad_request("Thumbnails are sent as multipart/form-data"));
                 }
+                // Renditions stored earlier for this hash stay: the bytes
+                // are the same, only a forced re-run on another decoder
+                // could fail where an earlier run succeeded.
                 queue::complete_for_worker(&state.db, id, worker.id).await?
             }
         }

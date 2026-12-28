@@ -174,9 +174,10 @@ pub struct Assignment {
 /// A task's result, posted as JSON to [`result_path`]. A `thumbnails`
 /// result is binary instead: one `multipart/form-data` POST to the same
 /// path, one `image/webp` part per [`THUMBNAIL_SIZES`] name — unless the
-/// content does not decode as an image (its type came from its name over
-/// unrecognised bytes): then [`TaskResult::Thumbnails`] with `none: true`
-/// completes the task with no thumbnails.
+/// content does not decode (an image signature over corrupt or truncated
+/// data): then [`TaskResult::Thumbnails`] with `none: true` completes the
+/// task with no thumbnails. Core keeps any renditions stored earlier for
+/// the hash (same bytes, so only a decoder change could get there).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum TaskResult {

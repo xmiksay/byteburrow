@@ -327,8 +327,11 @@ mod tests {
         let mut photo = entry("p/cat.jpg", false);
         photo.hash = Some(vec![0xab; 32]);
         photo.has_thumbnail = true;
+        // Indexed rows: the type stored from their bytes.
+        photo.content_type = Some("image/jpeg".into());
         let mut pending = entry("p/dog.jpg", false);
         pending.hash = Some(vec![0xcd; 32]);
+        pending.content_type = Some("image/jpeg".into());
         let entries = [
             photo,
             pending,

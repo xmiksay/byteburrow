@@ -426,8 +426,8 @@ size WebP at its long edge, no upscale, EXIF orientation, every format,
 alpha, pixel limit fails permanently, garbage and truncated images yield
 no thumbnails), `src/storage/content_type/tests.rs` (`detect`: specific
 signatures over any name, weak signatures, TIFF → RAW by bytes then name,
-ISO-BMFF brands over the name, ZIP/OLE/RIFF/EBML families, name-only
-fallback, empty file), `worker/src/api.rs` and
+ISO-BMFF brands over the name, ZIP/OLE/RIFF/EBML/ID3 families, BigTIFF and
+RIFX/RF64, a name-only fallback that never claims a signed format, empty file), `worker/src/api.rs` and
 `worker/src/http.rs` (the multipart framing), `src/web/worker/thumbnails.rs`
 (missing/duplicate/unknown size, non-WebP part, oversized part 413, a
 body that fails to stream is a retryable 500),

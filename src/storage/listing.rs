@@ -108,14 +108,14 @@ impl Storage {
                 result.push(fs_entry);
             } else {
                 // Entry exists only in FS
-                tracing::info!("Extra file in FS (not in DB): {}", fs_entry.path);
+                tracing::debug!("Extra file in FS (not in DB): {}", fs_entry.path);
                 result.push(fs_entry);
             }
         }
 
         // Any remaining entries in db_map exist only in DB
         for (path, _) in db_map {
-            tracing::info!("Extra file in DB (not in FS): {}", path);
+            tracing::debug!("Extra file in DB (not in FS): {}", path);
         }
 
         let with_thumbs =

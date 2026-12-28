@@ -4,6 +4,8 @@ const JPEG: &[u8] = b"\xFF\xD8\xFF\xE0\0\x10JFIF";
 const PNG: &[u8] = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR";
 const TIFF_LE: &[u8] = b"II*\0\x08\0\0\0\x10\0";
 const TIFF_BE: &[u8] = b"MM\0*\0\0\0\x08\0\x10";
+const BIGTIFF_LE: &[u8] = b"II+\0\x08\0\0\0\x10\0\0\0\0\0\0\0";
+const BIGTIFF_BE: &[u8] = b"MM\0+\0\x08\0\0\0\0\0\0\0\0\0\x10";
 const CR2: &[u8] = b"II*\0\x10\0\0\0CR\x02\0";
 const ZIP: &[u8] = b"PK\x03\x04\x14\0\0\0";
 const OLE: &[u8] = b"\xD0\xCF\x11\xE0\xA1\xB1\x1A\xE1\0\0";
@@ -50,7 +52,6 @@ fn specific_magic_bytes_win_over_any_name() {
         ("x.gif", b"RIFF\x10\0\0\0WEBPVP8 ", "image/webp"),
         ("report.docx", b"%PDF-1.7\n", "application/pdf"),
         ("a.mp3", b"fLaC\0\0\0\x22", "audio/flac"),
-        ("a.flac", b"ID3\x04\0\0\0\0\x01\x7F", "audio/mpeg"),
         ("a.mp2", b"\xFF\xFD\x90\x04", "audio/mpeg"),
         ("a.mp3", b"\xFF\xFA\x90\x04", "audio/mpeg"),
         ("a.txt", b"BZh91AY&SY\0", "application/x-bzip2"),
@@ -92,7 +93,7 @@ fn an_ftyp_box_of_256_bytes_is_not_an_icon() {
 
 #[test]
 fn tiff_is_refined_to_raw_by_bytes_then_by_name() {
-    for header in [TIFF_LE, TIFF_BE] {
+    for header in [TIFF_LE, TIFF_BE, BIGTIFF_LE, BIGTIFF_BE] {
         check(&[
             ("t.tiff", header, "image/tiff"),
             ("t.TIF", header, "image/tiff"),
@@ -251,6 +252,14 @@ fn containers_take_a_family_extension_only() {
         ("a.doc", OLE, "application/msword"),
         ("a.txt", OLE, "application/x-ole-storage"),
         ("a.wav", b"RIFF\x10\0\0\0WAVEfmt ", "audio/wav"),
+        ("a.wav", b"RF64\xFF\xFF\xFF\xFFWAVEds64", "audio/wav"),
+        ("a.wav", b"RIFX\0\0\0\x10WAVEfmt ", "audio/wav"),
+        ("a.avi", b"RIFX\0\0\0\x10AVI LIST", "video/x-msvideo"),
+        ("a.flac", b"ID3\x04\0\0\0\0\x01\x7F", "audio/flac"),
+        ("a.aac", b"ID3\x04\0\0\0\0\x01\x7F", "audio/aac"),
+        ("a.mp3", b"ID3\x04\0\0\0\0\x01\x7F", "audio/mpeg"),
+        ("a.ogg", b"ID3\x04\0\0\0\0\x01\x7F", "audio/mpeg"),
+        ("noext", b"ID3\x03\0\0\0\0\x01\x7F", "audio/mpeg"),
         ("a.webp", b"RIFF\x10\0\0\0AVI LIST", "video/x-msvideo"),
         ("a.ogv", b"OggS\0\x02", "video/ogg"),
         ("a.mp4", b"OggS\0\x02", "audio/ogg"),
@@ -307,7 +316,6 @@ fn a_name_never_claims_a_format_its_magic_bytes_are_missing_from() {
         "f.mp4",
         "f.mov",
         "f.m4a",
-        "f.pdf",
         "f.zip",
         "f.docx",
         "f.epub",
@@ -319,7 +327,6 @@ fn a_name_never_claims_a_format_its_magic_bytes_are_missing_from() {
         "f.webm",
         "f.ogg",
         "f.flac",
-        "f.mp3",
         "f.rar",
         "f.gz",
         "f.bz2",
@@ -335,6 +342,16 @@ fn a_name_never_claims_a_format_its_magic_bytes_are_missing_from() {
 }
 
 #[test]
+fn a_signature_that_may_follow_leading_bytes_leaves_the_name_to_decide() {
+    check(&[
+        ("a.pdf", b"\r\n\0junk%PDF-1.4", "application/pdf"),
+        ("a.mp3", b"\0\0\0\0\xFF\xFB\x90\x04", "audio/mpeg"),
+        ("layer1.mp3", b"\xFF\xFF\x90\x04", "audio/mpeg"),
+        ("a.txt", b"\r\n\0junk%PDF-1.4", "text/plain"),
+    ]);
+}
+
+#[test]
 fn an_empty_file_has_no_signature_to_claim() {
     check(&[
         ("empty.txt", b"", "text/plain"),
@@ -346,8 +363,10 @@ fn an_empty_file_has_no_signature_to_claim() {
 
 #[test]
 fn a_name_alone_is_only_a_guess_for_unread_files() {
-    assert_eq!(guess_by_name("a.JPG"), "image/jpeg");
-    assert_eq!(guess_by_name("raw.3fr"), "image/x-hasselblad-3fr");
+    assert_eq!(guess_by_name("a.TXT"), "text/plain");
+    assert_eq!(guess_by_name("a.JPG"), OCTET_STREAM);
+    assert_eq!(guess_by_name("raw.3fr"), OCTET_STREAM);
+    assert_eq!(guess_by_name("clip.mp4"), OCTET_STREAM);
     assert_eq!(guess_by_name("dir.d/noext"), OCTET_STREAM);
 }
 
@@ -361,6 +380,10 @@ fn listings_prefer_the_stored_type() {
     assert_eq!(
         listed_content_type("a.txt", EntryType::File, None).as_deref(),
         Some("text/plain")
+    );
+    assert_eq!(
+        listed_content_type("fake.jpg", EntryType::File, None).as_deref(),
+        Some(OCTET_STREAM)
     );
     assert_eq!(
         listed_content_type("d.jpg", EntryType::Directory, None),
