@@ -9,8 +9,14 @@ import {
   isMediaFile,
   getThumbnailUrl,
   sortEntries,
+  fileCategory,
+  entryCategory,
+  thumbSrc,
+  FILE_CATEGORIES,
+  type FileCategory,
 } from './file'
 import type { DirectoryEntry } from '../types'
+import cases from './fileCategory.cases.json'
 
 const entry = (over: Partial<DirectoryEntry>): DirectoryEntry =>
   ({ path: 'x', entry_type: 'File', ...over }) as DirectoryEntry
@@ -60,14 +66,47 @@ describe('file-type predicates', () => {
 
 describe('getThumbnailUrl', () => {
   it('returns null when there is no hash', () => {
-    expect(getThumbnailUrl(entry({ hash: undefined }), 'small')).toBeNull()
-    expect(getThumbnailUrl(entry({ hash: [] }), 'small')).toBeNull()
+    expect(getThumbnailUrl(entry({ hash: undefined, has_thumbnail: true }), 'small')).toBeNull()
+    expect(getThumbnailUrl(entry({ hash: [], has_thumbnail: true }), 'small')).toBeNull()
+  })
+
+  it('returns null when no thumbnail is stored', () => {
+    expect(getThumbnailUrl(entry({ hash: [0, 15, 255] }), 'small')).toBeNull()
+    expect(getThumbnailUrl(entry({ hash: [0, 15, 255], has_thumbnail: false }), 'small')).toBeNull()
   })
 
   it('hex-encodes the hash into the thumbnail path', () => {
-    expect(getThumbnailUrl(entry({ hash: [0, 15, 255] }), 'large')).toBe(
-      '/api/storage/thumbnail/000fff/large',
+    expect(getThumbnailUrl(entry({ hash: [0, 15, 255], has_thumbnail: true }), 'large')).toBe(
+      '/thumbnail/000fff/large',
     )
+  })
+})
+
+describe('thumbSrc', () => {
+  it('builds the public URL only when a thumbnail is stored', () => {
+    expect(thumbSrc('abc', true, 'mini')).toBe('/thumbnail/abc/mini')
+    expect(thumbSrc('abc', false, 'mini')).toBeNull()
+    expect(thumbSrc('abc', undefined, 'mini')).toBeNull()
+    expect(thumbSrc('', true, 'mini')).toBeNull()
+    expect(thumbSrc(null, true, 'mini')).toBeNull()
+  })
+})
+
+describe('fileCategory', () => {
+  // One case table with `content_types_map_to_categories` in src/web/icons.rs.
+  const table: [string | null | undefined, FileCategory][] = [
+    ...(cases as [string | null, FileCategory][]),
+    [undefined, 'file'],
+  ]
+  it.each(table)('%s -> %s', (ct, want) => {
+    expect(fileCategory(ct)).toBe(want)
+    expect(FILE_CATEGORIES).toContain(want)
+  })
+
+  it('maps directories to folder whatever the content type', () => {
+    expect(fileCategory('image/png', true)).toBe('folder')
+    expect(entryCategory(entry({ entry_type: 'Directory' }))).toBe('folder')
+    expect(entryCategory(entry({ content_type: 'video/webm' }))).toBe('video')
   })
 })
 

@@ -1,5 +1,5 @@
 //! A share grants only its subtree for content reached by hash too (#109):
-//! photos, faces, meta and thumbnails. Owners, default-group members and
+//! photos, faces and meta (thumbnails are public by hash, #119). Owners, default-group members and
 //! admins keep the whole storage; a recipient sees only what lies under an
 //! unexpired share root (a symlink in the share pointing out of it does not
 //! count; `%`/`_` in a root are literal). Contact face counts follow the
@@ -27,9 +27,6 @@ fn a_shared_file_shows_only_its_photo_and_face() {
         for key in ["b", "dup", "secret"] {
             assert_eq!(c.meta_status(&auth, key).await, StatusCode::FORBIDDEN);
         }
-        let thumb = |k: &str| format!("/api/storage/thumbnail/{}/small", hex::encode(&c.hashes[k]));
-        assert_eq!(c.get(&auth, &thumb("b")).await.0, StatusCode::FORBIDDEN);
-        assert_eq!(c.get(&auth, &thumb("a")).await.0, StatusCode::NOT_FOUND);
         c.cleanup();
     });
 }

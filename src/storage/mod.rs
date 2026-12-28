@@ -2,10 +2,10 @@ use crate::entity::entry::{self, EntryType};
 use crate::entity::storage;
 use anyhow::{Context, Result};
 use chrono::{DateTime, Utc};
-use sea_orm::{ColumnTrait, EntityTrait, QueryFilter};
+use sea_orm::EntityTrait;
 use serde::{Deserialize, Serialize};
 use std::io;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use tokio::fs;
 use tracing::instrument;
 use uuid::Uuid;
@@ -14,6 +14,7 @@ mod content_type;
 mod copy;
 mod gc;
 mod hash;
+mod listing;
 mod read;
 mod reconcile;
 mod rename;
@@ -22,13 +23,14 @@ mod rows;
 mod temp;
 pub mod thumbnail;
 mod write;
-pub use content_type::determine_content_type;
+pub use content_type::detect;
+pub(crate) use content_type::{SNIFF_LEN, display_type, same_extension};
 pub use gc::purge_storage;
 pub use read::{ByteStream, ObjectStat, etag};
 pub use reconcile::{Reconciled, ScanSummary};
 pub use temp::{TMP_PREFIX, is_temp_name};
 pub use write::WriteError;
-pub(crate) use {gc::lock_referenced, gc::requeue_metadata, rows::same_stat};
+pub(crate) use {gc::lock_referenced, gc::requeue_content, rows::same_stat};
 
 #[derive(Debug, Clone)]
 pub struct Storage {
@@ -69,23 +71,34 @@ pub struct DirectoryEntry {
     pub size: i64,
     pub modified_at: chrono::DateTime<chrono::Utc>,
     pub created_at: chrono::DateTime<chrono::Utc>,
+    /// A file's content type as detected when it was written (`detect`:
+    /// magic bytes, refined by the extension); while its bytes were never
+    /// read, a display-only hint by its name (`display_type`). `null` for
+    /// a directory.
+    pub content_type: Option<String>,
+    /// Stored thumbnails exist for the content (`/thumbnail/{hash}/{size}`,
+    /// every size): `true` only in a DB-merged listing.
+    pub has_thumbnail: bool,
 }
 
 impl From<entry::Model> for DirectoryEntry {
     fn from(model: entry::Model) -> Self {
+        let content_type = display_type(model.content_type, &model.path, model.entry_type);
         Self {
             id: Some(model.id),
             storage_id: Some(model.storage_id),
             user_id: Some(model.user_id),
             group_id: Some(model.group_id),
             parent_id: model.parent_id,
-            path: model.path,
             hash: model.hash,
             entry_type: model.entry_type,
             notify: model.notify,
             size: model.size,
             modified_at: model.modified_at,
             created_at: model.created_at,
+            content_type,
+            has_thumbnail: false,
+            path: model.path,
         }
     }
 }
@@ -143,6 +156,8 @@ impl Storage {
             };
 
             entries.push(DirectoryEntry {
+                content_type: display_type(None, &relative_path, entry_type),
+                has_thumbnail: false,
                 id: None,
                 storage_id: Some(self.model.id),
                 user_id: Some(self.model.default_user),
@@ -162,97 +177,6 @@ impl Storage {
         }
 
         Ok(entries)
-    }
-
-    /// List directory contents from the database for a given subpath within the storage
-    pub async fn list_directory_db(
-        &self,
-        db: &sea_orm::DatabaseConnection,
-        sub_path: &str,
-    ) -> Result<Vec<DirectoryEntry>, sea_orm::DbErr> {
-        let normalized_path = sub_path.trim_matches('/');
-
-        let entries = if normalized_path.is_empty() {
-            // Root directory
-            entry::Entity::find()
-                .filter(entry::Column::StorageId.eq(self.model.id))
-                .filter(entry::Column::ParentId.is_null())
-                .all(db)
-                .await?
-        } else {
-            // Find directory entry first
-            let dir_path = normalized_path.to_string();
-
-            let directory = entry::Entity::find()
-                .filter(entry::Column::StorageId.eq(self.model.id))
-                .filter(entry::Column::Path.eq(&dir_path))
-                .one(db)
-                .await?;
-
-            match directory {
-                Some(dir) => {
-                    // Get children
-                    entry::Entity::find()
-                        .filter(entry::Column::StorageId.eq(self.model.id))
-                        .filter(entry::Column::ParentId.eq(dir.id))
-                        .all(db)
-                        .await?
-                }
-                None => {
-                    // directory not in DB, return empty list (FS will provide entries)
-                    Vec::new()
-                }
-            }
-        };
-
-        Ok(entries.into_iter().map(DirectoryEntry::from).collect())
-    }
-
-    /// [`Self::list_visible`] (bounded by storage path `within`) merged with
-    /// the entries' DB rows (ids, hash, owner).
-    pub async fn list_directory(
-        &self,
-        db: &sea_orm::DatabaseConnection,
-        sub_path: &str,
-        within: &str,
-    ) -> Result<Vec<DirectoryEntry>, sea_orm::DbErr> {
-        let fs_entries = self
-            .list_visible(sub_path, within)
-            .await
-            .map_err(|e| sea_orm::DbErr::Custom(format!("Filesystem error: {}", e)))?;
-
-        let db_entries = self.list_directory_db(db, sub_path).await?;
-
-        let mut db_map: std::collections::HashMap<String, DirectoryEntry> = db_entries
-            .into_iter()
-            .map(|e| (e.path.clone(), e))
-            .collect();
-
-        let mut result = Vec::new();
-
-        for mut fs_entry in fs_entries {
-            if let Some(db_entry) = db_map.remove(&fs_entry.path) {
-                // Entry exists in both FS and DB
-                fs_entry.id = db_entry.id;
-                fs_entry.hash = db_entry.hash;
-                fs_entry.notify = db_entry.notify;
-                fs_entry.user_id = db_entry.user_id;
-                fs_entry.group_id = db_entry.group_id;
-
-                result.push(fs_entry);
-            } else {
-                // Entry exists only in FS
-                tracing::info!("Extra file in FS (not in DB): {}", fs_entry.path);
-                result.push(fs_entry);
-            }
-        }
-
-        // Any remaining entries in db_map exist only in DB
-        for (path, _) in db_map {
-            tracing::info!("Extra file in DB (not in FS): {}", path);
-        }
-
-        Ok(result)
     }
 
     /// Metadata for one entry (`fs::metadata` on the safely resolved path).
@@ -291,15 +215,19 @@ impl Storage {
     /// Read at most `max_len` leading bytes of a file.
     #[instrument(skip_all)]
     pub async fn read_file_prefix(&self, sub_path: &str, max_len: u64) -> io::Result<Vec<u8>> {
-        use tokio::io::AsyncReadExt;
-
         let full_path = self.resolve_safe_path(sub_path).await?;
-        let file = fs::File::open(&full_path).await?;
-        let mut buf = Vec::with_capacity(max_len as usize);
-        let mut limited = file.take(max_len);
-        limited.read_to_end(&mut buf).await?;
-        Ok(buf)
+        read_prefix(&full_path, max_len).await
     }
+}
+
+/// Read at most `max_len` leading bytes of the file at `full_path`.
+pub(crate) async fn read_prefix(full_path: &Path, max_len: u64) -> io::Result<Vec<u8>> {
+    use tokio::io::AsyncReadExt;
+
+    let file = fs::File::open(full_path).await?;
+    let mut buf = Vec::with_capacity(max_len as usize);
+    file.take(max_len).read_to_end(&mut buf).await?;
+    Ok(buf)
 }
 
 /// [`EntryStat`] of `fs::metadata` output.

@@ -33,16 +33,22 @@ pub const KIND_FACE_REMATCH: &str = "face_rematch";
 /// stays in core).
 pub const KIND_GEOCODE: &str = "geocode";
 
+/// WebP thumbnails of an image (#119). Worker-only: core's runner never
+/// runs it, with no worker the task waits (ADR 0010 decision 4) and the
+/// clients show a type icon.
+pub const KIND_THUMBNAILS: &str = byteburrow_worker::api::KIND_THUMBNAILS;
+
 /// The kinds core executes itself. `metadata` is also a worker kind: the
 /// runner leaves it to workers while one serving it is alive
 /// ([`claimable_core_kinds`]).
 pub const CORE_KINDS: [&str; 4] = [KIND_HASH, KIND_METADATA, KIND_FACE_REMATCH, KIND_GEOCODE];
 
 /// The kinds a worker may be assigned (intersected with its `hello.ops`).
-pub const WORKER_KINDS: [&str; 1] = [KIND_METADATA];
+pub const WORKER_KINDS: [&str; 2] = [KIND_METADATA, KIND_THUMBNAILS];
 
 /// The kinds core's runner claims: all of [`CORE_KINDS`], minus the worker
-/// kinds a live worker serves (`served` — [`served_kinds`]).
+/// kinds a live worker serves (`served` — [`served_kinds`]). A worker kind
+/// outside [`CORE_KINDS`] (`thumbnails`) is never among them.
 pub fn claimable_core_kinds(served: &[String]) -> Vec<&'static str> {
     CORE_KINDS
         .into_iter()
@@ -177,10 +183,17 @@ fn rehash_params(entry_id: Uuid, size: u64, modified_at: DateTime<Utc>) -> serde
     json!({ "entry_id": entry_id, "size": size, "mtime": modified_at.timestamp_micros() })
 }
 
-/// Queue the per-content processing for `hash` unless it already ran (or
-/// is queued/running); a `failed` one is re-armed. Call it in the transaction that makes an entry reference `hash`: the hash lock
+/// Queue the per-content processing for `hash`, of the detected
+/// `content_type` (`storage::detect`), unless it already ran (or is
+/// queued/running); a `failed` one is re-armed. `metadata` always (its run
+/// skips non-images), `thumbnails` for a thumbnailable type only. Call it in
+/// the transaction that makes an entry reference `hash`: the hash lock
 /// orders it against a concurrent garbage collection of the same content.
-pub async fn enqueue_content<C: ConnectionTrait>(db: &C, hash: &[u8]) -> Result<(), DbErr> {
+pub async fn enqueue_content<C: ConnectionTrait>(
+    db: &C,
+    hash: &[u8],
+    content_type: &str,
+) -> Result<(), DbErr> {
     lock_hash(db, hash).await?;
     enqueue(
         db,
@@ -190,7 +203,29 @@ pub async fn enqueue_content<C: ConnectionTrait>(db: &C, hash: &[u8]) -> Result<
         "",
         OnExisting::RearmFailed,
     )
-    .await
+    .await?;
+    enqueue_thumbnails(db, hash, content_type, OnExisting::RearmFailed).await?;
+    Ok(())
+}
+
+/// Queue `thumbnails` for `hash` when its detected `content_type` is one
+/// the worker renders ([`is_thumbnailable`]); `true` when it is. Like
+/// [`enqueue_content`], call it in the transaction that references `hash`
+/// — also when a rename re-detects the type of existing content.
+///
+/// [`is_thumbnailable`]: byteburrow_worker::api::is_thumbnailable
+pub async fn enqueue_thumbnails<C: ConnectionTrait>(
+    db: &C,
+    hash: &[u8],
+    content_type: &str,
+    on_existing: OnExisting,
+) -> Result<bool, DbErr> {
+    if !byteburrow_worker::api::is_thumbnailable(content_type) {
+        return Ok(false);
+    }
+    lock_hash(db, hash).await?;
+    enqueue(db, hash, KIND_THUMBNAILS, json!({}), "", on_existing).await?;
+    Ok(true)
 }
 
 /// [`lock_hash`] every hash a transaction is about to touch, once each and in

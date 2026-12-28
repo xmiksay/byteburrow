@@ -25,6 +25,68 @@ pub const TOKEN_PREFIX: &str = "bbwrk_";
 /// EXIF extraction (the first op).
 pub const KIND_METADATA: &str = "metadata";
 
+/// Downscaled WebP renditions of an image (#119): worker-only, core never
+/// decodes or encodes images (ADR 0010 decisions 4, 8).
+pub const KIND_THUMBNAILS: &str = "thumbnails";
+
+/// The content types a `thumbnails` task is queued for — the formats the
+/// worker decodes (GIF: its first frame). HEIC, RAW, video and PDF get a
+/// type icon only.
+pub const THUMBNAIL_TYPES: [&str; 6] = [
+    "image/jpeg",
+    "image/png",
+    "image/webp",
+    "image/gif",
+    "image/tiff",
+    "image/bmp",
+];
+
+/// Whether content of `content_type` gets a `thumbnails` task.
+pub fn is_thumbnailable(content_type: &str) -> bool {
+    THUMBNAIL_TYPES.contains(&content_type)
+}
+
+/// The thumbnail sizes: name (the multipart part name and the file suffix)
+/// and the long edge in pixels. A smaller image keeps its own size (never
+/// upscaled), so every size is always produced.
+pub const THUMBNAIL_SIZES: [(&str, u32); 3] = [("mini", 128), ("small", 384), ("large", 1280)];
+
+/// Largest single thumbnail part core accepts.
+pub const MAX_THUMBNAIL_BYTES: usize = 2 * 1024 * 1024;
+
+/// The content type of every thumbnail part (and of the public route).
+pub const THUMBNAIL_CONTENT_TYPE: &str = "image/webp";
+
+/// Whether `data` starts like a WebP file (`RIFF` <size> `WEBP`).
+pub fn is_webp(data: &[u8]) -> bool {
+    data.len() >= 12 && &data[0..4] == b"RIFF" && &data[8..12] == b"WEBP"
+}
+
+/// A `thumbnails` result body: one `multipart/form-data` part per size,
+/// named by the size, `image/webp`. `boundary` must not occur in any part
+/// (pass the [`multipart_content_type`] made from the same boundary).
+pub fn thumbnail_multipart(boundary: &str, parts: &[(&str, &[u8])]) -> Vec<u8> {
+    let mut body = Vec::new();
+    for (name, data) in parts {
+        body.extend_from_slice(
+            format!(
+                "--{boundary}\r\nContent-Disposition: form-data; name=\"{name}\"; \
+                 filename=\"{name}.webp\"\r\nContent-Type: {THUMBNAIL_CONTENT_TYPE}\r\n\r\n"
+            )
+            .as_bytes(),
+        );
+        body.extend_from_slice(data);
+        body.extend_from_slice(b"\r\n");
+    }
+    body.extend_from_slice(format!("--{boundary}--\r\n").as_bytes());
+    body
+}
+
+/// The `Content-Type` of a [`thumbnail_multipart`] body.
+pub fn multipart_content_type(boundary: &str) -> String {
+    format!("multipart/form-data; boundary={boundary}")
+}
+
 /// The control channel's path on core.
 pub const WS_PATH: &str = "/api/worker/ws";
 
@@ -109,12 +171,22 @@ pub struct Assignment {
     pub name: Option<String>,
 }
 
-/// A task's result, posted as JSON to [`result_path`]. Binary results
-/// (thumbnails, #119) will come as `multipart/form-data` to the same path.
+/// A task's result, posted as JSON to [`result_path`]. A `thumbnails`
+/// result is binary instead: one `multipart/form-data` POST to the same
+/// path, one `image/webp` part per [`THUMBNAIL_SIZES`] name — unless the
+/// content does not decode (an image signature over corrupt or truncated
+/// data): then [`TaskResult::Thumbnails`] with `none: true` completes the
+/// task with no thumbnails. Core keeps any renditions stored earlier for
+/// the hash (same bytes, so only a decoder change could get there).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum TaskResult {
     Metadata(ExifMetadata),
+    /// `{"kind": "thumbnails", "none": true}`: done, no renditions. Core
+    /// refuses `none: false` (renditions travel as multipart).
+    Thumbnails {
+        none: bool,
+    },
 }
 
 #[cfg(test)]
@@ -178,9 +250,39 @@ mod tests {
     }
 
     #[test]
+    fn no_thumbnails_is_a_json_result() {
+        let wire =
+            serde_json::to_value(Envelope::new(TaskResult::Thumbnails { none: true })).unwrap();
+        assert_eq!(wire, json!({"v": 1, "kind": "thumbnails", "none": true}));
+    }
+
+    #[test]
     fn unknown_types_are_rejected() {
         let bad = json!({"v": 1, "type": "launch_missiles"});
         assert!(serde_json::from_value::<Envelope<WorkerMessage>>(bad).is_err());
+    }
+
+    #[test]
+    fn thumbnail_contract() {
+        assert!(is_thumbnailable("image/jpeg") && is_thumbnailable("image/gif"));
+        assert!(!is_thumbnailable("image/heic") && !is_thumbnailable("video/mp4"));
+        assert!(is_webp(b"RIFF\x10\0\0\0WEBPVP8 "));
+        assert!(!is_webp(b"RIFF\x10\0\0\0WAVE") && !is_webp(b"RIFF"));
+        let edges: Vec<u32> = THUMBNAIL_SIZES.iter().map(|(_, px)| *px).collect();
+        assert!(edges.is_sorted(), "sizes ascend: {edges:?}");
+    }
+
+    #[test]
+    fn thumbnail_multipart_frames_every_part() {
+        let body = thumbnail_multipart("XyZ", &[("mini", b"ab"), ("large", b"cd")]);
+        let text = String::from_utf8(body).unwrap();
+        assert!(text.starts_with("--XyZ\r\nContent-Disposition: form-data; name=\"mini\""));
+        assert!(text.contains("Content-Type: image/webp\r\n\r\nab\r\n--XyZ\r\n"));
+        assert!(text.ends_with("cd\r\n--XyZ--\r\n"), "{text}");
+        assert_eq!(
+            multipart_content_type("XyZ"),
+            "multipart/form-data; boundary=XyZ"
+        );
     }
 
     #[test]

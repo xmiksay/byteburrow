@@ -2294,64 +2294,6 @@
         ]
       }
     },
-    "/api/storage/thumbnail/{hash}/{size}": {
-      "get": {
-        "tags": [
-          "thumbnail"
-        ],
-        "summary": "Thumbnail endpoint - serves thumbnail by entry hash (requires access to a\nstorage entry with this content hash, same gate as `get_meta_handler`)\nGET /api/storage/thumbnail/{hash}/{size}",
-        "operationId": "thumbnail_handler",
-        "parameters": [
-          {
-            "name": "hash",
-            "in": "path",
-            "description": "Entry hash",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          },
-          {
-            "name": "size",
-            "in": "path",
-            "description": "Thumbnail size (small, large, mini)",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          }
-        ],
-        "responses": {
-          "200": {
-            "description": "Thumbnail image",
-            "content": {
-              "image/png": {}
-            }
-          },
-          "400": {
-            "description": "Invalid hash or size"
-          },
-          "403": {
-            "description": "Access denied to this content",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            }
-          },
-          "404": {
-            "description": "Thumbnail not found"
-          }
-        },
-        "security": [
-          {
-            "bearer": []
-          }
-        ]
-      }
-    },
     "/api/storage/{id}": {
       "get": {
         "tags": [
@@ -4632,9 +4574,17 @@
           "notify",
           "size",
           "modified_at",
-          "created_at"
+          "created_at",
+          "has_thumbnail"
         ],
         "properties": {
+          "content_type": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "A file's content type as detected when it was written (`detect`:\nmagic bytes, refined by the extension); while its bytes were never\nread, a display-only hint by its name (`display_type`). `null` for\na directory."
+          },
           "created_at": {
             "type": "string",
             "format": "date-time"
@@ -4648,6 +4598,10 @@
               "null"
             ],
             "format": "uuid"
+          },
+          "has_thumbnail": {
+            "type": "boolean",
+            "description": "Stored thumbnails exist for the content (`/thumbnail/{hash}/{size}`,\nevery size): `true` only in a DB-merged listing."
           },
           "hash": {
             "type": [
@@ -5528,7 +5482,8 @@
         "type": "object",
         "required": [
           "hash",
-          "keywords"
+          "keywords",
+          "has_thumbnail"
         ],
         "properties": {
           "date": {
@@ -5538,6 +5493,10 @@
             ],
             "format": "date-time",
             "description": "When the photo was taken (EXIF `DateTimeOriginal`), RFC 3339 in UTC\nlike every other API timestamp. Without an EXIF offset the civil time\nis stored as UTC, so the UTC wall clock is the camera's; the year /\nmonth / day listings bucket by UTC too."
+          },
+          "has_thumbnail": {
+            "type": "boolean",
+            "description": "Stored thumbnails exist (`/thumbnail/{hash}/{size}`, every size)."
           },
           "hash": {
             "type": "string"
@@ -5700,7 +5659,8 @@
           "can_write",
           "user_ids",
           "group_ids",
-          "created_at"
+          "created_at",
+          "has_thumbnail"
         ],
         "properties": {
           "can_write": {
@@ -5730,6 +5690,22 @@
           },
           "has_public_link": {
             "type": "boolean"
+          },
+          "has_thumbnail": {
+            "type": "boolean",
+            "description": "Stored thumbnails exist for `hash` (`/thumbnail/{hash}/{size}`):\nlooked up only in `with-me`, where a single-file share has no\nlisting to say so; `false` elsewhere."
+          },
+          "hash": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "integer",
+              "format": "int32",
+              "minimum": 0
+            },
+            "description": "The shared entry's content hash, as in a listing (`null` for a\ndirectory or content not hashed yet)."
           },
           "id": {
             "type": "string",
@@ -6111,7 +6087,7 @@
     },
     {
       "name": "thumbnail",
-      "description": "Thumbnail and hash operations"
+      "description": "Content processing triggers (hash, metadata, thumbnails)"
     },
     {
       "name": "meta",

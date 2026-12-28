@@ -31,6 +31,8 @@ pub struct PhotoResponse {
     /// month / day listings bucket by UTC too.
     pub date: Option<chrono::DateTime<chrono::Utc>>,
     pub keywords: Vec<String>,
+    /// Stored thumbnails exist (`/thumbnail/{hash}/{size}`, every size).
+    pub has_thumbnail: bool,
 }
 
 pub fn router() -> Router<Arc<AppState>> {
@@ -78,6 +80,11 @@ async fn visible_photos(
         }
     }
 
+    let with_thumbs = crate::storage::thumbnail::present(
+        db,
+        grouped.iter().map(|(p, _)| p.hash.clone()).collect(),
+    )
+    .await?;
     let mut out = Vec::with_capacity(grouped.len());
     for (p, entries) in grouped {
         let reached = access.first_reachable(&entries, false, db).await?;
@@ -85,6 +92,7 @@ async fn visible_photos(
             continue;
         }
         out.push(PhotoResponse {
+            has_thumbnail: with_thumbs.contains(&p.hash),
             hash: hex::encode(&p.hash),
             storage_id: reached.map(|e| e.storage_id),
             path: reached.map(|e| e.path.clone()),

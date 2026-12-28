@@ -176,6 +176,8 @@ impl Storage {
         hash: Vec<u8>,
     ) -> Result<entry::Model, WriteError> {
         let stat = super::entry_stat(&fs::metadata(tmp.path()).await?);
+        let header = super::read_prefix(tmp.path(), super::SNIFF_LEN).await?;
+        let content_type = super::detect(rel, &header);
         let txn = db.begin().await?;
         let parent_id = self.ensure_ancestors(&txn, rel).await?;
         let old = lock_path_row(&txn, self.model.id, rel).await?;
@@ -197,15 +199,16 @@ impl Storage {
                     size: stat.size as i64,
                     modified_at: stat.modified_at,
                     hash: Some(hash.clone()),
+                    content_type: Some(content_type),
                 },
             )
             .await?;
         let orphans = gc_hashes(&txn, stale).await?;
-        queue::enqueue_content(&txn, &hash).await?;
+        queue::enqueue_content(&txn, &hash, content_type).await?;
         fs::rename(tmp.path(), full).await?;
         tmp.disarm();
         txn.commit().await?;
-        remove_thumbnails(&orphans).await;
+        remove_thumbnails(db, &orphans).await;
         queue::wake();
         Ok(row)
     }
@@ -252,12 +255,13 @@ impl Storage {
                     size: 0,
                     modified_at: stat.modified_at,
                     hash: None,
+                    content_type: None,
                 },
             )
             .await?;
         let orphans = gc_hashes(&txn, stale).await?;
         txn.commit().await?;
-        remove_thumbnails(&orphans).await;
+        remove_thumbnails(db, &orphans).await;
         Ok(row)
     }
 
@@ -298,7 +302,7 @@ impl Storage {
         let orphans = gc_hashes(&txn, hashes).await?;
         remove_fs(&full).await?;
         txn.commit().await?;
-        remove_thumbnails(&orphans).await;
+        remove_thumbnails(db, &orphans).await;
         Ok(())
     }
 

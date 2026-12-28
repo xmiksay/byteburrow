@@ -128,9 +128,8 @@ A PC on the LAN already runs the face-embedding service and will run llama.cpp
    static icon for the type category (image, video, audio, PDF, text/code,
    archive, office document, generic). The worker produces thumbnails for
    the types it can render (images first; video frames and PDF pages may
-   follow). Implemented with the worker (#94); until then the authenticated
-   `GET /api/storage/thumbnail/{hash}/{size}` serves whatever exists and the
-   frontend shows a placeholder on 404.
+   follow). **Implemented in #119** (see the thumbnails amendment below); the
+   authenticated `GET /api/storage/thumbnail/{hash}/{size}` is gone.
 9. **Everything a task needs travels with the task; the worker has no
    access to the DB or to storages.** Examples beyond images: a video frame
    or PDF page, film metadata and poster, subtitles.
@@ -199,8 +198,9 @@ re-match is a queued task (`POST /api/face/rematch` → 202). The worker API
   sized so a slow keyword call doesn't block faces (split ops if not).
 - Pipeline passes the decoded image between plugins without copies; peak
   worker memory per image ≈ one decode.
-- Thumbnail response shape (multipart vs. one size per call) — pick the one
-  that keeps core code simplest.
+- ~~Thumbnail response shape (multipart vs. one size per call)~~ — decided
+  in #119: one `multipart/form-data` POST with every size (see the
+  thumbnails amendment).
 
 ## Amendment (2026-12-28, #118): WebSocket control, HTTP data, EXIF on the worker
 
@@ -235,7 +235,7 @@ Decided in #94/#118; supersedes decision 3's claim long-poll and its
    original never blocks the control channel: `GET
    /api/worker/tasks/{id}/content` (the shared read API and response
    builder, Range) and `POST /api/worker/tasks/{id}/result` (JSON now;
-   `multipart/form-data` for thumbnails in #119). Both answer 404 unless the
+   `multipart/form-data` for thumbnails since #119). Both answer 404 unless the
    task is leased (unexpired) to the calling worker; the worker then drops
    the task without reporting a failure (its lease is gone). Content
    garbage-collected after the assignment completes the task in core (404);
@@ -349,3 +349,118 @@ the worker serving it was last seen outside the grace window).
   rustc); runtime `.so` loading is given up deliberately. If third-party
   binary plugins are ever needed, that is a new ADR with a C-stable ABI.
 - Re-processing after a model change = re-enqueue tasks of that `kind`.
+
+## Amendment (2026-12-28, #119): thumbnails on the worker
+
+Implements decision 8 with the decision-4 rule (worker offline → wait,
+icons meanwhile).
+
+1. **Task kind `thumbnails`**, worker-only: in `queue::WORKER_KINDS`, never
+   in `CORE_KINDS`, so core's runner never claims it — not even with no
+   worker (it is not part of amendment 5's grace-window fallback). It is
+   queued with `metadata` by `queue::enqueue_content` (the write path, copy,
+   the re-hash of a scan/inotify change) for content whose **detected
+   content type** — `storage::detect(name, header)`, stored in
+   `entry.content_type` at write time (ADR 0011 note) — is one of
+   `api::THUMBNAIL_TYPES`: JPEG, PNG, WebP, GIF (first frame), TIFF, BMP;
+   deduplicated per hash like every content kind. Magic bytes decide the
+   format family and the extension only refines within it (a JPEG named
+   `.txt` is a JPEG; a TIFF header named `.nef`/`.dng`/… is that camera
+   RAW, else a TIFF; ISO-BMFF goes by its `ftyp` brand, so a HEIC named
+   `.mp4` is HEIC, an unknown brand takes an ISO-BMFF extension or an
+   audio/video/image one without a signature of its own); the name-only
+   display hint readers show for a file never read (ADR 0011 note,
+   `display_type`) is never stored and never queues a task;
+   only bytes recognising nothing leave the type to the extension, and
+   only to one without a signature of its own (text, JSON, SVG, …) — a
+   text named `.jpg` or an empty `.nef` is `application/octet-stream`,
+   since every format `detect` knows starts with its magic bytes. HEIC,
+   RAW, video, PDF and other content get no task (an icon). A rename that changes the extension re-detects the type from the
+   file's bytes and queues by the new one. Assignment re-runs `detect` on
+   the bytes and name of the entries holding the hash, preferring one whose
+   type is one of the six (one hash may be `x.tif` and `x.nef`), and
+   settles the task only when none is. (Replaces the extension veto of the
+   previous fix round: the name never contradicts the bytes.)
+2. **Rendering** (`worker/src/ops/thumbnails.rs`): the `image` crate (those
+   six decoders only) and lossy WebP through libwebp (`webp` crate, built
+   from bundled C sources and linked statically — no system library, the
+   musl release builds it). Sizes `mini` 128, `small` 384, `large` 1280 px
+   on the long edge (`api::THUMBNAIL_SIZES`), aspect kept, EXIF orientation
+   applied, never upscaled — a small image yields its own size, so every
+   size always exists; quality `THUMBNAIL_QUALITY` (default 80). Images
+   over `THUMBNAIL_MAX_PIXELS` (default 100 MP) or the decoder's
+   allocation limit fail permanently before their pixels are allocated
+   (`task.last_error` says why a real image has none).
+   Content that does not decode at all — an image signature over corrupt
+   or truncated data — is the safety net's case: the worker posts the JSON
+   result `{"v":1,"kind":"thumbnails","none":true}` (`TaskResult::Thumbnails`),
+   core completes the task (fenced like any result) and records no
+   `thumbnail` row — done, not failed. The worker logs the decoder's error
+   (info, in the task's span), so a corrupt real image can be told from a
+   non-image. Core's dependency tree gains no image crate: it never
+   decodes or encodes an image.
+3. **Result = one `multipart/form-data` POST** to the result endpoint, one
+   `image/webp` part per size, named by the size (`api::thumbnail_multipart`;
+   the JSON path stays for `metadata`). Core (`src/web/worker/thumbnails.rs`)
+   requires exactly the three known size names, each part `image/webp`, at
+   most 2 MiB (`api::MAX_THUMBNAIL_BYTES`, enforced while the part streams;
+   the route's body limit is the sum plus framing) and starting with
+   `RIFF….WEBP` — else 400/413 and nothing is written. Then, in one
+   transaction (`storage::thumbnail::store`): the hash lock, the fence on the
+   worker still holding the task (a result for a lost lease writes nothing,
+   404), the files — `{THUMBNAIL_STORAGE}/{h[0..4]}/{h[4..6]}/{h[6..]}_{size}.webp`,
+   each through a temp file and a rename — and a `thumbnail(hash)` presence
+   row (migration `m20261228_000003_thumbnail`), only while an entry still
+   references the content. GC deletes the row in its transaction and the
+   files after its commit.
+4. **Public route and listings**: `GET /thumbnail/{hash}/{size}` as decision
+   8 describes (`src/web/thumbnail.rs`; not in the OpenAPI spec, which
+   documents `/api` only). Directory listings (owner, recipient, share
+   token) carry `content_type` (the stored `entry.content_type` from
+   `storage::detect`; for a file whose bytes were never read, a
+   display-only hint by its name — `display_type`, never stored, never
+   queueing) and `has_thumbnail`, photos
+   `has_thumbnail` — joined from `thumbnail` with one query per listing, no
+   filesystem probe. Icons are Lucide SVGs (ISC) in
+   `frontend/public/icons/`, embedded on their own and served at
+   `/icons/{category}.svg`; the HTML/Kodi index shows the mini thumbnail or
+   the icon per row (`web::icons::category`; the SPA has the twin mapping).
+
+Validated by (#119): `worker/src/ops/thumbnails/tests.rs` (fit maths, every
+size WebP at its long edge, no upscale, EXIF orientation, every format,
+alpha, pixel limit fails permanently, garbage and truncated images yield
+no thumbnails), `src/storage/content_type/tests.rs` (`detect`: specific
+signatures over any name, weak signatures, TIFF → RAW by bytes then name,
+ISO-BMFF brands over the name, an unknown brand taking only a
+signatureless media extension, ZIP/OLE/RIFF/EBML/ID3 families, BigTIFF and
+RIFX/RF64, a name-only fallback that never claims a signed format, empty
+file; `display_type`: the stored type first, else the name hint), `worker/src/api.rs` and
+`worker/src/http.rs` (the multipart framing), `src/web/worker/thumbnails.rs`
+(missing/duplicate/unknown size, non-WebP part, oversized part 413, a
+body that fails to stream is a retryable 500),
+`src/storage/thumbnail.rs` (path layout, hash/size validation, staged
+writes; a rename failing midway leaves no file and no row of a first set
+and keeps the row and placed files of a re-store), `src/storage/gc.rs`
+(a late GC keeps files a `thumbnail` row claims again), `src/web/icons.rs` (category mapping, every icon embedded),
+`src/job/queue/tests.rs` (thumbnails never claimable by core),
+`src/web/worker/data.rs` (the "no thumbnails" result), `src/web/index.rs`
+(`rows_show_the_mini_thumbnail_or_the_type_icon`) and
+`tests/integration/thumbnail_integration.rs` (only common images queued and
+core's runner never runs them; the public route without login, immutable
+headers, 400 before any filesystem access incl. traversal, 404 when
+missing; icons; invalid or foreign results write nothing; GC removes row
+and files; a real worker renders, `has_thumbnail` flips, the index shows
+the mini thumbnail), `tests/integration/security_hardening_integration.rs`
+(the authenticated route is gone),
+`tests/integration/thumbnail_requeue_integration.rs` (a rename queues
+thumbnails only when the bytes allow an image — text renamed `.bmp` never,
+a TIFF leaving the RAW family yes; force re-hash re-arms a failed thumbnails task),
+`tests/integration/content_type_integration.rs` (a JPEG uploaded as `.txt`
+is stored, listed, served and PROPFIND-ed as `image/jpeg` and queued; a
+`.nef` TIFF is RAW with no task, an extension-less TIFF a queued TIFF, a
+HEIC named `.mp4` HEIC, text named `.png` and an empty `.jpg`
+`application/octet-stream` with no task; an unindexed `foto.jpg` of text
+is listed and PROPFIND-ed with the hint `image/jpeg` but stored as
+`application/octet-stream` with no task once hashed; rename and copy retype and requeue; a re-hash types
+a file changed outside; a "no thumbnails" result completes the task with no
+row).

@@ -10,6 +10,7 @@ const entry = (path: string, entry_type: DirectoryEntry['entry_type'], tags: str
   modified_at: '2024-01-01T00:00:00Z',
   created_at: '2024-01-01T00:00:00Z',
   notify: false,
+  has_thumbnail: false,
   tags,
 })
 

@@ -98,7 +98,11 @@ Phase 2 is complete.
    1. ~~#118 worker crate (`worker/`, shared `api` feature), WebSocket
       control + HTTP data API, worker tokens (admin page, CLI), EXIF on the
       worker with a core fallback (ADR 0010 amendment 2026-12-28).~~ Done.
-   2. #119 thumbnails and type icons (stored by core, served publicly).
+   2. ~~#119 thumbnails and type icons (stored by core, served publicly).~~
+      Done — worker-only `thumbnails` kind (lossy WebP, mini/small/large),
+      one multipart result, public `/thumbnail/{hash}/{size}`, Lucide type
+      icons at `/icons/`, `has_thumbnail` in the listings (ADR 0010
+      amendment, #119).
    3. #120 **face recognition on pgvector** (ADR 0019/0020): `halfvec`
       embeddings, SQL kNN matching, rematch and unknown-face clustering;
       `services/face-embed` merged into the worker.

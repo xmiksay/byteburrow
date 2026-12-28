@@ -20,10 +20,13 @@ use crate::entity::entry::{self, EntryType};
 use crate::job::queue;
 
 /// Whether a row already describes the path on disk: any non-file whose
-/// kind matches, or a hashed file with the same size and mtime.
+/// kind matches, or a hashed and typed file with the same size and mtime.
+/// A hashed file without a type (indexed before `entry.content_type`
+/// existed) counts as changed, so a scan re-hashes it and stores its type.
 fn unchanged(row: &entry::Model, stat: &EntryStat) -> bool {
     row.entry_type == stat.entry_type
-        && (stat.entry_type != EntryType::File || (row.hash.is_some() && same_stat(row, stat)))
+        && (stat.entry_type != EntryType::File
+            || (row.hash.is_some() && row.content_type.is_some() && same_stat(row, stat)))
 }
 
 /// What [`Storage::reconcile_path`] found.
@@ -33,7 +36,8 @@ pub enum Reconciled {
     Unchanged,
     /// A new row was inserted (a file's hashing is queued).
     Created,
-    /// The file changed (or was never hashed); its re-hash is queued.
+    /// The file changed (or was never hashed or typed); its re-hash is
+    /// queued.
     Changed,
     /// Nothing on disk; any rows were dropped.
     Missing,
@@ -104,7 +108,7 @@ impl Storage {
         };
         let orphans = gc_hashes(&txn, stale).await?;
         txn.commit().await?;
-        remove_thumbnails(&orphans).await;
+        remove_thumbnails(db, &orphans).await;
         if outcome != Reconciled::Unchanged {
             queue::wake();
         }
@@ -142,7 +146,7 @@ impl Storage {
         let hashes = self.delete_rows(&txn, rel).await?;
         let orphans = gc_hashes(&txn, hashes).await?;
         txn.commit().await?;
-        remove_thumbnails(&orphans).await;
+        remove_thumbnails(db, &orphans).await;
         Ok(())
     }
 
@@ -186,10 +190,13 @@ impl Storage {
                         queue::OnExisting::RearmIfChanged,
                     )
                     .await?;
+                } else {
+                    // Unchanged bytes: the type follows the new name.
+                    self.retype_moved(&txn, &row, &stale, to, to).await?;
                 }
                 let orphans = gc_hashes(&txn, stale).await?;
                 txn.commit().await?;
-                remove_thumbnails(&orphans).await;
+                remove_thumbnails(db, &orphans).await;
                 queue::wake();
                 Ok(())
             }
@@ -336,6 +343,7 @@ impl Storage {
                     size: stat.size as i64,
                     modified_at: stat.modified_at,
                     hash: None,
+                    content_type: None,
                 },
             )
             .await?;

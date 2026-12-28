@@ -10,6 +10,11 @@ export default defineConfig({
         target: 'http://localhost:3000',
         changeOrigin: true,
       },
+      // Public thumbnails (#119) live outside /api; /icons is in public/.
+      '/thumbnail': {
+        target: 'http://localhost:3000',
+        changeOrigin: true,
+      },
     },
   },
 })

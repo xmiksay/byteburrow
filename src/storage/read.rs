@@ -10,8 +10,8 @@
 //! the storage root (a symlink leaving it is refused), and only regular files
 //! are streamed — a FIFO, socket or device node is `NotFound`, never opened.
 
-use super::{DirectoryEntry, Storage, determine_content_type, is_temp_name};
-use crate::entity::entry::EntryType;
+use super::{DirectoryEntry, SNIFF_LEN, Storage, detect, is_temp_name};
+use crate::entity::entry::{self, EntryType};
 use bytes::Bytes;
 use chrono::{DateTime, Utc};
 use futures_util::Stream;
@@ -33,9 +33,10 @@ pub struct ObjectStat {
     pub modified_at: DateTime<Utc>,
     /// Strong validator derived from size + mtime in µs ([`etag`]).
     pub etag: String,
-    /// Detected MIME type (by extension, else magic bytes); empty for
-    /// anything but a regular file.
-    pub content_type: &'static str,
+    /// The file's content type: the one stored at write time
+    /// ([`Storage::stat_stored`]), else [`detect`]ed from its name and
+    /// leading bytes; empty for anything but a regular file.
+    pub content_type: String,
 }
 
 impl ObjectStat {
@@ -58,24 +59,40 @@ pub fn etag(size: u64, modified_at: DateTime<Utc>) -> String {
     format!("\"{size:x}-{mtime:x}\"")
 }
 
-/// Bytes read from a file without a known extension to sniff its type.
-const SNIFF_LEN: u64 = 1024;
-
 impl Storage {
-    /// Kind, size, mtime, ETag and content type of `path`. `NotFound` when it
-    /// does not exist; `PermissionDenied` when it resolves outside the root.
+    /// Kind, size, mtime, ETag and content type of `path`, the type
+    /// [`detect`]ed from the file itself. `NotFound` when it does not
+    /// exist; `PermissionDenied` when it resolves outside the root.
     pub async fn stat(&self, path: &str) -> io::Result<ObjectStat> {
-        let (full_path, stat) = self.resolve_entry(path).await?;
-        let content_type = if stat.entry_type == EntryType::File {
-            match determine_content_type(&full_path, &[]) {
-                "application/octet-stream" => {
-                    let head = self.read_file_prefix(path, SNIFF_LEN).await?;
-                    determine_content_type(&full_path, &head)
-                }
-                known => known,
+        self.stat_typed(path, None).await
+    }
+
+    /// [`Self::stat`] with the content type stored in the path's `entry`
+    /// row; detected only when there is no row, it has no type yet, or the
+    /// file changed on disk since the row was written (re-hash pending).
+    pub async fn stat_stored(
+        &self,
+        db: &sea_orm::DatabaseConnection,
+        path: &str,
+    ) -> io::Result<ObjectStat> {
+        let row = super::rows::find_row(db, self.model.id, super::rows::norm(path))
+            .await
+            .map_err(io::Error::other)?;
+        self.stat_typed(path, row).await
+    }
+
+    async fn stat_typed(&self, path: &str, row: Option<entry::Model>) -> io::Result<ObjectStat> {
+        let (_, stat) = self.resolve_entry(path).await?;
+        let stored = row
+            .filter(|row| super::rows::same_stat(row, &stat))
+            .and_then(|row| row.content_type);
+        let content_type = match (stat.entry_type, stored) {
+            (EntryType::File, Some(stored)) => stored,
+            (EntryType::File, None) => {
+                let head = self.read_file_prefix(path, SNIFF_LEN).await?;
+                detect(path, &head).to_string()
             }
-        } else {
-            ""
+            _ => String::new(),
         };
         Ok(ObjectStat {
             kind: stat.entry_type,

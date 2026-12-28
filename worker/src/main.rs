@@ -32,6 +32,7 @@ fn main() -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
-    runtime.block_on(client::run(config, ops::all()));
+    let ops = ops::all(config.thumbnails);
+    runtime.block_on(client::run(config, ops));
     ExitCode::SUCCESS
 }

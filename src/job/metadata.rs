@@ -1,5 +1,3 @@
-use std::path::Path;
-
 use anyhow::Context;
 use byteburrow_worker::exif::{self, ExifMetadata};
 use sea_orm::{
@@ -10,7 +8,7 @@ use tracing::info;
 
 use super::queue;
 use crate::entity::entry;
-use crate::storage::{Storage, determine_content_type, same_stat};
+use crate::storage::{SNIFF_LEN, Storage, detect, same_stat};
 use uuid::Uuid;
 
 /// Where the bytes of a piece of content can be read right now.
@@ -23,10 +21,12 @@ pub(crate) enum Source {
     /// runs, and its new bytes must not count as this content.
     Stale,
     File {
-        storage: Storage,
+        /// Boxed: the variant would dwarf the others.
+        storage: Box<Storage>,
         path: String,
         size: u64,
-        /// Sniffed from the extension and a bounded header read.
+        /// [`detect`]ed from the file's current bytes and name — the entry
+        /// found need not be the one that queued the task.
         content_type: &'static str,
     },
 }
@@ -34,8 +34,15 @@ pub(crate) enum Source {
 /// Find a readable file holding `hash` — per-content work runs once per hash,
 /// whichever path it lives at (ADR 0011 decision 1). Shared by core's own
 /// `metadata` run and the worker assignment (`web::worker`), which hands the
-/// worker the content type and size found here.
-pub(crate) async fn locate(db: &DatabaseConnection, hash: &[u8]) -> anyhow::Result<Source> {
+/// worker the content type and size found here. Within the TIFF and ZIP
+/// families the type depends on the name, so the entries holding one hash
+/// may differ: the first whose type the op takes (`wanted`) is returned,
+/// else the first readable one (the caller then settles the task unrun).
+pub(crate) async fn locate(
+    db: &DatabaseConnection,
+    hash: &[u8],
+    wanted: fn(&str) -> bool,
+) -> anyhow::Result<Source> {
     let entries = entry::Entity::find()
         .filter(entry::Column::Hash.eq(hash.to_vec()))
         .order_by_asc(entry::Column::Id)
@@ -44,6 +51,7 @@ pub(crate) async fn locate(db: &DatabaseConnection, hash: &[u8]) -> anyhow::Resu
     if entries.is_empty() {
         return Ok(Source::Gone);
     }
+    let mut fallback = None;
     for entry in entries {
         let storage = Storage::find_by_id(db, entry.storage_id).await?;
         if let Ok(stat) = storage.stat_entry(&entry.path).await
@@ -52,21 +60,28 @@ pub(crate) async fn locate(db: &DatabaseConnection, hash: &[u8]) -> anyhow::Resu
             // A bounded header read, not the whole file. It also surfaces
             // unreadable files (issue #6) instead of treating them as empty.
             let header = storage
-                .read_file_prefix(&entry.path, MIME_HEADER_LEN)
+                .read_file_prefix(&entry.path, SNIFF_LEN)
                 .await
                 .with_context(|| format!("reading file header for metadata: {}", entry.path))?;
-            // Extension first, magic bytes second: a wrong extension with
-            // image magic bytes still qualifies.
-            let content_type = determine_content_type(Path::new(&entry.path), &header);
-            return Ok(Source::File {
-                storage,
+            let content_type = detect(&entry.path, &header);
+            let found = Source::File {
+                storage: Box::new(storage),
                 path: entry.path,
                 size: stat.size,
                 content_type,
-            });
+            };
+            if wanted(content_type) {
+                return Ok(found);
+            }
+            fallback.get_or_insert(found);
         }
     }
-    Ok(Source::Stale)
+    Ok(fallback.unwrap_or(Source::Stale))
+}
+
+/// The content types core's `metadata` (EXIF) run and its worker op take.
+pub(crate) fn is_image(content_type: &str) -> bool {
+    content_type.starts_with("image/")
 }
 
 /// The (transient) error of a [`Source::Stale`] content: retried after the
@@ -83,7 +98,7 @@ pub(crate) fn stale(hash: &[u8]) -> anyhow::Error {
 /// content `hash`, stored by [`store`]. Non-images and unreferenced content
 /// are a no-op; with no matching entry the task fails transiently.
 pub(super) async fn extract_metadata(db: &DatabaseConnection, hash: &[u8]) -> anyhow::Result<()> {
-    match locate(db, hash).await? {
+    match locate(db, hash, is_image).await? {
         Source::Gone => Ok(()),
         Source::Stale => Err(stale(hash)),
         Source::File {
@@ -92,7 +107,7 @@ pub(super) async fn extract_metadata(db: &DatabaseConnection, hash: &[u8]) -> an
             content_type,
             ..
         } => {
-            if !content_type.starts_with("image/") {
+            if !is_image(content_type) {
                 return Ok(());
             }
             extract_from(db, &storage, &path, hash).await
@@ -151,10 +166,6 @@ pub(crate) async fn store(
     }
     Ok(true)
 }
-
-/// Magic-byte signatures need at most the first 12 bytes; read a little more
-/// for headroom. Bounded so we never load large media just to sniff its type.
-const MIME_HEADER_LEN: u64 = 64;
 
 /// Merge the EXIF `custom` keys into the `meta` row for `hash` (creating it
 /// if needed). Existing keys not produced here — tags, keywords,
@@ -258,7 +269,9 @@ mod tests {
         runtime().block_on(async {
             let db = test_db().await;
             let hash = format!("metadata-fence-{}", Uuid::new_v4()).into_bytes();
-            queue::enqueue_content(db, &hash).await.expect("enqueue");
+            queue::enqueue_content(db, &hash, "application/octet-stream")
+                .await
+                .expect("enqueue");
             let id = crate::entity::task::Entity::find()
                 .filter(crate::entity::task::Column::Hash.eq(hash.clone()))
                 .one(db)

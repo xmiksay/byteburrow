@@ -59,4 +59,7 @@ fn core_defers_only_the_worker_kinds_a_live_worker_serves() {
     for kind in [KIND_HASH, KIND_FACE_REMATCH, KIND_GEOCODE] {
         assert!(deferred.contains(&kind), "{kind} always stays in core");
     }
+    // Thumbnails are a worker's only, worker or not (ADR 0010 decision 4).
+    assert!(WORKER_KINDS.contains(&KIND_THUMBNAILS));
+    assert!(!claimable_core_kinds(&[]).contains(&KIND_THUMBNAILS));
 }

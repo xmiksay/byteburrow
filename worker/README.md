@@ -5,9 +5,11 @@ It has no database, no storage access and no state: it connects to core,
 receives tasks, reads their content over HTTP and posts typed results back.
 Core decides what to process and stores every result.
 
-Today it runs one op, `metadata` (EXIF: GPS, capture date, camera info).
-Thumbnails (#119), faces (#120) and colours/keywords (#121) follow as further
-ops.
+It runs two ops: `metadata` (EXIF: GPS, capture date, camera info) and
+`thumbnails` (#119: WebP renditions of JPEG, PNG, WebP, GIF, TIFF and BMP
+images). Faces (#120) and colours/keywords (#121) follow as further ops.
+Core never renders thumbnails itself: without a worker they stay queued and
+the clients show type icons.
 
 ## Running it
 
@@ -45,6 +47,15 @@ Environment variables (a `.env` file in the working directory is read too):
 | `BYTEBURROW_WORKER__CAPACITY` | No | `2` | Tasks run at once (1–64); core never assigns more |
 | `BYTEBURROW_WORKER__RECONNECT_MIN_SECS` | No | `1` | First reconnect delay; doubles after each failed attempt |
 | `BYTEBURROW_WORKER__RECONNECT_MAX_SECS` | No | `60` | Longest reconnect delay |
+| `BYTEBURROW_WORKER__THUMBNAIL_MAX_PIXELS` | No | `100000000` | Largest image (width × height) the `thumbnails` op decodes; a larger one fails permanently before its pixels are allocated. Decoding takes up to 8 bytes per pixel of memory per running task |
+| `BYTEBURROW_WORKER__THUMBNAIL_QUALITY` | No | `80` | Lossy WebP quality of the thumbnails, 1–100 |
+
+Memory: a running `thumbnails` task holds the whole original (up to the
+256 MiB read limit), its decoded pixels (3–8 bytes per pixel, so up to
+`THUMBNAIL_MAX_PIXELS` × 8) and the copies the resize and encode make on
+top of that — the peak multiplies with `CAPACITY`. Tune `CAPACITY` and
+`THUMBNAIL_MAX_PIXELS` together for the host's RAM (e.g. the defaults
+allow roughly 2 × ~1.2 GB for two 100 MP images at once).
 
 An unknown `BYTEBURROW_WORKER__*` variable is an error (a typo must not go
 unnoticed). TLS (`https://`/`wss://`) trusts the public webpki roots only:
@@ -77,10 +88,13 @@ core and the worker.
     when the EXIF block is not in it — up to 256 MiB; a larger image with
     no EXIF in its head fails permanently, where core's own fallback would
     read it whole);
-  - `POST /api/worker/tasks/{id}/result` — `application/json`
-    `{"v": 1, "kind": "metadata", "latitude", "longitude", "date_unix",
-    "custom": {"exif": {…}}}`. Binary results (thumbnails) will use
-    `multipart/form-data` on the same path.
+  - `POST /api/worker/tasks/{id}/result` — for `metadata`
+    `application/json` `{"v": 1, "kind": "metadata", "latitude",
+    "longitude", "date_unix", "custom": {"exif": {…}}}`; for `thumbnails`
+    one `multipart/form-data` body with an `image/webp` part per size, named
+    `mini`, `small` and `large` (`api::thumbnail_multipart`). Core requires
+    all three, each at most 2 MiB and starting with the WebP signature, and
+    writes nothing otherwise (400/413).
 - **Liveness and leases**: the connection is the worker's liveness. When it
   ends, core returns the worker's leased tasks to the queue at once; after a
   reconnect the worker simply gets new assignments. The claim's attempt
@@ -110,7 +124,9 @@ src/
   config.rs   BYTEBURROW_WORKER__* configuration
   client.rs   WebSocket control loop, reconnect with backoff
   http.rs     data requests (content, result)
-  ops.rs      `Op` trait, `all()` and the `metadata` op
+  ops.rs      `Op` trait, `Output` (JSON or thumbnails), `all()` and the `metadata` op
+  ops/thumbnails.rs  the `thumbnails` op: decode (pixel limit), EXIF orientation,
+              resize (long edge 128/384/1280, never upscaled), lossy WebP
   main.rs     the binary
 ```
 
@@ -118,6 +134,8 @@ A new op is a type implementing `ops::Op` added to `ops::all()`; core
 assigns its kind once it is in core's `queue::WORKER_KINDS`.
 
 Core depends on this crate with `default-features = false, features =
-["api"]`, so the client dependencies (tokio-tungstenite, ureq, rustls) never
-reach the core binary built for the router. TLS (`wss://`, `https://`)
+["api"]`, so the client dependencies (tokio-tungstenite, ureq, rustls, and
+the `image` and `webp` crates) never reach the core binary built for the
+router. libwebp is compiled from the sources bundled with `libwebp-sys` and
+linked statically — no system library, also in the musl release build. TLS (`wss://`, `https://`)
 uses rustls with the aws-lc-rs provider only.

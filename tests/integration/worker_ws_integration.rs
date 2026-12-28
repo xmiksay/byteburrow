@@ -33,7 +33,7 @@ type Socket =
     tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>;
 
 /// A migrated scratch DB served on a loopback port.
-async fn server() -> (ScratchDb, DatabaseConnection, SocketAddr, Arc<AppState>) {
+pub(crate) async fn server() -> (ScratchDb, DatabaseConnection, SocketAddr, Arc<AppState>) {
     let (scratch, db) = scratch_db_with(test_db().await, 8).await;
     Migrator::up(&db, None).await.expect("migrate scratch db");
     let state = make_state(db.clone());
@@ -52,7 +52,7 @@ async fn server() -> (ScratchDb, DatabaseConnection, SocketAddr, Arc<AppState>) 
     (scratch, db, addr, state)
 }
 
-async fn new_worker(db: &DatabaseConnection, name: &str) -> (worker::Model, String) {
+pub(crate) async fn new_worker(db: &DatabaseConnection, name: &str) -> (worker::Model, String) {
     let (row, token) = byteburrow::auth::worker::create(db, name.into(), None)
         .await
         .expect("create worker");
@@ -81,7 +81,7 @@ async fn metadata_task(db: &DatabaseConnection, hash: &[u8]) -> task::Model {
 }
 
 /// Poll `check` every 50 ms until it holds (10 s at most).
-async fn eventually<F, Fut>(what: &str, mut check: F)
+pub(crate) async fn eventually<F, Fut>(what: &str, mut check: F)
 where
     F: FnMut() -> Fut,
     Fut: std::future::Future<Output = bool>,
@@ -183,7 +183,7 @@ fn a_real_worker_processes_a_metadata_task_end_to_end() {
         .expect("worker config");
         let client = tokio::spawn(byteburrow_worker::client::run(
             config,
-            byteburrow_worker::ops::all(),
+            byteburrow_worker::ops::all(Default::default()),
         ));
 
         eventually("the worker to finish the task", || async {
@@ -205,11 +205,13 @@ fn a_real_worker_processes_a_metadata_task_end_to_end() {
             .expect("meta row");
         assert_eq!(meta_row.custom["exif"]["make"], "Nikon");
         assert!(state.workers.connected().contains(&w.id));
+        let mut served = queue::served_kinds(&db, Duration::from_secs(120))
+            .await
+            .unwrap();
+        served.sort();
         assert_eq!(
-            queue::served_kinds(&db, Duration::from_secs(120))
-                .await
-                .unwrap(),
-            [queue::KIND_METADATA],
+            served,
+            [queue::KIND_METADATA, queue::KIND_THUMBNAILS],
             "the hello's ops are recorded"
         );
 

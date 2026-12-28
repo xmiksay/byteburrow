@@ -68,7 +68,6 @@ use utoipa::{
         share_by_id::delete_share_handler,
         share_token::share_info_handler,
         // Thumbnail endpoints
-        storage::thumbnail_handler,
         storage::trigger_hash_handler,
         // Meta endpoints
         storage::get_meta_handler,
@@ -148,7 +147,7 @@ use utoipa::{
         (name = "file", description = "File content (raw bytes)"),
         (name = "entry", description = "Entry management (create, rename, remove, list)"),
         (name = "share", description = "Sharing operations"),
-        (name = "thumbnail", description = "Thumbnail and hash operations"),
+        (name = "thumbnail", description = "Content processing triggers (hash, metadata, thumbnails)"),
         (name = "meta", description = "File meta information endpoints"),
         (name = "photo", description = "Photo management endpoints"),
         (name = "worker", description = "Processing-worker credentials (admin)"),

@@ -39,10 +39,16 @@ pub(crate) fn descendants_pattern(path: &str) -> String {
 /// (and rounds), so mtimes within 1 µs count as equal.
 pub(crate) fn same_stat(row: &entry::Model, stat: &EntryStat) -> bool {
     row.entry_type == stat.entry_type
-        && row.size == stat.size as i64
-        && (row.modified_at - stat.modified_at)
-            .num_microseconds()
-            .is_some_and(|d| d.abs() <= 1)
+        && same_version(
+            (row.size, row.modified_at),
+            (stat.size as i64, stat.modified_at),
+        )
+}
+
+/// Whether two `(size, mtime)` pairs describe the same file version, the
+/// mtimes within the DB's microsecond rounding.
+pub(crate) fn same_version(a: (i64, DateTime<Utc>), b: (i64, DateTime<Utc>)) -> bool {
+    a.0 == b.0 && (a.1 - b.1).num_microseconds().is_some_and(|d| d.abs() <= 1)
 }
 
 fn entry_type_str(t: EntryType) -> &'static str {
@@ -110,6 +116,9 @@ pub(crate) struct NewRow<'a> {
     pub size: i64,
     pub modified_at: DateTime<Utc>,
     pub hash: Option<Vec<u8>>,
+    /// The detected content type ([`super::detect`]); `None` with an
+    /// unknown hash keeps the existing row's, like the hash.
+    pub content_type: Option<&'static str>,
 }
 
 impl Storage {
@@ -127,14 +136,20 @@ impl Storage {
         entry::Model::find_by_statement(Statement::from_sql_and_values(
             DbBackend::Postgres,
             "INSERT INTO entry (id, storage_id, user_id, group_id, parent_id, path, hash, \
-                 entry_type, notify, size, modified_at, created_at) \
-             VALUES ($11, $1, $2, $3, $4, $5, $6, $7::entry_type_enum, false, $8, $9, $10) \
+                 entry_type, notify, size, modified_at, created_at, content_type) \
+             VALUES ($11, $1, $2, $3, $4, $5, $6, $7::entry_type_enum, false, $8, $9, $10, $12) \
              ON CONFLICT (storage_id, path) DO UPDATE SET parent_id = EXCLUDED.parent_id, \
                  hash = CASE WHEN EXCLUDED.hash IS NULL \
                          AND entry.entry_type = EXCLUDED.entry_type \
                          AND entry.size = EXCLUDED.size \
                          AND entry.modified_at = EXCLUDED.modified_at \
                      THEN entry.hash ELSE EXCLUDED.hash END, \
+                 content_type = CASE WHEN EXCLUDED.hash IS NULL \
+                         AND entry.entry_type = EXCLUDED.entry_type \
+                         AND entry.size = EXCLUDED.size \
+                         AND entry.modified_at = EXCLUDED.modified_at \
+                     THEN COALESCE(EXCLUDED.content_type, entry.content_type) \
+                     ELSE EXCLUDED.content_type END, \
                  entry_type = EXCLUDED.entry_type, \
                  size = EXCLUDED.size, modified_at = EXCLUDED.modified_at \
              RETURNING *",
@@ -150,6 +165,7 @@ impl Storage {
                 row.modified_at.into(),
                 Utc::now().into(),
                 crate::entity::new_id().into(),
+                row.content_type.into(),
             ],
         ))
         .one(db)
@@ -351,6 +367,7 @@ mod tests {
             size: 10,
             modified_at: now,
             created_at: now,
+            content_type: None,
         };
         let stat = EntryStat {
             entry_type: EntryType::File,

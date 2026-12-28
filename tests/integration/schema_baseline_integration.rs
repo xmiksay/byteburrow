@@ -15,7 +15,7 @@ use byteburrow::web::dav::lock::persist_lock;
 use sea_orm::{ActiveModelTrait, ConnectionTrait, EntityTrait, FromQueryResult, Set, Statement};
 use sea_orm_migration::MigratorTrait;
 
-const TABLES: [&str; 16] = [
+const TABLES: [&str; 17] = [
     "app_password",
     "contact",
     "dav_lock",
@@ -29,6 +29,7 @@ const TABLES: [&str; 16] = [
     "storage",
     "tag",
     "task",
+    "thumbnail",
     "token",
     "user",
     "worker",
@@ -144,9 +145,13 @@ fn every_id_is_a_rust_generated_uuid_v7() {
         byteburrow::auth::worker::create(db, format!("v7-worker-{}", uniq()), Some(owner.id))
             .await
             .expect("create worker");
-        queue::enqueue_content(db, format!("uuidv7-{}", uniq()).as_bytes())
-            .await
-            .expect("enqueue");
+        queue::enqueue_content(
+            db,
+            format!("uuidv7-{}", uniq()).as_bytes(),
+            "application/octet-stream",
+        )
+        .await
+        .expect("enqueue");
         group_user::ActiveModel {
             user_id: Set(owner.id),
             group_id: Set(stor.default_group),
@@ -210,7 +215,7 @@ fn every_id_is_a_rust_generated_uuid_v7() {
              WHERE table_schema = current_schema() AND column_name = 'id' ORDER BY 1",
         )
         .await;
-        let keyless = ["meta", "photo", "token"];
+        let keyless = ["meta", "photo", "thumbnail", "token"];
         assert_eq!(tables.len() + keyless.len(), TABLES.len(), "{tables:?}");
         for table in tables {
             let counts = strings(

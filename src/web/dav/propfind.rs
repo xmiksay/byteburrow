@@ -17,7 +17,7 @@ use std::time::SystemTime;
 
 use crate::auth::Auth;
 use crate::entity::entry::EntryType;
-use crate::storage::{EntryStat, Storage, determine_content_type, etag};
+use crate::storage::{EntryStat, Storage, etag};
 use crate::web::index::encode_path;
 use crate::web::{ApiError, AppState, internal, storage_path_access};
 
@@ -52,17 +52,30 @@ pub(super) async fn propfind(
         .stat_entry(path)
         .await
         .map_err(|e| map_io_to_api(e, path))?;
+    // The stored content type (`stat_stored`), read only when asked for.
+    let content_type = if pf.wants("getcontenttype") && !stat.is_dir() {
+        storage
+            .stat_stored(&state.db, path)
+            .await
+            .map_err(|e| map_io_to_api(e, path))?
+            .content_type
+    } else {
+        String::new()
+    };
     let mut responses = vec![build_response(
         storage,
         path,
         &stat,
         trailing_slash || stat.is_dir(),
+        &content_type,
         &pf,
     )];
 
     if depth == 1 && stat.is_dir() {
+        // Merged with the rows: each child's stored content type, else
+        // the display-only name hint of a file never read (`display_type`).
         let children = storage
-            .list_visible(path, access.within())
+            .list_directory(&state.db, path, access.within())
             .await
             .map_err(|e| internal(e.to_string()))?;
         for child in children {
@@ -73,7 +86,15 @@ pub(super) async fn propfind(
                 created_at: Some(child.created_at),
             };
             let is_dir = child.entry_type == EntryType::Directory;
-            responses.push(build_response(storage, &child.path, &stat, is_dir, &pf));
+            let content_type = child.content_type.as_deref().unwrap_or_default();
+            responses.push(build_response(
+                storage,
+                &child.path,
+                &stat,
+                is_dir,
+                content_type,
+                &pf,
+            ));
         }
     }
 
@@ -87,6 +108,7 @@ fn build_response(
     path: &str,
     stat: &EntryStat,
     is_collection: bool,
+    content_type: &str,
     pf: &PropFind,
 ) -> DavResponse {
     // Percent-encoded: a name with `#`, `?`, `%` or a space must survive as
@@ -116,9 +138,7 @@ fn build_response(
         props.push(DavProp::text("getcontentlength", stat.size.to_string()));
     }
     if pf.wants("getcontenttype") && !is_collection {
-        // Extension-based lookup on the file name (final path segment).
-        let ct = determine_content_type(std::path::Path::new(path), &[]);
-        props.push(DavProp::text("getcontenttype", ct));
+        props.push(DavProp::text("getcontenttype", content_type));
     }
     if pf.wants("getlastmodified") {
         let s = stat

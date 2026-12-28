@@ -116,6 +116,42 @@ recorded as a decision, and the code does not hold it together:
 - A hash of content written by ByteBurrow is known at commit; only files
   changed outside it (inotify with a 1.5 s write debounce, scan by size +
   mtime) get a `hash` task, keyed by entry id so it survives renames.
+- Content type (#119): detected **once, at write time**, by
+  `storage::detect(name, first 64 bytes)` and stored in
+  `entry.content_type` — by `put` (the header of the temp file), `copy`
+  (each copy's own header under its new name), the `hash` task (the header
+  it reads while re-hashing a scan/inotify change) and `rename` /
+  `reconcile_rename` (re-read from the file only when the extension changed
+  — the only part of the name `detect` reads; re-reading the bytes is
+  simpler than storing their format family). Precedence: magic bytes
+  naming one specific format win whatever the name; container families
+  (TIFF → camera RAW, ISO-BMFF by `ftyp` brand, ZIP, OLE, RIFF, EBML) are
+  refined by bytes, then by an extension belonging to the family, never
+  contradicted by it; unrecognised bytes → extension (`mime_guess`), but
+  only for a type without a signature (text, JSON, SVG, …) — every format
+  with a signature always starts with it (classic and BigTIFF, RIFF/RIFX/
+  RF64, …), so its absence proves the name wrong; PDF and MPEG audio, whose
+  signature may follow leading bytes, are typed by name then; an ID3v2 tag
+  is a container refined by an audio extension (FLAC, AAC, MP3); nothing →
+  `application/octet-stream`. An empty header means an empty file, never
+  "not read". **Stored type vs. display hint**: the stored type is strict
+  (a name never claims a format with a signature — text named `x.jpg` is
+  `application/octet-stream` and queues nothing). A file whose bytes were
+  never read (no stored type: not indexed yet, re-hash pending, a
+  pre-column row) is shown by readers — the JSON listing, the HTML/Kodi
+  index, PROPFIND Depth 1 — with a name-only hint (`mime_guess` by
+  extension, `foto.jpg` → `image/jpeg`) from `display_type(stored, name,
+  kind)`, the only caller of the private `name_hint`; the hint is never
+  stored and never used to queue tasks or assign workers. Listings, the read API's
+  `Storage::stat_stored` (raw, index, `/s/`, DAV GET, worker content),
+  PROPFIND and the
+  thumbnail queueing read the stored value while the row's size + mtime
+  match the disk; a file without a row, not hashed yet (`NULL`) or changed
+  on disk with its re-hash pending gets the display hint in listings,
+  while byte responses and PROPFIND's own resource (`stat_stored`) detect
+  from its bytes. A hashed file without a type (indexed
+  before the column existed) counts as changed for reconciliation, so the
+  next scan or inotify event re-hashes and types it.
 - GC and writers serialize per hash on a transaction-scoped advisory lock
   (`queue::lock_hash`): a collection never deletes the completion record of
   content a concurrent upload is adding — the upload's task is re-inserted

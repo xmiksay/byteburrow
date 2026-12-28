@@ -219,7 +219,8 @@ fn scan_of_fully_hashed_storage_enqueues_nothing() {
         let first = body_json(res).await;
         assert_eq!(first["created"], serde_json::json!(3));
 
-        // Mark every file entry as hashed (content is irrelevant here).
+        // Mark every file entry as hashed and typed (content is irrelevant
+        // here; an untyped hashed file would count as changed).
         let rows = entry::Entity::find()
             .filter(entry::Column::StorageId.eq(stor.id))
             .filter(entry::Column::EntryType.eq(entry::EntryType::File))
@@ -230,6 +231,7 @@ fn scan_of_fully_hashed_storage_enqueues_nothing() {
         for m in rows {
             let mut active: entry::ActiveModel = m.into();
             active.hash = Set(Some(vec![0xaau8; 32]));
+            active.content_type = Set(Some("text/plain".into()));
             active.update(&db).await.expect("set hash");
         }
 

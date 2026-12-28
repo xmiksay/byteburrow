@@ -1,7 +1,7 @@
 //! The worker's ops: one per task kind it runs. An op is a type
-//! implementing [`Op`], listed in [`all`] — thumbnails (#119), faces (#120)
-//! and colours/keywords (#121) slot in the same way. Ops run on a blocking
-//! thread and reach core's data only through [`CoreData`].
+//! implementing [`Op`], listed in [`all`] — metadata, thumbnails (#119);
+//! faces (#120) and colours/keywords (#121) slot in the same way. Ops run on
+//! a blocking thread and reach core's data only through [`CoreData`].
 
 use std::io::Cursor;
 use std::ops::Range;
@@ -11,6 +11,9 @@ use uuid::Uuid;
 
 use crate::api::{Assignment, KIND_METADATA, TaskResult};
 use crate::exif;
+
+mod thumbnails;
+pub use thumbnails::{ThumbnailSettings, Thumbnails};
 
 /// Why an op failed; `retryable` is forwarded to core's backoff. With
 /// `lease_lost` core no longer holds the task for this worker (it answered
@@ -66,17 +69,26 @@ pub trait CoreData: Send + Sync {
     ) -> Result<Vec<u8>, OpError>;
 }
 
+/// What an op produces, posted to the task's result path.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Output {
+    /// A JSON result.
+    Json(TaskResult),
+    /// WebP renditions, one per size name (a multipart body).
+    Thumbnails(Vec<(&'static str, Vec<u8>)>),
+}
+
 /// One task kind the worker runs.
 pub trait Op: Send + Sync {
     /// The task kind (`task.kind` in core).
     fn kind(&self) -> &'static str;
     /// Run `task` (on a blocking thread) and return its result.
-    fn run(&self, task: &Assignment, core: &dyn CoreData) -> Result<TaskResult, OpError>;
+    fn run(&self, task: &Assignment, core: &dyn CoreData) -> Result<Output, OpError>;
 }
 
 /// Every op this build runs.
-pub fn all() -> Vec<Arc<dyn Op>> {
-    vec![Arc::new(Metadata)]
+pub fn all(thumbnails: ThumbnailSettings) -> Vec<Arc<dyn Op>> {
+    vec![Arc::new(Metadata), Arc::new(Thumbnails(thumbnails))]
 }
 
 /// EXIF extraction (`metadata`): core sends only images.
@@ -89,14 +101,20 @@ const HEAD_BYTES: u64 = 256 * 1024;
 /// may keep EXIF anywhere). A larger one fails permanently — visible in
 /// `task.last_error` — rather than storing an empty result core's own
 /// fallback (which reads any size) would not have.
-const MAX_FULL_BYTES: u64 = 256 * 1024 * 1024;
+pub(crate) const MAX_FULL_BYTES: u64 = 256 * 1024 * 1024;
 
 impl Op for Metadata {
     fn kind(&self) -> &'static str {
         KIND_METADATA
     }
 
-    fn run(&self, task: &Assignment, core: &dyn CoreData) -> Result<TaskResult, OpError> {
+    fn run(&self, task: &Assignment, core: &dyn CoreData) -> Result<Output, OpError> {
+        self.extract(task, core).map(Output::Json)
+    }
+}
+
+impl Metadata {
+    fn extract(&self, task: &Assignment, core: &dyn CoreData) -> Result<TaskResult, OpError> {
         let empty = || Ok(TaskResult::Metadata(exif::ExifMetadata::default()));
         if !task.content_type.starts_with("image/") {
             return empty();
@@ -180,8 +198,10 @@ mod tests {
         }
     }
 
-    fn make(result: TaskResult) -> serde_json::Value {
-        let TaskResult::Metadata(m) = result;
+    fn make(result: Output) -> serde_json::Value {
+        let Output::Json(TaskResult::Metadata(m)) = result else {
+            panic!("not a metadata result: {result:?}");
+        };
         m.custom
             .get(exif::EXIF_CUSTOM_KEY)
             .map_or(serde_json::Value::Null, |v| v["make"].clone())
@@ -208,7 +228,7 @@ mod tests {
             requests: Mutex::default(),
         };
         let out = Metadata.run(&assignment("image/png", 18), &fake).unwrap();
-        assert_eq!(out, TaskResult::Metadata(Default::default()));
+        assert_eq!(out, Output::Json(TaskResult::Metadata(Default::default())));
         assert_eq!(*fake.requests.lock().unwrap(), vec![None]);
     }
 
@@ -240,7 +260,10 @@ mod tests {
 
     #[test]
     fn every_op_has_a_distinct_kind() {
-        let kinds: Vec<_> = all().iter().map(|op| op.kind()).collect();
-        assert_eq!(kinds, [KIND_METADATA]);
+        let kinds: Vec<_> = all(ThumbnailSettings::default())
+            .iter()
+            .map(|op| op.kind())
+            .collect();
+        assert_eq!(kinds, [KIND_METADATA, crate::api::KIND_THUMBNAILS]);
     }
 }

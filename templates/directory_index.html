@@ -12,6 +12,9 @@
         .index table { width: 100%; border-collapse: collapse; }
         .index td { padding: 0.25rem 0.5rem; border-bottom: 1px solid var(--border-color); }
         .index td.num, .index td.date { text-align: right; white-space: nowrap; color: var(--text-secondary); }
+        .index td.pic { width: 2rem; padding-right: 0; }
+        .index td.pic img { display: block; width: 2rem; height: 2rem; object-fit: contain; }
+        @media (prefers-color-scheme: dark) { .index td.pic img[src^="/icons/"] { filter: invert(1); } }
     </style>
 </head>
 
@@ -19,9 +22,9 @@
     <main class="index">
         <h1>{{ title }}</h1>
         <table>
-{% if show_parent %}            <tr><td><a href="../">../</a></td><td class="num"></td><td class="date"></td></tr>
-{% endif %}{% for e in entries %}{% if e.is_dir %}            <tr><td><a href="{{ e.name|segment }}/">{{ e.name }}/</a></td><td class="num"></td><td class="date">{{ e.modified }}</td></tr>
-{% else %}            <tr><td><a href="{{ e.name|segment }}">{{ e.name }}</a></td><td class="num">{{ e.size|format_size }}</td><td class="date">{{ e.modified }}</td></tr>
+{% if show_parent %}            <tr><td class="pic"></td><td><a href="../">../</a></td><td class="num"></td><td class="date"></td></tr>
+{% endif %}{% for e in entries %}{% if e.is_dir %}            <tr><td class="pic"><img src="{{ e.image|safe }}" alt="" loading="lazy"></td><td><a href="{{ e.name|segment }}/">{{ e.name }}/</a></td><td class="num"></td><td class="date">{{ e.modified }}</td></tr>
+{% else %}            <tr><td class="pic"><img src="{{ e.image|safe }}" alt="" loading="lazy"></td><td><a href="{{ e.name|segment }}">{{ e.name }}</a></td><td class="num">{{ e.size|format_size }}</td><td class="date">{{ e.modified }}</td></tr>
 {% endif %}{% endfor %}        </table>
     </main>
 </body>

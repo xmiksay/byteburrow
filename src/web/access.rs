@@ -1,6 +1,7 @@
-//! Content reached by hash — photos, faces, meta, thumbnails (#109, ADR 0005
-//! / 0016): what a logged-in caller may see or change of content that is
-//! addressed by its hash rather than by a storage path.
+//! Content reached by hash — photos, faces, meta (#109, ADR 0005 / 0016;
+//! thumbnails are public by hash since #119): what a logged-in caller may
+//! see or change of content that is addressed by its hash rather than by a
+//! storage path.
 //!
 //! A storage the caller owns, or whose default group they are in, is reached
 //! whole (read and write); an admin reaches everything. A storage reached only

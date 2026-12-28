@@ -1,14 +1,14 @@
 <script setup lang="ts">
 import { ref, computed, onMounted } from 'vue'
-import { Music, Video, ImageIcon } from '@lucide/vue'
 import { useAuth } from '../composables/useAuth'
 import { useTags } from '../composables/useTags'
 import ViewerHeader from './viewer/ViewerHeader.vue'
 import TagDialog from './TagDialog.vue'
 import FileMetaPanel from './FileMetaPanel.vue'
 import Thumb from './Thumb.vue'
+import FileIcon from './FileIcon.vue'
 import type { Storage, DirectoryEntry } from '../types'
-import { isVideo as isVideoFile, isAudio as isAudioFile, isImage as isImageFile, getBasename, getThumbnailUrl } from '../utils/file'
+import { isVideo as isVideoFile, isAudio as isAudioFile, isImage as isImageFile, getBasename, getThumbnailUrl, entryCategory } from '../utils/file'
 import { rawUrl } from '../utils/url'
 
 const { user } = useAuth()
@@ -53,9 +53,7 @@ onMounted(fetchTags)
         @close="emit('close')"
       >
         <template #icon>
-          <Video v-if="isVideo" :size="20" class="file-icon" />
-          <Music v-else-if="isAudio" :size="20" class="file-icon" />
-          <ImageIcon v-else :size="20" class="file-icon" />
+          <FileIcon :category="entryCategory(entry)" :size="20" class="file-icon" />
         </template>
       </ViewerHeader>
 
@@ -78,8 +76,8 @@ onMounted(fetchTags)
 
           <div v-else-if="isAudio" class="audio-wrapper">
             <div class="audio-art glass-panel">
-              <Thumb :src="getThumbnailUrl(entry, 'large')" :alt="getBasename(entry.path)" class="album-art">
-                <template #fallback><Music :size="80" class="music-icon" /></template>
+              <Thumb :src="getThumbnailUrl(entry, 'large')" category="audio" :alt="getBasename(entry.path)" class="album-art">
+                <template #fallback><FileIcon category="audio" :size="80" class="music-icon" /></template>
               </Thumb>
             </div>
             <audio

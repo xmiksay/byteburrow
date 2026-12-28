@@ -1,6 +1,7 @@
 //! Garbage collection of per-content data (ADR 0011 decision 6): when the
-//! last entry referencing a hash goes away, its meta, photo, faces and tasks
-//! go in the same transaction, its thumbnails after commit.
+//! last entry referencing a hash goes away, its meta, photo, faces, tasks and
+//! thumbnail row go in the same transaction, its thumbnail files after commit
+//! (only for hashes that had a row: files exist only while one claims them).
 
 use sea_orm::{
     ColumnTrait, ConnectionTrait, DatabaseConnection, DbBackend, DbErr, EntityTrait,
@@ -8,12 +9,13 @@ use sea_orm::{
 };
 use uuid::Uuid;
 
-use crate::entity::{entry, face_reference, meta, photo, storage};
+use crate::entity::{entry, face_reference, meta, photo, storage, thumbnail};
 
 /// Of `hashes`, delete the per-content data (meta, photo, face_reference,
-/// tasks) of those no entry references any more, in the caller's
-/// transaction (ADR 0011 decision 6). Returns the orphaned hashes so their
-/// thumbnails can be removed after commit ([`remove_thumbnails`]).
+/// thumbnail, tasks) of those no entry references any more, in the caller's
+/// transaction (ADR 0011 decision 6). Returns the orphaned hashes that had a
+/// `thumbnail` row, so their files can be removed after commit
+/// ([`remove_thumbnails`]) — content without one has no files to remove.
 pub(crate) async fn gc_hashes<C: ConnectionTrait>(
     db: &C,
     hashes: Vec<Vec<u8>>,
@@ -42,8 +44,19 @@ pub(crate) async fn gc_hashes<C: ConnectionTrait>(
         .filter(face_reference::Column::Hash.is_in(orphans.clone()))
         .exec(db)
         .await?;
+    #[derive(FromQueryResult)]
+    struct Claimed {
+        hash: Vec<u8>,
+    }
+    let thumbnailed = Claimed::find_by_statement(Statement::from_sql_and_values(
+        DbBackend::Postgres,
+        "DELETE FROM thumbnail WHERE hash = ANY($1) RETURNING hash",
+        [orphans.clone().into()],
+    ))
+    .all(db)
+    .await?;
     crate::job::queue::delete_for_hashes(db, &orphans).await?;
-    Ok(orphans)
+    Ok(thumbnailed.into_iter().map(|row| row.hash).collect())
 }
 
 /// Take `hash`'s advisory lock ([`crate::job::queue::lock_hash`]) and tell
@@ -63,36 +76,69 @@ pub(crate) async fn lock_referenced<C: ConnectionTrait>(
         .is_some())
 }
 
-/// Re-run the metadata extraction of `hash` (force mode of the per-file
-/// hash endpoint): re-armed under [`lock_referenced`], so a GC that dropped
-/// the last reference meanwhile does not leave a task for gone content.
-pub(crate) async fn requeue_metadata(db: &DatabaseConnection, hash: &[u8]) -> Result<(), DbErr> {
+/// Re-run the per-content processing of `hash` of the detected
+/// `content_type` (force mode of the per-file hash endpoint): `metadata`,
+/// and `thumbnails` for a thumbnailable type. Re-armed under
+/// [`lock_referenced`], so a GC
+/// that dropped the last reference meanwhile does not leave a task for gone
+/// content.
+pub(crate) async fn requeue_content(
+    db: &DatabaseConnection,
+    hash: &[u8],
+    content_type: &str,
+) -> Result<(), DbErr> {
+    use crate::job::queue::{self, OnExisting};
     let txn = db.begin().await?;
     if lock_referenced(&txn, hash).await? {
-        crate::job::queue::enqueue(
+        let params = serde_json::json!({});
+        queue::enqueue(
             &txn,
             hash,
-            crate::job::queue::KIND_METADATA,
-            serde_json::json!({}),
+            queue::KIND_METADATA,
+            params,
             "",
-            crate::job::queue::OnExisting::Rearm,
+            OnExisting::Rearm,
         )
         .await?;
+        queue::enqueue_thumbnails(&txn, hash, content_type, OnExisting::Rearm).await?;
     }
     txn.commit().await
 }
 
 /// Best-effort removal of the thumbnails of garbage-collected content; call
-/// after the transaction that dropped the last reference committed.
-pub(crate) async fn remove_thumbnails(hashes: &[Vec<u8>]) {
+/// after the transaction that dropped the last reference committed. Each
+/// hash is re-checked under its lock: when a `thumbnail` row exists again
+/// (the content came back and a worker stored fresh renditions meanwhile),
+/// its files are kept, so presence never points at deleted files.
+pub(crate) async fn remove_thumbnails(db: &DatabaseConnection, hashes: &[Vec<u8>]) {
     if hashes.is_empty() {
         return;
     }
     let dir = std::path::PathBuf::from(&crate::config::Config::get().thumbnail_storage);
     for hash in hashes {
+        if let Err(e) = remove_unclaimed(db, &dir, hash).await {
+            tracing::warn!(hash = %hex::encode(hash), error = %e, "Failed to remove thumbnails");
+        }
+    }
+}
+
+/// Unlink `hash`'s thumbnail files under its lock unless a `thumbnail` row
+/// claims them; `thumbnail::store` writes under the same lock.
+async fn remove_unclaimed(
+    db: &DatabaseConnection,
+    dir: &std::path::Path,
+    hash: &[u8],
+) -> anyhow::Result<()> {
+    let txn = db.begin().await?;
+    crate::job::queue::lock_hash(&txn, hash).await?;
+    let claimed = thumbnail::Entity::find_by_id(hash.to_vec())
+        .one(&txn)
+        .await?
+        .is_some();
+    if !claimed {
         let hex = hex::encode(hash);
         for size in super::thumbnail::SIZES {
-            let path = super::thumbnail::get_thumbnail_path(&dir, &hex, size);
+            let path = super::thumbnail::get_thumbnail_path(dir, &hex, size);
             match tokio::fs::remove_file(&path).await {
                 Ok(()) => {}
                 Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
@@ -102,6 +148,8 @@ pub(crate) async fn remove_thumbnails(hashes: &[Vec<u8>]) {
             }
         }
     }
+    txn.commit().await?;
+    Ok(())
 }
 
 /// Delete storage `storage_id` with all of its entry rows, garbage-collecting
@@ -130,7 +178,7 @@ pub async fn purge_storage(db: &DatabaseConnection, storage_id: Uuid) -> Result<
         .rows_affected
         > 0;
     txn.commit().await?;
-    remove_thumbnails(&orphans).await;
+    remove_thumbnails(db, &orphans).await;
     Ok(deleted)
 }
 
@@ -149,6 +197,43 @@ mod tests {
             let txn = db.begin().await.expect("begin");
             assert!(!lock_referenced(&txn, &hash).await.expect("lock"));
             txn.rollback().await.expect("rollback");
+        });
+    }
+
+    /// A late GC leaves the files of a hash a worker stored again (its
+    /// `thumbnail` row is back) and removes them once no row claims them.
+    #[test]
+    fn remove_unclaimed_keeps_files_a_thumbnail_row_claims() {
+        runtime().block_on(async {
+            let db = test_db().await;
+            let hash = uuid::Uuid::new_v4()
+                .as_bytes()
+                .repeat(2)
+                .into_iter()
+                .collect::<Vec<u8>>();
+            let dir = std::env::current_exe()
+                .expect("exe")
+                .with_file_name(format!("gc-thumbs-{}", uuid::Uuid::new_v4()));
+            let path =
+                super::super::thumbnail::get_thumbnail_path(&dir, &hex::encode(&hash), "mini");
+            std::fs::create_dir_all(path.parent().expect("parent")).expect("mkdir");
+            std::fs::write(&path, b"webp").expect("write");
+            let row = thumbnail::ActiveModel {
+                hash: sea_orm::Set(hash.clone()),
+                ..Default::default()
+            };
+            thumbnail::Entity::insert(row).exec(db).await.expect("row");
+
+            remove_unclaimed(db, &dir, &hash).await.expect("remove");
+            assert!(path.exists(), "a claimed rendition stays");
+
+            thumbnail::Entity::delete_by_id(hash.clone())
+                .exec(db)
+                .await
+                .expect("drop row");
+            remove_unclaimed(db, &dir, &hash).await.expect("remove");
+            assert!(!path.exists(), "an unclaimed rendition goes");
+            std::fs::remove_dir_all(&dir).expect("cleanup");
         });
     }
 }

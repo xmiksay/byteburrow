@@ -1,7 +1,7 @@
 # 0005. Share access scope: entry-subtree, not storage-level
 
 Status: Validated
-Validated by: branch fix/security-critical — `tests/integration/path_safety_integration.rs` (share recipient on the generic REST routes `show`/`raw`/`list`/`index`/`update`/`remove`/`rename` with raw `..`, `%2e%2e`/`%2E%2E` and `%2F`-encoded traversal, NUL/control characters; share-by-id routes; WebDAV GET/PUT/DELETE/PROPFIND; COPY/MOVE with `..` in `Destination`; MOVE needs write on source and destination; cross-storage COPY/MOVE rejected), `tests/integration/storage_share_scope_integration.rs` (subtree scope, read-only shares), `tests/integration/share_traversal_integration.rs` (share-token routes), `src/web/safe_path.rs` and `src/web/dav/destination.rs` unit tests; #109 (content by hash) — `tests/integration/share_content_scope_integration.rs` (photos, faces, contact counts, meta, thumbnails per share subtree; symlinks leaving a share; `%`/`_` in roots; expired and vanished roots), `tests/integration/share_content_write_integration.rs` (face and tag changes need a writable share; unseen faces 404; tokens reach no photo/face/contact/meta), `src/web/access/tests.rs` and `src/storage/read_tests.rs` unit tests
+Validated by: branch fix/security-critical — `tests/integration/path_safety_integration.rs` (share recipient on the generic REST routes `show`/`raw`/`list`/`index`/`update`/`remove`/`rename` with raw `..`, `%2e%2e`/`%2E%2E` and `%2F`-encoded traversal, NUL/control characters; share-by-id routes; WebDAV GET/PUT/DELETE/PROPFIND; COPY/MOVE with `..` in `Destination`; MOVE needs write on source and destination; cross-storage COPY/MOVE rejected), `tests/integration/storage_share_scope_integration.rs` (subtree scope, read-only shares), `tests/integration/share_traversal_integration.rs` (share-token routes), `src/web/safe_path.rs` and `src/web/dav/destination.rs` unit tests; #109 (content by hash) — `tests/integration/share_content_scope_integration.rs` (photos, faces, contact counts, meta per share subtree; symlinks leaving a share; `%`/`_` in roots; expired and vanished roots), `tests/integration/share_content_write_integration.rs` (face and tag changes need a writable share; unseen faces 404; tokens reach no photo/face/contact/meta), `src/web/access/tests.rs` and `src/storage/read_tests.rs` unit tests
 Date: 2026-07-23
 
 ## Context
@@ -139,8 +139,9 @@ default-group member — unchanged), or under the root of one of their
 unexpired shares (as a user or group recipient). One helper,
 `web::access::ContentAccess`, turns that into SQL (a path-prefix match of
 `entry.path` on the share roots, `%`/`_` escaped, bound as arrays) used by the
-photo listing, the face listing (still paginated in SQL), `meta/{hash}`,
-`thumbnail/{hash}` and the face mutations. Entry rows carry real storage
+photo listing, the face listing (still paginated in SQL), `meta/{hash}`
+and the face mutations (thumbnails left this rule in #119: they are public
+by content hash, `GET /thumbnail/{hash}/{size}` — ADR 0010 decision 8). Entry rows carry real storage
 paths, but a symlink inside a share is indexed at its own path with its
 target's content: as for paths (`Storage::resolves_within`), an entry reached
 only through a share must also resolve inside the share root, so a symlink
