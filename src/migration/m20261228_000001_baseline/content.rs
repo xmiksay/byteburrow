@@ -9,7 +9,7 @@ use sea_orm_migration::prelude::*;
 pub(super) async fn up(m: &SchemaManager<'_>) -> Result<(), DbErr> {
     // `tags` holds tag ids (no FK, like `shared.user_ids`).
     m.create_table(
-        keyed("meta", "hash", ColumnType::VarBinary(StringLen::None))
+        keyed("meta", ColumnDef::new("hash").binary())
             .col(empty_array("tags", ColumnType::Uuid, "uuid"))
             .col(empty_array("keywords", ColumnType::Text, "text"))
             .col(
@@ -23,7 +23,7 @@ pub(super) async fn up(m: &SchemaManager<'_>) -> Result<(), DbErr> {
     .await?;
 
     m.create_table(
-        keyed("photo", "hash", ColumnType::VarBinary(StringLen::None))
+        keyed("photo", ColumnDef::new("hash").binary())
             .col(ColumnDef::new("latitude").double())
             .col(ColumnDef::new("longitude").double())
             .col(timestamptz("date"))

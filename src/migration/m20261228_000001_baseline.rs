@@ -81,11 +81,12 @@ fn table(name: &'static str) -> TableCreateStatement {
 }
 
 /// A table keyed by one non-surrogate column (a content hash, a token).
-fn keyed(name: &'static str, key: &'static str, ty: ColumnType) -> TableCreateStatement {
+fn keyed(name: &'static str, key: &mut ColumnDef) -> TableCreateStatement {
+    let col = key.get_column_name();
     Table::create()
         .table(name)
-        .col(ColumnDef::new_with_type(key, ty).not_null())
-        .primary_key(Index::create().name(format!("pk_{name}")).col(key))
+        .col(key.not_null())
+        .primary_key(Index::create().name(format!("pk_{name}")).col(col))
         .to_owned()
 }
 

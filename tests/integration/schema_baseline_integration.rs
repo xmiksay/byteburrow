@@ -270,7 +270,7 @@ fn every_id_is_a_rust_generated_uuid_v7() {
                 db,
                 &format!(
                     "SELECT count(*) || '/' || count(*) FILTER \
-                         (WHERE uuid_extract_version(id) IS DISTINCT FROM 7) AS v \
+                         (WHERE get_byte(uuid_send(id), 6) >> 4 IS DISTINCT FROM 7) AS v \
                      FROM \"{table}\""
                 ),
             )

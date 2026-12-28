@@ -52,7 +52,7 @@ pub(super) async fn up(m: &SchemaManager<'_>) -> Result<(), DbErr> {
 
     // Session tokens: `nonce` is the keyed hash of the bearer token.
     m.create_table(
-        keyed("token", "nonce", ColumnType::Text)
+        keyed("token", ColumnDef::new("nonce").text())
             .col(ColumnDef::new("user_id").uuid().not_null())
             .col(timestamptz("expires_at").not_null())
             .col(ColumnDef::new("user_agent").text())
