@@ -91,6 +91,11 @@ pub struct Config {
     /// runner has its own single-threaded runtime besides these.
     #[serde(default)]
     pub worker_threads: Option<usize>,
+    /// Core's runner leaves `metadata` (EXIF) to the processing workers
+    /// while one was connected within this many seconds; after that it runs
+    /// the tasks itself (ADR 0010 amendment, #118). `0` never defers.
+    #[serde(default = "defaults::worker_grace_secs")]
+    pub worker_grace_secs: u64,
 }
 
 mod defaults {
@@ -142,6 +147,9 @@ mod defaults {
     }
     pub fn db_max_connections() -> u32 {
         4
+    }
+    pub fn worker_grace_secs() -> u64 {
+        120
     }
 }
 

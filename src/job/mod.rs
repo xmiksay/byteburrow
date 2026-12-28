@@ -1,7 +1,6 @@
 use uuid::Uuid;
-mod exif;
 mod face;
-mod metadata;
+pub(crate) mod metadata;
 pub mod queue;
 mod runner;
 
@@ -27,14 +26,15 @@ use crate::storage::Storage;
 /// hashing a big file on a slow disk) keeps its lease.
 const HEARTBEAT: Duration = Duration::from_secs(queue::LEASE_SECS as u64 / 3);
 
-/// Claim up to `max` due core tasks (only `ids`, when given), run them
+/// Claim up to `max` due tasks of `kinds` (only `ids`, when given), run them
 /// concurrently and record each outcome. Returns how many were claimed.
 async fn run_batch(
     db: &DatabaseConnection,
+    kinds: &[&str],
     ids: Option<&[Uuid]>,
     max: u64,
 ) -> anyhow::Result<usize> {
-    let tasks = queue::claim(db, &queue::CORE_KINDS, ids, max).await?;
+    let tasks = queue::claim(db, kinds, ids, max).await?;
     Ok(run_claimed(db, tasks).await)
 }
 
@@ -47,7 +47,7 @@ async fn run_claimed(db: &DatabaseConnection, tasks: Vec<task::Model>) -> usize 
         // outcome could not be recorded.
         let outcome = execute_leased(db, &mut task, HEARTBEAT, guarded(execute(db, &job))).await;
         let recorded = match &outcome {
-            Ok(()) => queue::complete(db, &task).await,
+            Ok(()) => queue::complete(db, &task).await.map(|_| ()),
             Err(e) => {
                 let retryable = is_transient(e);
                 warn!(task_id = %task.id, kind = %task.kind, attempts = task.attempts,
@@ -154,6 +154,13 @@ async fn execute(db: &DatabaseConnection, task: &task::Model) -> anyhow::Result<
             Storage::rehash_entry(db, entry_id).await?;
         }
         queue::KIND_METADATA => metadata::extract_metadata(db, &task.hash).await?,
+        queue::KIND_GEOCODE => {
+            // Best effort: a provider outage must never fail the task (the
+            // lookup memoizes failures itself).
+            if let Err(e) = crate::geo::resolve_photo_place(db, &task.hash, &Config::get()).await {
+                warn!(error = %e, "photo location resolution skipped");
+            }
+        }
         queue::KIND_FACE_REMATCH => {
             let config = Config::get();
             let outcome = face::rematch_unconfirmed_faces(
@@ -184,7 +191,7 @@ async fn execute(db: &DatabaseConnection, task: &task::Model) -> anyhow::Result<
 ///   or was replaced by a directory — expected churn, not a fault).
 /// - **Permanent**: `RecordNotFound`, vanished-file io errors, and anything
 ///   unrecognized (logic errors, malformed input, …).
-fn is_transient(err: &anyhow::Error) -> bool {
+pub(crate) fn is_transient(err: &anyhow::Error) -> bool {
     for cause in err.chain() {
         if let Some(db_err) = cause.downcast_ref::<sea_orm::DbErr>() {
             return !matches!(db_err, sea_orm::DbErr::RecordNotFound(_));

@@ -191,6 +191,7 @@ fn uploads_over_the_cap_are_refused() {
             config,
             jinja: byteburrow::web::build_jinja().expect("compile templates"),
             notify_reload: base.notify_reload.clone(),
+            workers: Default::default(),
         });
         let app = byteburrow::web::routes().with_state(state);
         let auth = bearer(db, &owner).await;

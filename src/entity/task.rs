@@ -21,6 +21,9 @@ pub struct Model {
     pub next_attempt_at: DateTimeUtc,
     pub last_error: Option<String>,
     pub created_at: DateTimeUtc,
+    /// The worker holding the lease (`None` while core's runner holds it
+    /// or nobody does); the worker's data requests are authorized by it.
+    pub worker_id: Option<Uuid>,
 }
 
 #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]

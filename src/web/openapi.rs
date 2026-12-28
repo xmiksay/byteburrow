@@ -2,7 +2,7 @@
 
 use super::{
     ErrorResponse, MessageResponse, Page, app_password, entries, face, group, meta::*, photo,
-    share_by_id, share_token, share_token::ShareTokenPaths, shares, storage, tag, user,
+    share_by_id, share_token, share_token::ShareTokenPaths, shares, storage, tag, user, worker,
 };
 use utoipa::{
     Modify, OpenApi,
@@ -135,7 +135,10 @@ use utoipa::{
             Page<face::FaceRefResponse>,
         )
     ),
-    nest((path = "/api/user/me", api = app_password::AppPasswordApi)),
+    nest(
+        (path = "/api/user/me", api = app_password::AppPasswordApi),
+        (path = "/api/admin", api = worker::admin::WorkerAdminApi),
+    ),
     modifiers(&SecurityAddon, &ShareTokenPaths),
     tags(
         (name = "user", description = "User management endpoints"),
@@ -148,6 +151,7 @@ use utoipa::{
         (name = "thumbnail", description = "Thumbnail and hash operations"),
         (name = "meta", description = "File meta information endpoints"),
         (name = "photo", description = "Photo management endpoints"),
+        (name = "worker", description = "Processing-worker credentials (admin)"),
     )
 )]
 pub(super) struct ApiDoc;

@@ -46,11 +46,17 @@ pub fn is_app_password(credential: &str) -> bool {
 /// Generate a fresh app-password token. The plaintext leaves the server
 /// exactly once, in the create response.
 pub fn generate() -> Result<SecretString, AuthError> {
+    generate_with_prefix(PREFIX)
+}
+
+/// `prefix` + 32 random bytes, base64url without padding — the shape of
+/// app passwords and worker tokens.
+pub(crate) fn generate_with_prefix(prefix: &str) -> Result<SecretString, AuthError> {
     use base64::Engine;
     let mut buf = zeroize::Zeroizing::new([0u8; TOKEN_BYTES]);
     getrandom::fill(buf.as_mut()).map_err(|_| AuthError::TokenGenerationFailed)?;
     let encoded = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(buf.as_ref());
-    Ok(SecretString::from(format!("{PREFIX}{encoded}")))
+    Ok(SecretString::from(format!("{prefix}{encoded}")))
 }
 
 /// Store a new app password for `user_id`; returns the row and the plaintext
@@ -104,11 +110,17 @@ pub async fn authenticate_header<C: ConnectionTrait>(
     }
     if let Ok(TypedHeader(Authorization(bearer))) =
         parts.extract::<TypedHeader<Authorization<Bearer>>>().await
-        && is_app_password(bearer.token())
     {
         let limiter = auth_failure_limiter();
-        let user = authenticate_with(db, limiter, None, bearer.token(), client_ip).await?;
-        return Ok(Some(via_app_password(user)));
+        if is_app_password(bearer.token()) {
+            let user = authenticate_with(db, limiter, None, bearer.token(), client_ip).await?;
+            return Ok(Some(via_app_password(user)));
+        }
+        // A worker token reaches `/api/worker/…` only (its own extractor):
+        // everywhere else it is a failed credential like any other.
+        if super::worker::is_worker_token(bearer.token()) {
+            return Err(reject(limiter, client_ip, None));
+        }
     }
     Ok(None)
 }
@@ -157,23 +169,32 @@ pub(crate) async fn authenticate_with<C: ConnectionTrait>(
             }
             Ok(owner)
         }
-        _ => {
-            let buckets = client_ip
-                .map(|ip| format!("ip:{ip}"))
-                .into_iter()
-                .chain(username.map(|name| format!("user:{name}")));
-            // Record in every bucket, then judge.
-            let mut allowed = true;
-            for b in buckets {
-                allowed &= limiter.check(&b);
-            }
-            if allowed {
-                Err(AuthError::InvalidCredentials)
-            } else {
-                Err(AuthError::RateLimited {
-                    retry_after_secs: limiter.window().as_secs(),
-                })
-            }
+        _ => Err(reject(limiter, client_ip, username)),
+    }
+}
+
+/// Record a failed credential in the per-IP (and, with `username`, the
+/// per-user) failure buckets and return its rejection: 401, or 429 once a
+/// bucket is full.
+pub(crate) fn reject(
+    limiter: &RateLimiter,
+    client_ip: Option<&str>,
+    username: Option<&str>,
+) -> AuthError {
+    let buckets = client_ip
+        .map(|ip| format!("ip:{ip}"))
+        .into_iter()
+        .chain(username.map(|name| format!("user:{name}")));
+    // Record in every bucket, then judge.
+    let mut allowed = true;
+    for b in buckets {
+        allowed &= limiter.check(&b);
+    }
+    if allowed {
+        AuthError::InvalidCredentials
+    } else {
+        AuthError::RateLimited {
+            retry_after_secs: limiter.window().as_secs(),
         }
     }
 }

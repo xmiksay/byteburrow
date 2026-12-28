@@ -258,6 +258,7 @@ fn make_state(db: DatabaseConnection) -> Arc<AppState> {
         config: Config::get().as_ref().clone(),
         jinja: minijinja::Environment::new(),
         notify_reload: Arc::new(tokio::sync::Notify::new()),
+        workers: Default::default(),
     })
 }
 

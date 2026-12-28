@@ -284,6 +284,76 @@ fn unrelated_tags_produce_an_empty_result() {
 }
 
 #[test]
+fn a_jpeg_container_is_read_from_memory() {
+    let tiff = {
+        let mut writer = exif::experimental::Writer::new();
+        let make = field(exif::Tag::Make, ascii(b"Nikon\0"));
+        writer.push_field(&make);
+        let mut buf = Cursor::new(Vec::new());
+        writer.write(&mut buf, false).unwrap();
+        buf.into_inner()
+    };
+    let mut payload = b"Exif\0\0".to_vec();
+    payload.extend_from_slice(&tiff);
+    let len = u16::try_from(payload.len() + 2).unwrap();
+    let mut jpeg = vec![0xFF, 0xD8, 0xFF, 0xE1];
+    jpeg.extend_from_slice(&len.to_be_bytes());
+    jpeg.extend_from_slice(&payload);
+    jpeg.extend_from_slice(&[0xFF, 0xD9]);
+
+    let found = try_extract(&mut Cursor::new(&jpeg)).expect("EXIF found");
+    assert_eq!(
+        found.custom[EXIF_CUSTOM_KEY]["make"],
+        serde_json::json!("Nikon")
+    );
+    // A head cut inside the APP1 segment is an error, not an empty result.
+    assert!(try_extract(&mut Cursor::new(&jpeg[..10])).is_err());
+}
+
+#[test]
+fn validate_accepts_parsed_results_and_rejects_foreign_or_bogus_data() {
+    let ok = ExifMetadata {
+        custom: serde_json::json!({ "exif": { "make": "Nikon" } })
+            .as_object()
+            .unwrap()
+            .clone(),
+        latitude: Some(50.0),
+        longitude: Some(-14.0),
+        date_unix: Some(0),
+    };
+    assert!(ok.validate().is_ok());
+    assert!(ExifMetadata::default().validate().is_ok());
+
+    let mut foreign = ok.clone();
+    foreign
+        .custom
+        .insert("face_embeddings".into(), serde_json::json!([]));
+    assert!(foreign.validate().is_err());
+
+    let mut not_object = ExifMetadata::default();
+    not_object
+        .custom
+        .insert("exif".into(), serde_json::json!("x"));
+    assert!(not_object.validate().is_err());
+
+    let mut huge = ExifMetadata::default();
+    huge.custom.insert(
+        "exif".into(),
+        serde_json::json!({ "software": "x".repeat(MAX_CUSTOM_BYTES) }),
+    );
+    assert!(huge.validate().is_err());
+
+    for (lat, lon) in [(91.0, 0.0), (0.0, -181.0), (f64::NAN, 0.0)] {
+        let bad = ExifMetadata {
+            latitude: Some(lat),
+            longitude: Some(lon),
+            ..Default::default()
+        };
+        assert!(bad.validate().is_err(), "{lat} {lon}");
+    }
+}
+
+#[test]
 fn unreadable_file_yields_an_empty_result() {
     let merged = extract_exif(Path::new("/nonexistent/byteburrow-test.jpg"));
     assert!(merged.custom.is_empty());

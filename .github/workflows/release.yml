@@ -1,7 +1,8 @@
 name: Release
 
-# Static musl binaries (#92, #105). A `v*` tag builds both targets and
-# publishes a GitHub Release with the tarballs and SHA256SUMS; a manual run
+# Static musl binaries (#92, #105). A `v*` tag builds both core targets and
+# the x86_64 processing worker (#118; it runs on a PC, never on the router)
+# and publishes a GitHub Release with the tarballs and SHA256SUMS; a manual run
 # only builds them (artifacts on the run, no release). PR CI (ci.yml) does
 # not build these.
 on:
@@ -79,10 +80,47 @@ jobs:
           path: dist/*.tar.gz
           if-no-files-found: error
 
+  worker:
+    runs-on: ubuntu-latest
+    env:
+      TARGET: x86_64-unknown-linux-musl
+    steps:
+      - uses: actions/checkout@v4
+
+      # Same pin as rust-toolchain.toml — never an unpinned @stable.
+      - uses: dtolnay/rust-toolchain@1.101.0
+        with:
+          targets: ${{ env.TARGET }}
+
+      - name: Version
+        id: version
+        run: |
+          version=$(cargo metadata --no-deps --format-version 1 \
+            | jq -r '.packages[] | select(.name == "byteburrow-worker") | .version')
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
+      # Same cross revision as the core build (see there).
+      - name: Install cross
+        env:
+          CROSS_REV: f86fd03bb70b4c6802847c18087e21391498b0b4
+        run: cargo install cross --git https://github.com/cross-rs/cross --rev "$CROSS_REV" --locked
+
+      - name: Build
+        run: make cross-build-worker TARGET=${{ env.TARGET }}
+
+      - name: Package
+        run: scripts/package-release.sh ${{ env.TARGET }} ${{ steps.version.outputs.version }} byteburrow-worker
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: byteburrow-worker-${{ env.TARGET }}
+          path: dist/*.tar.gz
+          if-no-files-found: error
+
   release:
     # Only a pushed tag releases; a manual run (even on a tag ref) only builds.
     if: github.event_name == 'push' && github.ref_type == 'tag'
-    needs: build
+    needs: [build, worker]
     runs-on: ubuntu-latest
     permissions:
       contents: write

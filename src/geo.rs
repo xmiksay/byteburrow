@@ -144,8 +144,8 @@ async fn lookup_place(config: &Config, lat: f64, lon: f64) -> Option<String> {
 }
 
 /// Resolve and persist `photo.place` for one photo if it has coordinates and
-/// no place yet. Sole job-side caller: `job::metadata::extract_metadata`
-/// after `persist_photo`. Takes the config explicitly so callers (and tests) can
+/// no place yet. Sole job-side caller: the `geocode` task, queued by
+/// `job::metadata::store` for metadata with coordinates. Takes the config explicitly so callers (and tests) can
 /// inject their own provider settings.
 pub(crate) async fn resolve_photo_place(
     db: &DatabaseConnection,
@@ -176,8 +176,7 @@ pub(crate) async fn resolve_photo_place(
 
 /// Backfill `photo.place` for up to `limit` photos that have coordinates but
 /// no place yet. Returns how many were filled. Used by the CLI
-/// `photo geocode` command (metadata extraction resolves new photos
-/// inline).
+/// `photo geocode` command (new photos get a queued `geocode` task).
 pub async fn backfill_photo_places(
     db: &DatabaseConnection,
     limit: u64,

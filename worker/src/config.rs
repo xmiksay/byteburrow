@@ -1,0 +1,202 @@
+//! The worker's own configuration, from `BYTEBURROW_WORKER__*` environment
+//! variables (and a `.env` file). The worker needs no core config: only
+//! where core is and its own token (ADR 0010 decision 3).
+
+use std::time::Duration;
+
+use anyhow::{Context, bail};
+use secrecy::{ExposeSecret, SecretString};
+
+use crate::api::{TOKEN_PREFIX, WS_PATH};
+
+const PREFIX: &str = "BYTEBURROW_WORKER__";
+
+/// Defaults.
+const DEFAULT_CAPACITY: u32 = 2;
+const MAX_CAPACITY: u32 = 64;
+const DEFAULT_RECONNECT_MIN_SECS: u64 = 1;
+const DEFAULT_RECONNECT_MAX_SECS: u64 = 60;
+
+/// Parsed worker configuration. The token is a [`SecretString`]: `Debug`
+/// redacts it and nothing logs it.
+pub struct WorkerConfig {
+    /// `ws://…` / `wss://…` URL of core's control channel.
+    pub ws_url: String,
+    /// `http://…` / `https://…` base URL for the data requests.
+    pub http_base: String,
+    pub token: SecretString,
+    /// Tasks run at once (`CAPACITY`, default 2, 1–64).
+    pub capacity: u32,
+    /// Reconnect backoff: doubles from `min` up to `max`.
+    pub reconnect_min: Duration,
+    pub reconnect_max: Duration,
+}
+
+impl std::fmt::Debug for WorkerConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("WorkerConfig")
+            .field("ws_url", &self.ws_url)
+            .field("http_base", &self.http_base)
+            .field("token", &"[REDACTED]")
+            .field("capacity", &self.capacity)
+            .field("reconnect_min", &self.reconnect_min)
+            .field("reconnect_max", &self.reconnect_max)
+            .finish()
+    }
+}
+
+impl WorkerConfig {
+    /// Read the process environment (after loading `.env`).
+    pub fn from_env() -> anyhow::Result<Self> {
+        dotenvy::dotenv().ok();
+        Self::from_vars(std::env::vars())
+    }
+
+    /// Read `BYTEBURROW_WORKER__<NAME>` entries of `vars`; others are ignored.
+    pub fn from_vars(vars: impl IntoIterator<Item = (String, String)>) -> anyhow::Result<Self> {
+        let mut core_url = None;
+        let mut token = None;
+        let mut capacity = DEFAULT_CAPACITY;
+        let mut min = DEFAULT_RECONNECT_MIN_SECS;
+        let mut max = DEFAULT_RECONNECT_MAX_SECS;
+        for (key, value) in vars {
+            let Some(name) = key.strip_prefix(PREFIX) else {
+                continue;
+            };
+            match name {
+                "CORE_URL" => core_url = Some(value),
+                "TOKEN" => token = Some(SecretString::from(value)),
+                "CAPACITY" => capacity = number(name, &value)?,
+                "RECONNECT_MIN_SECS" => min = number(name, &value)?,
+                "RECONNECT_MAX_SECS" => max = number(name, &value)?,
+                // The value is not echoed: it could be a misplaced secret.
+                _ => bail!("unknown setting {PREFIX}{name}"),
+            }
+        }
+        let core_url = core_url.with_context(|| format!("{PREFIX}CORE_URL is required"))?;
+        let token = token.with_context(|| format!("{PREFIX}TOKEN is required"))?;
+        if !token.expose_secret().starts_with(TOKEN_PREFIX) {
+            bail!("{PREFIX}TOKEN is not a worker token (expected the {TOKEN_PREFIX} prefix)");
+        }
+        if !(1..=MAX_CAPACITY).contains(&capacity) {
+            bail!("{PREFIX}CAPACITY must be 1–{MAX_CAPACITY}");
+        }
+        if min == 0 || max < min {
+            bail!("{PREFIX}RECONNECT_MIN_SECS must be ≥ 1 and ≤ RECONNECT_MAX_SECS");
+        }
+        let (ws_url, http_base) = urls(&core_url)?;
+        Ok(Self {
+            ws_url,
+            http_base,
+            token,
+            capacity,
+            reconnect_min: Duration::from_secs(min),
+            reconnect_max: Duration::from_secs(max),
+        })
+    }
+}
+
+fn number<T: std::str::FromStr>(name: &str, value: &str) -> anyhow::Result<T> {
+    value
+        .trim()
+        .parse()
+        .ok()
+        .with_context(|| format!("{PREFIX}{name} must be a non-negative integer"))
+}
+
+/// The control-channel URL and the data base URL for a core URL given as
+/// `http(s)://` or `ws(s)://` (TLS on both channels or on neither).
+fn urls(core_url: &str) -> anyhow::Result<(String, String)> {
+    let core_url = core_url.trim().trim_end_matches('/');
+    let (tls, rest) = if let Some(rest) = core_url.strip_prefix("https://") {
+        (true, rest)
+    } else if let Some(rest) = core_url.strip_prefix("wss://") {
+        (true, rest)
+    } else if let Some(rest) = core_url.strip_prefix("http://") {
+        (false, rest)
+    } else if let Some(rest) = core_url.strip_prefix("ws://") {
+        (false, rest)
+    } else {
+        bail!("{PREFIX}CORE_URL must start with http://, https://, ws:// or wss://");
+    };
+    if rest.is_empty() {
+        bail!("{PREFIX}CORE_URL has no host");
+    }
+    let (ws, http) = if tls {
+        ("wss", "https")
+    } else {
+        ("ws", "http")
+    };
+    Ok((
+        format!("{ws}://{rest}{WS_PATH}"),
+        format!("{http}://{rest}"),
+    ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn vars(extra: &[(&str, &str)]) -> Vec<(String, String)> {
+        let mut v = vec![
+            (format!("{PREFIX}CORE_URL"), "https://core.lan:3000/".into()),
+            (format!("{PREFIX}TOKEN"), "bbwrk_supersecret".into()),
+            ("UNRELATED".into(), "x".into()),
+        ];
+        v.extend(
+            extra
+                .iter()
+                .map(|(k, val)| (format!("{PREFIX}{k}"), val.to_string())),
+        );
+        v
+    }
+
+    #[test]
+    fn defaults_and_tls_urls() {
+        let c = WorkerConfig::from_vars(vars(&[])).unwrap();
+        assert_eq!(c.ws_url, "wss://core.lan:3000/api/worker/ws");
+        assert_eq!(c.http_base, "https://core.lan:3000");
+        assert_eq!(c.capacity, DEFAULT_CAPACITY);
+        assert_eq!(c.reconnect_min, Duration::from_secs(1));
+        assert_eq!(c.reconnect_max, Duration::from_secs(60));
+    }
+
+    #[test]
+    fn plain_and_ws_schemes_map_to_each_other() {
+        assert_eq!(
+            urls("ws://10.0.0.1:3000").unwrap(),
+            (
+                "ws://10.0.0.1:3000/api/worker/ws".into(),
+                "http://10.0.0.1:3000".into()
+            )
+        );
+        assert_eq!(urls("wss://h").unwrap().1, "https://h");
+        assert!(urls("ftp://h").is_err());
+        assert!(urls("http://").is_err());
+    }
+
+    #[test]
+    fn invalid_values_are_rejected() {
+        for bad in [
+            vars(&[("CAPACITY", "0")]),
+            vars(&[("CAPACITY", "65")]),
+            vars(&[("CAPACITY", "many")]),
+            vars(&[("RECONNECT_MIN_SECS", "0")]),
+            vars(&[("RECONNECT_MIN_SECS", "10"), ("RECONNECT_MAX_SECS", "5")]),
+            vars(&[("TOKN", "typo")]),
+            vars(&[("TOKEN", "bbapp_not-a-worker-token")]),
+        ] {
+            assert!(WorkerConfig::from_vars(bad).is_err());
+        }
+        let missing = vec![(format!("{PREFIX}TOKEN"), "bbwrk_x".to_string())];
+        assert!(WorkerConfig::from_vars(missing).is_err());
+    }
+
+    #[test]
+    fn debug_and_errors_never_show_the_token() {
+        let c = WorkerConfig::from_vars(vars(&[])).unwrap();
+        assert!(!format!("{c:?}").contains("supersecret"));
+        let err = WorkerConfig::from_vars(vars(&[("TOKEN", "leaked-value")])).unwrap_err();
+        assert!(!format!("{err:#}").contains("leaked-value"));
+    }
+}

@@ -1,50 +1,102 @@
 use std::path::Path;
 
 use anyhow::Context;
+use byteburrow_worker::exif::{self, ExifMetadata};
 use sea_orm::{
     ColumnTrait, ConnectionTrait, DatabaseConnection, DbBackend, EntityTrait, QueryFilter,
     QueryOrder, Statement, TransactionTrait,
 };
 use tracing::info;
 
-use crate::entity::entry;
+use super::queue;
+use crate::entity::{entry, task};
 use crate::storage::{Storage, determine_content_type, same_stat};
 
-use super::exif::{self, ExifMetadata};
+/// Where the bytes of a piece of content can be read right now.
+pub(crate) enum Source {
+    /// No entry references the content any more (garbage-collected
+    /// meanwhile): nothing to do.
+    Gone,
+    /// Entries reference it, but none whose file still matches its row: a
+    /// file changed outside ByteBurrow keeps its old hash until its re-hash
+    /// runs, and its new bytes must not count as this content.
+    Stale,
+    File {
+        storage: Storage,
+        path: String,
+        size: u64,
+        /// Sniffed from the extension and a bounded header read.
+        content_type: &'static str,
+    },
+}
 
-/// The `metadata` task: extract host-native metadata (EXIF, then reverse
-/// geocoding) for the content `hash` and persist it to `meta.custom` /
-/// `photo`. Non-images are a no-op, and so is content no entry references
-/// any more (it was garbage-collected meanwhile).
-///
-/// The content is read through an entry holding the hash — per-content work
-/// runs once per hash, whichever path it lives at (ADR 0011 decision 1) —
-/// but only one whose file still matches the row's stat: a file changed
-/// outside ByteBurrow keeps its old hash until its re-hash runs, and its new
-/// bytes must not be stored as this content's metadata. With no matching
-/// entry the task fails transiently and retries after the re-hash.
-pub(super) async fn extract_metadata(db: &DatabaseConnection, hash: &[u8]) -> anyhow::Result<()> {
+/// Find a readable file holding `hash` — per-content work runs once per hash,
+/// whichever path it lives at (ADR 0011 decision 1). Shared by core's own
+/// `metadata` run and the worker assignment (`web::worker`), which hands the
+/// worker the content type and size found here.
+pub(crate) async fn locate(db: &DatabaseConnection, hash: &[u8]) -> anyhow::Result<Source> {
     let entries = entry::Entity::find()
         .filter(entry::Column::Hash.eq(hash.to_vec()))
         .order_by_asc(entry::Column::Id)
         .all(db)
         .await?;
     if entries.is_empty() {
-        return Ok(());
+        return Ok(Source::Gone);
     }
     for entry in entries {
         let storage = Storage::find_by_id(db, entry.storage_id).await?;
         if let Ok(stat) = storage.stat_entry(&entry.path).await
             && same_stat(&entry, &stat)
         {
-            return extract_from(db, &storage, &entry.path, hash).await;
+            // A bounded header read, not the whole file. It also surfaces
+            // unreadable files (issue #6) instead of treating them as empty.
+            let header = storage
+                .read_file_prefix(&entry.path, MIME_HEADER_LEN)
+                .await
+                .with_context(|| format!("reading file header for metadata: {}", entry.path))?;
+            // Extension first, magic bytes second: a wrong extension with
+            // image magic bytes still qualifies.
+            let content_type = determine_content_type(Path::new(&entry.path), &header);
+            return Ok(Source::File {
+                storage,
+                path: entry.path,
+                size: stat.size,
+                content_type,
+            });
         }
     }
-    Err(std::io::Error::other(format!(
+    Ok(Source::Stale)
+}
+
+/// The (transient) error of a [`Source::Stale`] content: retried after the
+/// re-hash.
+pub(crate) fn stale(hash: &[u8]) -> anyhow::Error {
+    std::io::Error::other(format!(
         "no file of content {} matches its entry (re-hash pending)",
         hex::encode(hash)
     ))
-    .into())
+    .into()
+}
+
+/// The `metadata` task run by core itself (no worker alive): EXIF for the
+/// content `hash`, stored by [`store`]. Non-images and unreferenced content
+/// are a no-op; with no matching entry the task fails transiently.
+pub(super) async fn extract_metadata(db: &DatabaseConnection, hash: &[u8]) -> anyhow::Result<()> {
+    match locate(db, hash).await? {
+        Source::Gone => Ok(()),
+        Source::Stale => Err(stale(hash)),
+        Source::File {
+            storage,
+            path,
+            content_type,
+            ..
+        } => {
+            if !content_type.starts_with("image/") {
+                return Ok(());
+            }
+            extract_from(db, &storage, &path, hash).await
+        }
+    }
 }
 
 async fn extract_from(
@@ -53,44 +105,48 @@ async fn extract_from(
     path: &str,
     hash: &[u8],
 ) -> anyhow::Result<()> {
-    // Determine MIME from a bounded header read instead of slurping the whole
-    // file. The header read also surfaces unreadable/missing files early
-    // (issue #6) instead of silently treating them as empty.
-    let header = storage
-        .read_file_prefix(path, MIME_HEADER_LEN)
-        .await
-        .with_context(|| format!("reading file header for metadata: {path}"))?;
-    // Extension lookup works off the relative path; magic bytes off `header`.
-    // A wrong extension with image magic bytes still qualifies.
-    let mime_type = determine_content_type(Path::new(path), &header);
-    if !mime_type.starts_with("image/") {
-        return Ok(());
-    }
-    info!(path, mime = mime_type, "Extracting image metadata");
-
+    info!(path, "Extracting image metadata");
     let full_path = storage.resolve_safe_path(path).await?;
     let exif = tokio::task::spawn_blocking(move || exif::extract_exif(&full_path))
         .await
         .context("EXIF extraction panicked")?;
-    // Written under the hash lock, and only while an entry still references
-    // the content: a GC that dropped the last reference meanwhile would
-    // otherwise leave these rows behind for good (ADR 0011 decision 6).
-    let txn = db.begin().await?;
-    if !crate::storage::lock_referenced(&txn, hash).await? {
-        return Ok(());
-    }
-    persist_meta(&txn, hash, &exif).await?;
-    persist_photo(&txn, hash, &exif).await?;
-    txn.commit().await?;
-
-    // Resolve the photo's EXIF coordinates into a place name (#2). Best
-    // effort: a provider outage must never fail the task.
-    let config = crate::config::Config::get();
-    if let Err(e) = crate::geo::resolve_photo_place(db, hash, &config).await {
-        tracing::warn!(error = %e, "photo location resolution skipped");
-    }
-
+    store(db, hash, &exif, None).await?;
     Ok(())
+}
+
+/// Store the EXIF result for `hash` — core's own or a worker's — in one
+/// transaction: under the hash lock and only while an entry still references
+/// the content (a GC that dropped the last reference meanwhile would
+/// otherwise leave these rows behind for good, ADR 0011 decision 6), queueing
+/// reverse geocoding when it has coordinates. With `task` (a worker's
+/// result) the task is completed in the same transaction, fenced on its
+/// lease; `false` means that lease was lost and nothing was stored.
+pub(crate) async fn store(
+    db: &DatabaseConnection,
+    hash: &[u8],
+    exif: &ExifMetadata,
+    task: Option<&task::Model>,
+) -> anyhow::Result<bool> {
+    let txn = db.begin().await?;
+    let mut geocode = false;
+    if crate::storage::lock_referenced(&txn, hash).await? {
+        persist_meta(&txn, hash, exif).await?;
+        persist_photo(&txn, hash, exif).await?;
+        if exif.latitude.is_some() && exif.longitude.is_some() {
+            queue::enqueue_geocode(&txn, hash).await?;
+            geocode = true;
+        }
+    }
+    if let Some(task) = task
+        && !queue::complete(&txn, task).await?
+    {
+        return Ok(false);
+    }
+    txn.commit().await?;
+    if geocode {
+        queue::wake();
+    }
+    Ok(true)
 }
 
 /// Magic-byte signatures need at most the first 12 bytes; read a little more
@@ -169,8 +225,8 @@ mod tests {
             let db = test_db().await;
             let result = extract_from(
                 db,
-                // A local storage whose root does not exist: the bounded
-                // header read must fail rather than treat it as empty.
+                // A local storage whose root does not exist: resolving the
+                // file must fail rather than yield empty metadata.
                 &Storage::new(crate::entity::storage::Model {
                     id: Uuid::from_u128(1),
                     name: "unreadable".to_string(),
@@ -188,6 +244,35 @@ mod tests {
             assert!(
                 result.is_err(),
                 "unreadable file must produce an error, not empty metadata"
+            );
+        });
+    }
+
+    /// A worker's result completes its task in the storing transaction; a
+    /// lost lease stores nothing.
+    #[test]
+    fn a_result_for_a_lost_lease_is_not_stored() {
+        runtime().block_on(async {
+            let db = test_db().await;
+            let hash = format!("metadata-lost-{}", uuid::Uuid::new_v4()).into_bytes();
+            queue::enqueue_content(db, &hash).await.expect("enqueue");
+            let task = crate::entity::task::Entity::find()
+                .filter(crate::entity::task::Column::Hash.eq(hash.clone()))
+                .one(db)
+                .await
+                .expect("query")
+                .expect("task");
+            let ids = [task.id];
+            let mut leased = queue::claim(db, &[queue::KIND_METADATA], Some(&ids), 1)
+                .await
+                .expect("claim");
+            let mut stale_lease = leased.remove(0);
+            stale_lease.lease_until = Some(chrono::Utc::now());
+            assert!(
+                !store(db, &hash, &ExifMetadata::default(), Some(&stale_lease))
+                    .await
+                    .expect("store"),
+                "a lease that no longer matches is refused"
             );
         });
     }

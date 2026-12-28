@@ -2,8 +2,9 @@ use uuid::Uuid;
 pub mod app_password;
 pub mod basic;
 mod extract;
+pub mod worker;
 
-pub(crate) use extract::{extract_token, resolve_ip_address};
+pub(crate) use extract::{client_ip, extract_token, resolve_ip_address};
 
 use crate::entity::{group, token, user};
 use axum::{

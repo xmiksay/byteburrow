@@ -84,6 +84,7 @@ fn every_destructive_command_is_gated_at_the_top() {
         &["migrate", "fresh"],
         &["migrate", "refresh"],
         &["migrate", "reset"],
+        &["worker", "revoke", "gpu-box"],
     ] {
         assert_eq!(gated(args), Some(false), "{args:?} must be gated");
         let with_yes: Vec<&str> = args.iter().copied().chain(["--yes"]).collect();
@@ -100,9 +101,28 @@ fn every_destructive_command_is_gated_at_the_top() {
         &["user", "list"],
         &["face", "list"],
         &["photo", "geocode"],
+        &["worker", "list"],
+        &["worker", "add", "gpu-box"],
     ] {
         assert_eq!(gated(args), None, "{args:?} must not be gated");
     }
+}
+
+#[test]
+fn worker_subcommands_parse() {
+    use super::worker::WorkerCommand;
+    assert!(matches!(
+        command(&["worker", "add", "gpu-box"]),
+        Command::Worker { command: WorkerCommand::Add { name } } if name == "gpu-box"
+    ));
+    assert!(matches!(
+        command(&["worker", "list"]),
+        Command::Worker {
+            command: WorkerCommand::List
+        }
+    ));
+    // The token is never an argument: `add` takes only the name.
+    assert!(parse(&["worker", "add", "n", "--token", "bbwrk_x"]).is_err());
 }
 
 #[test]

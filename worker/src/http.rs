@@ -1,0 +1,115 @@
+//! The data requests to core: plain HTTP(S) with the worker token as
+//! Bearer, separate from the control WebSocket so large bodies never block
+//! it. Blocking (`ureq`), called from the ops' blocking threads.
+
+use std::io::Read;
+use std::ops::Range;
+use std::time::Duration;
+
+use secrecy::{ExposeSecret, SecretString};
+use uuid::Uuid;
+
+use crate::api::{Envelope, TaskResult, content_path, result_path};
+use crate::ops::{CoreData, OpError};
+
+/// Per-request timeout: a large original over a slow link must still fit.
+const TIMEOUT: Duration = Duration::from_secs(600);
+
+/// Client for core's `/api/worker/tasks/…` endpoints.
+pub struct CoreHttp {
+    agent: ureq::Agent,
+    base: String,
+    bearer: SecretString,
+}
+
+impl CoreHttp {
+    pub fn new(base: &str, token: &SecretString) -> Self {
+        let agent = ureq::Agent::new_with_config(
+            ureq::config::Config::builder()
+                .timeout_global(Some(TIMEOUT))
+                .build(),
+        );
+        Self {
+            agent,
+            base: base.trim_end_matches('/').to_string(),
+            bearer: SecretString::from(format!("Bearer {}", token.expose_secret())),
+        }
+    }
+
+    /// Post a task's result. A 404 means the lease is gone (cancelled,
+    /// expired, the connection dropped): the result is discarded.
+    pub fn post_result(&self, task_id: Uuid, result: &TaskResult) -> Result<(), OpError> {
+        let url = format!("{}{}", self.base, result_path(task_id));
+        self.agent
+            .post(&url)
+            .header("Authorization", self.bearer.expose_secret())
+            .send_json(Envelope::new(result))
+            .map(|_| ())
+            .map_err(|e| request_error("posting the result", e))
+    }
+}
+
+impl CoreData for CoreHttp {
+    fn content(
+        &self,
+        task_id: Uuid,
+        range: Option<Range<u64>>,
+        limit: u64,
+    ) -> Result<Vec<u8>, OpError> {
+        let url = format!("{}{}", self.base, content_path(task_id));
+        let mut request = self
+            .agent
+            .get(&url)
+            .header("Authorization", self.bearer.expose_secret());
+        if let Some(r) = range.as_ref().filter(|r| r.end > r.start) {
+            request = request.header("Range", format!("bytes={}-{}", r.start, r.end - 1));
+        }
+        let response = request
+            .call()
+            .map_err(|e| request_error("fetching the content", e))?;
+        let mut body = Vec::new();
+        // One byte over the limit tells "too large" from "exactly the limit".
+        response
+            .into_body()
+            .into_reader()
+            .take(limit.saturating_add(1))
+            .read_to_end(&mut body)
+            .map_err(|e| OpError::retryable(format!("reading the content: {e}")))?;
+        if body.len() as u64 > limit {
+            return Err(OpError::permanent(format!("content exceeds {limit} bytes")));
+        }
+        Ok(body)
+    }
+}
+
+/// A 4xx (other than 408/429) will not heal by retrying; transport errors
+/// and 5xx may.
+fn request_error(what: &str, e: ureq::Error) -> OpError {
+    match e {
+        ureq::Error::StatusCode(code)
+            if (400..500).contains(&code) && code != 408 && code != 429 =>
+        {
+            OpError::permanent(format!("{what}: HTTP {code}"))
+        }
+        other => OpError::retryable(format!("{what}: {other}")),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn client_errors_are_permanent_and_the_rest_retryable() {
+        assert!(!request_error("x", ureq::Error::StatusCode(404)).retryable);
+        assert!(request_error("x", ureq::Error::StatusCode(429)).retryable);
+        assert!(request_error("x", ureq::Error::StatusCode(503)).retryable);
+        assert!(request_error("x", ureq::Error::ConnectionFailed).retryable);
+    }
+
+    #[test]
+    fn the_base_url_is_normalized() {
+        let http = CoreHttp::new("http://core:3000/", &SecretString::from("bbwrk_t"));
+        assert_eq!(http.base, "http://core:3000");
+    }
+}

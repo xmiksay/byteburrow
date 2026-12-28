@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["."]
+members = [".", "worker"]
 # Standalone service the future processing worker calls (ADR 0010); own Cargo.lock.
 exclude = ["services/face-embed"]
 
@@ -48,7 +48,8 @@ hex = "0.4.3"
 minijinja = { version = "3.1.0", features = ["serde"] }
 utoipa = { version = "6", features = ["axum_extras", "chrono", "uuid"] }
 utoipa-swagger-ui = { version = "10", features = ["axum"] }
-kamadak-exif = { workspace = true }
+# The worker contract + shared EXIF extraction only (no client deps, #118).
+byteburrow-worker = { path = "worker", default-features = false, features = ["api"] }
 notify = "9.0.1"
 rust-embed = "8"
 mime_guess = "2"
@@ -67,6 +68,13 @@ zeroize = "1"
 futures-util = "0.3"
 bytes = "1"
 tokio-util = { version = "0.7", features = ["io"] }
+
+[dev-dependencies]
+# The in-process worker of the round-trip tests (#118) and the EXIF fixture
+# writer of the metadata tests.
+byteburrow-worker = { path = "worker" }
+kamadak-exif = { workspace = true }
+tokio-tungstenite = "0.29"
 
 # Release builds target the Turris Omnia (#92): one static binary, size and
 # speed over build time. Panics keep unwinding (a panicking request task must

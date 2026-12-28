@@ -1,29 +1,64 @@
-use std::io::BufReader;
+//! EXIF extraction shared by core's fallback path and the worker's
+//! `metadata` op (ADR 0010 amendment, #118): one parser, so both produce
+//! identical results. Moved here from core's `job::exif` (issue #20).
+
+use std::io::{BufRead, BufReader, Seek};
 use std::path::Path;
 
 use chrono::{FixedOffset, NaiveDate, TimeZone};
+use serde::{Deserialize, Serialize};
 use tracing::warn;
 
 /// Key under which EXIF camera metadata is nested in `meta.custom`.
 ///
 /// Identical to the key the (removed, issue #20) `exif-classifier` plugin
 /// emitted, so rows written before the consolidation keep working unchanged.
-const EXIF_CUSTOM_KEY: &str = "exif";
+pub const EXIF_CUSTOM_KEY: &str = "exif";
+
+/// Largest serialized `custom` map core accepts from a worker.
+pub const MAX_CUSTOM_BYTES: usize = 16 * 1024;
 
 /// What EXIF extraction yields for one image: the structured `photo` fields
 /// plus the `meta.custom` keys (camera metadata under [`EXIF_CUSTOM_KEY`]).
-#[derive(Debug, Default)]
-pub(super) struct ExifMetadata {
+/// It is also the worker's `metadata` result on the wire.
+#[derive(Debug, Default, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ExifMetadata {
+    #[serde(default)]
     pub custom: serde_json::Map<String, serde_json::Value>,
     pub latitude: Option<f64>,
     pub longitude: Option<f64>,
     pub date_unix: Option<i64>,
 }
 
-/// Host-native EXIF extraction (issue #20). Sole caller:
-/// `metadata::extract_metadata`. Unreadable files and images without
-/// (parseable) EXIF yield an empty result rather than an error.
-pub(super) fn extract_exif(full_path: &Path) -> ExifMetadata {
+impl ExifMetadata {
+    /// Check a result received from a worker before core stores it: only the
+    /// [`EXIF_CUSTOM_KEY`] object in `custom`, bounded in size, coordinates
+    /// in range and finite.
+    pub fn validate(&self) -> Result<(), String> {
+        if let Some(key) = self.custom.keys().find(|k| *k != EXIF_CUSTOM_KEY) {
+            return Err(format!("unexpected custom key {key:?}"));
+        }
+        if let Some(v) = self.custom.get(EXIF_CUSTOM_KEY)
+            && !v.is_object()
+        {
+            return Err("custom.exif must be an object".into());
+        }
+        let size = serde_json::to_vec(&self.custom).map_or(usize::MAX, |v| v.len());
+        if size > MAX_CUSTOM_BYTES {
+            return Err(format!("custom is {size} bytes (max {MAX_CUSTOM_BYTES})"));
+        }
+        let in_range = |v: Option<f64>, max: f64| v.is_none_or(|v| v.is_finite() && v.abs() <= max);
+        if !in_range(self.latitude, 90.0) || !in_range(self.longitude, 180.0) {
+            return Err("coordinates out of range".into());
+        }
+        Ok(())
+    }
+}
+
+/// EXIF of the file at `full_path` (core's fallback path). Unreadable files
+/// and images without (parseable) EXIF yield an empty result rather than an
+/// error.
+pub fn extract_exif(full_path: &Path) -> ExifMetadata {
     let file = match std::fs::File::open(full_path) {
         Ok(f) => f,
         Err(e) => {
@@ -31,17 +66,20 @@ pub(super) fn extract_exif(full_path: &Path) -> ExifMetadata {
             return ExifMetadata::default();
         }
     };
+    try_extract(&mut BufReader::new(file)).unwrap_or_else(|e| {
+        // Not an error — many images simply carry no (or unparseable) EXIF.
+        warn!(error = %e, "Failed to parse EXIF data");
+        ExifMetadata::default()
+    })
+}
 
-    let exif_data = match exif::Reader::new().read_from_container(&mut BufReader::new(file)) {
-        Ok(data) => data,
-        Err(e) => {
-            // Not an error — many images simply carry no (or unparseable) EXIF.
-            warn!(error = %e, "Failed to parse EXIF data");
-            return ExifMetadata::default();
-        }
-    };
-
-    parse_exif(&exif_data)
+/// EXIF of an image container read from `reader`. An error means no
+/// (complete) EXIF block was found — the worker uses it to decide whether a
+/// truncated head of the file was enough.
+pub fn try_extract<R: BufRead + Seek>(reader: &mut R) -> Result<ExifMetadata, exif::Error> {
+    exif::Reader::new()
+        .read_from_container(reader)
+        .map(|data| parse_exif(&data))
 }
 
 /// Pure field extraction from already-parsed EXIF data — split from the file

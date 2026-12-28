@@ -95,6 +95,13 @@ fn pool_and_runtime_defaults_fit_the_router() {
     assert_eq!(config.web_worker_threads(), 2);
 }
 
+#[test]
+fn worker_grace_defaults_to_two_minutes() {
+    assert_eq!(config_with(&[]).worker_grace_secs, 120);
+    let config = config_with(&[("BYTEBURROW__WORKER_GRACE_SECS", "0")]);
+    assert_eq!(config.worker_grace_secs, 0);
+}
+
 fn config_error(extra: &[(&'static str, &'static str)]) -> String {
     let mut vars = base_vars();
     vars.extend_from_slice(extra);

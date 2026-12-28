@@ -1,7 +1,7 @@
 export CARGO_BUILD_JOBS ?= 4
 
 .DEFAULT_GOAL := help
-.PHONY: help build build-musl build-armv7 cross-build run dev frontend-install frontend-dev frontend-build frontend-dist-stub \
+.PHONY: help build build-musl build-armv7 cross-build cross-build-worker build-worker-musl worker-build worker-run worker-test run dev frontend-install frontend-dev frontend-build frontend-dist-stub \
         check fmt fmt-check clippy file-size-check lint frontend-typecheck frontend-lint \
         test test-guard test-unit test-integration test-backend test-frontend frontend-test test-list verify coverage install-hooks \
         openapi-spec openapi-generate openapi-check \
@@ -31,6 +31,23 @@ build-musl: frontend-build ## Static x86_64 musl release binary (frontend embedd
 
 build-armv7: frontend-build ## Static ARMv7 musl release binary for the Turris Omnia (frontend embedded, via cross)
 	$(MAKE) cross-build TARGET=armv7-unknown-linux-musleabihf
+
+## --- Processing worker (worker/, ADR 0010) ---
+
+worker-build: ## Build the processing worker binary (release; no frontend needed)
+	cargo build --release --locked -p byteburrow-worker
+
+worker-run: ## Run the worker in debug mode (BYTEBURROW_WORKER__* from env / .env)
+	cargo run -p byteburrow-worker
+
+worker-test: ## Unit tests of the worker crate only (no database)
+	cargo test -p byteburrow-worker
+
+cross-build-worker: ## Static worker binary for TARGET via cross [TARGET=triple]
+	GIT_COMMIT=$$(git rev-parse HEAD) cross build --release --locked --target $(TARGET) -p byteburrow-worker
+
+build-worker-musl: ## Static x86_64 musl worker binary (via cross)
+	$(MAKE) cross-build-worker TARGET=x86_64-unknown-linux-musl
 
 run: frontend-build ## Build and run everything in release mode
 	cargo run --release -- serve
@@ -90,7 +107,7 @@ frontend-typecheck: frontend-install ## Type-check the frontend (vue-tsc --noEmi
 frontend-lint: frontend-install ## Lint the frontend (ESLint, flat config)
 	cd frontend && . "$$NVM_DIR/nvm.sh" && nvm use && npm run lint
 
-file-size-check: ## Fail on a source file over 400 lines (src/, frontend/src/; exemptions in the script)
+file-size-check: ## Fail on a source file over 400 lines (src/, worker/src/, frontend/src/; exemptions in the script)
 	scripts/check-file-size.sh
 
 lint: fmt-check clippy file-size-check openapi-check frontend-typecheck frontend-lint ## fmt-check + clippy + file-size cap + openapi drift check + frontend typecheck + frontend lint

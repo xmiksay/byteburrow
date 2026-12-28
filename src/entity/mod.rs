@@ -13,6 +13,7 @@ pub mod tag;
 pub mod task;
 pub mod token;
 pub mod user;
+pub mod worker;
 
 use sea_orm::prelude::Uuid;
 

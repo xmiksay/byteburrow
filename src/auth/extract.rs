@@ -31,13 +31,7 @@ impl FromRequestParts<Arc<AppState>> for Auth {
             .and_then(|v| v.to_str().ok())
             .map(|s| s.to_string());
 
-        let peer = parts
-            .extract::<ConnectInfo<SocketAddr>>()
-            .await
-            .ok()
-            .map(|ConnectInfo(addr)| addr);
-        let trust_forwarded_headers = crate::config::Config::get().trust_forwarded_headers;
-        let ip_address = resolve_ip_address(&parts.headers, peer, trust_forwarded_headers);
+        let ip_address = client_ip(parts).await;
 
         // Credentials in the Authorization header that need the DB first:
         // Basic (app password or account password) and a Bearer app password.
@@ -68,6 +62,18 @@ impl OptionalFromRequestParts<Arc<AppState>> for Auth {
                 .ok(),
         )
     }
+}
+
+/// The client IP of a request: the TCP peer, or the forwarded header when
+/// configured as trusted ([`resolve_ip_address`]).
+pub(crate) async fn client_ip(parts: &mut Parts) -> Option<String> {
+    let peer = parts
+        .extract::<ConnectInfo<SocketAddr>>()
+        .await
+        .ok()
+        .map(|ConnectInfo(addr)| addr);
+    let trust_forwarded_headers = crate::config::Config::get().trust_forwarded_headers;
+    resolve_ip_address(&parts.headers, peer, trust_forwarded_headers)
 }
 
 /// Try the non-DB credential sources in priority order and return the first
