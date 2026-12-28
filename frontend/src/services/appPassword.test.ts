@@ -2,6 +2,8 @@ import { describe, it, expect, afterEach, vi } from 'vitest'
 import { appPasswordService } from './appPassword'
 import { fetchCall, jsonResponse } from '../utils/fetchMock'
 
+const P9 = '0193f6a0-7c1e-7d2a-9b3c-000000000009'
+
 describe('appPasswordService', () => {
   afterEach(() => {
     vi.restoreAllMocks()
@@ -12,7 +14,7 @@ describe('appPasswordService', () => {
       .fn()
       .mockResolvedValueOnce(
         jsonResponse({
-          items: [{ id: 1, name: 'phone', created_at: 'x', last_used_at: null }],
+          items: [{ id: '0193f6a0-7c1e-7d2a-9b3c-000000000001', name: 'phone', created_at: 'x', last_used_at: null }],
           page: 1,
           per_page: 200,
           total: 2,
@@ -21,7 +23,7 @@ describe('appPasswordService', () => {
       )
       .mockResolvedValueOnce(
         jsonResponse({
-          items: [{ id: 2, name: 'laptop', created_at: 'y', last_used_at: 'z' }],
+          items: [{ id: '0193f6a0-7c1e-7d2a-9b3c-000000000002', name: 'laptop', created_at: 'y', last_used_at: 'z' }],
           page: 2,
           per_page: 200,
           total: 2,
@@ -42,7 +44,7 @@ describe('appPasswordService', () => {
   it('posts a trimmed name and returns the one-time token', async () => {
     const fetchMock = vi
       .fn()
-      .mockResolvedValue(jsonResponse({ id: 3, name: 'tablet', created_at: 'x', token: 'bbapp_abc' }))
+      .mockResolvedValue(jsonResponse({ id: '0193f6a0-7c1e-7d2a-9b3c-000000000003', name: 'tablet', created_at: 'x', token: 'bbapp_abc' }))
     vi.stubGlobal('fetch', fetchMock)
 
     const created = await appPasswordService.create('  tablet  ')
@@ -58,12 +60,12 @@ describe('appPasswordService', () => {
   it('revokes by id and surfaces API errors', async () => {
     const fetchMock = vi
       .fn()
-      .mockResolvedValue(jsonResponse({ error: 'App password with id 9 not found' }, false, 404))
+      .mockResolvedValue(jsonResponse({ error: `App password with id ${P9} not found` }, false, 404))
     vi.stubGlobal('fetch', fetchMock)
 
-    await expect(appPasswordService.revoke(9)).rejects.toThrow('not found')
+    await expect(appPasswordService.revoke(P9)).rejects.toThrow('not found')
     expect(await fetchCall(fetchMock.mock.calls[0])).toMatchObject({
-      url: '/api/user/me/app-passwords/9',
+      url: `/api/user/me/app-passwords/${P9}`,
       method: 'DELETE',
     })
   })

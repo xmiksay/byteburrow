@@ -1,6 +1,8 @@
 import { describe, it, expect } from 'vitest'
 import { encodePath, rawUrl, publicShareUrl } from './url'
 
+const S = '0193f6a0-7c1e-7d2a-9b3c-000000000003'
+
 describe('url helpers', () => {
   it('encodes every segment and keeps the separators', () => {
     expect(encodePath('a b/c#d/e?f/g%h')).toBe('a%20b/c%23d/e%3Ff/g%25h')
@@ -11,7 +13,7 @@ describe('url helpers', () => {
 
   it('round-trips names with #, ?, % and spaces', () => {
     for (const name of ['a #?% b.txt', '100% done?.md', '#hash', 'x?y=z&w']) {
-      const url = new URL(rawUrl(1, `dir/${name}`), 'http://host')
+      const url = new URL(rawUrl(S, `dir/${name}`), 'http://host')
       const segments = url.pathname.split('/').map(decodeURIComponent)
       expect(segments.slice(-2)).toEqual(['dir', name])
       expect(url.search).toBe('')
@@ -20,9 +22,9 @@ describe('url helpers', () => {
   })
 
   it('builds raw URLs, with ?download=1 for downloads', () => {
-    expect(rawUrl(3, 'docs/report 1.pdf')).toBe('/api/storage/3/raw/docs/report%201.pdf')
-    expect(rawUrl(3, 'docs/report 1.pdf', { download: true })).toBe(
-      '/api/storage/3/raw/docs/report%201.pdf?download=1',
+    expect(rawUrl(S, 'docs/report 1.pdf')).toBe(`/api/storage/${S}/raw/docs/report%201.pdf`)
+    expect(rawUrl(S, 'docs/report 1.pdf', { download: true })).toBe(
+      `/api/storage/${S}/raw/docs/report%201.pdf?download=1`,
     )
   })
 

@@ -78,7 +78,7 @@ onMounted(() => {
 const { getTagName, fetchTags } = useTags()
 const showTagsModal = ref(false)
 
-const handleTagsUpdated = (newTags: number[]) => {
+const handleTagsUpdated = (newTags: string[]) => {
   emit('tags-updated', newTags)
 }
 

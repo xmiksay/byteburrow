@@ -15,7 +15,7 @@ describe('useAuth', () => {
   })
 
   it('logs in and populates the user on success', async () => {
-    const me = { id: 1, username: 'alice', name: 'Alice', admin: true }
+    const me = { id: '0193f6a0-7c1e-7d2a-9b3c-000000000001', username: 'alice', name: 'Alice', admin: true }
     const fetchMock = vi
       .fn()
       .mockResolvedValueOnce(jsonResponse({ expires_in_days: 30 })) // /login
@@ -46,7 +46,7 @@ describe('useAuth', () => {
   })
 
   it('clears the user on logout', async () => {
-    const me = { id: 1, username: 'alice', name: 'Alice', admin: false }
+    const me = { id: '0193f6a0-7c1e-7d2a-9b3c-000000000001', username: 'alice', name: 'Alice', admin: false }
     vi.stubGlobal(
       'fetch',
       vi

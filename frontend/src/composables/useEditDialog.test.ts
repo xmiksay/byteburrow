@@ -1,6 +1,7 @@
 import { describe, it, expect } from 'vitest'
 import { useEditDialog } from './useEditDialog'
 
+const ID = '0193f6a0-7c1e-7d2a-9b3c-000000000007'
 const blank = () => ({ name: '', admin: false })
 
 describe('useEditDialog', () => {
@@ -11,8 +12,8 @@ describe('useEditDialog', () => {
     expect(d.editingId.value).toBeNull()
     expect(d.form.value).toEqual(blank())
 
-    d.openEdit(7, { name: 'alice', admin: true })
-    expect(d.editingId.value).toBe(7)
+    d.openEdit(ID, { name: 'alice', admin: true })
+    expect(d.editingId.value).toBe(ID)
     expect(d.form.value).toEqual({ name: 'alice', admin: true })
   })
 
@@ -33,7 +34,7 @@ describe('useEditDialog', () => {
 
   it('close resets the edited record and errors', () => {
     const d = useEditDialog(blank)
-    d.openEdit(3, { name: 'x', admin: false })
+    d.openEdit(ID, { name: 'x', admin: false })
     d.validate([['name', false, 'bad']])
     d.close()
     expect(d.open.value).toBe(false)

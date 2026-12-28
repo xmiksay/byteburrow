@@ -75,7 +75,7 @@ const rowActions = computed<EntryAction[]>(() =>
 
 // Reflect tag changes made inside FileViewer back into the entries list and
 // the currently-selected file ref (which FileViewer renders).
-const handleViewerTagsUpdated = (newTags: number[]) => {
+const handleViewerTagsUpdated = (newTags: string[]) => {
   if (!selectedFile.value) return
   const path = selectedFile.value.path
   selectedFile.value.tags = newTags
@@ -173,7 +173,7 @@ const deleteEntry = async (entry: DirectoryEntry) => {
         <HardDrive :size="18" />
         <select
           :value="selectedStorage?.id"
-          @change="selectRoot(Number(($event.target as HTMLSelectElement).value))"
+          @change="selectRoot(($event.target as HTMLSelectElement).value)"
           class="storage-select"
         >
           <option v-for="s in storages" :key="s.id" :value="s.id">{{ s.name }}</option>
@@ -211,7 +211,7 @@ const deleteEntry = async (entry: DirectoryEntry) => {
 
     <EntryList
       v-else
-      :storage-id="selectedStorage?.id ?? 0"
+      :storage-id="selectedStorage?.id ?? ''"
       :entries="visibleEntries"
       :total-count="entries.length"
       :loading="loading"

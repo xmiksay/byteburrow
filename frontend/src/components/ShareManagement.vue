@@ -44,7 +44,7 @@ const fetchShares = async () => {
   }
 }
 
-const revokeShare = async (shareId: number) => {
+const revokeShare = async (shareId: string) => {
   if (!confirm('Are you sure you want to revoke this share?')) return
   
   try {

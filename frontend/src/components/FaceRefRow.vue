@@ -11,7 +11,7 @@ const props = defineProps<{
 }>()
 
 const emit = defineEmits<{
-  (e: 'assign', contactId: number | null): void
+  (e: 'assign', contactId: string | null): void
   (e: 'confirm'): void
   (e: 'withdraw'): void
 }>()
@@ -25,7 +25,7 @@ const contactName = computed(() => {
 // The select's value mirrors the stored label; “Unassigned” clears it.
 const onAssign = (event: Event) => {
   const raw = (event.target as HTMLSelectElement).value
-  emit('assign', raw === '' ? null : Number(raw))
+  emit('assign', raw === '' ? null : raw)
 }
 </script>
 

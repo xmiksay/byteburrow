@@ -16,7 +16,7 @@ export function encodePath(path: string): string {
 }
 
 /** Raw bytes of a file; `download` asks for `Content-Disposition: attachment`. */
-export function rawUrl(storageId: number, path: string, opts: { download?: boolean } = {}): string {
+export function rawUrl(storageId: string, path: string, opts: { download?: boolean } = {}): string {
   const url = `/api/storage/${storageId}/raw/${encodePath(path)}`
   return opts.download ? `${url}?download=1` : url
 }

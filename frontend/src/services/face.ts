@@ -10,7 +10,7 @@ import type {
 
 /** Filters for `GET /api/face/refs`; `undefined` leaves a filter off. */
 export interface FaceRefFilters {
-  contact_id?: number
+  contact_id?: string
   confirmed?: boolean
   unassigned?: boolean
 }
@@ -24,11 +24,11 @@ export const faceService = {
     return unwrap(client.POST('/api/face/contacts', { body }))
   },
 
-  renameContact(id: number, body: RenameContactRequest): Promise<Contact> {
+  renameContact(id: string, body: RenameContactRequest): Promise<Contact> {
     return unwrap(client.PUT('/api/face/contacts/{id}', { params: { path: { id } }, body }))
   },
 
-  deleteContact(id: number): Promise<{ message: string }> {
+  deleteContact(id: string): Promise<{ message: string }> {
     return unwrap(client.DELETE('/api/face/contacts/{id}', { params: { path: { id } } }))
   },
 
@@ -40,18 +40,18 @@ export const faceService = {
     )
   },
 
-  assignFace(id: number, body: AssignFaceRequest): Promise<FaceRef> {
+  assignFace(id: string, body: AssignFaceRequest): Promise<FaceRef> {
     return unwrap(client.PUT('/api/face/refs/{id}/assignment', { params: { path: { id } }, body }))
   },
 
-  confirmFace(id: number, contactId?: number): Promise<{ message: string }> {
+  confirmFace(id: string, contactId?: string): Promise<{ message: string }> {
     // `contact_id` overrides any existing assignment in the same call; send it
     // only when the caller explicitly asked for one (null would clear the label).
     const body = contactId !== undefined ? { contact_id: contactId } : {}
     return unwrap(client.POST('/api/face/refs/{id}/confirm', { params: { path: { id } }, body }))
   },
 
-  withdrawFace(id: number): Promise<{ message: string }> {
+  withdrawFace(id: string): Promise<{ message: string }> {
     return unwrap(client.DELETE('/api/face/refs/{id}/confirm', { params: { path: { id } } }))
   },
 

@@ -19,7 +19,7 @@ const emit = defineEmits<{
 const showModal = ref(false)
 const modalMode = ref<'create' | 'rename'>('create')
 const contactName = ref('')
-const editingContactId = ref<number | null>(null)
+const editingContactId = ref<string | null>(null)
 const modalError = ref<string | null>(null)
 const submitting = ref(false)
 

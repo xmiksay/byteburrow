@@ -14,7 +14,7 @@ export function useTags() {
     }
   }
 
-  const getTagName = (tagId: number) =>
+  const getTagName = (tagId: string) =>
     allTags.value.find(t => t.id === tagId)?.name || `Tag ${tagId}`
 
   return { allTags, fetchTags, getTagName }

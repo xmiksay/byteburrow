@@ -13,7 +13,7 @@ const error = ref<string | null>(null)
 
 // Password Dialog state
 const showPasswordDialog = ref(false)
-const passwordDialogUser = ref<{id: number, name: string} | null>(null)
+const passwordDialogUser = ref<{id: string, name: string} | null>(null)
 
 const dialog = useEditDialog(() => ({
   name: '',
@@ -88,7 +88,7 @@ const handleSubmit = async () => {
   }
 }
 
-const deleteUser = async (userId: number, username: string) => {
+const deleteUser = async (userId: string, username: string) => {
   if (!confirm(`Are you sure you want to delete user "${username}"?`)) {
     return
   }

@@ -55,7 +55,7 @@ const handleSubmit = async () => {
   }
 }
 
-const deleteGroup = async (groupId: number, name: string) => {
+const deleteGroup = async (groupId: string, name: string) => {
   if (!confirm(`Are you sure you want to delete group "${name}"?`)) {
     return
   }

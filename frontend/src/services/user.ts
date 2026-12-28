@@ -12,15 +12,15 @@ export const userService = {
     return unwrap(client.POST('/api/user', { body }))
   },
 
-  updateUser(id: number, body: UpdateUserRequest): Promise<User> {
+  updateUser(id: string, body: UpdateUserRequest): Promise<User> {
     return unwrap(client.PUT('/api/user/{id}', { params: { path: { id } }, body }))
   },
 
-  async deleteUser(id: number): Promise<void> {
+  async deleteUser(id: string): Promise<void> {
     await unwrap(client.DELETE('/api/user/{id}', { params: { path: { id } } }))
   },
 
-  async changePassword(id: number, password: string): Promise<void> {
+  async changePassword(id: string, password: string): Promise<void> {
     await unwrap(client.POST('/api/user/{id}/password', { params: { path: { id } }, body: { password } }))
   },
 }

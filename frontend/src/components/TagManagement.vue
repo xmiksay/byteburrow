@@ -15,7 +15,7 @@ const error = ref<string | null>(null)
 const showModal = ref(false)
 const modalMode = ref<'create' | 'edit'>('create')
 const formData = ref<CreateTagRequest>({ name: '', description: '' })
-const currentTagId = ref<number | null>(null)
+const currentTagId = ref<string | null>(null)
 const submitting = ref(false)
 
 const fetchTags = async () => {

@@ -6,12 +6,12 @@ import { ref, type Ref } from 'vue'
  */
 export function useEditDialog<F extends object>(blank: () => F) {
   const open = ref(false)
-  const editingId = ref<number | null>(null)
+  const editingId = ref<string | null>(null)
   const form = ref(blank()) as Ref<F>
   const errors = ref<Record<string, string>>({})
   const submitting = ref(false)
 
-  const show = (id: number | null, values: F) => {
+  const show = (id: string | null, values: F) => {
     editingId.value = id
     form.value = values
     errors.value = {}
@@ -19,7 +19,7 @@ export function useEditDialog<F extends object>(blank: () => F) {
   }
 
   const openCreate = (values: F = blank()) => show(null, values)
-  const openEdit = (id: number, values: F) => show(id, values)
+  const openEdit = (id: string, values: F) => show(id, values)
 
   const close = () => {
     open.value = false

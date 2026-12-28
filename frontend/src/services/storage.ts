@@ -24,30 +24,30 @@ export const storageService = {
     return unwrap(client.POST('/api/storage', { body }))
   },
 
-  updateStorage(id: number, body: UpdateStorageRequest): Promise<Storage> {
+  updateStorage(id: string, body: UpdateStorageRequest): Promise<Storage> {
     return unwrap(client.PUT('/api/storage/{id}', { params: { path: { id } }, body }))
   },
 
-  async deleteStorage(id: number): Promise<void> {
+  async deleteStorage(id: string): Promise<void> {
     await unwrap(client.DELETE('/api/storage/{id}', { params: { path: { id } } }))
   },
 
-  scanStorage(id: number): Promise<{ created: number; queued: number }> {
+  scanStorage(id: string): Promise<{ created: number; queued: number }> {
     return unwrap(client.POST('/api/storage/{id}/scan', { params: { path: { id } } }))
   },
 
-  async listDirectory(id: number, path = ''): Promise<DirectoryListingResponse> {
+  async listDirectory(id: string, path = ''): Promise<DirectoryListingResponse> {
     return unwrap(
       client.GET('/api/storage/{id}/entries', { params: { path: { id }, query: { path } } }),
     )
   },
 
-  async getFileContent(id: number, path: string): Promise<string> {
+  async getFileContent(id: string, path: string): Promise<string> {
     const response = await fetch(rawUrl(id, path), { credentials: 'same-origin' })
     return (await ensureOk(response)).text()
   },
 
-  async updateFileContent(id: number, path: string, content: string | Blob): Promise<Message> {
+  async updateFileContent(id: string, path: string, content: string | Blob): Promise<Message> {
     const response = await fetch(rawUrl(id, path), {
       method: 'PUT',
       credentials: 'same-origin',
@@ -56,7 +56,7 @@ export const storageService = {
     return (await ensureOk(response)).json()
   },
 
-  createEntry(id: number, path: string, entry_type: 'File' | 'Directory'): Promise<Message> {
+  createEntry(id: string, path: string, entry_type: 'File' | 'Directory'): Promise<Message> {
     return unwrap(
       client.POST('/api/storage/{id}/entries', {
         params: { path: { id } },
@@ -65,7 +65,7 @@ export const storageService = {
     )
   },
 
-  renameEntry(id: number, oldPath: string, newPath: string): Promise<Message> {
+  renameEntry(id: string, oldPath: string, newPath: string): Promise<Message> {
     return unwrap(
       client.PATCH('/api/storage/{id}/entries', {
         params: { path: { id }, query: { path: oldPath } },
@@ -74,13 +74,13 @@ export const storageService = {
     )
   },
 
-  removeEntry(id: number, path: string): Promise<Message> {
+  removeEntry(id: string, path: string): Promise<Message> {
     return unwrap(
       client.DELETE('/api/storage/{id}/entries', { params: { path: { id }, query: { path } } }),
     )
   },
 
-  updateEntryTags(id: number, path: string, tags: number[]): Promise<Message> {
+  updateEntryTags(id: string, path: string, tags: string[]): Promise<Message> {
     return unwrap(
       client.PUT('/api/storage/{id}/entries/tags', {
         params: { path: { id }, query: { path } },
@@ -89,7 +89,7 @@ export const storageService = {
     )
   },
 
-  triggerHash(id: number, path: string): Promise<Message> {
+  triggerHash(id: string, path: string): Promise<Message> {
     return unwrap(
       client.POST('/api/storage/{id}/hash', {
         params: { path: { id }, query: { path, mode: 'force' } },
@@ -97,13 +97,13 @@ export const storageService = {
     )
   },
 
-  shareEntry(id: number, path: string, body: ShareRequest): Promise<Shared> {
+  shareEntry(id: string, path: string, body: ShareRequest): Promise<Shared> {
     return unwrap(
       client.POST('/api/storage/{id}/shares', { params: { path: { id }, query: { path } }, body }),
     )
   },
 
-  getShares(id: number, path: string): Promise<Shared[]> {
+  getShares(id: string, path: string): Promise<Shared[]> {
     return unwrap(
       client.GET('/api/storage/{id}/shares', { params: { path: { id }, query: { path } } }),
     )
@@ -117,13 +117,13 @@ export const storageService = {
     return unwrap(client.GET('/api/shares'))
   },
 
-  updateShare(shareId: number, body: ShareRequest): Promise<Shared> {
+  updateShare(shareId: string, body: ShareRequest): Promise<Shared> {
     return unwrap(
       client.PUT('/api/shares/{share_id}', { params: { path: { share_id: shareId } }, body }),
     )
   },
 
-  deleteShare(shareId: number): Promise<Message> {
+  deleteShare(shareId: string): Promise<Message> {
     return unwrap(
       client.DELETE('/api/shares/{share_id}', { params: { path: { share_id: shareId } } }),
     )

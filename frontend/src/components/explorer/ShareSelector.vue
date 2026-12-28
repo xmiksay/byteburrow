@@ -8,7 +8,7 @@ defineProps<{
   selected: Shared | null
 }>()
 
-const emit = defineEmits<{ select: [shareId: number] }>()
+const emit = defineEmits<{ select: [shareId: string] }>()
 
 const shareLabel = (share: Shared) => {
   const basename = share.path ? getBasename(share.path) : 'Root'
@@ -21,7 +21,7 @@ const shareLabel = (share: Shared) => {
     <Share2 :size="18" />
     <select
       :value="selected?.id"
-      @change="emit('select', Number(($event.target as HTMLSelectElement).value))"
+      @change="emit('select', ($event.target as HTMLSelectElement).value)"
       class="share-select"
     >
       <option v-for="s in shares" :key="s.id" :value="s.id">{{ shareLabel(s) }}</option>

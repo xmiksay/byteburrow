@@ -18,7 +18,7 @@ const props = withDefaults(defineProps<{
 const emit = defineEmits(['close', 'updated'])
 
 const allTags = ref<Tag[]>([])
-const selectedEntryTags = ref<number[]>([])
+const selectedEntryTags = ref<string[]>([])
 const loading = ref(true)
 const submitting = ref(false)
 
