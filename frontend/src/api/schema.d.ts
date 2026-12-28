@@ -1423,6 +1423,13 @@ export interface components {
             total_pages: number;
         };
         PhotoResponse: {
+            /**
+             * Format: date-time
+             * @description When the photo was taken (EXIF `DateTimeOriginal`), RFC 3339 in UTC
+             *     like every other API timestamp. Without an EXIF offset the civil time
+             *     is stored as UTC, so the UTC wall clock is the camera's; the year /
+             *     month / day listings bucket by UTC too.
+             */
             date?: string | null;
             hash: string;
             keywords: string[];

@@ -5201,7 +5201,9 @@
             "type": [
               "string",
               "null"
-            ]
+            ],
+            "format": "date-time",
+            "description": "When the photo was taken (EXIF `DateTimeOriginal`), RFC 3339 in UTC\nlike every other API timestamp. Without an EXIF offset the civil time\nis stored as UTC, so the UTC wall clock is the camera's; the year /\nmonth / day listings bucket by UTC too."
           },
           "hash": {
             "type": "string"

@@ -25,7 +25,11 @@ pub struct PhotoResponse {
     /// reverse-geocoding provider seam (`crate::geo`, #2); `null` until a
     /// provider is configured / resolves it.
     pub place: Option<String>,
-    pub date: Option<String>,
+    /// When the photo was taken (EXIF `DateTimeOriginal`), RFC 3339 in UTC
+    /// like every other API timestamp. Without an EXIF offset the civil time
+    /// is stored as UTC, so the UTC wall clock is the camera's; the year /
+    /// month / day listings bucket by UTC too.
+    pub date: Option<chrono::DateTime<chrono::Utc>>,
     pub keywords: Vec<String>,
 }
 
@@ -87,7 +91,7 @@ async fn visible_photos(
             latitude: p.latitude,
             longitude: p.longitude,
             place: p.place,
-            date: p.date.map(|d| d.naive_utc().to_string()),
+            date: p.date,
             keywords: p.keywords,
         });
     }
