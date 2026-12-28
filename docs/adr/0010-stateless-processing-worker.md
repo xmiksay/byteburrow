@@ -1,7 +1,7 @@
 # 0010. Stateless processing worker with static plugins; core owns hashing, tree and queue
 
 Status: Proposed — stays Proposed until a prototype confirms the design in code
-Validated by: —
+Validated by: — (the 2026-12-28 amendment is covered by #118's tests, listed there)
 Date: 2026-12-27
 
 ## Context
@@ -22,7 +22,8 @@ A PC on the LAN already runs the face-embedding service and will run llama.cpp
 ## Decision
 
 1. **Core (Turris) keeps everything that needs context**: file tree and entry
-   rows, SHA-256 hashing (streamed), EXIF, reverse geocoding, face matching,
+   rows, SHA-256 hashing (streamed), EXIF *(moved to the worker with a core
+   fallback — amendment 2026-12-28)*, reverse geocoding, face matching,
    permissions, and the durable processing queue. **Dedup happens here**:
    per-content work is keyed by hash, so a copy or move never reaches the worker.
 2. **Durable queue in core**: table `task(id, hash, kind, status, attempts,
@@ -39,7 +40,10 @@ A PC on the LAN already runs the face-embedding service and will run llama.cpp
    state, no paths, no knowledge of users or storages; its config is its own
    env (core URL + worker token, embed-service URL, llama.cpp URL, model
    settings). It never touches a storage directly: content comes from core
-   by task id. Core's worker API (`/api/worker/…`, see 7):
+   by task id. Core's worker API (`/api/worker/…`, see 7) — *the claim
+   long-poll and the `fail`/`heartbeat` endpoints below are superseded by
+   the WebSocket control channel of the 2026-12-28 amendment; `content` and
+   `result` stand*:
    - `POST /api/worker/claim` `{kinds, ops, max}` → leased tasks
      `[{task_id, kind, ops, content_type, size}]`; long-poll (waits up to
      ~30 s when the queue is empty, so an idle worker costs the router
@@ -188,7 +192,8 @@ re-match is a queued task (`POST /api/face/rematch` → 202). The worker API
 - Streaming a large original from core to the worker keeps Omnia memory
   flat (local storage in phase 2; an S3-backed object later, ADR 0015 — then
   `content` may redirect to a presigned URL).
-- Long-poll claims from an idle worker keep the router's CPU and DB load
+- ~~Long-poll claims~~ (superseded: an idle WebSocket costs a ping every
+  30 s and a queue check every 5 s) keep the router's CPU and DB load
   negligible; an expired lease is re-claimed exactly once.
 - One analyze task per image is fast enough; timeouts for llama.cpp
   sized so a slow keyword call doesn't block faces (split ops if not).
@@ -196,6 +201,88 @@ re-match is a queued task (`POST /api/face/rematch` → 202). The worker API
   worker memory per image ≈ one decode.
 - Thumbnail response shape (multipart vs. one size per call) — pick the one
   that keeps core code simplest.
+
+## Amendment (2026-12-28, #118): WebSocket control, HTTP data, EXIF on the worker
+
+Decided in #94/#118; supersedes decision 3's claim long-poll and its
+`fail`/`heartbeat` endpoints, and moves EXIF out of decision 1's core list.
+
+1. **Control over a WebSocket** `GET /api/worker/ws` (WSS when core is
+   behind TLS; the worker takes `http(s)://` or `ws(s)://` core URLs and
+   uses rustls). The upgrade carries `Authorization: Bearer <worker
+   token>`; anything else is 401 and counts toward the ADR 0013 per-IP
+   bucket. Messages are versioned JSON, `{"v": 1, "type": …}`
+   (`worker/src/api.rs`, compiled by both sides): worker → core `hello
+   {ops, capacity, worker_version, models?}`, `heartbeat {task_id}`,
+   `fail {task_id, error, retryable}`; core → worker `welcome
+   {heartbeat_secs}`, `assign {task_id, kind, params, content_type, size,
+   name?}` (decision 9: never path, storage or hash), `cancel {task_id}`.
+   Keepalive is WebSocket ping/pong; a connection silent for 90 s is dead.
+2. **Core pushes, bounded by capacity.** Per connection, core claims due
+   tasks of the kinds both the worker announced and core hands to workers
+   (`queue::WORKER_KINDS`, now `metadata`) with the same `SKIP LOCKED` +
+   lease claim as its runner, recording the holder in `task.worker_id`, never
+   more than the worker's free capacity (`capacity` minus the tasks it
+   holds). It refills on every queue wake (now a `watch` channel, so the
+   runner and every connection see each wake), when one of the worker's tasks
+   finishes and on a 5 s poll. Tasks that need no worker after all (not an
+   image, content gone) are settled by core during assignment.
+3. **Data over separate HTTP requests** with the same token, so a large
+   original never blocks the control channel: `GET
+   /api/worker/tasks/{id}/content` (the shared read API and response
+   builder, Range) and `POST /api/worker/tasks/{id}/result` (JSON now;
+   `multipart/form-data` for thumbnails in #119). Both answer 404 unless the
+   task is leased (unexpired) to the calling worker. A result is validated,
+   stored in the typed tables and the task completed in one transaction
+   fenced on the lease.
+4. **Liveness = the connection + `last_seen_at`.** A connected worker
+   refreshes `worker.last_seen_at` every 30 s and at disconnect. When the
+   connection ends — closed, broken, silent, replaced by a newer connection
+   of the same worker, or revoked — core returns all its leases to the queue
+   at once (due immediately; the claim's attempt stays counted, so a task
+   that keeps killing workers is failed after the attempts cap instead of
+   looping). A revoke from another process (CLI) is noticed at the next
+   30 s refresh.
+5. **EXIF on the worker, core fallback.** One task kind, `metadata`, one
+   storage path (`job::metadata::store`). Core's runner claims `metadata`
+   only while no worker was seen within `BYTEBURROW__WORKER_GRACE_SECS`
+   (default 120; `0` never defers); `hash`, `face_rematch` and `geocode`
+   always stay in core. Storing metadata with coordinates queues a core
+   `geocode` task (the API key stays in core) — for core's own runs too.
+6. **Worker tokens** (decision 7): table `worker(id, name unique, token_hash
+   unique, created_at, last_seen_at, created_by)`, `bbwrk_` + 32 random
+   bytes stored as the ADR 0009 keyed hash like app passwords (ADR 0014).
+   The `Auth` extractor rejects a worker token everywhere; `/api/worker/…`
+   accepts nothing else. Managed by admins (session only) at
+   `/api/admin/workers` — the token shown once, the list with `last_seen_at`
+   and `connected` — and with `byteburrow worker add|list|revoke`.
+7. **Packaging**: workspace member `worker/` (package and binary
+   `byteburrow-worker`, no dependency on core). Its light `api` feature —
+   the contract DTOs and the EXIF extraction moved out of core — is what
+   core depends on (`default-features = false`), so the router build gains
+   no WebSocket client, HTTP client or TLS dependency from the worker. The
+   default `client` feature builds the binary. No third crate. Releases ship
+   an x86_64 musl `byteburrow-worker` tarball.
+
+Validated by (#118): `worker/src/api.rs` tests (envelope shape, round
+trips, no path/hash in an assignment, unknown types refused),
+`worker/src/ops.rs` (a large JPEG read by its 256 KiB head only, non-images
+not fetched), `worker/src/exif/tests.rs` (in-memory container, result
+validation), `src/web/worker/hub.rs` (a new session closes and waits for the
+old one), `src/auth/worker.rs` tests (token shape, revoke, failures limited
+but a valid token still passes), `src/job/metadata.rs`
+(`a_result_for_a_lost_lease_is_not_stored`), `src/job/queue/tests.rs`
+(`core_defers_only_the_worker_kinds_while_a_worker_is_alive`),
+`tests/integration/worker_api_integration.rs` (worker tokens rejected on
+other APIs and other credentials on `/api/worker`, admin CRUD with the token
+shown once, content/result only for the leasing worker, Range, validation,
+the result completes the task and queues geocoding),
+`tests/integration/worker_ws_integration.rs` (the real worker client
+processes a task end to end; capacity respected, heartbeat for a foreign
+task cancelled, `fail` frees the slot, disconnect and revoke release the
+lease at once, `last_seen_at` liveness), and
+`tests/integration/worker_grace_integration.rs` (core leaves `metadata` to a
+live worker and runs it without one).
 
 ## Consequences
 

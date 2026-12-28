@@ -1,0 +1,101 @@
+# byteburrow-worker
+
+The stateless processing worker of ByteBurrow ([ADR 0010](../docs/adr/0010-stateless-processing-worker.md)).
+It has no database, no storage access and no state: it connects to core,
+receives tasks, reads their content over HTTP and posts typed results back.
+Core decides what to process and stores every result.
+
+Today it runs one op, `metadata` (EXIF: GPS, capture date, camera info).
+Thumbnails (#119), faces (#120) and colours/keywords (#121) follow as further
+ops.
+
+## Running it
+
+1. Create a worker token as an admin — in the SPA (*Workers*), with
+   `POST /api/admin/workers`, or on the core host:
+   ```bash
+   byteburrow worker add gpu-box     # prints the bbwrk_… token once
+   ```
+2. Start the worker anywhere that reaches core:
+   ```bash
+   BYTEBURROW_WORKER__CORE_URL=https://cloud.example.org \
+   BYTEBURROW_WORKER__TOKEN=bbwrk_… \
+   byteburrow-worker
+   ```
+   From the repository: `make worker-run` (debug) or `make worker-build`.
+   A static x86_64 binary is `make build-worker-musl`; tagged releases ship
+   it as `byteburrow-worker-<version>-x86_64-unknown-linux-musl.tar.gz`.
+
+Revoke a worker with `byteburrow worker revoke <name|id>` (or the SPA): its
+connection is closed and its tasks go back to the queue.
+
+## Configuration
+
+Environment variables (a `.env` file in the working directory is read too):
+
+| Variable | Required | Default | Description |
+|---|---|---|---|
+| `BYTEBURROW_WORKER__CORE_URL` | Yes | — | Core's base URL: `https://…` / `wss://…` (TLS) or `http://…` / `ws://…`. The control channel is `<url>/api/worker/ws`, data requests go to `<url>/api/worker/tasks/…` |
+| `BYTEBURROW_WORKER__TOKEN` | Yes | — | The worker token (`bbwrk_…`). Never logged |
+| `BYTEBURROW_WORKER__CAPACITY` | No | `2` | Tasks run at once (1–64); core never assigns more |
+| `BYTEBURROW_WORKER__RECONNECT_MIN_SECS` | No | `1` | First reconnect delay; doubles after each failed attempt |
+| `BYTEBURROW_WORKER__RECONNECT_MAX_SECS` | No | `60` | Longest reconnect delay |
+
+An unknown `BYTEBURROW_WORKER__*` variable is an error (a typo must not go
+unnoticed). Logging uses `RUST_LOG` (default `byteburrow_worker=info`).
+
+## Protocol
+
+The contract lives in [`src/api.rs`](src/api.rs) and is compiled by both
+core and the worker.
+
+- **Control — WebSocket** `GET /api/worker/ws` with `Authorization: Bearer
+  <token>`. JSON text frames, each `{"v": 1, "type": …}`:
+  - worker → core: `hello {ops, capacity, worker_version, models?}` (first
+    message), `heartbeat {task_id}` (extends the lease; sent every
+    `heartbeat_secs` for each running task), `fail {task_id, error,
+    retryable}`;
+  - core → worker: `welcome {heartbeat_secs}`, `assign {task_id, kind,
+    params, content_type, size, name?}` — only the inputs the op needs,
+    never a path, a storage or the content hash — and `cancel {task_id}`
+    (the lease is gone; the result would be refused).
+  Core pushes at most `capacity` tasks at a time and refills as tasks
+  finish. WebSocket pings keep the connection alive; core drops a
+  connection silent for 90 s.
+- **Data — plain HTTP(S)**, same Bearer token, valid only for a task leased
+  to this worker (404 otherwise):
+  - `GET /api/worker/tasks/{id}/content` — the file, `Range` supported (the
+    `metadata` op fetches the first 256 KiB and reads the whole file only
+    when the EXIF block is not in it);
+  - `POST /api/worker/tasks/{id}/result` — `application/json`
+    `{"v": 1, "kind": "metadata", "latitude", "longitude", "date_unix",
+    "custom": {"exif": {…}}}`. Binary results (thumbnails) will use
+    `multipart/form-data` on the same path.
+- **Liveness and leases**: the connection is the worker's liveness. When it
+  ends, core returns the worker's leased tasks to the queue at once; after a
+  reconnect the worker simply gets new assignments. While a worker was
+  connected within `BYTEBURROW__WORKER_GRACE_SECS` (core, default 120 s),
+  core's own runner leaves `metadata` to the workers.
+
+## Code layout
+
+Flat, one crate (ADR 0010 decision 5):
+
+```
+src/
+  lib.rs      features: `api` (contract + EXIF, shared with core) and `client` (default)
+  api.rs      protocol messages and results
+  exif.rs     EXIF extraction (also core's fallback path)
+  config.rs   BYTEBURROW_WORKER__* configuration
+  client.rs   WebSocket control loop, reconnect with backoff
+  http.rs     data requests (content, result)
+  ops.rs      `Op` trait, `all()` and the `metadata` op
+  main.rs     the binary
+```
+
+A new op is a type implementing `ops::Op` added to `ops::all()`; core
+assigns its kind once it is in core's `queue::WORKER_KINDS`.
+
+Core depends on this crate with `default-features = false, features =
+["api"]`, so the client dependencies (tokio-tungstenite, ureq, rustls) never
+reach the core binary built for the router.
