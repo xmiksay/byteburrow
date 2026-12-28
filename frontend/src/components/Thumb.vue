@@ -1,15 +1,22 @@
 <script setup lang="ts">
-// Thumbnail image that falls back to the `fallback` slot (a file-type icon or
-// placeholder) when the thumbnail is missing or fails to load (e.g. 404 when
-// no thumbnail has been generated). Extra attributes go to the <img>.
+// A thumbnail image, or the file-type icon of `category` when there is none
+// (`src` null: the listing says no thumbnail is stored) or it fails to load.
+// The `fallback` slot replaces the default icon. Extra attributes go to the <img>.
 import { ref, watch } from 'vue'
+import FileIcon from './FileIcon.vue'
+import type { FileCategory } from '../utils/file'
 
 defineOptions({ inheritAttrs: false })
 
-const props = defineProps<{
-  src: string | null | undefined
-  alt?: string
-}>()
+const props = withDefaults(
+  defineProps<{
+    src: string | null | undefined
+    category: FileCategory
+    alt?: string
+    iconSize?: number
+  }>(),
+  { alt: '', iconSize: 18 },
+)
 
 const failed = ref(false)
 
@@ -23,6 +30,8 @@ watch(
 </script>
 
 <template>
-  <img v-if="src && !failed" v-bind="$attrs" :src="src" :alt="alt ?? ''" @error="failed = true" />
-  <slot v-else name="fallback" />
+  <img v-if="src && !failed" v-bind="$attrs" :src="src" :alt="alt" @error="failed = true" />
+  <slot v-else name="fallback">
+    <FileIcon :category="category" :size="iconSize" />
+  </slot>
 </template>

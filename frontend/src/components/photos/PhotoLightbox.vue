@@ -1,11 +1,12 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted } from 'vue'
-import { ChevronLeft, ChevronRight, MapPin, X, Image as ImageIcon } from '@lucide/vue'
+import { ChevronLeft, ChevronRight, MapPin, X } from '@lucide/vue'
 import type { Photo } from '../../types'
-import { getBasename } from '../../utils/file'
+import { getBasename, thumbSrc } from '../../utils/file'
 import { formatPhotoDate } from '../../utils/photo'
-import { rawUrl, thumbnailUrl } from '../../utils/url'
+import { rawUrl } from '../../utils/url'
 import Thumb from '../Thumb.vue'
+import FileIcon from '../FileIcon.vue'
 
 const props = defineProps<{
   /** The photos to step through, in display order. */
@@ -66,8 +67,13 @@ onUnmounted(() => window.removeEventListener('keydown', onKeydown))
         :alt="photo.path ? getBasename(photo.path) : photo.hash"
       />
       <div v-else class="lightbox-thumb">
-        <Thumb :key="photo.hash" :src="thumbnailUrl(photo.hash, 'large')" :alt="photo.hash">
-          <template #fallback><ImageIcon :size="96" class="photo-placeholder" /></template>
+        <Thumb
+          :key="photo.hash"
+          :src="thumbSrc(photo.hash, photo.has_thumbnail, 'large')"
+          category="image"
+          :alt="photo.hash"
+        >
+          <template #fallback><FileIcon category="image" :size="96" class="photo-placeholder" /></template>
         </Thumb>
       </div>
     </div>

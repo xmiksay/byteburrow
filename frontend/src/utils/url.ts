@@ -26,6 +26,11 @@ export function thumbnailUrl(hexHash: string, size: string): string {
   return `/thumbnail/${encodeURIComponent(hexHash)}/${encodeURIComponent(size)}`
 }
 
+/** The bundled file-type icon of `category` (#119). */
+export function iconUrl(category: string): string {
+  return `/icons/${encodeURIComponent(category)}.svg`
+}
+
 /** The public link of a share token: the server-rendered index, or the file's bytes. */
 export function publicShareUrl(token: string, origin: string = window.location.origin): string {
   return `${origin}/s/${encodeURIComponent(token)}/`

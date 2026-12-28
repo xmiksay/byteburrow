@@ -149,6 +149,7 @@ Deep reference for ByteBurrow's module layout, request flow, and key patterns. S
   - `viewer/` — `ViewerHeader` (shared by FileViewer and MediaViewer) and `TextContentPane` (preview / Markdown split editor)
   - `share/` — `ShareModal` + `ShareSettingsForm` (shared by ShareDialog and GlobalShareEditDialog), `EntryShareList`
   - `photos/` — PhotoLibrary's `PhotoDateNav` and `PhotoLightbox`; `layout/` — App's `AppSidebar` and `UserMenu`
+  - `Thumb` + `FileIcon` (#119) — every view that shows entries or photos (EntryList, PhotoLibrary, PhotoLightbox, MediaViewer) renders `Thumb`: the public thumbnail when the listing's `has_thumbnail` says one is stored (`thumbSrc` / `getThumbnailUrl` in `utils/file.ts` return null otherwise, so no request is known to 404), else — or when it fails to load — the bundled type icon of `fileCategory` (`utils/file.ts`, twin of `icons::category`), drawn by `FileIcon` as a CSS mask over `currentColor` so it follows the theme
   - Management pages mirror each other (header + list + modal + confirm pattern): UserManagement, GroupManagement, TagManagement, StorageManagement, ShareManagement, FaceManagement (contacts + face review queue, `/faces` — the UI half of the #26 confirmation flow), WorkerManagement (`/workers`, admin: worker tokens from `/api/admin/workers` with connected / last-seen status, revoke); users, groups, storages and workers share `src/styles/management.css` (imported with `<style scoped src>`), the `EditDialog` shell and the `useEditDialog` composable; `OneTimeToken` shows a just-created secret once with a copy button (App Passwords, Workers)
 - **Composables** (`frontend/src/composables/`): `useAuth` (session), `useRoutedDirectory` (a storage/share + path kept in the route), `useEntryFilter` (name/tag filter of a listing), `useTags` (tag names), `useEditDialog` (create/edit form state), `usePhotoDate` (photo date selection in the route); view-independent logic lives in `frontend/src/utils/` (`share.ts`, `shareSettings.ts`, `photo.ts`, `highlight.ts`, `worker.ts`, …), each with a `*.test.ts`
 - **Generated API client** (`frontend/src/api/`): request/response types come from
@@ -214,7 +215,7 @@ The frontend does not hand-write API types. The spec is the single source of tru
   components never build JSON URLs.
 - `frontend/src/utils/url.ts` is the one builder of URLs that carry a file
   path in the URL itself — `rawUrl` (`?download=1` for downloads),
-  `thumbnailUrl` (the public `/thumbnail/{hash}/{size}`), `publicShareUrl` (`/s/{token}/`) — encoding
+  `thumbnailUrl` (the public `/thumbnail/{hash}/{size}`), `iconUrl` (`/icons/{category}.svg`), `publicShareUrl` (`/s/{token}/`) — encoding
   every segment with `encodeURIComponent`, so `#`, `?`, `%` and spaces
   round-trip.
 

@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { encodePath, rawUrl, publicShareUrl } from './url'
+import { encodePath, rawUrl, publicShareUrl, thumbnailUrl, iconUrl } from './url'
 
 const S = '0193f6a0-7c1e-7d2a-9b3c-000000000003'
 
@@ -31,5 +31,10 @@ describe('url helpers', () => {
   it('points the public link at /s/{token}/, not the JSON API', () => {
     expect(publicShareUrl('abc123', 'https://cloud.example')).toBe('https://cloud.example/s/abc123/')
     expect(publicShareUrl('abc')).toBe(`${window.location.origin}/s/abc/`)
+  })
+
+  it('builds the public thumbnail and icon URLs', () => {
+    expect(thumbnailUrl('ab'.repeat(32), 'mini')).toBe(`/thumbnail/${'ab'.repeat(32)}/mini`)
+    expect(iconUrl('folder')).toBe('/icons/folder.svg')
   })
 })

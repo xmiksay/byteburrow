@@ -1,13 +1,13 @@
 <script setup lang="ts">
 import { ref, computed, onMounted, watch } from 'vue'
-import { Camera, Calendar, MapPin, Image as ImageIcon } from '@lucide/vue'
+import { Camera, Calendar, MapPin } from '@lucide/vue'
 import { photoService } from '../services/photo'
 import type { Photo } from '../types'
-import { getBasename } from '../utils/file'
-import { thumbnailUrl } from '../utils/url'
+import { getBasename, thumbSrc } from '../utils/file'
 import { groupPhotosByDate, photoYears, photoMonths } from '../utils/photo'
 import { usePhotoDate } from '../composables/usePhotoDate'
 import Thumb from './Thumb.vue'
+import FileIcon from './FileIcon.vue'
 import PhotoDateNav from './photos/PhotoDateNav.vue'
 import PhotoLightbox from './photos/PhotoLightbox.vue'
 
@@ -98,13 +98,14 @@ onMounted(() => {
             class="photo-card"
             @click="lightboxPhoto = photo"
           >
-            <!-- The placeholder shows when the thumbnail 404s (no thumbnail generated yet) -->
+            <!-- The image icon shows until the worker has rendered the thumbnail -->
             <Thumb
-              :src="thumbnailUrl(photo.hash, 'small')"
+              :src="thumbSrc(photo.hash, photo.has_thumbnail, 'small')"
+              category="image"
               :alt="photo.path ? getBasename(photo.path) : photo.hash"
               loading="lazy"
             >
-              <template #fallback><ImageIcon :size="32" class="photo-placeholder" /></template>
+              <template #fallback><FileIcon category="image" :size="32" class="photo-placeholder" /></template>
             </Thumb>
             <div v-if="photo.latitude && photo.longitude" class="photo-location">
               <MapPin :size="10" />

@@ -1,10 +1,11 @@
 <script setup lang="ts">
 import { computed, type Component } from 'vue'
-import { Folder, File, ArrowLeft, Download, Eye, Link, Pen, Trash, Hash, Share2, Search, Tag as TagIcon } from '@lucide/vue'
+import { Folder, ArrowLeft, Download, Eye, Link, Pen, Trash, Hash, Share2, Search, Tag as TagIcon } from '@lucide/vue'
 import type { DirectoryEntry } from '../../types'
-import { formatSize, formatDate, getBasename, isImage, getThumbnailUrl } from '../../utils/file'
+import { formatSize, formatDate, getBasename, entryCategory, getThumbnailUrl } from '../../utils/file'
 import { rawUrl } from '../../utils/url'
 import Thumb from '../Thumb.vue'
+import FileIcon from '../FileIcon.vue'
 
 export type EntryAction = 'rename' | 'delete' | 'tags' | 'hash' | 'share'
 
@@ -71,14 +72,19 @@ const gridStyle = computed(() => ({ '--actions-col': props.actionsWidth }))
 
       <div v-for="entry in entries" :key="entry.path" class="entry-row" @click="emit('open', entry)">
         <div class="col-name">
-          <Folder v-if="entry.entry_type === 'Directory'" :size="18" class="entry-icon folder" />
+          <FileIcon v-if="entry.entry_type === 'Directory'" category="folder" class="entry-icon folder" />
           <Link v-else-if="entry.entry_type === 'Symlink'" :size="18" class="entry-icon symlink" />
-          <div v-else-if="isImage(entry.path) && entry.hash" class="entry-thumbnail-container">
-            <Thumb :src="getThumbnailUrl(entry, 'mini')" :alt="getBasename(entry.path)" class="entry-thumbnail">
-              <template #fallback><File :size="18" class="entry-icon file" /></template>
+          <div v-else class="entry-thumbnail-container">
+            <Thumb
+              :src="getThumbnailUrl(entry, 'mini')"
+              :category="entryCategory(entry)"
+              :alt="getBasename(entry.path)"
+              class="entry-thumbnail"
+              loading="lazy"
+            >
+              <template #fallback><FileIcon :category="entryCategory(entry)" class="entry-icon file" /></template>
             </Thumb>
           </div>
-          <File v-else :size="18" class="entry-icon file" />
 
           <slot name="name" :entry="entry">
             <span class="entry-name">{{ getBasename(entry.path) }}</span>
