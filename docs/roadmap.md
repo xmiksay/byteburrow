@@ -75,10 +75,10 @@ implements it lands with the tests it names.
    unit, stripped), static musl builds; RSS measured in
    `docs/deployment-omnia.md`. Runtime decision changed from "one Tokio
    runtime": the task runner stays **separate** (own `nice 10` thread, a
-   current-thread runtime) so it never occupies a web worker. It shares the
-   one DB pool, so web queries on a connection the runner opened are driven
-   by the runner's thread — tasks yield often and a task panic is caught;
-   two pools with a split budget would remove that coupling (open question).
+   current-thread runtime) so it never occupies a web worker, with its own DB
+   pool (`TASK_CONCURRENCY + 1`, opened on its runtime) split from the
+   `DB_MAX_CONNECTIONS` budget, so web queries never depend on its thread;
+   `serve` exits non-zero if the runner thread dies.
    ✅ #105 **Release binaries on tag**: `.github/workflows/release.yml` builds
    static x86_64 musl + armv7 musleabihf via `cross` on `v*` tags (and
    manually, build-only), tarballs + `SHA256SUMS` on a GitHub Release.

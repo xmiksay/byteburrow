@@ -36,12 +36,15 @@ the small pool stand.
 
 ## Note (2026-12-28): pool cap implemented
 
-#92 implemented the pool knob: `crate::connect` caps the process's one pool
-at `BYTEBURROW__DB_MAX_CONNECTIONS` (default 4; idle connections close after
-5 min), startup refuses a cap not larger than `TASK_CONCURRENCY` (headroom for the
-web server, not a reservation — the pool is shared), and the
-admin CLI commands use a pool of 2. Validated by
-`tests/integration/db_pool_integration.rs` (a capped pool queues instead of
-opening a connection) and the `config` unit tests. The low-memory
+#92 implemented the pool knob: `BYTEBURROW__DB_MAX_CONNECTIONS` (default 4;
+idle connections close after 5 min) is the process's connection budget, split
+into two `crate::connect` pools — the task runner's own
+(`TASK_CONCURRENCY + 1`, opened on the runner's runtime, since a sqlx
+connection is bound to the runtime that opened it) and the web runtime's (the
+rest; startup refuses fewer than 2). The admin CLI commands use a pool of 2.
+Validated by `tests/integration/db_pool_integration.rs` (a capped pool queues
+instead of opening a connection), the `config` unit tests (the split adds up,
+the web pool's minimum) and `job::runner` tests (the runner's pool outlives
+the runtime that spawned it). The low-memory
 `postgresql.conf` profile and RSS measurements are in
 [`docs/deployment-omnia.md`](../deployment-omnia.md).

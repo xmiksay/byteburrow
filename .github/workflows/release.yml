@@ -60,7 +60,8 @@ jobs:
       # The cross release 0.2.5 (2023) uses old `:0.2.5` images whose GCC
       # aws-lc-sys may reject; this git revision uses the `:main` images and is
       # the one the local builds and the sizes in docs/deployment-omnia.md
-      # come from. Keep CROSS_REV and the docs in step.
+      # come from; Cross.toml pins its `:main` images by digest. Keep
+      # CROSS_REV, the Cross.toml digests and the docs in step.
       - name: Install cross
         env:
           CROSS_REV: f86fd03bb70b4c6802847c18087e21391498b0b4

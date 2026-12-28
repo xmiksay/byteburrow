@@ -22,6 +22,10 @@ profile: fat LTO, one codegen unit, stripped) and the README. Local builds:
 workflow — git revision `f86fd03` (`cargo install cross --git
 https://github.com/cross-rs/cross --rev f86fd03bb70b4c6802847c18087e21391498b0b4
 --locked`); the 0.2.5 release's older images carry a GCC that aws-lc-sys may reject.
+`Cross.toml` pins that revision's `:main` images by digest (x86_64
+`sha256:94255640…`, armv7 `sha256:56895ccd…`, built 2026-12-18), so a later
+`:main` push cannot change a build; bump the digests together with
+`CROSS_REV`.
 Before pushing the first `v*` tag, run the workflow once by hand (Actions →
 Release → Run workflow; it only builds) to prove the CI build.
 
@@ -38,9 +42,12 @@ Two things share the router's RAM: the `byteburrow` process and PostgreSQL.
 
 - **byteburrow** — measured below. The knobs: `BYTEBURROW__WORKER_THREADS`
   (web runtime threads, default one per CPU — the Omnia has 2),
-  `BYTEBURROW__DB_MAX_CONNECTIONS` (default 4) and
-  `BYTEBURROW__TASK_CONCURRENCY` (default 1; the task runner is one extra
-  low-priority thread with a current-thread runtime). Uploads stream to disk
+  `BYTEBURROW__DB_MAX_CONNECTIONS` (default 4: the whole process's budget,
+  split into the task runner's own pool of `TASK_CONCURRENCY + 1` and the
+  web pool with the rest, at least 2) and `BYTEBURROW__TASK_CONCURRENCY`
+  (default 1; the task runner is one extra low-priority thread with a
+  current-thread runtime and that pool). If the runner thread dies, the
+  process exits non-zero and procd restarts it. Uploads stream to disk
   and listings are built per request, so neither scales with file size.
 - **PostgreSQL** — about 100–200 MB resident with the profile below, plus one
   backend process per pooled connection (hence the small pool). It need not
@@ -171,7 +178,7 @@ The database must have `pgvector` (ADR 0019). Two options:
 
   ```ini
   # Low-memory profile for a 1-2 GB router (ADR 0012).
-  max_connections = 10              # pool (4) + migrations/admin CLI + psql
+  max_connections = 10              # both pools (4) + migrations/admin CLI + psql
   shared_buffers = 32MB
   effective_cache_size = 256MB
   work_mem = 2MB
@@ -189,7 +196,8 @@ The database must have `pgvector` (ADR 0019). Two options:
   huge_pages = off
   ```
 
-  `max_connections` must stay above `BYTEBURROW__DB_MAX_CONNECTIONS` plus
+  `max_connections` must stay above `BYTEBURROW__DB_MAX_CONNECTIONS` (both
+  of byteburrow's pools together) plus
   whatever else connects (an admin `byteburrow` command uses up to 2).
 
 ## Measuring RSS on the router

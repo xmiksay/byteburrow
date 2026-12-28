@@ -25,8 +25,9 @@ pub mod test_support;
 
 /// Connect to the database at `url` with a pool of at most
 /// `max_connections` (the one connect helper; the CLI wraps it with error
-/// context). The server passes `BYTEBURROW__DB_MAX_CONNECTIONS` (ADR 0012:
-/// every pooled connection is a Postgres backend process on the router).
+/// context). The server opens two, splitting `BYTEBURROW__DB_MAX_CONNECTIONS`
+/// (ADR 0012: every pooled connection is a Postgres backend process): the web
+/// pool and the task runner's (`Config::web_pool_size`/`task_pool_size`).
 pub async fn connect(
     url: &SecretString,
     max_connections: u32,
@@ -39,7 +40,7 @@ fn pool_options(url: &SecretString, max_connections: u32) -> ConnectOptions {
     options
         .max_connections(max_connections.max(1))
         // Idle connections are closed again: a backend process costs the
-        // router memory, and the task runner's poll keeps one warm anyway.
+        // router memory (the task runner's poll keeps one of its own warm).
         .min_connections(0)
         .idle_timeout(Duration::from_secs(300))
         .connect_timeout(Duration::from_secs(10))

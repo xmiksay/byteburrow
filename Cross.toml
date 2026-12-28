@@ -1,10 +1,19 @@
 # `cross` builds of the static release binaries (`make build-musl`,
-# `make build-armv7`, `.github/workflows/release.yml`). The default
-# cross-rs images carry the musl C toolchains that aws-lc-sys and ring need —
-# with cross from git (rev f86fd03, `:main` images; see release.yml), not the
-# 0.2.5 release, whose older GCC aws-lc-sys may reject.
+# `make build-armv7`, `.github/workflows/release.yml`). The cross-rs images
+# carry the musl C toolchains that aws-lc-sys and ring need — with cross from
+# git (rev f86fd03, `CROSS_REV` in release.yml), not the 0.2.5 release,
+# whose older GCC aws-lc-sys may reject. The `:main` images are pinned by
+# digest (the ones built 2026-12-18) so a rebuild of `:main` cannot change a
+# release; refresh both digests together with CROSS_REV and
+# docs/deployment-omnia.md.
 
 [build.env]
 # Keep the workspace build-job cap inside the container, and hand the commit
 # to build.rs (the image has no git).
 passthrough = ["CARGO_BUILD_JOBS", "GIT_COMMIT"]
+
+[target.x86_64-unknown-linux-musl]
+image = "ghcr.io/cross-rs/x86_64-unknown-linux-musl@sha256:94255640491aeeac9435a9c503160358851100f9b34b4734c76333dab060c4a0"
+
+[target.armv7-unknown-linux-musleabihf]
+image = "ghcr.io/cross-rs/armv7-unknown-linux-musleabihf@sha256:56895ccdbc473efcc78a2ac984bcd57c9c4cd298a3d2f34b391b89b791daeb6e"

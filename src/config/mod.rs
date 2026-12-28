@@ -9,6 +9,10 @@ use crate::crypto::Keys;
 
 static INSTANCE: OnceLock<Arc<Config>> = OnceLock::new();
 
+/// Fewest connections the web pool may get: a request can hold one in a
+/// transaction while another (auth, a second query) needs one.
+pub const MIN_WEB_CONNECTIONS: u32 = 2;
+
 /// Runtime configuration. Secrets are `SecretString`/[`Keys`] so `Debug`
 /// redacts them; deliberately not `Serialize`.
 #[derive(Clone, Debug, Deserialize)]
@@ -77,9 +81,10 @@ pub struct Config {
     /// bytes; a larger one is refused with 413. Defaults to 4 GiB.
     #[serde(default = "defaults::max_upload_bytes")]
     pub max_upload_bytes: u64,
-    /// Upper bound of the process's one DB pool (ADR 0012: each pooled
-    /// connection is a Postgres backend process). Must leave at least one
-    /// connection beyond the task runner's [`Self::task_concurrency`].
+    /// Connection budget of the process (ADR 0012: each pooled connection
+    /// is a Postgres backend process), split into two pools: the task
+    /// runner's ([`Self::task_pool_size`]) and the web runtime's (the rest,
+    /// [`Self::web_pool_size`], at least [`MIN_WEB_CONNECTIONS`]).
     #[serde(default = "defaults::db_max_connections")]
     pub db_max_connections: u32,
     /// Worker threads of the web runtime; unset = one per CPU. The task
@@ -201,18 +206,35 @@ impl Config {
 
     /// Cross-field checks serde cannot express.
     fn validate(&self) -> anyhow::Result<()> {
-        let tasks = self.task_concurrency.max(1);
-        if (self.db_max_connections as usize) <= tasks {
+        if self.web_pool_size() < MIN_WEB_CONNECTIONS {
             anyhow::bail!(
-                "invalid configuration: db_max_connections ({}) must exceed task_concurrency ({tasks}) \
-                 to leave headroom for the web server",
-                self.db_max_connections
+                "invalid configuration: db_max_connections ({}) leaves the web pool {} connection(s) \
+                 after the task runner's {} (task_concurrency + 1); it needs at least \
+                 {MIN_WEB_CONNECTIONS} — raise db_max_connections or lower task_concurrency",
+                self.db_max_connections,
+                self.web_pool_size(),
+                self.task_pool_size()
             );
         }
         if self.worker_threads == Some(0) {
             anyhow::bail!("invalid configuration: worker_threads must be at least 1");
         }
         Ok(())
+    }
+
+    /// The task runner's own pool: one connection per concurrent task plus
+    /// one for claiming and lease renewals.
+    pub fn task_pool_size(&self) -> u32 {
+        u32::try_from(self.task_concurrency.max(1))
+            .unwrap_or(u32::MAX)
+            .saturating_add(1)
+    }
+
+    /// The web runtime's pool: [`Self::db_max_connections`] minus
+    /// [`Self::task_pool_size`].
+    pub fn web_pool_size(&self) -> u32 {
+        self.db_max_connections
+            .saturating_sub(self.task_pool_size())
     }
 
     /// Worker threads for the web runtime: [`Self::worker_threads`], else
@@ -239,138 +261,4 @@ fn deserialize_source<T: serde::de::DeserializeOwned>(env: Environment) -> anyho
 pub const TEST_SECRET_KEY: &str = "QUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUE=";
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn base_vars() -> Vec<(&'static str, &'static str)> {
-        vec![
-            ("BYTEBURROW__DATABASE_URL", "postgres://u:db-pass-xyz@h/db"),
-            ("BYTEBURROW__SECRET_KEY", TEST_SECRET_KEY),
-        ]
-    }
-
-    fn config_with(extra: &[(&'static str, &'static str)]) -> Config {
-        let mut vars = base_vars();
-        vars.extend_from_slice(extra);
-        Config::from_vars(vars).expect("valid config")
-    }
-
-    #[test]
-    fn debug_output_redacts_every_secret() {
-        let config = config_with(&[("BYTEBURROW__REVERSE_GEOCODE_API_KEY", "geo-key-secret-123")]);
-        let debug = format!("{config:?}");
-
-        for secret in [
-            "db-pass-xyz",
-            "postgres://",
-            TEST_SECRET_KEY,
-            "geo-key-secret-123",
-        ] {
-            assert!(!debug.contains(secret), "Debug leaks {secret}: {debug}");
-        }
-        // Non-secret fields stay visible for diagnostics.
-        assert!(debug.contains("server_addr"));
-    }
-
-    #[test]
-    fn missing_secret_key_fails_with_clear_error() {
-        let err = Config::from_vars([("BYTEBURROW__DATABASE_URL", "postgres://x")])
-            .expect_err("secret_key is required");
-        assert!(format!("{err:#}").contains("secret_key"), "{err:#}");
-    }
-
-    #[test]
-    fn short_secret_key_fails_without_echoing_it() {
-        let err = Config::from_vars([
-            ("BYTEBURROW__DATABASE_URL", "postgres://x"),
-            ("BYTEBURROW__SECRET_KEY", "c2hvcnQta2V5"),
-        ])
-        .expect_err("16-byte key must be rejected");
-        let msg = format!("{err:#}");
-        assert!(msg.contains("openssl rand -base64 32"), "{msg}");
-        assert!(!msg.contains("c2hvcnQta2V5"), "{msg}");
-    }
-
-    #[test]
-    fn removed_plugin_settings_are_ignored() {
-        // Removed with #88; stale variables must not break startup.
-        let config = config_with(&[
-            ("BYTEBURROW__PLUGIN_DIR", "/opt/plugins"),
-            ("BYTEBURROW__PLUGIN__OLLAMA_URL", "http://ollama:11434"),
-        ]);
-        let debug = format!("{config:?}");
-        assert!(!debug.contains("plugin"), "{debug}");
-    }
-
-    fn database_url_from(vars: &[(&str, &str)]) -> anyhow::Result<SecretString> {
-        let map: HashMap<String, String> = vars
-            .iter()
-            .map(|(k, v)| (k.to_string(), v.to_string()))
-            .collect();
-        Config::database_url_from_source(Config::environment().source(Some(map)))
-    }
-
-    #[test]
-    fn database_url_alone_needs_no_secret_key() {
-        use secrecy::ExposeSecret;
-        let url = database_url_from(&[("BYTEBURROW__DATABASE_URL", "postgres://u:pw@h/db")])
-            .expect("only the URL is required");
-        assert_eq!(url.expose_secret(), "postgres://u:pw@h/db");
-    }
-
-    #[test]
-    fn missing_database_url_is_a_clear_error() {
-        let err = database_url_from(&[("BYTEBURROW__SECRET_KEY", "not-base64-secret")])
-            .expect_err("database_url is required");
-        let msg = format!("{err:#}");
-        assert!(msg.contains("database_url"), "{msg}");
-        assert!(!msg.contains("not-base64-secret"), "{msg}");
-    }
-
-    #[test]
-    fn pool_and_runtime_defaults_fit_the_router() {
-        let config = config_with(&[]);
-        assert_eq!(config.db_max_connections, 4);
-        assert_eq!(config.worker_threads, None);
-        assert!(config.web_worker_threads() >= 1);
-        let config = config_with(&[("BYTEBURROW__WORKER_THREADS", "2")]);
-        assert_eq!(config.web_worker_threads(), 2);
-    }
-
-    fn config_error(extra: &[(&'static str, &'static str)]) -> String {
-        let mut vars = base_vars();
-        vars.extend_from_slice(extra);
-        format!("{:#}", Config::from_vars(vars).expect_err("invalid config"))
-    }
-
-    #[test]
-    fn pool_must_leave_a_connection_beyond_the_task_runner() {
-        let msg = config_error(&[("BYTEBURROW__DB_MAX_CONNECTIONS", "1")]);
-        assert!(msg.contains("db_max_connections"), "{msg}");
-        let msg = config_error(&[
-            ("BYTEBURROW__DB_MAX_CONNECTIONS", "4"),
-            ("BYTEBURROW__TASK_CONCURRENCY", "4"),
-        ]);
-        assert!(msg.contains("task_concurrency"), "{msg}");
-        let config = config_with(&[
-            ("BYTEBURROW__DB_MAX_CONNECTIONS", "5"),
-            ("BYTEBURROW__TASK_CONCURRENCY", "4"),
-        ]);
-        assert_eq!(config.db_max_connections, 5);
-    }
-
-    #[test]
-    fn zero_pool_or_worker_threads_are_rejected() {
-        assert!(
-            config_error(&[("BYTEBURROW__DB_MAX_CONNECTIONS", "0")]).contains("db_max_connections")
-        );
-        assert!(config_error(&[("BYTEBURROW__WORKER_THREADS", "0")]).contains("worker_threads"));
-    }
-
-    #[test]
-    fn salt_is_no_longer_a_setting() {
-        // Removed with ADR 0009; a stale variable is ignored, not required.
-        let config = config_with(&[("BYTEBURROW__SALT", "old")]);
-        assert!(!format!("{config:?}").contains("salt"));
-    }
-}
+mod tests;

@@ -4,61 +4,6 @@ fn io_err(kind: std::io::ErrorKind) -> anyhow::Error {
     std::io::Error::from(kind).into()
 }
 
-fn thread_nice() -> i32 {
-    // SAFETY: plain syscalls on the calling thread's own id.
-    unsafe {
-        let tid = libc::syscall(libc::SYS_gettid) as libc::id_t;
-        libc::getpriority(libc::PRIO_PROCESS as _, tid)
-    }
-}
-
-#[test]
-fn lower_priority_is_absolute_and_inherited_threads_stay_at_ten() {
-    std::thread::spawn(|| {
-        if thread_nice() > JOB_THREAD_NICE {
-            return; // already lower than 10: raising needs privileges
-        }
-        lower_priority();
-        assert_eq!(thread_nice(), JOB_THREAD_NICE);
-        // A thread spawned from the lowered one (a blocking-pool thread)
-        // inherits 10; lowering it again must not stack to 19.
-        std::thread::spawn(|| {
-            lower_priority();
-            assert_eq!(thread_nice(), JOB_THREAD_NICE);
-        })
-        .join()
-        .expect("child thread");
-    })
-    .join()
-    .expect("test thread");
-}
-
-#[test]
-fn runner_gets_its_own_current_thread_runtime() {
-    assert_eq!(
-        runtime().expect("runtime").handle().runtime_flavor(),
-        tokio::runtime::RuntimeFlavor::CurrentThread
-    );
-    assert_eq!(
-        TaskRunner::new(DatabaseConnection::default(), 3).concurrency,
-        3
-    );
-    assert_eq!(
-        TaskRunner::new(DatabaseConnection::default(), 0).concurrency,
-        1
-    );
-}
-
-/// The runtime is built on the runner's thread; `spawn` returns once it is
-/// up, from inside an async context, without a runtime ever dropped there.
-#[tokio::test]
-async fn spawn_starts_the_runner_thread() {
-    TaskRunner::new(DatabaseConnection::default(), 1)
-        .spawn()
-        .await
-        .expect("runner started");
-}
-
 #[tokio::test]
 async fn a_panicking_task_becomes_a_permanent_error() {
     let err = guarded(async { panic!("boom") }).await.unwrap_err();
