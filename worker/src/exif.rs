@@ -22,6 +22,15 @@ pub const MAX_CUSTOM_BYTES: usize = 16 * 1024;
 /// inside what both chrono and Postgres `timestamptz` hold.
 pub const DATE_UNIX_RANGE: std::ops::RangeInclusive<i64> = -62_135_596_800..=253_402_300_799;
 
+/// Longest ASCII value (make, model, software) kept, in bytes: even fully
+/// `\u00XX`-escaped, the three stay well under [`MAX_CUSTOM_BYTES`].
+const MAX_ASCII_BYTES: usize = 512;
+
+/// A finite coordinate within ±`max` degrees.
+fn coord_ok(v: f64, max: f64) -> bool {
+    v.is_finite() && v.abs() <= max
+}
+
 /// What EXIF extraction yields for one image: the structured `photo` fields
 /// plus the `meta.custom` keys (camera metadata under [`EXIF_CUSTOM_KEY`]).
 /// It is also the worker's `metadata` result on the wire.
@@ -51,7 +60,7 @@ impl ExifMetadata {
         if size > MAX_CUSTOM_BYTES {
             return Err(format!("custom is {size} bytes (max {MAX_CUSTOM_BYTES})"));
         }
-        let in_range = |v: Option<f64>, max: f64| v.is_none_or(|v| v.is_finite() && v.abs() <= max);
+        let in_range = |v: Option<f64>, max: f64| v.is_none_or(|v| coord_ok(v, max));
         if !in_range(self.latitude, 90.0) || !in_range(self.longitude, 180.0) {
             return Err("coordinates out of range".into());
         }
@@ -94,15 +103,21 @@ pub fn try_extract<R: BufRead + Seek>(reader: &mut R) -> Result<ExifMetadata, ex
 
 /// Pure field extraction from already-parsed EXIF data — split from the file
 /// I/O above so tests can drive it with in-memory fixtures.
+///
+/// Malformed values are dropped (coordinates out of range, dates outside
+/// [`DATE_UNIX_RANGE`]) or truncated (ASCII fields), so every result passes
+/// [`ExifMetadata::validate`]: core's fallback and the worker store the same.
 fn parse_exif(exif_data: &exif::Exif) -> ExifMetadata {
     // GPS. Each coordinate is extracted independently: a file with only one
     // of the two tags still yields the one it has.
-    let latitude = extract_gps_coord(exif_data, exif::Tag::GPSLatitude, exif::Tag::GPSLatitudeRef);
+    let latitude = extract_gps_coord(exif_data, exif::Tag::GPSLatitude, exif::Tag::GPSLatitudeRef)
+        .filter(|v| coord_ok(*v, 90.0));
     let longitude = extract_gps_coord(
         exif_data,
         exif::Tag::GPSLongitude,
         exif::Tag::GPSLongitudeRef,
-    );
+    )
+    .filter(|v| coord_ok(*v, 180.0));
 
     // Date. EXIF `DateTimeOriginal` carries no zone; `OffsetTimeOriginal`
     // (0x9011), when present, supplies it. Without it the civil time is
@@ -115,18 +130,19 @@ fn parse_exif(exif_data: &exif::Exif) -> ExifMetadata {
             }
             dt
         })
-        .and_then(|dt| datetime_to_unix(&dt));
+        .and_then(|dt| datetime_to_unix(&dt))
+        .filter(|d| DATE_UNIX_RANGE.contains(d));
 
     // Camera metadata, nested under custom["exif"].
     let mut exif_map = serde_json::Map::new();
     if let Some(val) = get_ascii_str(exif_data, exif::Tag::Make) {
-        exif_map.insert("make".into(), val.into());
+        exif_map.insert("make".into(), truncated(val).into());
     }
     if let Some(val) = get_ascii_str(exif_data, exif::Tag::Model) {
-        exif_map.insert("model".into(), val.into());
+        exif_map.insert("model".into(), truncated(val).into());
     }
     if let Some(val) = get_ascii_str(exif_data, exif::Tag::Software) {
-        exif_map.insert("software".into(), val.into());
+        exif_map.insert("software".into(), truncated(val).into());
     }
     if let Some(val) = get_rational_field(exif_data, exif::Tag::FocalLength) {
         exif_map.insert("focal_length".into(), val.into());
@@ -249,6 +265,18 @@ fn get_ascii_str(exif_data: &exif::Exif, tag: exif::Tag) -> Option<String> {
     let bytes = get_ascii_bytes(exif_data, tag)?;
     let end = bytes.iter().position(|&b| b == 0).unwrap_or(bytes.len());
     std::str::from_utf8(&bytes[..end]).ok().map(str::to_string)
+}
+
+/// `s` cut to at most [`MAX_ASCII_BYTES`] on a character boundary.
+fn truncated(mut s: String) -> String {
+    if s.len() > MAX_ASCII_BYTES {
+        let end = (0..=MAX_ASCII_BYTES)
+            .rev()
+            .find(|&i| s.is_char_boundary(i))
+            .unwrap_or(0);
+        s.truncate(end);
+    }
+    s
 }
 
 fn get_rational_field(exif_data: &exif::Exif, tag: exif::Tag) -> Option<f64> {

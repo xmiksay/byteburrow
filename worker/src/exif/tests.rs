@@ -283,23 +283,27 @@ fn unrelated_tags_produce_an_empty_result() {
     assert!(merged.date_unix.is_none());
 }
 
-#[test]
-fn a_jpeg_container_is_read_from_memory() {
-    let tiff = {
-        let mut writer = exif::experimental::Writer::new();
-        let make = field(exif::Tag::Make, ascii(b"Nikon\0"));
-        writer.push_field(&make);
-        let mut buf = Cursor::new(Vec::new());
-        writer.write(&mut buf, false).unwrap();
-        buf.into_inner()
-    };
+/// A minimal JPEG whose APP1 segment carries `fields`.
+fn jpeg(fields: &[exif::Field]) -> Vec<u8> {
+    let mut writer = exif::experimental::Writer::new();
+    for f in fields {
+        writer.push_field(f);
+    }
+    let mut tiff = Cursor::new(Vec::new());
+    writer.write(&mut tiff, false).unwrap();
     let mut payload = b"Exif\0\0".to_vec();
-    payload.extend_from_slice(&tiff);
+    payload.extend_from_slice(&tiff.into_inner());
     let len = u16::try_from(payload.len() + 2).unwrap();
     let mut jpeg = vec![0xFF, 0xD8, 0xFF, 0xE1];
     jpeg.extend_from_slice(&len.to_be_bytes());
     jpeg.extend_from_slice(&payload);
     jpeg.extend_from_slice(&[0xFF, 0xD9]);
+    jpeg
+}
+
+#[test]
+fn a_jpeg_container_is_read_from_memory() {
+    let jpeg = jpeg(&[field(exif::Tag::Make, ascii(b"Nikon\0"))]);
 
     let found = try_extract(&mut Cursor::new(&jpeg)).expect("EXIF found");
     assert_eq!(
@@ -377,4 +381,41 @@ fn unreadable_file_yields_an_empty_result() {
     assert!(merged.latitude.is_none());
     assert!(merged.longitude.is_none());
     assert!(merged.date_unix.is_none());
+}
+
+#[test]
+fn malformed_values_are_dropped_so_core_and_worker_store_the_same() {
+    let long = "é".repeat(5_000);
+    let jpeg = jpeg(&[
+        // 200° north: no such latitude.
+        field(exif::Tag::GPSLatitude, dms(200, 0, 0)),
+        field(exif::Tag::GPSLatitudeRef, ascii(b"N\0")),
+        field(exif::Tag::GPSLongitude, dms(14, 25, 0)),
+        field(exif::Tag::GPSLongitudeRef, ascii(b"E\0")),
+        // Past year 9999 in UTC.
+        field(exif::Tag::DateTimeOriginal, ascii(b"9999:12:31 23:00:00")),
+        field(exif::Tag::OffsetTimeOriginal, ascii(b"-05:00")),
+        field(exif::Tag::Make, ascii(long.as_bytes())),
+        field(exif::Tag::Model, ascii(long.as_bytes())),
+        field(exif::Tag::Software, ascii(long.as_bytes())),
+    ]);
+
+    // The worker's path: the bytes fetched from core.
+    let worker = try_extract(&mut Cursor::new(&jpeg)).expect("EXIF found");
+    // Core's fallback: the file on disk (next to the test binary, not /tmp).
+    let path = std::env::current_exe()
+        .unwrap()
+        .with_file_name(format!("exif-fixture-{}.jpg", std::process::id()));
+    std::fs::write(&path, &jpeg).unwrap();
+    let core = extract_exif(&path);
+    std::fs::remove_file(&path).unwrap();
+
+    assert_eq!(core, worker);
+    assert_eq!(worker.latitude, None);
+    assert!((worker.longitude.unwrap() - (14.0 + 25.0 / 60.0)).abs() < 1e-9);
+    assert_eq!(worker.date_unix, None);
+    let make = worker.custom[EXIF_CUSTOM_KEY]["make"].as_str().unwrap();
+    assert!(make.len() <= MAX_ASCII_BYTES && make.starts_with("é"));
+    // Core accepts what the worker sends.
+    assert_eq!(worker.validate(), Ok(()));
 }
