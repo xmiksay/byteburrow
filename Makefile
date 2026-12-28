@@ -18,10 +18,10 @@ build: frontend-build ## Build everything for release (frontend + server)
 	cargo build --release
 
 run: frontend-build ## Build and run everything in release mode
-	cargo run --release --bin byteburrow
+	cargo run --release -- serve
 
 dev: frontend-dist-stub ## Run the server in debug mode (no frontend build)
-	cargo run --bin byteburrow
+	cargo run -- serve
 
 frontend-install: ## Install frontend dependencies (nvm + npm)
 	cd frontend && . "$$NVM_DIR/nvm.sh" && nvm use && npm install
@@ -39,7 +39,7 @@ frontend-dist-stub: ## Ensure frontend/dist exists (rust_embed needs the folder 
 ## --- OpenAPI / typed client ---
 
 openapi-spec: frontend-dist-stub ## Dump the OpenAPI spec from the Rust code to frontend/openapi.json
-	cargo run --quiet --bin byteburrow_cli -- openapi > $(OPENAPI_SPEC)
+	cargo run --quiet -- openapi > $(OPENAPI_SPEC)
 	@echo "Wrote $(OPENAPI_SPEC)"
 
 openapi-generate: openapi-spec frontend-install ## Refresh the spec and regenerate the TS client types
@@ -47,7 +47,7 @@ openapi-generate: openapi-spec frontend-install ## Refresh the spec and regenera
 	@echo "Regenerated frontend/src/api/schema.d.ts"
 
 openapi-check: frontend-dist-stub ## Fail if the committed spec has drifted from the Rust code
-	@cargo run --quiet --bin byteburrow_cli -- openapi > target/openapi-current.json
+	@cargo run --quiet -- openapi > target/openapi-current.json
 	@if ! diff -q $(OPENAPI_SPEC) target/openapi-current.json >/dev/null; then \
 		echo "ERROR: $(OPENAPI_SPEC) is stale — run 'make openapi-generate' and commit the result."; \
 		diff $(OPENAPI_SPEC) target/openapi-current.json | head -40; \
@@ -109,10 +109,10 @@ install-hooks: ## Wire up the repo's git hooks (pre-push: run tests before pushi
 ## --- Database ---
 
 migrate-up: ## Apply pending database migrations
-	cargo run --bin byteburrow_migration up
+	cargo run -- migrate up
 
-migrate-down: ## Roll back the last database migration
-	cargo run --bin byteburrow_migration down
+migrate-down: ## Roll back the last database migration (asks for confirmation; drops its tables/columns)
+	cargo run -- migrate down
 
 ## --- Cleanup ---
 

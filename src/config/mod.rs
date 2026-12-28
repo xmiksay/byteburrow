@@ -159,6 +159,28 @@ impl Config {
         Self::from_source(Self::environment().source(Some(map)))
     }
 
+    /// Only `BYTEBURROW__DATABASE_URL` (and `.env`), for the commands that
+    /// touch nothing but the database (`migrate`, `db`, `user`, `fixtures`):
+    /// they must work without `SECRET_KEY` or any other setting.
+    pub fn database_url_from_env() -> anyhow::Result<SecretString> {
+        dotenvy::dotenv().ok();
+        Self::database_url_from_source(Self::environment())
+    }
+
+    fn database_url_from_source(env: Environment) -> anyhow::Result<SecretString> {
+        #[derive(Deserialize)]
+        struct DatabaseOnly {
+            database_url: SecretString,
+        }
+        let only: DatabaseOnly = config::Config::builder()
+            .add_source(env)
+            .build()
+            .context("failed to read configuration")?
+            .try_deserialize()
+            .context("invalid configuration")?;
+        Ok(only.database_url)
+    }
+
     fn environment() -> Environment {
         Environment::with_prefix("BYTEBURROW")
             .separator("__")
@@ -241,6 +263,31 @@ mod tests {
         ]);
         let debug = format!("{config:?}");
         assert!(!debug.contains("plugin"), "{debug}");
+    }
+
+    fn database_url_from(vars: &[(&str, &str)]) -> anyhow::Result<SecretString> {
+        let map: HashMap<String, String> = vars
+            .iter()
+            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .collect();
+        Config::database_url_from_source(Config::environment().source(Some(map)))
+    }
+
+    #[test]
+    fn database_url_alone_needs_no_secret_key() {
+        use secrecy::ExposeSecret;
+        let url = database_url_from(&[("BYTEBURROW__DATABASE_URL", "postgres://u:pw@h/db")])
+            .expect("only the URL is required");
+        assert_eq!(url.expose_secret(), "postgres://u:pw@h/db");
+    }
+
+    #[test]
+    fn missing_database_url_is_a_clear_error() {
+        let err = database_url_from(&[("BYTEBURROW__SECRET_KEY", "not-base64-secret")])
+            .expect_err("database_url is required");
+        let msg = format!("{err:#}");
+        assert!(msg.contains("database_url"), "{msg}");
+        assert!(!msg.contains("not-base64-secret"), "{msg}");
     }
 
     #[test]

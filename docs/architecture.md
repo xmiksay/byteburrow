@@ -88,9 +88,9 @@ Deep reference for ByteBurrow's module layout, request flow, and key patterns. S
   - `task`: the durable processing queue (ADR 0010 decisions 2/9) — `(hash, kind, params, params_key, status, lease_until, attempts, next_attempt_at, last_error)`, unique `(hash, kind, params_key)`; written only through `job::queue`
   - `contact`, `face_reference` (unique `(hash, face_index)`): face-recognition data (see "Face recognition confirmation flow" below). Since #88 core has no producer of new faces — detection/embedding returns with the processing worker (ADR 0010, ADR 0020) — but existing rows, labeling and re-matching keep working. Each `face_reference` stores the embedding **plus its model identity** (`model_id`, `model_version`, `dim`); recognition refuses to compare embeddings across different model identities so a model swap can't silently corrupt matches (see `src/face_match.rs`).
 
-- **`src/face_match.rs`**: The single host-side "is this a known person?" routine. The re-match pass (`src/job/face.rs`, also behind `POST /api/face/rematch`) and the CLI `face-match` tool route through `match_embedding`, so the threshold and ambiguity rules live in one place instead of two disconnected matchers with disagreeing hardcoded thresholds. It scores each contact by its nearest confirmed exemplar and applies two configurable guards: a **similarity threshold** (`BYTEBURROW__FACE_MATCH_THRESHOLD`, default 0.8) and a **margin** (`BYTEBURROW__FACE_MATCH_MARGIN`, default 0.05) rejecting matches where a different contact is almost equally close. Cross-model exemplars are refused (not scored 0); cosine similarity returns `None` on a dimension mismatch rather than a silent 0.
+- **`src/face_match.rs`**: The single host-side "is this a known person?" routine. The re-match pass (`src/job/face.rs`, also behind `POST /api/face/rematch`) and the CLI `face match` command route through `match_embedding`, so the threshold and ambiguity rules live in one place instead of two disconnected matchers with disagreeing hardcoded thresholds. It scores each contact by its nearest confirmed exemplar and applies two configurable guards: a **similarity threshold** (`BYTEBURROW__FACE_MATCH_THRESHOLD`, default 0.8) and a **margin** (`BYTEBURROW__FACE_MATCH_MARGIN`, default 0.05) rejecting matches where a different contact is almost equally close. Cross-model exemplars are refused (not scored 0); cosine similarity returns `None` on a dimension mismatch rather than a silent 0.
 
-- **`src/geo.rs`**: The photo-location provider seam (#2). After the `metadata` task persists a photo's EXIF coordinates, `resolve_photo_place` reverse-geocodes them into a human-readable place stored on `photo.place` (surfaced as `PhotoResponse.place`). The provider is a **URL template** (`BYTEBURROW__REVERSE_GEOCODE_URL`) with `{lat}`/`{lng}`/`{key}` substitution — the default is the Google Maps Geocoding API format (needs `BYTEBURROW__REVERSE_GEOCODE_API_KEY`); a self-hosted Nominatim template works unchanged because both response shapes are parsed. Results are cached per coordinate (rounded to ~11 m), failures are memoized and never fail the task, and empty URL disables the feature. Existing libraries backfill via `byteburrow_cli photo-geocode [--limit N]`.
+- **`src/geo.rs`**: The photo-location provider seam (#2). After the `metadata` task persists a photo's EXIF coordinates, `resolve_photo_place` reverse-geocodes them into a human-readable place stored on `photo.place` (surfaced as `PhotoResponse.place`). The provider is a **URL template** (`BYTEBURROW__REVERSE_GEOCODE_URL`) with `{lat}`/`{lng}`/`{key}` substitution — the default is the Google Maps Geocoding API format (needs `BYTEBURROW__REVERSE_GEOCODE_API_KEY`); a self-hosted Nominatim template works unchanged because both response shapes are parsed. Results are cached per coordinate (rounded to ~11 m), failures are memoized and never fail the task, and empty URL disables the feature. Existing libraries backfill via `byteburrow photo geocode [--limit N]`.
 
 - **`src/job/`**: Durable task queue + core's task runner (ADR 0010 decisions 2, 6, 9; ADR 0011 decision 5)
   - `queue.rs` — the `task` table API: `enqueue` (`OnExisting::RearmFailed` for per-content work via `enqueue_content` — a `done` task is the completion record, so processed content is never redone and an unchanged re-scan is free, while a `failed` one is re-armed by the next new reference to the content; `OnExisting::Keep` leaves any existing task as is; `OnExisting::Rearm` for work that must run again — a running (`leased`) task stays leased but is marked for a re-run (attempts reset to 0), which `complete` turns back into `pending`; `OnExisting::RearmIfChanged` for `hash` tasks, whose params carry the file's size + mtime — a re-scan of the same unhashed file keeps a pending/leased/failed task, so the attempts cap holds), `lock_hashes` (a transaction's content-hash advisory locks, sorted, taken at once), `claim` (`FOR UPDATE SKIP LOCKED` + a lease; an expired lease returns the task to the queue, and one that used up `MAX_ATTEMPTS` is failed), `renew` (the runner extends a running task's lease every `LEASE_SECS / 3`, so a long task is not reclaimed), `complete` / `fail` (both no-ops once the lease was lost; a retryable failure is rescheduled with exponential backoff 30 s → 1 h, otherwise or at the attempts cap the task stays `failed`), `wake`. The future worker (#94) claims the same way
@@ -115,6 +115,8 @@ Deep reference for ByteBurrow's module layout, request flow, and key patterns. S
 - **`src/crypto.rs`**: Keys derived from `BYTEBURROW__SECRET_KEY` (ADR 0009) — HKDF-SHA256 expands the 32-byte master key into a token-HMAC subkey (`Keys::hash_token`) and a ChaCha20-Poly1305 subkey (`Keys::encrypt`/`decrypt`, stored as `v1:` + base64(nonce ‖ ciphertext)). `Keys` has a redacted `Debug`
 - **`src/xml.rs`**: Shared `quick-xml` text helper. quick-xml reports entity/char references (`&amp;`, `&#233;`) as separate `GeneralRef` events, so every parser (DAV request bodies) accumulates text across `Text` + `GeneralRef` via `push_general_ref` and trims the whole value — never per fragment
 - **`src/password_input.rs`**: CLI password input (hidden TTY prompt via `rpassword`, or one stdin line) — passwords are never CLI arguments
+- **`src/cli/`**: the `byteburrow` command line (#108); `src/main.rs` only parses and calls `cli::run`. `mod.rs` holds the clap tree (no subcommand = `serve`) and the per-command config loading (`openapi`: none; `migrate`/`db`/`user`/`fixtures`: `Config::database_url_from_env` only; `serve`/`face`/`photo`: full `Config`), `serve.rs` the server startup, `migrate.rs`, `user.rs`, `face.rs`, `photo.rs`, `db.rs` (`db check`, `fixtures`) one command group each, and `confirm.rs` the `--yes` gate of the destructive commands (`fixtures`, `migrate down|fresh|refresh|reset`: refused without `--yes` unless confirmed with a typed `yes` on a TTY)
+- **`tests/integration/`**: the one integration-test binary — `main.rs` declares a module per suite; `common/` is the shared harness (one process-lifetime runtime, one `Config` via `ensure_config`, one migrated `*_test` DB, fixtures with unique names). All suites share the process, so a suite must not reset global state (`Config`, rate limiters, caches) or the schema
 
 ## Frontend Structure
 
@@ -135,7 +137,7 @@ Deep reference for ByteBurrow's module layout, request flow, and key patterns. S
 
 ## Application Flow
 
-1. **Startup**: `src/bin/byteburrow.rs` initializes tracing, loads config, connects to database, runs pending migrations
+1. **Startup**: `byteburrow serve` (`src/cli/serve.rs`, the default command of `src/main.rs`) initializes tracing, loads config, connects to database, runs pending migrations
 2. **Concurrent execution**: the task runner is spawned on its own OS thread with a dedicated low-priority (`nice 10`) multi-threaded Tokio runtime (`src/job/mod.rs`); the main Tokio runtime then runs the inotify watcher and web server concurrently via `tokio::select!`
 3. **Request handling**: Axum router → Auth extractor → Handler → Database/Filesystem → Response
 4. **State management**: `AppState` contains DB connection, config, Jinja templates and the inotify reload signal
@@ -177,7 +179,7 @@ All API endpoints are annotated with `#[utoipa::path(...)]` and grouped by tags.
 The frontend does not hand-write API types. The spec is the single source of truth:
 
 - `pub fn openapi_json()` in `src/web/mod.rs` serializes `ApiDoc::openapi()`; the
-  `byteburrow_cli openapi` subcommand prints it (no DB / server needed).
+  `byteburrow openapi` subcommand prints it (no DB / server needed).
 - `make openapi-spec` dumps it to `frontend/openapi.json` (committed).
 - `frontend/src/api/schema.d.ts` is generated from that file by `openapi-typescript`
   (`npm run generate`, also run automatically by `npm run build`).
@@ -428,7 +430,7 @@ Recognition is a three-state loop over `face_reference` rows, closed by the
    are refused anyway), and every pass skips `pinned` rows and faces whose
    model has no exemplars. Affected files' meta arrays are rewritten only when
    something actually changed. A full backfill is also available: queued by
-   `POST /api/face/rematch` (202), synchronous in `byteburrow_cli face-rematch`.
+   `POST /api/face/rematch` (202), synchronous in `byteburrow face rematch`.
 
 Naming a person therefore retroactively tags their existing photos without
 reclassifying anything — stored embeddings are re-scored, not re-extracted.

@@ -65,7 +65,7 @@ Common commands are wrapped in the root `Makefile` (`make help` for the full lis
 | `make frontend-lint` | Lint the frontend (ESLint flat config, Vue 3 + TS) |
 | `make lint` | `fmt-check` + `clippy` + `frontend-typecheck` + `frontend-lint` |
 | `make test-unit` | In-module `#[cfg(test)]` unit tests (DB-backed ones use `TEST_DATABASE_URL`) |
-| `make test-integration` | Integration tests under `tests/*.rs` — run against `TEST_DATABASE_URL` (migrations run automatically) |
+| `make test-integration` | Integration tests — the one `tests/integration` binary, run against `TEST_DATABASE_URL` (migrations run automatically) |
 | `make frontend-test` | Frontend unit tests (Vitest) |
 | `make test` | `test-unit` + `test-integration` + `frontend-test` |
 | `make verify` | Pre-"done" gate: `lint` + `test` |
@@ -79,7 +79,7 @@ The `frontend-*` targets handle the frontend's `nvm use` step.
 ### Testing & CI
 
 - **Unit tests** live next to the code they cover (`#[cfg(test)] mod tests` — see `src/auth/mod.rs`, `src/job/mod.rs`, `src/job/exif.rs`); a few (`src/test_support.rs`) use the test database.
-- **Integration tests** live under `tests/` (e.g. `tests/auth_integration.rs`) and exercise real DB round trips against a local Postgres test database. Set `TEST_DATABASE_URL` in `.env` (e.g. `postgres:///byteburrow_test?host=/run/postgresql`); `make test-unit` / `make test-integration` export it as `DATABASE_URL` via `scripts/test-db.sh`, which refuses any database whose name does not end in `_test`. CI sets `DATABASE_URL` directly.
+- **Integration tests** are one test binary, `tests/integration/main.rs`, with a module per suite (e.g. `tests/integration/auth_integration.rs`) and the shared harness in `tests/integration/common/`; they exercise real DB round trips against a local Postgres test database. Set `TEST_DATABASE_URL` in `.env` (e.g. `postgres:///byteburrow_test?host=/run/postgresql`); `make test-unit` / `make test-integration` export it as `DATABASE_URL` via `scripts/test-db.sh`, which refuses any database whose name does not end in `_test`. CI sets `DATABASE_URL` directly.
 - **Frontend tests** use [Vitest](https://vitest.dev/) + `@vue/test-utils` and live next to the code they cover as `*.test.ts` (e.g. `frontend/src/utils/file.test.ts`, `frontend/src/composables/useAuth.test.ts`). Run them with `make frontend-test`. Frontend linting uses ESLint (flat config, Vue 3 + TS) via `make frontend-lint`.
 - Run `make install-hooks` once per clone to enable a `pre-push` git hook (`.githooks/pre-push`) that runs `make test-unit` before every push.
 - GitLab CI (`.gitlab-ci.yml`) runs `fmt-check` + `clippy` + `frontend-typecheck` + `frontend-lint` + `test-unit`/`test-integration` + `frontend-test` on every push and MR; a `coverage` job runs `cargo-llvm-cov` and publishes an HTML report, gated to tag pipelines (releases).
@@ -119,14 +119,19 @@ BYTEBURROW__TRUST_FORWARDED_HEADERS=false
 | `BYTEBURROW__IGNORE_PATTERNS` | No | `.git,.cache,node_modules,.DS_Store,__pycache__,.Trash` | Comma-separated glob patterns skipped during indexing |
 | `BYTEBURROW__CORS_ALLOWED_ORIGINS` | No | (empty) | Comma-separated list of origins allowed to make cross-origin requests. Same-origin requests are unaffected |
 | `BYTEBURROW__TRUST_FORWARDED_HEADERS` | No | `false` | Trust `X-Forwarded-For`/`X-Real-IP` for client-IP logging; only enable behind a reverse proxy that sets them itself |
-2. Run migrations:
+2. Run migrations (the server also applies pending ones on startup):
 ```bash
-cargo run --bin byteburrow_migration up
+cargo run -- migrate up
 ```
 3. Start the server:
 ```bash
-cargo run --bin byteburrow
+cargo run            # same as: cargo run -- serve
 ```
+
+`byteburrow` is the only binary; `byteburrow --help` lists the subcommands
+(`serve`, `migrate`, `user`, `face`, `photo`, `db`, `openapi`, `fixtures`).
+Commands that drop data (`fixtures`, `migrate down|fresh|refresh|reset`) need
+`--yes`, or a typed `yes` when run on a terminal.
 
 ### Frontend Setup
 1. Navigate to the `frontend` directory:

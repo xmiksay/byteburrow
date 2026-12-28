@@ -33,7 +33,7 @@ Frontend uses **nvm** — `make frontend-*` targets handle `nvm use` automatical
 ### Testing
 
 - Tests run against the machine's **local Postgres** — never start Docker/Postgres containers for them. Set `TEST_DATABASE_URL` in `.env` (e.g. `postgres:///byteburrow_test?host=/run/postgresql`); `make test-unit` / `make test-integration` export it as `DATABASE_URL` via `scripts/test-db.sh` (CI sets `DATABASE_URL` directly).
-- **`*_test` guard**, enforced twice: the script refuses to run unless the database name ends in `_test` (and refuses `dbname=` / percent-encoded query keys; self-checked by `make test-guard`), and the test setup itself (`src/test_db_guard.rs`, shared by `test_support` and `tests/common`) panics unless the database sqlx actually resolves from `DATABASE_URL` ends in `_test` — so even a bare `cargo test` never touches the dev database. Tests have no fallback URL — a missing `DATABASE_URL` panics with a pointer to `TEST_DATABASE_URL`.
+- **`*_test` guard**, enforced twice: the script refuses to run unless the database name ends in `_test` (and refuses `dbname=` / percent-encoded query keys; self-checked by `make test-guard`), and the test setup itself (`src/test_db_guard.rs`, shared by `test_support` and `tests/integration/common`) panics unless the database sqlx actually resolves from `DATABASE_URL` ends in `_test` — so even a bare `cargo test` never touches the dev database. Tests have no fallback URL — a missing `DATABASE_URL` panics with a pointer to `TEST_DATABASE_URL`.
 - Every work cycle ends with cleanup: `cargo clean`, `rm -rf frontend/dist`, and no leftover logs or scratch files.
 
 ### Required Environment Variables
@@ -69,17 +69,19 @@ Full module map, request flow, OpenAPI tag grouping, and key patterns (auth, DB 
 
 ## Binary Targets
 
-- **`byteburrow`**: Main application server (runs the web server, the inotify reconciler and the task runner)
-- **`byteburrow_migration`**: Database migration CLI tool (`up [--num N]` (default), `down [--num N]`, `status`, `fresh`, `refresh`, `reset`); connects with `BYTEBURROW__DATABASE_URL` directly
-- **`byteburrow_cli`**: Administrative CLI (underscore, per the binary target in `src/bin/`). Subcommands:
-  - `test-db` — check the database connection (never prints the URL)
-  - `user add|list|delete|toggle` — user CRUD/enable-disable. `user add` never takes the password as an argument: hidden prompt (asked twice) on a TTY, otherwise one line from stdin
-  - `fixtures` — reset schema and seed admin user + admin group
-  - `openapi` — dump the OpenAPI spec JSON to stdout (source for `make openapi-generate`)
-  - `face-list` — list all `face_reference` rows with model identity
-  - `face-match <contact_id> [--threshold] [--margin]` — preview/assign which unconfirmed faces match a contact (shared host-side matcher)
-  - `face-rematch [--threshold] [--margin]` — backfill re-match over all machine-suggested faces (CLI twin of `POST /api/face/rematch`)
-  - `photo-geocode [--limit N]` — backfill `photo.place` for photos with EXIF coordinates via the reverse-geocoding provider
+One binary, **`byteburrow`** (`src/main.rs` → `byteburrow::cli`, command logic in `src/cli/`; #108). The worker will be a separate binary (#94). Subcommands:
+- `serve` (also the default with no subcommand) — runs pending migrations, then the web server, the inotify reconciler and the task runner
+- `migrate [up [--num N]]` (default `up`), `migrate status`, `migrate down [--num N]`, `migrate fresh|refresh|reset` — database migrations
+- `user add|list|delete|toggle` — user CRUD/enable-disable. `user add` never takes the password as an argument: hidden prompt (asked twice) on a TTY, otherwise one line from stdin
+- `face list`, `face match <contact_id> [--threshold] [--margin]` (preview/assign which unconfirmed faces match a contact, shared host-side matcher), `face rematch [--threshold] [--margin]` (backfill re-match over all machine-suggested faces, CLI twin of `POST /api/face/rematch`)
+- `photo geocode [--limit N]` — backfill `photo.place` for photos with EXIF coordinates via the reverse-geocoding provider
+- `db check` — check the database connection (never prints the URL)
+- `openapi` — dump the OpenAPI spec JSON to stdout (source for `make openapi-generate`)
+- `fixtures` — drop every table, reapply migrations and seed admin user + admin group
+
+Destructive commands — `fixtures`, `migrate down|fresh|refresh|reset` (all drop tables or columns) — need `--yes`; without it they ask for a typed `yes` on a TTY and refuse (exit 1) otherwise. Config per command: `openapi` reads none, `migrate`/`db`/`user`/`fixtures` only `BYTEBURROW__DATABASE_URL`, `serve`/`face`/`photo` the full config (incl. `SECRET_KEY`).
+
+Tests: the lib unit tests and **one** integration binary, `tests/integration/main.rs` (one module per suite, shared harness in `tests/integration/common/` — one runtime, one `Config`, one migrated DB, so suites must use unique fixture names and never reset global state). The binary target has `test = false` and the lib `doctest = false`.
 
 ## Additional Notes
 

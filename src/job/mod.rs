@@ -4,7 +4,7 @@ mod metadata;
 pub mod queue;
 
 // Re-exported for the face-management API (`src/web/face.rs`) and the CLI
-// (`src/bin/byteburrow_cli.rs`): the confirm/assign endpoints sync per-file
+// (`src/cli/face.rs`): the confirm/assign endpoints sync per-file
 // meta after every label change, and the CLI `face_match`/`face_rematch`
 // tools share the exact same code paths as the queued re-match task.
 pub use face::{RematchOutcome, RematchScope, rematch_unconfirmed_faces, sync_face_meta};

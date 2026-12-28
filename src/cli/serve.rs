@@ -1,14 +1,13 @@
-use std::sync::Arc;
+//! `byteburrow serve` (the default command): migrations, then the web
+//! server, the inotify reconciler and the task runner.
 
-use byteburrow::{
-    config::Config, db_connect, inotify::InotifyHandler, job::TaskRunner, migration::Migrator,
-};
+use crate::{inotify::InotifyHandler, job::TaskRunner, migration::Migrator};
+use anyhow::Context;
 use sea_orm_migration::MigratorTrait;
+use std::sync::Arc;
 use tracing_subscriber::{layer::SubscriberExt, util::SubscriberInitExt};
 
-#[tokio::main]
-async fn main() {
-    // Initialize tracing
+pub async fn run() -> anyhow::Result<()> {
     tracing_subscriber::registry()
         .with(
             tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| {
@@ -18,28 +17,19 @@ async fn main() {
         .with(tracing_subscriber::fmt::layer())
         .init();
 
-    let config = match Config::from_env() {
-        Ok(config) => config,
-        Err(e) => {
-            // `{:#}` prints the cause chain; config errors never carry secret
-            // values (see `Config::from_env`).
-            eprintln!("Configuration error: {e:#}");
-            std::process::exit(1);
-        }
-    };
-    Config::set(std::sync::Arc::new(config.clone()));
-    let db = db_connect(&config)
+    // Config errors never carry secret values (see `Config::from_env`).
+    let config = super::load_config().context("configuration error")?;
+    let db = crate::db_connect(&config)
         .await
-        .expect("Failed to connect to database");
+        .context("failed to connect to the database")?;
 
-    // Run pending migrations
     Migrator::up(&db, None)
         .await
-        .expect("Failed to run migrations");
+        .context("failed to run migrations")?;
 
     // Rehydrate the in-memory WebDAV lock map from the persisted `dav_lock`
     // table so locks survive a restart (C4 Part C).
-    if let Err(e) = byteburrow::web::dav::util::load_active_locks(&db).await {
+    if let Err(e) = crate::web::dav::util::load_active_locks(&db).await {
         tracing::warn!("Failed to reload WebDAV locks from DB: {e}");
     }
 
@@ -52,15 +42,16 @@ async fn main() {
     std::thread::Builder::new()
         .name("job-runner".into())
         .spawn(move || task_runner.run())
-        .expect("Failed to spawn job runner thread");
+        .context("failed to spawn the job runner thread")?;
 
     // The main tokio runtime handles only the web server and inotify
     // watcher, keeping request handling at normal OS priority.
     tokio::select! {
         _ = inotify_handler.run() => tracing::warn!("Inotify handler exited"),
-        res = byteburrow::web::run(config, db, notify_reload) => match res {
+        res = crate::web::run(config, db, notify_reload) => match res {
             Ok(()) => tracing::warn!("Web server exited"),
             Err(e) => tracing::error!("Web server failed: {e:#}"),
         },
     }
+    Ok(())
 }
