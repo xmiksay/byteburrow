@@ -20,7 +20,7 @@ pub async fn run(command: DbCommand) -> anyhow::Result<()> {
     match command {
         DbCommand::Check => {
             // The URL carries credentials — never print it.
-            super::connect_db_only().await?;
+            super::connect_from_env().await?;
             println!("Successfully connected to the database");
             Ok(())
         }
@@ -30,7 +30,7 @@ pub async fn run(command: DbCommand) -> anyhow::Result<()> {
 /// Reset the schema and seed the admin group + admin user (no conflict
 /// checks — the schema is fresh). The caller confirms first.
 pub async fn fixtures() -> anyhow::Result<()> {
-    let db = super::connect_db_only().await?;
+    let db = super::connect_from_env().await?;
     Migrator::fresh(&db).await.context("resetting the schema")?;
 
     let admin_group = group::ActiveModel {

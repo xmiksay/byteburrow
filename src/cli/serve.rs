@@ -19,7 +19,7 @@ pub async fn run() -> anyhow::Result<()> {
 
     // Config errors never carry secret values (see `Config::from_env`).
     let config = super::load_config().context("configuration error")?;
-    let db = super::connect(&config).await?;
+    let db = super::connect(&config.database_url).await?;
 
     Migrator::up(&db, None)
         .await

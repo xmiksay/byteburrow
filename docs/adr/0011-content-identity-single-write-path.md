@@ -1,7 +1,7 @@
 # 0011. Content identity by hash; single transactional write path
 
 Status: Validated
-Validated by: #89 — `tests/write_path_integration.rs`
+Validated by: #89 — `tests/integration/write_path_integration.rs`
 (`concurrent_writes_on_one_path_leave_one_row`: 16 parallel uploads, reconciles
 and mkdirs on one path → one row; `directory_rename_keeps_shares_and_flags_on_children`
 (REST) and `dav_move_keeps_the_share`: rows keep their ids, shares and the
@@ -10,25 +10,25 @@ a 6 MiB streamed body passes REST update and DAV PUT — beyond axum's 2 MiB
 buffered limit and the DAV 4 MiB XML buffer — and is stored with its hash and no
 re-hash task; `gc_removes_per_hash_data_only_with_the_last_reference`: copies carry
 the hash, `meta`/`photo`/tasks go only with the last reference, by removal or
-overwrite), `tests/task_queue_integration.rs` (`failed_task_is_retried_after_backoff`,
+overwrite), `tests/integration/task_queue_integration.rs` (`failed_task_is_retried_after_backoff`,
 `expired_lease_is_reclaimed_once_and_attempts_are_capped`,
 `unchanged_rescan_does_not_read_the_file`: an unreadable but unchanged file
-re-scans with nothing queued), `tests/inotify_integration.rs`
+re-scans with nothing queued), `tests/integration/inotify_integration.rs`
 (`external_changes_are_reconciled_and_renames_keep_ids`: real inotify — file and
 directory renames paired, ids and the share kept; new file tracked after the
-debounce; delete forgotten), `tests/storage_hash_integration.rs`, and the unit
+debounce; delete forgotten), `tests/integration/storage_hash_integration.rs`, and the unit
 tests of `src/inotify/events.rs` (rename pairing, unpaired fallback, debounce,
 `MOVE_SELF` delay), `src/storage/rows.rs` (`LIKE` escaping, mtime tolerance),
 `src/storage/write.rs` (streamed hashing, upload cap), `src/storage/rename.rs`
 (source/destination nesting) and `src/job/queue.rs` (backoff). The write path's
-guard rails are in `tests/write_path_safety_integration.rs` (no move/copy onto an
+guard rails are in `tests/integration/write_path_safety_integration.rs` (no move/copy onto an
 ancestor, plain renames never overwrite, copies skip symlinks, upload cap,
 re-hash tasks and storage content collected on delete) and its ordering in
-`tests/write_path_ordering_integration.rs` (a stale row at a rename destination
+`tests/integration/write_path_ordering_integration.rs` (a stale row at a rename destination
 does not strand the moved file or its share; a subtree remove racing puts under
 it hits no deadlock; a re-scan keeps a failing re-hash task's attempts; a scan
 racing renames keeps the moved rows); its edge cases in
-`tests/write_path_edge_integration.rs` (a write whose caller is dropped still
+`tests/integration/write_path_edge_integration.rs` (a write whose caller is dropped still
 completes, dangling symlinks and vanished files are removable, an untracked
 directory renamed is indexed with its subtree)
 Date: 2026-12-27

@@ -71,10 +71,8 @@ pub async fn run(command: MigrateCommand) -> anyhow::Result<()> {
         .without_time()
         .init();
 
-    if let Some((confirm, action)) = command.destructive() {
-        confirm.check(&action)?;
-    }
-    let db = super::connect_db_only().await?;
+    // The `--yes` gate already ran in `cli::run` (`Command::destructive`).
+    let db = super::connect_from_env().await?;
     match command {
         MigrateCommand::Up { num } => Migrator::up(&db, num).await,
         MigrateCommand::Down { num, .. } => Migrator::down(&db, Some(num)).await,

@@ -172,13 +172,7 @@ impl Config {
         struct DatabaseOnly {
             database_url: SecretString,
         }
-        let only: DatabaseOnly = config::Config::builder()
-            .add_source(env)
-            .build()
-            .context("failed to read configuration")?
-            .try_deserialize()
-            .context("invalid configuration")?;
-        Ok(only.database_url)
+        Ok(deserialize_source::<DatabaseOnly>(env)?.database_url)
     }
 
     fn environment() -> Environment {
@@ -188,13 +182,18 @@ impl Config {
     }
 
     fn from_source(env: Environment) -> anyhow::Result<Self> {
-        config::Config::builder()
-            .add_source(env)
-            .build()
-            .context("failed to read configuration")?
-            .try_deserialize()
-            .context("invalid configuration")
+        deserialize_source(env)
     }
+}
+
+/// Read `env` into `T`; errors name the setting, never a secret value.
+fn deserialize_source<T: serde::de::DeserializeOwned>(env: Environment) -> anyhow::Result<T> {
+    config::Config::builder()
+        .add_source(env)
+        .build()
+        .context("failed to read configuration")?
+        .try_deserialize()
+        .context("invalid configuration")
 }
 
 /// A fixed, valid `BYTEBURROW__SECRET_KEY` (32 x `A`) for tests. Never use

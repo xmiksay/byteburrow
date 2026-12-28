@@ -74,19 +74,34 @@ fn only_data_dropping_migrations_are_gated() {
 }
 
 #[test]
-fn fixtures_takes_yes() {
-    assert!(matches!(
-        command(&["fixtures"]),
-        Command::Fixtures {
-            confirm: Confirm { yes: false }
-        }
-    ));
-    assert!(matches!(
-        command(&["fixtures", "--yes"]),
-        Command::Fixtures {
-            confirm: Confirm { yes: true }
-        }
-    ));
+fn every_destructive_command_is_gated_at_the_top() {
+    // What `cli::run` checks before dispatching anything.
+    let gated = |args: &[&str]| command(args).destructive().map(|(c, _)| c.yes);
+    for args in [
+        &["fixtures"][..],
+        &["migrate", "down"],
+        &["migrate", "fresh"],
+        &["migrate", "refresh"],
+        &["migrate", "reset"],
+    ] {
+        assert_eq!(gated(args), Some(false), "{args:?} must be gated");
+        let with_yes: Vec<&str> = args.iter().copied().chain(["--yes"]).collect();
+        assert_eq!(gated(&with_yes), Some(true), "{args:?} --yes");
+    }
+    for args in [
+        &[][..],
+        &["serve"],
+        &["migrate"],
+        &["migrate", "up"],
+        &["migrate", "status"],
+        &["openapi"],
+        &["db", "check"],
+        &["user", "list"],
+        &["face", "list"],
+        &["photo", "geocode"],
+    ] {
+        assert_eq!(gated(args), None, "{args:?} must not be gated");
+    }
 }
 
 #[test]

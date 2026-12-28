@@ -43,7 +43,7 @@ pub enum FaceCommand {
 
 pub async fn run(command: FaceCommand) -> anyhow::Result<()> {
     let config = super::load_config()?;
-    let db = super::connect(&config).await?;
+    let db = super::connect(&config.database_url).await?;
     let params = |threshold: Option<f32>, margin: Option<f32>| MatchParams {
         threshold: threshold.unwrap_or(config.face_match_threshold),
         margin: margin.unwrap_or(config.face_match_margin),

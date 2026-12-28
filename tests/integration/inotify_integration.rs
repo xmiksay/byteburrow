@@ -24,6 +24,15 @@ async fn row(db: &DatabaseConnection, storage_id: i32, path: &str) -> Option<ent
         .expect("query entry")
 }
 
+/// Aborts the spawned task when dropped.
+struct AbortOnDrop<T>(tokio::task::JoinHandle<T>);
+
+impl<T> Drop for AbortOnDrop<T> {
+    fn drop(&mut self) {
+        self.0.abort();
+    }
+}
+
 /// Poll until `check` holds (the watcher works asynchronously).
 async fn eventually<F, Fut>(what: &str, mut check: F)
 where
@@ -66,7 +75,10 @@ fn external_changes_are_reconciled_and_renames_keep_ids() {
         .unwrap();
 
         let handler = InotifyHandler::new(db.clone(), Arc::new(tokio::sync::Notify::new()));
-        tokio::spawn(handler.run());
+        // Abort the watcher when the test ends (or panics): the runtime is
+        // shared by the whole integration binary, and a leftover watcher would
+        // keep reconciling other suites' `notify` directories.
+        let watcher = AbortOnDrop(tokio::spawn(handler.run()));
         // Let the handler register its watches.
         tokio::time::sleep(Duration::from_millis(1000)).await;
 
@@ -105,6 +117,7 @@ fn external_changes_are_reconciled_and_renames_keep_ids() {
         })
         .await;
 
+        drop(watcher);
         std::fs::remove_dir_all(root).ok();
     });
 }

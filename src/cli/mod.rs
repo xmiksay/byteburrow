@@ -72,7 +72,11 @@ pub enum Command {
 
 /// Run the parsed command line.
 pub async fn run(cli: Cli) -> anyhow::Result<()> {
-    match cli.command.unwrap_or(Command::Serve) {
+    let command = cli.command.unwrap_or(Command::Serve);
+    if let Some((confirm, action)) = command.destructive() {
+        confirm.check(&action)?;
+    }
+    match command {
         Command::Serve => serve::run().await,
         Command::Migrate { command } => migrate::run(command.unwrap_or_default()).await,
         Command::User { command } => user::run(command).await,
@@ -83,29 +87,39 @@ pub async fn run(cli: Cli) -> anyhow::Result<()> {
             println!("{}", crate::web::openapi_json());
             Ok(())
         }
-        Command::Fixtures { confirm } => {
-            confirm.check("drop every table and reseed the database with fixtures")?;
-            db::fixtures().await
+        Command::Fixtures { .. } => db::fixtures().await,
+    }
+}
+
+impl Command {
+    /// The single list of commands that need `--yes` (or a typed `yes` on a
+    /// terminal): `fixtures` and the data-dropping migrations. Returns the
+    /// gate and a description of what it guards.
+    pub(crate) fn destructive(&self) -> Option<(&Confirm, String)> {
+        match self {
+            Self::Fixtures { confirm } => Some((
+                confirm,
+                "drop every table and reseed the database with fixtures".into(),
+            )),
+            Self::Migrate { command: Some(m) } => m.destructive(),
+            _ => None,
         }
     }
 }
 
-/// A connection for the DB-only commands, from `BYTEBURROW__DATABASE_URL`
-/// alone (no `SECRET_KEY` or other settings needed).
-async fn connect_db_only() -> anyhow::Result<sea_orm::DatabaseConnection> {
+/// A database connection: DB-only commands pass
+/// [`crate::config::Config::database_url_from_env`] (no `SECRET_KEY` or
+/// other settings needed), the rest `&config.database_url`.
+async fn connect(url: &secrecy::SecretString) -> anyhow::Result<sea_orm::DatabaseConnection> {
     use anyhow::Context;
-    let url = crate::config::Config::database_url_from_env()?;
-    crate::connect(&url)
+    crate::connect(url)
         .await
         .context("failed to connect to the database")
 }
 
-/// A connection from the full configuration (see [`load_config`]).
-async fn connect(config: &crate::config::Config) -> anyhow::Result<sea_orm::DatabaseConnection> {
-    use anyhow::Context;
-    crate::db_connect(config)
-        .await
-        .context("failed to connect to the database")
+/// DB-only connection from `BYTEBURROW__DATABASE_URL` alone.
+async fn connect_from_env() -> anyhow::Result<sea_orm::DatabaseConnection> {
+    connect(&crate::config::Config::database_url_from_env()?).await
 }
 
 /// The full configuration, also installed as the process-wide `Config`

@@ -49,7 +49,7 @@ pub struct AddUserArgs {
 }
 
 pub async fn run(command: UserCommand) -> anyhow::Result<()> {
-    let db = super::connect_db_only().await?;
+    let db = super::connect_from_env().await?;
     match command {
         UserCommand::Add(args) => add(&db, args).await,
         UserCommand::List => list(&db).await,
