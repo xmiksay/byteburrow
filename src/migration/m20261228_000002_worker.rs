@@ -1,6 +1,8 @@
 //! Worker credentials and task ownership (#118, ADR 0010 decision 7):
-//! table `worker` (keyed token hash like `app_password`) and
-//! `task.worker_id`, the worker holding a task's lease.
+//! table `worker` (keyed token hash like `app_password`; `ops`, the task
+//! kinds it announced in its last hello, so core's runner defers a kind
+//! only to workers that run it) and `task.worker_id`, the worker holding a
+//! task's lease.
 
 use sea_orm_migration::prelude::*;
 
@@ -24,6 +26,12 @@ impl MigrationTrait for Migration {
                 )
                 .col(ColumnDef::new("last_seen_at").timestamp_with_time_zone())
                 .col(ColumnDef::new("created_by").uuid())
+                .col(
+                    ColumnDef::new("ops")
+                        .array(ColumnType::Text)
+                        .not_null()
+                        .default(Expr::cust("'{}'::text[]")),
+                )
                 .primary_key(Index::create().name("pk_worker").col("id"))
                 .foreign_key(
                     ForeignKey::create()
