@@ -18,12 +18,9 @@ MAX_LINES=${MAX_LINES:-400}
 ALLOWLIST='
 frontend/src/App.vue  split pending in #91 (frontend step)
 frontend/src/components/FileViewer.vue  split pending in #91 (frontend step)
-frontend/src/components/GroupManagement.vue  split pending in #91 (frontend step)
 frontend/src/components/MediaViewer.vue  split pending in #91 (frontend step)
 frontend/src/components/PhotoLibrary.vue  split pending in #91 (frontend step)
 frontend/src/components/ShareDialog.vue  split pending in #91 (frontend step)
-frontend/src/components/StorageManagement.vue  split pending in #91 (frontend step)
-frontend/src/components/UserManagement.vue  split pending in #91 (frontend step)
 '
 
 allowed() {
