@@ -77,7 +77,16 @@ pub async fn test_db() -> &'static DatabaseConnection {
         let db = byteburrow::connect(&Config::get().database_url, 10)
             .await
             .expect("connect to test database");
-        Migrator::up(&db, None).await.expect("run migrations");
+        // The guarded `*_test` DB is disposable: recreate a pre-baseline
+        // (#93) schema instead of failing on it.
+        match byteburrow::migration::ensure_not_pre_baseline(&db).await {
+            Ok(()) => Migrator::up(&db, None).await.expect("run migrations"),
+            Err(sea_orm::DbErr::Migration(_)) => {
+                eprintln!("test database has a pre-baseline schema; recreating it (migrate fresh)");
+                Migrator::fresh(&db).await.expect("recreate test database");
+            }
+            Err(e) => panic!("check migration history: {e}"),
+        }
         db
     })
     .await

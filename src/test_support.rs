@@ -47,9 +47,20 @@ pub async fn test_db() -> &'static DatabaseConnection {
         let db = crate::connect(&config.database_url, TEST_MAX_CONNECTIONS)
             .await
             .expect("connect to test database");
-        crate::migration::Migrator::up(&db, None)
-            .await
-            .expect("run migrations");
+        // The guarded `*_test` DB is disposable: recreate a pre-baseline
+        // (#93) schema instead of failing on it.
+        match crate::migration::ensure_not_pre_baseline(&db).await {
+            Ok(()) => crate::migration::Migrator::up(&db, None)
+                .await
+                .expect("run migrations"),
+            Err(sea_orm::DbErr::Migration(_)) => {
+                eprintln!("test database has a pre-baseline schema; recreating it (migrate fresh)");
+                crate::migration::Migrator::fresh(&db)
+                    .await
+                    .expect("recreate test database");
+            }
+            Err(e) => panic!("check migration history: {e}"),
+        }
         db
     })
     .await

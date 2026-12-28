@@ -223,11 +223,14 @@ Run it while doing what you want to measure, e.g. from another machine:
 
 ```sh
 # idle: just watch it for a minute after startup
+# storage ids are UUIDs: set STORAGE_ID to one listed by GET /api/storage
+#   curl -b jar http://turris:3000/api/storage
+STORAGE_ID=...
 # large upload (streamed REST PUT; cookie jar from POST /api/user/login)
 curl -b jar -H 'Sec-Fetch-Site: same-origin' -T big.iso \
-  http://turris:3000/api/storage/1/raw/big.iso
+  "http://turris:3000/api/storage/$STORAGE_ID/raw/big.iso"
 # big directory listing
-curl -u user:pass -X PROPFIND -H 'Depth: 1' http://turris:3000/dav/storage/1/photos/
+curl -u user:pass -X PROPFIND -H 'Depth: 1' "http://turris:3000/dav/storage/$STORAGE_ID/photos/"
 ```
 
 PostgreSQL's share is `ps -o rss,args | grep [p]ostgres` (sum the backends;

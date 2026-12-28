@@ -36,6 +36,18 @@ describe('useRoutedDirectory', () => {
     expect(replace).not.toHaveBeenCalled()
   })
 
+  it('matches an uppercase id in the URL to the lowercase API id', async () => {
+    route.params = { storageId: B.toUpperCase(), path: '' }
+    const dir = useRoutedDirectory('files', 'storageId', vi.fn())
+    dir.setRoots(roots)
+    expect(dir.selected.value).toEqual({ id: B })
+    expect(replace).not.toHaveBeenCalled()
+
+    route.params = { storageId: A.toUpperCase(), path: '' }
+    await nextTick()
+    expect(dir.selected.value).toEqual({ id: A })
+  })
+
   it('redirects to the first root when the URL names none', () => {
     const onChange = vi.fn()
     const dir = useRoutedDirectory('files', 'storageId', onChange)
