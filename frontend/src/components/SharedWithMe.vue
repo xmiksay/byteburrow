@@ -291,6 +291,8 @@ onMounted(() => {
       :title="createType === 'Directory' ? 'Create Folder' : 'Create File'"
       :placeholder="createType === 'Directory' ? 'New folder' : 'filename.txt'"
       :submitting="creating"
+      submit-label="Create"
+      submitting-label="Creating..."
       @close="createType = null"
       @submit="handleCreate"
     />

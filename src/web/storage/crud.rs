@@ -85,7 +85,7 @@ pub struct UpdateStorageRequest {
     ),
     security(("bearer" = []))
 )]
-pub(crate) async fn create_storage_handler(
+pub(super) async fn create_storage_handler(
     auth: Auth,
     State(state): State<Arc<AppState>>,
     Json(payload): Json<CreateStorageRequest>,
@@ -150,7 +150,7 @@ pub(crate) async fn create_storage_handler(
     security(("bearer" = []))
 )]
 #[instrument(skip(state, auth))]
-pub(crate) async fn get_storage_handler(
+pub(super) async fn get_storage_handler(
     auth: Auth,
     AxumPath(storage_id): AxumPath<i32>,
     State(state): State<Arc<AppState>>,
@@ -183,7 +183,7 @@ pub(crate) async fn get_storage_handler(
     security(("bearer" = []))
 )]
 #[instrument(skip(state, auth))]
-pub(crate) async fn update_storage_handler(
+pub(super) async fn update_storage_handler(
     auth: Auth,
     AxumPath(storage_id): AxumPath<i32>,
     State(state): State<Arc<AppState>>,
@@ -284,7 +284,7 @@ pub(crate) async fn update_storage_handler(
     security(("bearer" = []))
 )]
 #[instrument(skip(state, auth))]
-pub(crate) async fn delete_storage_handler(
+pub(super) async fn delete_storage_handler(
     auth: Auth,
     AxumPath(storage_id): AxumPath<i32>,
     State(state): State<Arc<AppState>>,
@@ -332,7 +332,7 @@ pub(crate) async fn delete_storage_handler(
     security(("bearer" = []))
 )]
 #[instrument(skip(state, auth))]
-pub(crate) async fn list_storages_handler(
+pub(super) async fn list_storages_handler(
     auth: Auth,
     Query(pagination): Query<Pagination>,
     State(state): State<Arc<AppState>>,

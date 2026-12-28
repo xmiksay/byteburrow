@@ -245,6 +245,7 @@ const deleteEntry = async (entry: DirectoryEntry) => {
       :placeholder="nameDialog === 'create-folder' ? 'Folder name' : 'File name'"
       :initial-name="nameDialog === 'rename' && itemToRename ? getBasename(itemToRename.path) : ''"
       :submitting="submitting"
+      :trim="false"
       @close="nameDialog = null"
       @submit="handleNameSubmit"
     />

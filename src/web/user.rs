@@ -103,7 +103,7 @@ pub fn router() -> Router<Arc<AppState>> {
     ),
     security(("bearer" = []))
 )]
-pub(crate) async fn list_users_handler(
+async fn list_users_handler(
     auth: Auth,
     Query(pagination): Query<Pagination>,
     State(state): State<Arc<AppState>>,
@@ -132,7 +132,7 @@ pub(crate) async fn list_users_handler(
     ),
     security(("bearer" = []))
 )]
-pub(crate) async fn get_user_handler(
+async fn get_user_handler(
     auth: Auth,
     Path(user_id): Path<i32>,
     State(state): State<Arc<AppState>>,
@@ -161,7 +161,7 @@ pub(crate) async fn get_user_handler(
     ),
     security(("bearer" = []))
 )]
-pub(crate) async fn create_user_handler(
+async fn create_user_handler(
     auth: Auth,
     State(state): State<Arc<AppState>>,
     Json(payload): Json<CreateUserRequest>,
@@ -212,7 +212,7 @@ pub(crate) async fn create_user_handler(
     ),
     security(("bearer" = []))
 )]
-pub(crate) async fn update_user_handler(
+async fn update_user_handler(
     auth: Auth,
     Path(user_id): Path<i32>,
     State(state): State<Arc<AppState>>,
@@ -299,7 +299,7 @@ pub(crate) async fn update_user_handler(
     ),
     security(("bearer" = []))
 )]
-pub(crate) async fn delete_user_handler(
+async fn delete_user_handler(
     auth: Auth,
     Path(user_id): Path<i32>,
     State(state): State<Arc<AppState>>,

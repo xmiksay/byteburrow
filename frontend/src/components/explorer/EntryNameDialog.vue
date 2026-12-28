@@ -7,14 +7,18 @@ const props = withDefaults(defineProps<{
   placeholder: string
   initialName?: string
   submitting: boolean
-}>(), { initialName: '' })
+  submitLabel?: string
+  submittingLabel?: string
+  /** Emit the name trimmed (the explorer sends it as typed). */
+  trim?: boolean
+}>(), { initialName: '', submitLabel: 'Confirm', submittingLabel: 'Processing...', trim: true })
 
 const emit = defineEmits<{ close: []; submit: [name: string] }>()
 
 const name = ref(props.initialName)
 
 const submit = () => {
-  if (name.value.trim()) emit('submit', name.value.trim())
+  if (name.value.trim()) emit('submit', props.trim ? name.value.trim() : name.value)
 }
 </script>
 
@@ -40,7 +44,7 @@ const submit = () => {
           </button>
           <button type="submit" class="btn-primary" :disabled="submitting || !name.trim()">
             <Save :size="16" />
-            <span>{{ submitting ? 'Processing...' : 'Confirm' }}</span>
+            <span>{{ submitting ? submittingLabel : submitLabel }}</span>
           </button>
         </div>
       </form>

@@ -5,10 +5,12 @@
 //! `index.rs` (ADR 0016).
 
 mod crud;
-mod hash;
+mod lookup;
+mod maintenance;
 
 pub use crud::*;
-pub use hash::*;
+pub use lookup::*;
+pub use maintenance::*;
 
 use crate::web::entries;
 use crate::web::{ApiError, AppState, index, not_found_msg, safe_path, shares};

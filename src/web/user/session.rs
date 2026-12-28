@@ -58,7 +58,7 @@ pub struct ChangePasswordRequest {
     ),
     security(("bearer" = []))
 )]
-pub(crate) async fn change_password_handler(
+pub(super) async fn change_password_handler(
     auth: Auth,
     Path(id): Path<i32>,
     State(state): State<Arc<AppState>>,
@@ -107,7 +107,7 @@ pub(crate) async fn change_password_handler(
         (status = 429, description = "Too many attempts (see Retry-After)", body = ErrorResponse),
     )
 )]
-pub(crate) async fn login_handler(
+pub(super) async fn login_handler(
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
     headers: HeaderMap,
     State(state): State<Arc<AppState>>,
@@ -185,7 +185,7 @@ pub(crate) async fn login_handler(
         (status = 200, description = "Logged out successfully"),
     )
 )]
-pub(crate) async fn logout_handler(
+pub(super) async fn logout_handler(
     mut parts: axum::http::request::Parts,
     State(state): State<Arc<AppState>>,
 ) -> impl IntoResponse {
@@ -222,7 +222,7 @@ pub struct MeResponse {
     ),
     security(("bearer" = []))
 )]
-pub(crate) async fn me_handler(auth: Auth) -> Json<MeResponse> {
+pub(super) async fn me_handler(auth: Auth) -> Json<MeResponse> {
     Json(MeResponse {
         id: auth.user.id,
         username: auth.user.username,
@@ -237,7 +237,7 @@ pub(crate) async fn me_handler(auth: Auth) -> Json<MeResponse> {
 // while everything else uses `ApiError`. This enum picks either.
 // ---------------------------------------------------------------------------
 
-pub(crate) enum AuthOrApiError {
+pub(super) enum AuthOrApiError {
     Auth(AuthError),
     Api(ApiError),
 }
