@@ -31,7 +31,7 @@ The frontend API client (types) is **generated from the OpenAPI spec**, not hand
 
 Toolchain: Rust **1.101.0** pinned in `rust-toolchain.toml` (edition 2024, resolver 3; CI installs the same pin), Node **26** pinned in `frontend/.nvmrc`. Key backend crates: axum 0.8 (route captures are `{id}` / `{*path}`), SeaORM 2.0 (with `postgres-use-serial-pk` so the existing migrations keep emitting `serial`), utoipa 6. Frontend: Vue 3.5, Vite 8, vue-router 5, TypeScript 5.9 (typescript-eslint does not support 7.x yet).
 
-Cross-compile for Turris Omnia (ARMv7, musl): `cross build --target armv7-unknown-linux-musleabihf --release`.
+Static release binaries (#92/#105): `make build-musl` (x86_64-unknown-linux-musl) and `make build-armv7` (armv7-unknown-linux-musleabihf, Turris Omnia) build the frontend and run `cross` (docker; `Cross.toml` passes `CARGO_BUILD_JOBS` and `GIT_COMMIT` into the container — `build.rs` falls back to `GIT_COMMIT`/`unknown` without git). Release profile: fat LTO, one codegen unit, stripped, unwinding panics. `.github/workflows/release.yml` builds both on a `v*` tag (must equal the Cargo version) and publishes tarballs + `SHA256SUMS` as a GitHub Release; `workflow_dispatch` only builds. CI is GitHub Actions only. Installing on the Omnia, the low-memory Postgres profile and RSS numbers: [docs/deployment-omnia.md](docs/deployment-omnia.md) (`scripts/measure-rss.sh`).
 
 Frontend uses **nvm** — `make frontend-*` targets handle `nvm use` automatically; if running raw `npm` commands in `frontend/`, run `nvm use` first.
 
