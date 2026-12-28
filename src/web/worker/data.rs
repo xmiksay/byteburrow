@@ -1,7 +1,8 @@
 //! The worker's data requests (ADR 0010 decision 3): plain HTTP beside the
 //! control WebSocket, so a large original never blocks it. Both answer 404
 //! for any task this worker does not hold an unexpired lease on — another
-//! worker's, a finished one, an unknown id alike.
+//! worker's, a finished one, an unknown id alike — and the worker drops such
+//! a task without reporting a failure (its lease is gone).
 
 use std::sync::Arc;
 
@@ -17,8 +18,8 @@ use super::WorkerAuth;
 use crate::job::metadata::{self, Source};
 use crate::job::queue;
 use crate::web::{
-    ApiError, AppState, MessageResponse, bad_request, content, internal, message, not_found,
-    not_found_msg,
+    ApiError, AppState, MessageResponse, bad_request, conflict, content, internal, message,
+    not_found, not_found_msg,
 };
 
 /// `GET /api/worker/tasks/{id}/content`: the task's file, streamed through
@@ -43,14 +44,24 @@ pub(super) async fn content_handler(
             tracing::debug!(worker = %worker.name, task_id = %id, "Worker reads task content");
             content::file_response(&storage, &path, &method, &headers, false).await
         }
-        Source::Gone | Source::Stale => Err(not_found_msg("Task content not available")),
+        // Like core's own run: content garbage-collected meanwhile leaves
+        // nothing to do — the task is done, and the 404 tells the worker to
+        // drop it.
+        Source::Gone => {
+            queue::complete_for_worker(&state.db, id, worker.id).await?;
+            state.workers.task_done(worker.id);
+            Err(not_found_msg("Task content no longer exists"))
+        }
+        // Changed outside ByteBurrow, re-hash pending: transient, the worker
+        // reports a retryable failure.
+        Source::Stale => Err(conflict("Task content is being re-hashed")),
     }
 }
 
 /// `POST /api/worker/tasks/{id}/result`: a JSON [`TaskResult`] (binary
 /// results — thumbnails, #119 — will arrive as `multipart/form-data` here).
 /// Validated, stored in the typed tables and the task completed in one
-/// transaction, fenced on the lease.
+/// transaction, fenced on this worker holding the task.
 pub(super) async fn result_handler(
     WorkerAuth(worker): WorkerAuth,
     Path(id): Path<Uuid>,
@@ -78,7 +89,7 @@ pub(super) async fn result_handler(
                 )));
             }
             exif.validate().map_err(bad_request)?;
-            metadata::store(&state.db, &task.hash, &exif, Some(&task))
+            metadata::store(&state.db, &task.hash, &exif, Some((id, worker.id)))
                 .await
                 .map_err(|e| internal(format!("storing a worker result: {e:#}")))?
         }

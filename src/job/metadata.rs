@@ -9,8 +9,9 @@ use sea_orm::{
 use tracing::info;
 
 use super::queue;
-use crate::entity::{entry, task};
+use crate::entity::entry;
 use crate::storage::{Storage, determine_content_type, same_stat};
+use uuid::Uuid;
 
 /// Where the bytes of a piece of content can be read right now.
 pub(crate) enum Source {
@@ -118,14 +119,16 @@ async fn extract_from(
 /// transaction: under the hash lock and only while an entry still references
 /// the content (a GC that dropped the last reference meanwhile would
 /// otherwise leave these rows behind for good, ADR 0011 decision 6), queueing
-/// reverse geocoding when it has coordinates. With `task` (a worker's
-/// result) the task is completed in the same transaction, fenced on its
-/// lease; `false` means that lease was lost and nothing was stored.
+/// reverse geocoding when it has coordinates. With `leased` (a worker's
+/// result: task id, worker id) the task is completed in the same
+/// transaction, fenced on the worker still holding it
+/// ([`queue::complete_for_worker`]); `false` means it no longer does and
+/// nothing was stored.
 pub(crate) async fn store(
     db: &DatabaseConnection,
     hash: &[u8],
     exif: &ExifMetadata,
-    task: Option<&task::Model>,
+    leased: Option<(Uuid, Uuid)>,
 ) -> anyhow::Result<bool> {
     let txn = db.begin().await?;
     let mut geocode = false;
@@ -137,8 +140,8 @@ pub(crate) async fn store(
             geocode = true;
         }
     }
-    if let Some(task) = task
-        && !queue::complete(&txn, task).await?
+    if let Some((task_id, worker_id)) = leased
+        && !queue::complete_for_worker(&txn, task_id, worker_id).await?
     {
         return Ok(false);
     }
@@ -215,7 +218,6 @@ mod tests {
     use crate::entity::meta;
     use crate::test_support::{runtime, test_db};
     use sea_orm::{ActiveModelTrait, Set};
-    use uuid::Uuid;
 
     /// Regression test for issue #6: an unreadable file must surface a read
     /// error instead of being silently classified as empty data.
@@ -248,32 +250,70 @@ mod tests {
         });
     }
 
-    /// A worker's result completes its task in the storing transaction; a
-    /// lost lease stores nothing.
+    /// A worker's result completes its task in the storing transaction,
+    /// even after a heartbeat renewed the lease meanwhile; once the worker
+    /// no longer holds the task nothing is stored.
     #[test]
-    fn a_result_for_a_lost_lease_is_not_stored() {
+    fn a_worker_result_is_fenced_on_ownership_not_on_one_lease() {
         runtime().block_on(async {
             let db = test_db().await;
-            let hash = format!("metadata-lost-{}", uuid::Uuid::new_v4()).into_bytes();
+            let hash = format!("metadata-fence-{}", Uuid::new_v4()).into_bytes();
             queue::enqueue_content(db, &hash).await.expect("enqueue");
-            let task = crate::entity::task::Entity::find()
+            let id = crate::entity::task::Entity::find()
                 .filter(crate::entity::task::Column::Hash.eq(hash.clone()))
                 .one(db)
                 .await
                 .expect("query")
-                .expect("task");
-            let ids = [task.id];
-            let mut leased = queue::claim(db, &[queue::KIND_METADATA], Some(&ids), 1)
+                .expect("task")
+                .id;
+            let (w, _) = crate::auth::worker::create(db, format!("fence-{id}"), None)
+                .await
+                .expect("create worker");
+            let (other, _) = crate::auth::worker::create(db, format!("fence-other-{id}"), None)
+                .await
+                .expect("create worker");
+            // Claim exactly this task for `w` (the ids filter keeps other
+            // suites' tasks out), then record it as `w`'s lease.
+            let claimed = queue::claim(db, &[queue::KIND_METADATA], Some(&[id]), 1)
                 .await
                 .expect("claim");
-            let mut stale_lease = leased.remove(0);
-            stale_lease.lease_until = Some(chrono::Utc::now());
+            assert_eq!(claimed.len(), 1);
+            db.execute_raw(Statement::from_sql_and_values(
+                DbBackend::Postgres,
+                "UPDATE task SET worker_id = $2 WHERE id = $1",
+                [id.into(), w.id.into()],
+            ))
+            .await
+            .expect("assign to worker");
+            // A heartbeat in flight moves the lease on.
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+            assert!(queue::renew_for_worker(db, id, w.id).await.expect("renew"));
+
+            let exif = ExifMetadata::default();
             assert!(
-                !store(db, &hash, &ExifMetadata::default(), Some(&stale_lease))
+                !store(db, &hash, &exif, Some((id, other.id)))
                     .await
                     .expect("store"),
-                "a lease that no longer matches is refused"
+                "another worker's result is refused"
             );
+            assert!(
+                store(db, &hash, &exif, Some((id, w.id)))
+                    .await
+                    .expect("store"),
+                "the holder's result is stored despite the renewed lease"
+            );
+            assert!(
+                !store(db, &hash, &exif, Some((id, w.id)))
+                    .await
+                    .expect("store"),
+                "a completed task takes no second result"
+            );
+            for row in [w.id, other.id] {
+                crate::entity::worker::Entity::delete_by_id(row)
+                    .exec(db)
+                    .await
+                    .expect("delete worker");
+            }
         });
     }
 
@@ -282,7 +322,7 @@ mod tests {
     fn unreferenced_hash_is_a_no_op() {
         runtime().block_on(async {
             let db = test_db().await;
-            let hash = format!("metadata-orphan-{}", uuid::Uuid::new_v4()).into_bytes();
+            let hash = format!("metadata-orphan-{}", Uuid::new_v4()).into_bytes();
             extract_metadata(db, &hash).await.expect("no-op");
         });
     }
@@ -293,7 +333,7 @@ mod tests {
     fn persist_meta_merges_exif_without_clobbering_existing_keys() {
         runtime().block_on(async {
             let db = test_db().await;
-            let hash = format!("metadata-merge-{}", uuid::Uuid::new_v4()).into_bytes();
+            let hash = format!("metadata-merge-{}", Uuid::new_v4()).into_bytes();
             meta::ActiveModel {
                 hash: Set(hash.clone()),
                 tags: Set(vec![]),

@@ -111,6 +111,25 @@ pub async fn touch<C: ConnectionTrait>(db: &C, worker_id: Uuid) -> Result<bool, 
     Ok(res.rows_affected > 0)
 }
 
+/// [`touch`] plus record the worker kinds `worker_id` runs (its hello).
+pub async fn announce<C: ConnectionTrait>(
+    db: &C,
+    worker_id: Uuid,
+    ops: &[&str],
+) -> Result<bool, sea_orm::DbErr> {
+    let ops: Vec<String> = ops.iter().map(|op| op.to_string()).collect();
+    let res = worker::Entity::update_many()
+        .col_expr(
+            worker::Column::LastSeenAt,
+            sea_orm::sea_query::Expr::current_timestamp(),
+        )
+        .col_expr(worker::Column::Ops, sea_orm::sea_query::Expr::value(ops))
+        .filter(worker::Column::Id.eq(worker_id))
+        .exec(db)
+        .await?;
+    Ok(res.rows_affected > 0)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -143,6 +162,13 @@ mod tests {
                 .expect("valid token");
             assert_eq!(found.id, row.id);
             assert!(touch(db, row.id).await.expect("touch"));
+            assert!(announce(db, row.id, &["metadata"]).await.expect("announce"));
+            let stored = worker::Entity::find_by_id(row.id)
+                .one(db)
+                .await
+                .expect("query")
+                .expect("row");
+            assert_eq!(stored.ops, ["metadata"]);
 
             // An app-password-shaped or unknown token fails, and a full
             // bucket turns the failure into 429.

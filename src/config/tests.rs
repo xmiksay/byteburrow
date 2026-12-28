@@ -100,6 +100,10 @@ fn worker_grace_defaults_to_two_minutes() {
     assert_eq!(config_with(&[]).worker_grace_secs, 120);
     let config = config_with(&[("BYTEBURROW__WORKER_GRACE_SECS", "0")]);
     assert_eq!(config.worker_grace_secs, 0);
+    let config = config_with(&[("BYTEBURROW__WORKER_GRACE_SECS", "60")]);
+    assert_eq!(config.worker_grace_secs, 60);
+    // Below twice the keepalive a connected worker would look gone.
+    assert!(config_error(&[("BYTEBURROW__WORKER_GRACE_SECS", "20")]).contains("worker_grace_secs"));
 }
 
 fn config_error(extra: &[(&'static str, &'static str)]) -> String {

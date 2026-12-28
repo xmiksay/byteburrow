@@ -19,6 +19,9 @@ pub struct Model {
     pub last_seen_at: Option<DateTimeUtc>,
     /// The admin who created it (`None` from the CLI).
     pub created_by: Option<Uuid>,
+    /// The worker kinds it announced in its last hello (those core hands
+    /// to workers); the runner defers only these to it.
+    pub ops: Vec<String>,
 }
 
 impl std::fmt::Debug for Model {
@@ -30,6 +33,7 @@ impl std::fmt::Debug for Model {
             .field("created_at", &self.created_at)
             .field("last_seen_at", &self.last_seen_at)
             .field("created_by", &self.created_by)
+            .field("ops", &self.ops)
             .finish()
     }
 }
@@ -52,6 +56,7 @@ mod tests {
             created_at: chrono::Utc::now(),
             last_seen_at: None,
             created_by: None,
+            ops: vec![],
         };
         let out = format!("{m:?}");
         assert!(!out.contains("deadbeefsecret"));

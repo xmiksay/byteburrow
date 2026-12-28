@@ -34,18 +34,19 @@ pub const KIND_FACE_REMATCH: &str = "face_rematch";
 pub const KIND_GEOCODE: &str = "geocode";
 
 /// The kinds core executes itself. `metadata` is also a worker kind: the
-/// runner leaves it to workers while one is alive ([`claimable_core_kinds`]).
+/// runner leaves it to workers while one serving it is alive
+/// ([`claimable_core_kinds`]).
 pub const CORE_KINDS: [&str; 4] = [KIND_HASH, KIND_METADATA, KIND_FACE_REMATCH, KIND_GEOCODE];
 
 /// The kinds a worker may be assigned (intersected with its `hello.ops`).
 pub const WORKER_KINDS: [&str; 1] = [KIND_METADATA];
 
 /// The kinds core's runner claims: all of [`CORE_KINDS`], minus the worker
-/// kinds while a worker is alive (`workers_alive`).
-pub fn claimable_core_kinds(workers_alive: bool) -> Vec<&'static str> {
+/// kinds a live worker serves (`served` — [`served_kinds`]).
+pub fn claimable_core_kinds(served: &[String]) -> Vec<&'static str> {
     CORE_KINDS
         .into_iter()
-        .filter(|kind| !workers_alive || !WORKER_KINDS.contains(kind))
+        .filter(|kind| !WORKER_KINDS.contains(kind) || !served.iter().any(|s| s == kind))
         .collect()
 }
 
@@ -294,7 +295,8 @@ mod lease;
 mod worker;
 pub use lease::{claim, complete, fail, renew};
 pub use worker::{
-    claim_for_worker, count_leased, leased_to, release_worker, renew_for_worker, workers_alive,
+    claim_for_worker, complete_for_worker, count_leased, leased_to, release_worker,
+    renew_for_worker, served_kinds,
 };
 
 #[cfg(test)]

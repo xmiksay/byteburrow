@@ -187,8 +187,8 @@ impl TaskRunner {
     }
 }
 
-/// Claim and run due tasks forever; the worker kinds only while no worker
-/// was seen within `worker_grace`.
+/// Claim and run due tasks forever; a worker kind only while no worker
+/// serving it was seen within `worker_grace`.
 async fn claim_loop(
     db: &DatabaseConnection,
     concurrency: u64,
@@ -198,8 +198,8 @@ async fn claim_loop(
     let mut wake = queue::subscribe();
     loop {
         let batch = async {
-            let alive = queue::workers_alive(db, worker_grace).await?;
-            run_batch(db, &queue::claimable_core_kinds(alive), only, concurrency).await
+            let served = queue::served_kinds(db, worker_grace).await?;
+            run_batch(db, &queue::claimable_core_kinds(&served), only, concurrency).await
         };
         match batch.await {
             Ok(0) => queue::wait_for_work(&mut wake, IDLE_POLL).await,

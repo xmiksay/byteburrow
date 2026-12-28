@@ -3,6 +3,7 @@ use sea_orm_migration::sea_orm::{ConnectionTrait, Statement};
 
 mod m20261228_000001_baseline;
 mod m20261229_000001_worker;
+mod m20261230_000001_worker_ops;
 
 pub struct Migrator;
 
@@ -12,6 +13,7 @@ impl MigratorTrait for Migrator {
         vec![
             Box::new(m20261228_000001_baseline::Migration),
             Box::new(m20261229_000001_worker::Migration),
+            Box::new(m20261230_000001_worker_ops::Migration),
         ]
     }
 }

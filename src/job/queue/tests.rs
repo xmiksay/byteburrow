@@ -48,9 +48,13 @@ fn rehash_params_change_with_the_file_stat_only() {
 }
 
 #[test]
-fn core_defers_only_the_worker_kinds_while_a_worker_is_alive() {
-    assert_eq!(claimable_core_kinds(false), CORE_KINDS.to_vec());
-    let deferred = claimable_core_kinds(true);
+fn core_defers_only_the_worker_kinds_a_live_worker_serves() {
+    assert_eq!(claimable_core_kinds(&[]), CORE_KINDS.to_vec());
+    // A live worker serving only some other kind (thumbnails, #119) does
+    // not take metadata away from core; nor can a worker take a core kind.
+    let other = ["thumbnails".to_string(), KIND_HASH.to_string()];
+    assert_eq!(claimable_core_kinds(&other), CORE_KINDS.to_vec());
+    let deferred = claimable_core_kinds(&[KIND_METADATA.to_string()]);
     assert!(!deferred.contains(&KIND_METADATA));
     for kind in [KIND_HASH, KIND_FACE_REMATCH, KIND_GEOCODE] {
         assert!(deferred.contains(&kind), "{kind} always stays in core");

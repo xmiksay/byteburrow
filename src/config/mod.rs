@@ -13,6 +13,11 @@ static INSTANCE: OnceLock<Arc<Config>> = OnceLock::new();
 /// transaction while another (auth, a second query) needs one.
 pub const MIN_WEB_CONNECTIONS: u32 = 2;
 
+/// Smallest non-zero `worker_grace_secs`: twice the interval at which a
+/// connected worker's `last_seen_at` is refreshed (`web::worker` keepalive,
+/// 30 s), so a connected worker never looks gone between two refreshes.
+pub const MIN_WORKER_GRACE_SECS: u64 = 60;
+
 /// Runtime configuration. Secrets are `SecretString`/[`Keys`] so `Debug`
 /// redacts them; deliberately not `Serialize`.
 #[derive(Clone, Debug, Deserialize)]
@@ -93,7 +98,8 @@ pub struct Config {
     pub worker_threads: Option<usize>,
     /// Core's runner leaves `metadata` (EXIF) to the processing workers
     /// while one was connected within this many seconds; after that it runs
-    /// the tasks itself (ADR 0010 amendment, #118). `0` never defers.
+    /// the tasks itself (ADR 0010 amendment, #118). `0` never defers;
+    /// otherwise at least [`MIN_WORKER_GRACE_SECS`].
     #[serde(default = "defaults::worker_grace_secs")]
     pub worker_grace_secs: u64,
 }
@@ -226,6 +232,13 @@ impl Config {
         }
         if self.worker_threads == Some(0) {
             anyhow::bail!("invalid configuration: worker_threads must be at least 1");
+        }
+        if (1..MIN_WORKER_GRACE_SECS).contains(&self.worker_grace_secs) {
+            anyhow::bail!(
+                "invalid configuration: worker_grace_secs ({}) must be 0 or at least \
+                 {MIN_WORKER_GRACE_SECS} (twice the worker keepalive)",
+                self.worker_grace_secs
+            );
         }
         Ok(())
     }

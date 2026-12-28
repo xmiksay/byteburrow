@@ -12,11 +12,14 @@ use uuid::Uuid;
 use crate::api::{Assignment, KIND_METADATA, TaskResult};
 use crate::exif;
 
-/// Why an op failed; `retryable` is forwarded to core's backoff.
+/// Why an op failed; `retryable` is forwarded to core's backoff. With
+/// `lease_lost` core no longer holds the task for this worker (it answered
+/// 404): there is nobody to report to, the task is dropped silently.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct OpError {
     pub message: String,
     pub retryable: bool,
+    pub lease_lost: bool,
 }
 
 impl OpError {
@@ -24,6 +27,7 @@ impl OpError {
         Self {
             message: message.into(),
             retryable: true,
+            lease_lost: false,
         }
     }
 
@@ -31,6 +35,15 @@ impl OpError {
         Self {
             message: message.into(),
             retryable: false,
+            lease_lost: false,
+        }
+    }
+
+    pub fn lease_lost(message: impl Into<String>) -> Self {
+        Self {
+            message: message.into(),
+            retryable: false,
+            lease_lost: true,
         }
     }
 }

@@ -21,8 +21,10 @@ pub struct Model {
     pub next_attempt_at: DateTimeUtc,
     pub last_error: Option<String>,
     pub created_at: DateTimeUtc,
-    /// The worker holding the lease (`None` while core's runner holds it
-    /// or nobody does); the worker's data requests are authorized by it.
+    /// The worker that last claimed the task (`None` when core's runner
+    /// did, or after a release). Kept on `done`/`failed` rows as a record;
+    /// it authorizes a worker's data requests only together with
+    /// `status = 'leased'` and an unexpired lease.
     pub worker_id: Option<Uuid>,
 }
 

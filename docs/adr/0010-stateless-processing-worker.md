@@ -232,25 +232,41 @@ Decided in #94/#118; supersedes decision 3's claim long-poll and its
    /api/worker/tasks/{id}/content` (the shared read API and response
    builder, Range) and `POST /api/worker/tasks/{id}/result` (JSON now;
    `multipart/form-data` for thumbnails in #119). Both answer 404 unless the
-   task is leased (unexpired) to the calling worker. A result is validated,
-   stored in the typed tables and the task completed in one transaction
-   fenced on the lease.
+   task is leased (unexpired) to the calling worker; the worker then drops
+   the task without reporting a failure (its lease is gone). Content
+   garbage-collected after the assignment completes the task in core (404);
+   content changed outside ByteBurrow (re-hash pending) is a 409 the worker
+   retries — the same outcomes as core's own run. A result is validated
+   (coordinates, date within years 1–9999, `custom` shape and size), stored
+   in the typed tables and the task completed in one transaction, fenced on
+   the worker still holding the task (row locked) rather than on one exact
+   `lease_until`: heartbeats travel separately and may renew the lease while
+   the result is in flight.
 4. **Liveness = the connection + `last_seen_at`.** A connected worker
-   refreshes `worker.last_seen_at` every 30 s and at disconnect. When the
+   refreshes `worker.last_seen_at` every 30 s and at disconnect; its hello's
+   kinds are stored in `worker.ops`. The worker likewise treats 90 s without
+   a frame from core as a dead connection and reconnects. When the
    connection ends — closed, broken, silent, replaced by a newer connection
    of the same worker, or revoked — core returns all its leases to the queue
    at once (due immediately; the claim's attempt stays counted, so a task
    that keeps killing workers is failed after the attempts cap instead of
-   looping). A revoke from another process (CLI) is noticed at the next
-   30 s refresh.
+   looping); a panicking session releases them too. A revoke from another
+   process (CLI) is noticed at the next 30 s refresh. Of two connections
+   racing to replace a live one, the newest wins. The worker's `capacity`
+   bounds the ops running in its process: an op that outlives its task
+   (cancelled, connection dropped) keeps its slot until it returns, and new
+   assignments wait for a slot (heartbeated meanwhile).
 5. **EXIF on the worker, core fallback.** One task kind, `metadata`, one
    storage path (`job::metadata::store`). Core's runner claims `metadata`
-   only while no worker was seen within `BYTEBURROW__WORKER_GRACE_SECS`
-   (default 120; `0` never defers); `hash`, `face_rematch` and `geocode`
+   only while no worker *announcing it* (`worker.ops`) was seen within
+   `BYTEBURROW__WORKER_GRACE_SECS` (default 120; `0` never defers; any
+   other value below 60 — twice the refresh interval — is refused at
+   startup), so a worker running other kinds only (#119) does not stall
+   it; `hash`, `face_rematch` and `geocode`
    always stay in core. Storing metadata with coordinates queues a core
    `geocode` task (the API key stays in core) — for core's own runs too.
 6. **Worker tokens** (decision 7): table `worker(id, name unique, token_hash
-   unique, created_at, last_seen_at, created_by)`, `bbwrk_` + 32 random
+   unique, created_at, last_seen_at, created_by, ops)`, `bbwrk_` + 32 random
    bytes stored as the ADR 0009 keyed hash like app passwords (ADR 0014).
    The `Auth` extractor rejects a worker token everywhere; `/api/worker/…`
    accepts nothing else. Managed by admins (session only) at
@@ -268,21 +284,25 @@ Validated by (#118): `worker/src/api.rs` tests (envelope shape, round
 trips, no path/hash in an assignment, unknown types refused),
 `worker/src/ops.rs` (a large JPEG read by its 256 KiB head only, non-images
 not fetched), `worker/src/exif/tests.rs` (in-memory container, result
-validation), `src/web/worker/hub.rs` (a new session closes and waits for the
-old one), `src/auth/worker.rs` tests (token shape, revoke, failures limited
+validation incl. the date range), `worker/src/http.rs` (404 = lease lost,
+409 retryable), `src/web/worker/hub.rs` (a new session closes and waits for
+the old one; of two racing replacements the newest wins), `src/auth/worker.rs` tests (token shape, revoke, failures limited
 but a valid token still passes), `src/job/metadata.rs`
-(`a_result_for_a_lost_lease_is_not_stored`), `src/job/queue/tests.rs`
-(`core_defers_only_the_worker_kinds_while_a_worker_is_alive`),
+(`a_worker_result_is_fenced_on_ownership_not_on_one_lease`: stored despite
+a renewed lease, refused for another worker or a finished task),
+`src/job/queue/tests.rs`
+(`core_defers_only_the_worker_kinds_a_live_worker_serves`), `src/config`
+tests (a grace below 60 s refused),
 `tests/integration/worker_api_integration.rs` (worker tokens rejected on
 other APIs and other credentials on `/api/worker`, admin CRUD with the token
 shown once, content/result only for the leasing worker, Range, validation,
-the result completes the task and queues geocoding),
+the result completes the task and queues geocoding, stale content 409),
 `tests/integration/worker_ws_integration.rs` (the real worker client
 processes a task end to end; capacity respected, heartbeat for a foreign
 task cancelled, `fail` frees the slot, disconnect and revoke release the
 lease at once, `last_seen_at` liveness), and
 `tests/integration/worker_grace_integration.rs` (core leaves `metadata` to a
-live worker and runs it without one).
+live worker serving it and runs it when the live worker serves none).
 
 ## Consequences
 

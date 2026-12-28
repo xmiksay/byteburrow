@@ -18,6 +18,10 @@ pub const EXIF_CUSTOM_KEY: &str = "exif";
 /// Largest serialized `custom` map core accepts from a worker.
 pub const MAX_CUSTOM_BYTES: usize = 16 * 1024;
 
+/// The `date_unix` range core accepts from a worker: years 1–9999, well
+/// inside what both chrono and Postgres `timestamptz` hold.
+pub const DATE_UNIX_RANGE: std::ops::RangeInclusive<i64> = -62_135_596_800..=253_402_300_799;
+
 /// What EXIF extraction yields for one image: the structured `photo` fields
 /// plus the `meta.custom` keys (camera metadata under [`EXIF_CUSTOM_KEY`]).
 /// It is also the worker's `metadata` result on the wire.
@@ -33,7 +37,7 @@ pub struct ExifMetadata {
 impl ExifMetadata {
     /// Check a result received from a worker before core stores it: only the
     /// [`EXIF_CUSTOM_KEY`] object in `custom`, bounded in size, coordinates
-    /// in range and finite.
+    /// in range and finite, the date within [`DATE_UNIX_RANGE`].
     pub fn validate(&self) -> Result<(), String> {
         if let Some(key) = self.custom.keys().find(|k| *k != EXIF_CUSTOM_KEY) {
             return Err(format!("unexpected custom key {key:?}"));
@@ -50,6 +54,12 @@ impl ExifMetadata {
         let in_range = |v: Option<f64>, max: f64| v.is_none_or(|v| v.is_finite() && v.abs() <= max);
         if !in_range(self.latitude, 90.0) || !in_range(self.longitude, 180.0) {
             return Err("coordinates out of range".into());
+        }
+        if self
+            .date_unix
+            .is_some_and(|d| !DATE_UNIX_RANGE.contains(&d))
+        {
+            return Err("date_unix out of range".into());
         }
         Ok(())
     }

@@ -1,6 +1,6 @@
 //! EXIF on the worker with a core fallback (ADR 0010 amendment, #118):
-//! core's runner leaves `metadata` alone while a worker was seen within the
-//! grace window and runs it itself when none was.
+//! core's runner leaves `metadata` alone while a worker serving it was seen
+//! within the grace window and runs it itself when none was.
 
 use crate::common;
 
@@ -24,7 +24,7 @@ async fn status(db: &DatabaseConnection, hash: &[u8]) -> String {
 }
 
 #[test]
-fn core_runs_metadata_only_while_no_worker_is_alive() {
+fn core_runs_metadata_only_while_no_worker_serving_it_is_alive() {
     runtime().block_on(async {
         let db = test_db().await;
         // Unreferenced content: running the task is a no-op that completes.
@@ -40,11 +40,6 @@ fn core_runs_metadata_only_while_no_worker_is_alive() {
         let (alive, _) = byteburrow::auth::worker::create(db, format!("grace-{}", uniq()), None)
             .await
             .expect("create worker");
-        assert!(
-            byteburrow::auth::worker::touch(db, alive.id)
-                .await
-                .expect("touch")
-        );
         let runner = |grace| {
             TaskRunner::new(Config::get().database_url.clone(), 2, 1)
                 .only(vec![id])
@@ -52,15 +47,29 @@ fn core_runs_metadata_only_while_no_worker_is_alive() {
                 .spawn()
         };
 
-        // A worker seen just now: the runner leaves the task to it.
+        // A worker seen just now, serving metadata: the runner leaves the
+        // task to it.
+        assert!(
+            byteburrow::auth::worker::announce(db, alive.id, &[queue::KIND_METADATA])
+                .await
+                .expect("announce")
+        );
         let deferring = runner(Duration::from_secs(120)).await.expect("spawn");
         tokio::time::sleep(Duration::from_millis(1500)).await;
         deferring.stop().await;
         assert_eq!(status(db, &hash).await, "pending");
 
-        // No worker counts (a zero grace — `workers_alive` is covered over a
-        // scratch DB in `worker_ws_integration`): core runs it.
-        let fallback = runner(Duration::ZERO).await.expect("spawn");
+        // Still live, but now running no metadata (like a future
+        // thumbnails-only worker, #119): core runs the task itself. (Other
+        // suites' workers connect to scratch DBs; the ones created here
+        // never announce, so none serves metadata.)
+        assert!(
+            byteburrow::auth::worker::announce(db, alive.id, &[])
+                .await
+                .expect("announce")
+        );
+
+        let fallback = runner(Duration::from_secs(120)).await.expect("spawn");
         for _ in 0..100 {
             if status(db, &hash).await == "done" {
                 break;

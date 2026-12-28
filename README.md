@@ -131,7 +131,7 @@ BYTEBURROW__TRUST_FORWARDED_HEADERS=false
 | `BYTEBURROW__TASK_CONCURRENCY` | No | `1` | How many queued tasks the low-priority task runner runs at once |
 | `BYTEBURROW__DB_MAX_CONNECTIONS` | No | `4` | Size cap of the one DB pool (ADR 0012); must exceed `TASK_CONCURRENCY` |
 | `BYTEBURROW__WORKER_THREADS` | No | CPU count | Worker threads of the web runtime |
-| `BYTEBURROW__WORKER_GRACE_SECS` | No | `120` | Core leaves EXIF extraction to processing workers while one was connected within this many seconds; `0` never waits |
+| `BYTEBURROW__WORKER_GRACE_SECS` | No | `120` | Core leaves EXIF extraction to processing workers while one serving it was connected within this many seconds; `0` never waits, otherwise at least `60` |
 2. Run migrations (the server also applies pending ones on startup):
 ```bash
 cargo run -- migrate up

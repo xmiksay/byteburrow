@@ -205,10 +205,12 @@ fn a_real_worker_processes_a_metadata_task_end_to_end() {
             .expect("meta row");
         assert_eq!(meta_row.custom["exif"]["make"], "Nikon");
         assert!(state.workers.connected().contains(&w.id));
-        assert!(
-            queue::workers_alive(&db, Duration::from_secs(120))
+        assert_eq!(
+            queue::served_kinds(&db, Duration::from_secs(120))
                 .await
-                .unwrap()
+                .unwrap(),
+            [queue::KIND_METADATA],
+            "the hello's ops are recorded"
         );
 
         client.abort();
@@ -219,14 +221,16 @@ fn a_real_worker_processes_a_metadata_task_end_to_end() {
         tokio::time::sleep(Duration::from_millis(1200)).await;
         // Liveness is `last_seen_at`, recorded at the disconnect too.
         assert!(
-            queue::workers_alive(&db, Duration::from_secs(120))
+            !queue::served_kinds(&db, Duration::from_secs(120))
                 .await
                 .unwrap()
+                .is_empty()
         );
         assert!(
-            !queue::workers_alive(&db, Duration::from_secs(1))
+            queue::served_kinds(&db, Duration::from_secs(1))
                 .await
                 .unwrap()
+                .is_empty()
         );
 
         std::fs::remove_dir_all(root).ok();

@@ -1,8 +1,14 @@
 //! The control loop: connect to core's WebSocket, say hello, run what core
 //! assigns (on blocking threads, at most `capacity` at once — core never
 //! sends more), heartbeat running tasks and report failures. On any
-//! disconnect it reconnects with exponential backoff; core has released the
-//! leases of the old connection by then, so nothing needs resuming.
+//! disconnect (or 90 s without a frame from core, which pings every 30 s)
+//! it reconnects with exponential backoff; core has released the leases of
+//! the old connection by then, so nothing needs resuming.
+//!
+//! `capacity` bounds the ops actually running in the process, not only the
+//! tasks of one connection: an op that outlives its task (cancelled, or its
+//! connection dropped) keeps its permit until it returns, and newly
+//! assigned tasks wait for one — heartbeated meanwhile.
 
 use std::collections::HashSet;
 use std::sync::Arc;
@@ -11,7 +17,8 @@ use std::time::Duration;
 use anyhow::{Context, bail};
 use futures_util::{SinkExt, StreamExt};
 use secrecy::ExposeSecret;
-use tokio::sync::mpsc;
+use tokio::sync::{Semaphore, mpsc};
+use tokio::time::Instant;
 use tokio_tungstenite::tungstenite::{Message, client::IntoClientRequest, http::HeaderValue};
 use tracing::{info, warn};
 use uuid::Uuid;
@@ -23,13 +30,17 @@ use crate::ops::{Op, OpError};
 
 /// How long core gets to answer the hello.
 const WELCOME_TIMEOUT: Duration = Duration::from_secs(10);
+/// Core pings every 30 s; this long without any frame means the connection
+/// is dead (a crashed host, a NAT that dropped the flow).
+const SILENT_LIMIT: Duration = Duration::from_secs(90);
 
 /// Run forever: one session per connection, reconnecting with backoff.
 pub async fn run(config: WorkerConfig, ops: Vec<Arc<dyn Op>>) {
     let http = Arc::new(CoreHttp::new(&config.http_base, &config.token));
+    let permits = Arc::new(Semaphore::new(config.capacity as usize));
     let mut backoff = config.reconnect_min;
     loop {
-        match session(&config, &ops, &http).await {
+        match session(&config, &ops, &http, &permits).await {
             Ok(()) => {
                 info!("Disconnected from core");
                 backoff = config.reconnect_min;
@@ -54,6 +65,7 @@ async fn session(
     config: &WorkerConfig,
     ops: &[Arc<dyn Op>],
     http: &Arc<CoreHttp>,
+    permits: &Arc<Semaphore>,
 ) -> anyhow::Result<()> {
     let mut request = config
         .ws_url
@@ -88,9 +100,14 @@ async fn session(
     let mut running: HashSet<Uuid> = HashSet::new();
     let mut beat = tokio::time::interval(heartbeat);
     beat.tick().await;
+    let mut heard = Instant::now();
     loop {
         tokio::select! {
+            () = tokio::time::sleep_until(heard + SILENT_LIMIT) => {
+                bail!("core silent for {}s", SILENT_LIMIT.as_secs());
+            }
             frame = socket.next() => {
+                heard = Instant::now();
                 let text = match frame {
                     None | Some(Ok(Message::Close(_))) => return Ok(()),
                     Some(Err(e)) => return Err(e).context("control channel broke"),
@@ -103,7 +120,7 @@ async fn session(
                         match ops.iter().find(|op| op.kind() == task.kind) {
                             Some(op) if running.len() < config.capacity as usize => {
                                 running.insert(task_id);
-                                spawn(op.clone(), task, http.clone(), done_tx.clone());
+                                spawn(op.clone(), task, http.clone(), permits.clone(), done_tx.clone());
                             }
                             found => {
                                 let error = if found.is_some() { "over capacity" } else { "unsupported kind" };
@@ -121,8 +138,12 @@ async fn session(
                 if running.remove(&task_id)
                     && let Err(e) = outcome
                 {
-                    warn!(%task_id, error = %e, retryable = e.retryable, "Task failed");
-                    send(&mut socket, fail(task_id, &e)).await?;
+                    if e.lease_lost {
+                        info!(%task_id, error = %e, "Task no longer leased to this worker, dropped");
+                    } else {
+                        warn!(%task_id, error = %e, retryable = e.retryable, "Task failed");
+                        send(&mut socket, fail(task_id, &e)).await?;
+                    }
                 }
             }
             _ = beat.tick() => {
@@ -134,18 +155,30 @@ async fn session(
     }
 }
 
-/// Run `op` on a blocking thread and post its result.
+/// Once a permit is free, run `op` on a blocking thread and post its
+/// result; the permit is held until the op returns.
 fn spawn(
     op: Arc<dyn Op>,
     task: Assignment,
     http: Arc<CoreHttp>,
+    permits: Arc<Semaphore>,
     done: mpsc::UnboundedSender<(Uuid, Result<(), OpError>)>,
 ) {
-    tokio::task::spawn_blocking(move || {
-        let outcome = op
-            .run(&task, http.as_ref())
-            .and_then(|result| http.post_result(task.task_id, &result));
-        let _ = done.send((task.task_id, outcome));
+    tokio::spawn(async move {
+        let task_id = task.task_id;
+        // The semaphore is never closed; should it be, report a retry.
+        let Ok(permit) = permits.acquire_owned().await else {
+            let _ = done.send((task_id, Err(OpError::retryable("worker shutting down"))));
+            return;
+        };
+        let joined = tokio::task::spawn_blocking(move || {
+            let _permit = permit;
+            op.run(&task, http.as_ref())
+                .and_then(|result| http.post_result(task.task_id, &result))
+        })
+        .await;
+        let outcome = joined.unwrap_or_else(|_| Err(OpError::retryable("the op panicked")));
+        let _ = done.send((task_id, outcome));
     });
 }
 

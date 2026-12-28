@@ -9,6 +9,7 @@
 //! refreshed while it lasts, and when it ends (closed, broken, silent,
 //! revoked) the worker's leases go back to the queue at once.
 
+use std::panic::AssertUnwindSafe;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -17,22 +18,24 @@ use axum::extract::State;
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
 use axum::response::Response;
 use byteburrow_worker::api::{CoreMessage, Envelope, PROTOCOL_VERSION, WorkerMessage};
+use futures_util::FutureExt;
 use sea_orm::DatabaseConnection;
 use tracing::{info, warn};
 
 use super::WorkerAuth;
 use super::assign::{Prepared, prepare};
 use super::hub::Registration;
-use crate::auth::worker::touch;
+use crate::auth::worker::{announce, touch};
 use crate::entity::worker;
 use crate::job::queue;
 use crate::web::AppState;
 
 /// How long a new connection has to say hello.
 const HELLO_TIMEOUT: Duration = Duration::from_secs(10);
-/// Ping and `last_seen_at` refresh interval — well inside the default
-/// `WORKER_GRACE_SECS`.
+/// Ping and `last_seen_at` refresh interval — at most half of any non-zero
+/// `WORKER_GRACE_SECS` (checked here, enforced at config load).
 const KEEPALIVE: Duration = Duration::from_secs(30);
+const _: () = assert!(2 * KEEPALIVE.as_secs() <= crate::config::MIN_WORKER_GRACE_SECS);
 /// A connection silent this long (not even a pong) is dead.
 const SILENT_LIMIT: Duration = Duration::from_secs(90);
 /// Re-check the queue this often even without a wake (retries that became
@@ -88,12 +91,16 @@ async fn session(
         .context("no hello in time")??
         .context("closed before the hello")?;
     let (kinds, capacity, version) = accept_hello(hello)?;
-    let registration = state.workers.register(worker.id).await;
+    let Some(registration) = state.workers.register(worker.id).await else {
+        // An even newer connection of this worker arrived meanwhile.
+        let _ = socket.send(Message::Close(None)).await;
+        bail!("superseded by a newer connection");
+    };
     let db = &state.db;
     // Leases left by an earlier session (a core restart, a dropped
     // connection whose cleanup did not run) belong to no live connection.
     queue::release_worker(db, worker.id).await?;
-    touch(db, worker.id).await?;
+    announce(db, worker.id, &kinds).await?;
     send(
         &mut socket,
         CoreMessage::Welcome {
@@ -109,7 +116,12 @@ async fn session(
         kinds,
         capacity,
     };
-    let outcome = session.drive(&mut socket, &registration).await;
+    // Catch a panic so the leases below are released on every exit path,
+    // not left until they expire.
+    let outcome = AssertUnwindSafe(session.drive(&mut socket, &registration))
+        .catch_unwind()
+        .await
+        .unwrap_or_else(|_| Err(anyhow::anyhow!("worker session panicked")));
 
     let released = queue::release_worker(db, worker.id).await;
     if let Err(e) = touch(db, worker.id).await {

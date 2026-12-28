@@ -63,7 +63,8 @@ core and the worker.
   finish. WebSocket pings keep the connection alive; core drops a
   connection silent for 90 s.
 - **Data — plain HTTP(S)**, same Bearer token, valid only for a task leased
-  to this worker (404 otherwise):
+  to this worker (404 otherwise — the worker drops the task without a
+  `fail`; 409 = content being re-hashed, retried):
   - `GET /api/worker/tasks/{id}/content` — the file, `Range` supported (the
     `metadata` op fetches the first 256 KiB and reads the whole file only
     when the EXIF block is not in it);
@@ -73,9 +74,13 @@ core and the worker.
     `multipart/form-data` on the same path.
 - **Liveness and leases**: the connection is the worker's liveness. When it
   ends, core returns the worker's leased tasks to the queue at once; after a
-  reconnect the worker simply gets new assignments. While a worker was
-  connected within `BYTEBURROW__WORKER_GRACE_SECS` (core, default 120 s),
-  core's own runner leaves `metadata` to the workers.
+  reconnect the worker simply gets new assignments. The worker reconnects
+  as well after 90 s without any frame from core (core pings every 30 s).
+  `CAPACITY` bounds the ops running in the process: an op that outlives its
+  task keeps its slot until it returns, and new assignments wait for one.
+  While a worker serving `metadata` was connected within
+  `BYTEBURROW__WORKER_GRACE_SECS` (core, default 120 s), core's own runner
+  leaves `metadata` to the workers.
 
 ## Code layout
 

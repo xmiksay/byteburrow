@@ -351,6 +351,23 @@ fn validate_accepts_parsed_results_and_rejects_foreign_or_bogus_data() {
         };
         assert!(bad.validate().is_err(), "{lat} {lon}");
     }
+
+    // A date Postgres cannot store would fail the insert with a 500.
+    for date in [-6_400_000_000_000, 9_000_000_000_000] {
+        let bad = ExifMetadata {
+            date_unix: Some(date),
+            ..Default::default()
+        };
+        assert!(bad.validate().is_err(), "{date}");
+    }
+    for date in [*DATE_UNIX_RANGE.start(), *DATE_UNIX_RANGE.end()] {
+        let edge = ExifMetadata {
+            date_unix: Some(date),
+            ..Default::default()
+        };
+        assert!(edge.validate().is_ok(), "{date}");
+        assert!(chrono::DateTime::from_timestamp(date, 0).is_some());
+    }
 }
 
 #[test]

@@ -37,7 +37,8 @@ impl CoreHttp {
     }
 
     /// Post a task's result. A 404 means the lease is gone (cancelled,
-    /// expired, the connection dropped): the result is discarded.
+    /// expired, the connection dropped): the result is discarded
+    /// ([`OpError::lease_lost`], no failure is reported).
     pub fn post_result(&self, task_id: Uuid, result: &TaskResult) -> Result<(), OpError> {
         let url = format!("{}{}", self.base, result_path(task_id));
         self.agent
@@ -82,12 +83,14 @@ impl CoreData for CoreHttp {
     }
 }
 
-/// A 4xx (other than 408/429) will not heal by retrying; transport errors
-/// and 5xx may.
+/// 404: the task is no longer this worker's (or its content was
+/// garbage-collected and core completed it). 409 (content being re-hashed),
+/// 408, 429, 5xx and transport errors may heal; any other 4xx will not.
 fn request_error(what: &str, e: ureq::Error) -> OpError {
     match e {
+        ureq::Error::StatusCode(404) => OpError::lease_lost(format!("{what}: HTTP 404")),
         ureq::Error::StatusCode(code)
-            if (400..500).contains(&code) && code != 408 && code != 429 =>
+            if (400..500).contains(&code) && ![408, 409, 429].contains(&code) =>
         {
             OpError::permanent(format!("{what}: HTTP {code}"))
         }
@@ -101,7 +104,11 @@ mod tests {
 
     #[test]
     fn client_errors_are_permanent_and_the_rest_retryable() {
-        assert!(!request_error("x", ureq::Error::StatusCode(404)).retryable);
+        let lost = request_error("x", ureq::Error::StatusCode(404));
+        assert!(lost.lease_lost && !lost.retryable);
+        let bad = request_error("x", ureq::Error::StatusCode(400));
+        assert!(!bad.lease_lost && !bad.retryable);
+        assert!(request_error("x", ureq::Error::StatusCode(409)).retryable);
         assert!(request_error("x", ureq::Error::StatusCode(429)).retryable);
         assert!(request_error("x", ureq::Error::StatusCode(503)).retryable);
         assert!(request_error("x", ureq::Error::ConnectionFailed).retryable);

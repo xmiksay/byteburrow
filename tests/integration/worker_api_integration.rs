@@ -307,3 +307,28 @@ fn a_worker_reaches_only_tasks_leased_to_it() {
         std::fs::remove_dir_all(root).ok();
     });
 }
+
+/// Content changed outside ByteBurrow after the assignment (re-hash
+/// pending): a transient 409 the worker retries, not a 404 that would drop
+/// the task.
+#[test]
+fn stale_content_is_a_retryable_conflict() {
+    runtime().block_on(async {
+        let db = test_db().await;
+        let (w, w_auth) = worker(db, "stale").await;
+        let (task, bytes, root) = leased_image(db, w.id).await;
+        let mut changed = bytes.clone();
+        changed.extend_from_slice(b"edited outside");
+        std::fs::write(root.join("holiday.jpg"), &changed).expect("edit outside");
+        let content = format!("/api/worker/tasks/{}/content", task.id);
+        let (status, _, body) = call(db, Method::GET, &content, &[auth(&w_auth)], None).await;
+        assert_eq!(status, StatusCode::CONFLICT, "{body}");
+        let still = task::Entity::find_by_id(task.id)
+            .one(db)
+            .await
+            .expect("query task")
+            .expect("task");
+        assert_eq!(still.status, "leased", "the lease is kept for the retry");
+        std::fs::remove_dir_all(root).ok();
+    });
+}

@@ -27,14 +27,42 @@ pub async fn leased_to<C: ConnectionTrait>(
     task_id: Uuid,
     worker_id: Uuid,
 ) -> Result<Option<task::Model>, DbErr> {
+    held(db, task_id, worker_id, "").await
+}
+
+async fn held<C: ConnectionTrait>(
+    db: &C,
+    task_id: Uuid,
+    worker_id: Uuid,
+    lock: &str,
+) -> Result<Option<task::Model>, DbErr> {
     task::Model::find_by_statement(Statement::from_sql_and_values(
         DbBackend::Postgres,
-        "SELECT * FROM task WHERE id = $1 AND worker_id = $2 \
-           AND status = 'leased' AND lease_until > now()",
+        format!(
+            "SELECT * FROM task WHERE id = $1 AND worker_id = $2 \
+               AND status = 'leased' AND lease_until > now(){lock}"
+        ),
         [task_id.into(), worker_id.into()],
     ))
     .one(db)
     .await
+}
+
+/// Complete `task_id` if `worker_id` holds its unexpired lease. Fenced on
+/// ownership, not on one exact `lease_until` like [`lease::complete`]: the
+/// worker's result and its heartbeats are separate requests, so a heartbeat
+/// may renew the lease while the result is in flight. The row is locked, so
+/// a concurrent renew or release waits. `false` when the worker no longer
+/// holds the task.
+pub async fn complete_for_worker<C: ConnectionTrait>(
+    db: &C,
+    task_id: Uuid,
+    worker_id: Uuid,
+) -> Result<bool, DbErr> {
+    match held(db, task_id, worker_id, " FOR UPDATE").await? {
+        Some(task) => lease::complete(db, &task).await,
+        None => Ok(false),
+    }
 }
 
 /// Extend the lease of `task_id` if `worker_id` holds it (a heartbeat).
@@ -86,24 +114,28 @@ pub async fn release_worker<C: ConnectionTrait>(db: &C, worker_id: Uuid) -> Resu
     Ok(res.rows_affected())
 }
 
-/// Whether any worker was seen within `grace` (connected workers refresh
-/// `last_seen_at` well inside any sensible grace). A zero grace never
-/// defers to workers.
-pub async fn workers_alive<C: ConnectionTrait>(db: &C, grace: Duration) -> Result<bool, DbErr> {
+/// The worker kinds served by a worker seen within `grace` — those it
+/// announced in its hello (`worker.ops`); a connected worker refreshes
+/// `last_seen_at` every keepalive, well inside the (clamped) grace. A zero
+/// grace never defers to workers.
+pub async fn served_kinds<C: ConnectionTrait>(
+    db: &C,
+    grace: Duration,
+) -> Result<Vec<String>, DbErr> {
     if grace.is_zero() {
-        return Ok(false);
+        return Ok(Vec::new());
     }
     #[derive(FromQueryResult)]
-    struct Alive {
-        alive: bool,
+    struct Kind {
+        kind: String,
     }
-    let row = Alive::find_by_statement(Statement::from_sql_and_values(
+    let rows = Kind::find_by_statement(Statement::from_sql_and_values(
         DbBackend::Postgres,
-        "SELECT EXISTS (SELECT 1 FROM worker \
-             WHERE last_seen_at > now() - make_interval(secs => $1::double precision)) AS alive",
+        "SELECT DISTINCT unnest(ops) AS kind FROM worker \
+         WHERE last_seen_at > now() - make_interval(secs => $1::double precision)",
         [grace.as_secs_f64().into()],
     ))
-    .one(db)
+    .all(db)
     .await?;
-    Ok(row.is_some_and(|r| r.alive))
+    Ok(rows.into_iter().map(|r| r.kind).collect())
 }
