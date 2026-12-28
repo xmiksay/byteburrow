@@ -14,6 +14,7 @@ const Monitoring = () => import('../components/Monitoring.vue')
 const PhotoLibrary = () => import('../components/PhotoLibrary.vue')
 const FaceManagement = () => import('../components/FaceManagement.vue')
 const AppPasswords = () => import('../components/AppPasswords.vue')
+const WorkerManagement = () => import('../components/WorkerManagement.vue')
 
 const routes: RouteRecordRaw[] = [
     {
@@ -85,6 +86,12 @@ const routes: RouteRecordRaw[] = [
         name: 'app-passwords',
         component: AppPasswords,
         meta: { title: 'App Passwords' }
+    },
+    {
+        path: '/workers',
+        name: 'workers',
+        component: WorkerManagement,
+        meta: { title: 'Workers' }
     },
     {
         path: '/monitoring',
