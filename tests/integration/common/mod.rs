@@ -41,15 +41,18 @@ pub fn runtime() -> &'static tokio::runtime::Runtime {
 /// otherwise). `Config::set` panics on a second call, so every suite goes
 /// through this one guard.
 pub fn ensure_config() {
+    // Pure middleware suites (rate limit, security headers) need a config
+    // but no database, so they also run without DATABASE_URL on a stub URL
+    // nothing connects to; `test_db` itself requires the guarded URL. The
+    // guard runs outside `call_once`: a panic inside would poison the `Once`
+    // and every later test would fail with "poisoned" instead of the guard's
+    // message.
+    let database_url = match std::env::var_os("DATABASE_URL") {
+        Some(_) => test_database_url(),
+        None => "postgres://unused".to_string(),
+    };
     static CONFIG_INIT: Once = Once::new();
     CONFIG_INIT.call_once(|| {
-        // Pure middleware suites (rate limit, security headers) need a config
-        // but no database, so they also run without DATABASE_URL on a stub
-        // URL nothing connects to; `test_db` itself requires the guarded URL.
-        let database_url = match std::env::var_os("DATABASE_URL") {
-            Some(_) => test_database_url(),
-            None => "postgres://unused".to_string(),
-        };
         let config = Config::from_vars([
             ("BYTEBURROW__DATABASE_URL", database_url.as_str()),
             (
@@ -63,10 +66,12 @@ pub fn ensure_config() {
 }
 
 pub async fn test_db() -> &'static DatabaseConnection {
+    // Checked per call (not only in the init below) so every DB test reports
+    // a missing/unguarded DATABASE_URL itself.
+    test_database_url();
+    ensure_config();
     DB.get_or_init(|| async {
-        test_database_url();
-        ensure_config();
-        let db = byteburrow::db_connect(&Config::get())
+        let db = byteburrow::connect(&Config::get().database_url)
             .await
             .expect("connect to test database");
         Migrator::up(&db, None).await.expect("run migrations");
@@ -304,7 +309,7 @@ pub async fn run_task(
             if t.status == "done" || t.status == "failed" {
                 return t;
             }
-            let ran = byteburrow::job::run_until_idle(db, &[t.id])
+            let ran = byteburrow::job::run_tasks_until_settled(db, &[t.id])
                 .await
                 .expect("run task queue");
             if ran > 0 {

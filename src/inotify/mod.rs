@@ -10,7 +10,7 @@ use crate::entity::{entry, storage};
 use crate::storage::{Storage, is_temp_name};
 use events::{Action, EventQueue};
 use notify::{Event, RecommendedWatcher, RecursiveMode, Result as NotifyResult, Watcher};
-use sea_orm::{ColumnTrait, DatabaseConnection, EntityTrait, QueryFilter};
+use sea_orm::{ColumnTrait, DatabaseConnection, EntityTrait, QueryFilter, QueryTrait};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -36,6 +36,9 @@ pub struct InotifyHandler {
     /// Signal from the web layer that watched entries changed (H12).
     notify_reload: Arc<tokio::sync::Notify>,
     queue: EventQueue,
+    /// Watch only this storage's `notify` directories ([`Self::only_storage`]);
+    /// `None` (production) watches every storage.
+    storage_filter: Option<i32>,
 }
 
 impl InotifyHandler {
@@ -46,7 +49,15 @@ impl InotifyHandler {
             watched_entries: HashMap::new(),
             notify_reload,
             queue: EventQueue::default(),
+            storage_filter: None,
         }
+    }
+
+    /// Restrict the handler to one storage — for tests sharing a database
+    /// with other suites, whose `notify` directories it must not reconcile.
+    pub fn only_storage(mut self, storage_id: i32) -> Self {
+        self.storage_filter = Some(storage_id);
+        self
     }
 
     /// Start the inotify handler
@@ -117,6 +128,9 @@ impl InotifyHandler {
         let notify_entries = entry::Entity::find()
             .filter(entry::Column::Notify.eq(true))
             .filter(entry::Column::EntryType.eq(entry::EntryType::Directory))
+            .apply_if(self.storage_filter, |q, id| {
+                q.filter(entry::Column::StorageId.eq(id))
+            })
             .all(self.db.as_ref())
             .await?;
 

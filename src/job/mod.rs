@@ -97,7 +97,7 @@ impl TaskRunner {
 /// Claim up to `max` due core tasks, run them concurrently and record each
 /// outcome. Returns how many were claimed.
 pub async fn run_batch(db: &DatabaseConnection, max: u64) -> anyhow::Result<usize> {
-    let tasks = queue::claim(db, &queue::CORE_KINDS, max).await?;
+    let tasks = queue::claim(db, &queue::CORE_KINDS, None, max).await?;
     Ok(run_claimed(db, tasks).await)
 }
 
@@ -127,10 +127,13 @@ async fn run_claimed(db: &DatabaseConnection, tasks: Vec<task::Model>) -> usize 
 /// tooling; a retry scheduled in the future is not waited for). Scoped to
 /// `ids` so concurrent callers sharing the queue never claim each other's
 /// tasks.
-pub async fn run_until_idle(db: &DatabaseConnection, ids: &[i64]) -> anyhow::Result<usize> {
+pub async fn run_tasks_until_settled(
+    db: &DatabaseConnection,
+    ids: &[i64],
+) -> anyhow::Result<usize> {
     let mut total = 0;
     loop {
-        let tasks = queue::claim_ids(db, &queue::CORE_KINDS, ids, 8).await?;
+        let tasks = queue::claim(db, &queue::CORE_KINDS, Some(ids), 8).await?;
         let n = run_claimed(db, tasks).await;
         if n == 0 {
             return Ok(total);

@@ -57,7 +57,9 @@ fn failed_task_is_retried_after_backoff() {
             .id;
         let mut failed = None;
         for _ in 0..200 {
-            byteburrow::job::run_until_idle(db, &[id]).await.unwrap();
+            byteburrow::job::run_tasks_until_settled(db, &[id])
+                .await
+                .unwrap();
             let t = find_task(db, queue::KIND_HASH, &key).await.expect("task");
             assert_ne!(t.status, "done", "the unreadable file was hashed: {t:?}");
             if t.attempts >= 1 && t.status == "pending" {
@@ -111,10 +113,10 @@ fn expired_lease_is_reclaimed_once_and_attempts_are_capped() {
         .await
         .unwrap();
 
-        let first = queue::claim(db, &kinds, 10).await.unwrap();
+        let first = queue::claim(db, &kinds, None, 10).await.unwrap();
         assert_eq!(first.len(), 1);
         assert!(
-            queue::claim(db, &kinds, 10).await.unwrap().is_empty(),
+            queue::claim(db, &kinds, None, 10).await.unwrap().is_empty(),
             "leased"
         );
 
@@ -128,11 +130,11 @@ fn expired_lease_is_reclaimed_once_and_attempts_are_capped() {
             .unwrap();
         };
         expire(first[0].id).await;
-        let second = queue::claim(db, &kinds, 10).await.unwrap();
+        let second = queue::claim(db, &kinds, None, 10).await.unwrap();
         assert_eq!(second.len(), 1, "expired lease returns to the queue");
         assert_eq!(second[0].attempts, 2);
         assert!(
-            queue::claim(db, &kinds, 10).await.unwrap().is_empty(),
+            queue::claim(db, &kinds, None, 10).await.unwrap().is_empty(),
             "exactly once"
         );
 
@@ -158,9 +160,9 @@ fn expired_lease_is_reclaimed_once_and_attempts_are_capped() {
             ))
             .await
             .unwrap();
-            current = queue::claim(db, &kinds, 1).await.unwrap().remove(0);
+            current = queue::claim(db, &kinds, None, 1).await.unwrap().remove(0);
         }
-        assert!(queue::claim(db, &kinds, 10).await.unwrap().is_empty());
+        assert!(queue::claim(db, &kinds, None, 10).await.unwrap().is_empty());
 
         // A non-retryable failure is final at once.
         let kind2 = format!("test-final-{}", uniq());
@@ -174,12 +176,39 @@ fn expired_lease_is_reclaimed_once_and_attempts_are_capped() {
         )
         .await
         .unwrap();
-        let t = queue::claim(db, &[kind2.as_str()], 1)
+        let t = queue::claim(db, &[kind2.as_str()], None, 1)
             .await
             .unwrap()
             .remove(0);
         queue::fail(db, &t, "bad input", false).await.unwrap();
         assert_eq!(find_task(db, &kind2, "").await.unwrap().status, "failed");
+    });
+}
+
+/// An id filter claims only the listed tasks — the scoping
+/// `run_tasks_until_settled` relies on — with the runner's own SQL.
+#[test]
+fn claim_with_ids_takes_only_those_tasks() {
+    runtime().block_on(async {
+        let db = test_db().await;
+        let kind = format!("test-ids-{}", uniq());
+        for key in ["a", "b"] {
+            let params = serde_json::json!({});
+            queue::enqueue(db, b"ids", &kind, params, key, queue::OnExisting::Keep)
+                .await
+                .unwrap();
+        }
+        let b = find_task(db, &kind, "b").await.unwrap();
+        let kinds = [kind.as_str()];
+        let only_b = queue::claim(db, &kinds, Some(&[b.id]), 10).await.unwrap();
+        assert_eq!(only_b.iter().map(|t| t.id).collect::<Vec<_>>(), [b.id]);
+        let rest = queue::claim(db, &kinds, None, 10).await.unwrap();
+        assert_eq!(
+            rest.iter()
+                .map(|t| t.params_key.as_str())
+                .collect::<Vec<_>>(),
+            ["a"]
+        );
     });
 }
 
@@ -247,7 +276,7 @@ fn rearm_while_leased_reruns_after_completion_and_leases_renew() {
             queue::enqueue(db, b"rearm", &kind, serde_json::json!({}), "", on_existing)
         };
         enqueue(queue::OnExisting::Keep).await.unwrap();
-        let mut held = queue::claim(db, &kinds, 1).await.unwrap().remove(0);
+        let mut held = queue::claim(db, &kinds, None, 1).await.unwrap().remove(0);
 
         let before = held.lease_until;
         assert!(queue::renew(db, &mut held).await.unwrap(), "lease renewed");
@@ -258,21 +287,21 @@ fn rearm_while_leased_reruns_after_completion_and_leases_renew() {
         assert_eq!(t.status, "leased", "a running task stays leased");
         assert_eq!(t.lease_until, held.lease_until);
         assert!(
-            queue::claim(db, &kinds, 1).await.unwrap().is_empty(),
+            queue::claim(db, &kinds, None, 1).await.unwrap().is_empty(),
             "no second claim while running"
         );
 
         queue::complete(db, &held).await.unwrap();
         let t = find_task(db, &kind, "").await.unwrap();
         assert_eq!(t.status, "pending", "re-armed while running: runs again");
-        let mut again = queue::claim(db, &kinds, 1).await.unwrap().remove(0);
+        let mut again = queue::claim(db, &kinds, None, 1).await.unwrap().remove(0);
         assert_eq!(again.attempts, 1);
         queue::complete(db, &again).await.unwrap();
         assert_eq!(find_task(db, &kind, "").await.unwrap().status, "done");
 
         // A lease that is not the held one (lost) cannot be renewed.
         enqueue(queue::OnExisting::Rearm).await.unwrap();
-        again = queue::claim(db, &kinds, 1).await.unwrap().remove(0);
+        again = queue::claim(db, &kinds, None, 1).await.unwrap().remove(0);
         again.lease_until = again.lease_until.map(|t| t - chrono::Duration::seconds(1));
         assert!(!queue::renew(db, &mut again).await.unwrap(), "lease lost");
     });

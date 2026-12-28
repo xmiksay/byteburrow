@@ -175,7 +175,9 @@ fn metadata_skips_files_changed_outside_byteburrow() {
             .id;
         let mut retried = None;
         for _ in 0..200 {
-            byteburrow::job::run_until_idle(&db, &[id]).await.unwrap();
+            byteburrow::job::run_tasks_until_settled(&db, &[id])
+                .await
+                .unwrap();
             let t = task::Entity::find()
                 .filter(task::Column::Hash.eq(hash.clone()))
                 .filter(task::Column::Kind.eq(queue::KIND_METADATA))

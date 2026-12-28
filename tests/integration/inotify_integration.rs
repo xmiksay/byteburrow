@@ -74,10 +74,17 @@ fn external_changes_are_reconciled_and_renames_keep_ids() {
         .await
         .unwrap();
 
-        let handler = InotifyHandler::new(db.clone(), Arc::new(tokio::sync::Notify::new()));
+        // Another storage's `notify` directory: other suites share this DB, and
+        // the watcher must leave their storages alone.
+        let (other_stor, other_root) = make_storage(db, &owner).await;
+        let other = Storage::new(other_stor.clone());
+        other.put_bytes(db, "o/x.txt", b"x").await.unwrap();
+        other.set_notify(db, "o", true).await.unwrap();
+
+        let handler = InotifyHandler::new(db.clone(), Arc::new(tokio::sync::Notify::new()))
+            .only_storage(stor.id);
         // Abort the watcher when the test ends (or panics): the runtime is
-        // shared by the whole integration binary, and a leftover watcher would
-        // keep reconciling other suites' `notify` directories.
+        // shared by the whole integration binary.
         let watcher = AbortOnDrop(tokio::spawn(handler.run()));
         // Let the handler register its watches.
         tokio::time::sleep(Duration::from_millis(1000)).await;
@@ -103,12 +110,18 @@ fn external_changes_are_reconciled_and_renames_keep_ids() {
         let kept = shared::Entity::find_by_id(share.id).one(db).await.unwrap();
         assert_eq!(kept.map(|s| s.path_id), Some(nested.id));
 
-        // A new external file is tracked after the debounce.
+        // A new external file is tracked after the debounce — but not one in
+        // the other storage, written first.
+        std::fs::write(other_root.join("o/foreign.txt"), b"other").unwrap();
         std::fs::write(root.join("w/new.txt"), b"fresh").unwrap();
         eventually("new file tracked", || async {
             row(db, stor.id, "w/new.txt").await.is_some()
         })
         .await;
+        assert!(
+            row(db, other_stor.id, "o/foreign.txt").await.is_none(),
+            "another storage is not watched"
+        );
 
         // An external delete drops the row.
         std::fs::remove_file(root.join("w/b.txt")).unwrap();
@@ -119,5 +132,6 @@ fn external_changes_are_reconciled_and_renames_keep_ids() {
 
         drop(watcher);
         std::fs::remove_dir_all(root).ok();
+        std::fs::remove_dir_all(other_root).ok();
     });
 }

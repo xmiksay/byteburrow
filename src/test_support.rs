@@ -40,7 +40,7 @@ pub async fn test_db() -> &'static DatabaseConnection {
         ])
         .expect("test config");
 
-        let db = crate::db_connect(&config)
+        let db = crate::connect(&config.database_url)
             .await
             .expect("connect to test database");
         crate::migration::Migrator::up(&db, None)
