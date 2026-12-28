@@ -13,7 +13,7 @@ Deep reference for ByteBurrow's module layout, request flow, and key patterns. S
     - `db.rs` — `*_name_taken` / `storage_path_taken`, `insert_or_err` / `save_or_err`, `apply_optional`, `require_{user,group,contact}_exists`
     - `security.rs` — the stateless CSRF guard (`Sec-Fetch-Site`, `Origin` fallback), `security_headers` (nosniff, frame-deny, no-referrer, CSP, HSTS on https) and `build_cors_layer`
     - `openapi.rs` — the `ApiDoc` derive and `openapi_json()`; `meta.rs` — `health` / `version`; `frontend.rs` — the `rust_embed` `frontend/dist` assets and the SPA fallback
-  - Route modules: `user.rs`, `app_password.rs`, `group.rs`, `storage.rs`, `entries.rs`, `shares.rs`, `share_by_id.rs`, `share_token.rs`, `share_public.rs`, `index.rs`, `tag.rs`, `photo.rs`, `face.rs`
+  - Route modules: `user.rs` (admin CRUD; login/logout/me/password in `user/session.rs`), `app_password.rs`, `group.rs`, `storage.rs`, `entries.rs`, `shares.rs`, `share_by_id.rs`, `share_token.rs`, `share_public.rs`, `index.rs`, `tag.rs`, `photo.rs`, `face.rs`
   - **Storage API (ADR 0016, #90)** — JSON routes take the path as a `?path=` query (no verb segments, no root twins); only raw bytes, the index, public links and DAV keep the path in the URL:
     - `storage.rs` — `/api/storage` router (handlers in `storage/crud.rs` and `storage/hash.rs`): storage CRUD, `POST /{id}/scan`, `POST /{id}/hash?path=&mode=` (admin), `meta/{hash}`, `thumbnail/{hash}/{size}`
     - `scope.rs` — the `Scope` extractor (shares as an auth scope): a route with `{id}` → *(logged-in principal, storage)*; otherwise the `X-Share-Token` header → *(share root, storage, permission)*. Handlers pass client paths through `Scope::read` / `write` / `write_entry`, which `safe_path`-validate, map to a storage path and authorize (ADR 0005 helpers for principals — `storage_path_access` returns `PathAccess::Share(root)` when access comes only from a share and then also requires the path to resolve inside that root, the index lists within it; for tokens: joined under the share root and `Storage::resolves_within` it (a symlink in the share cannot widen it) + `can_write`; nobody whose access comes only from a share may remove/move that share's root — a token holder its empty path, a logged-in caller must also be able to write the parent). `client_path` / `client_entry` map back, so a token holder sees share-relative paths only and no storage, entry or owner ids. `safe_path::Wildcard` extracts a raw route's `{*path}` (empty when absent)
@@ -157,7 +157,7 @@ All API endpoints are annotated with `#[utoipa::path(...)]` and grouped by tags.
 
 | Tag | Description | Module |
 |-----|-------------|--------|
-| `user` | User management (login, CRUD, password, own app passwords) | `src/web/user.rs`, `src/web/app_password.rs` |
+| `user` | User management (login, CRUD, password, own app passwords) | `src/web/user.rs`, `src/web/user/session.rs`, `src/web/app_password.rs` |
 | `group` | Group management (CRUD) | `src/web/group.rs` |
 | `tag` | Tag management (CRUD) | `src/web/tag.rs` |
 | `storage` | Storage CRUD (list, get, create, update, delete) + scan | `src/web/storage.rs` |
