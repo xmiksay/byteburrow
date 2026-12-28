@@ -6,10 +6,16 @@ Deep reference for ByteBurrow's module layout, request flow, and key patterns. S
 
 - **`src/web/`**: Axum HTTP layer
   - `access.rs` — content reached by hash (#109): `ContentAccess` (admin → all; otherwise whole storages — owner, default group — plus the roots of the caller's unexpired shares elsewhere) builds the SQL filters `entry_filter` / `hash_filter` (`entry.storage_id = ANY(full)` or a path-prefix match on share roots bound as three arrays via `unnest`, `%`/`_` escaped — constant bind count) used by the photo listing, the face listing (paginated in SQL; a page may come back short), the contact face counts, `require_hash_access` (meta, thumbnails — fast path: one query for an entry in a storage the caller reaches whole, share roots loaded only on a miss) and the face mutations (`write`); `first_reachable` additionally requires an entry reached only through a share to resolve inside its root, so a symlink in the share pointing elsewhere does not count. `access/resolve.rs` (`RootCache`) keeps the storage wrappers and canonical share roots for the whole request — one storage query and one root resolution each, however many items; a root gone from disk reaches nothing (logged once), a real I/O error is a 500. `received_shares` is the one query builder for "unexpired share where I am a user or group recipient", shared with `has_share_for_storage` and `share_roots_for_path`
-  - `mod.rs` — `routes()` assembles every route (API under `/api` with a JSON 404 fallback, DAV, public links `/s/`, Swagger, SPA fallback); `run()` adds the CSRF/CORS/security-header layers and serves it. Integration tests that need the real nesting use `routes()`
-  - Route modules: `user.rs`, `app_password.rs`, `group.rs`, `storage.rs`, `entries.rs`, `shares.rs`, `share_by_id.rs`, `share_token.rs`, `share_public.rs`, `index.rs`, `tag.rs`, `photo.rs`, `face.rs`
+  - `mod.rs` — `routes()` assembles every route (API under `/api` with a JSON 404 fallback, DAV, public links `/s/`, Swagger, SPA fallback); `run()` adds the CSRF/CORS/security-header layers and serves it. Integration tests that need the real nesting use `routes()`. The rest of the web core sits beside it, one concern per file and re-exported from `web` so handlers keep using `crate::web::…` / `super::…`:
+    - `error.rs` — `ApiError` + its `IntoResponse`, `ErrorResponse`, `MessageResponse` / `message(..)`, the `bad_request(..)`, `forbidden(..)`, … constructors and `INTERNAL_BODY`
+    - `pagination.rs` — `Pagination` (`?page=&per_page=`, clamped) and the `Page<T>` envelope
+    - `authz.rs` — `require_admin`, `user_group_ids`, `require_storage_access`, `storage_path_access` / `PathAccess` / `require_storage_path[_write]_access`, `require_entry_owner`
+    - `db.rs` — `*_name_taken` / `storage_path_taken`, `insert_or_err` / `save_or_err`, `apply_optional`, `require_{user,group,contact}_exists`
+    - `security.rs` — the stateless CSRF guard (`Sec-Fetch-Site`, `Origin` fallback), `security_headers` (nosniff, frame-deny, no-referrer, CSP, HSTS on https) and `build_cors_layer`
+    - `openapi.rs` — the `ApiDoc` derive and `openapi_json()`; `meta.rs` — `health` / `version`; `frontend.rs` — the `rust_embed` `frontend/dist` assets and the SPA fallback
+  - Route modules: `user.rs` (admin CRUD; login/logout/me/password in `user/session.rs`), `app_password.rs`, `group.rs`, `storage.rs`, `entries.rs`, `shares.rs`, `share_by_id.rs`, `share_token.rs`, `share_public.rs`, `index.rs`, `tag.rs`, `photo.rs`, `face.rs`
   - **Storage API (ADR 0016, #90)** — JSON routes take the path as a `?path=` query (no verb segments, no root twins); only raw bytes, the index, public links and DAV keep the path in the URL:
-    - `storage.rs` — `/api/storage` router: storage CRUD, `POST /{id}/scan`, `POST /{id}/hash?path=&mode=` (admin), `meta/{hash}`, `thumbnail/{hash}/{size}`
+    - `storage.rs` — `/api/storage` router (handlers in `storage/crud.rs`: storage CRUD; `storage/maintenance.rs`: `POST /{id}/scan`, `POST /{id}/hash?path=&mode=` (admin); `storage/lookup.rs`: `meta/{hash}`, `thumbnail/{hash}/{size}`)
     - `scope.rs` — the `Scope` extractor (shares as an auth scope): a route with `{id}` → *(logged-in principal, storage)*; otherwise the `X-Share-Token` header → *(share root, storage, permission)*. Handlers pass client paths through `Scope::read` / `write` / `write_entry`, which `safe_path`-validate, map to a storage path and authorize (ADR 0005 helpers for principals — `storage_path_access` returns `PathAccess::Share(root)` when access comes only from a share and then also requires the path to resolve inside that root, the index lists within it; for tokens: joined under the share root and `Storage::resolves_within` it (a symlink in the share cannot widen it) + `can_write`; nobody whose access comes only from a share may remove/move that share's root — a token holder its empty path, a logged-in caller must also be able to write the parent). `client_path` / `client_entry` map back, so a token holder sees share-relative paths only and no storage, entry or owner ids. `safe_path::Wildcard` extracts a raw route's `{*path}` (empty when absent)
     - `entries.rs` — one handler per operation, mounted on both `/api/storage/{id}/…` and `/api/share/…`: `GET/POST/PATCH/DELETE entries[?path=]` (list — bounded like the index: no upload temp files or symlinks leaving the share/storage, and no ignored names for share-bounded callers; the directory check is the kind-only `Storage::kind`; `storage_id` and the entries' ids are `null` for a token holder —, create `{path, entry_type, notify}`, rename `{path}`, remove), `GET/PUT raw/{*path}`; `PUT entries/tags?path=` on the storage routes only (`?download=1` → `Content-Disposition: attachment`; uploads stream through `Storage::put`)
     - `shares.rs` — `GET/POST /api/storage/{id}/shares?path=` (entry owner), `GET /api/shares` (mine, by `owner_id`), `GET /api/shares/with-me` (storage id + root path + `entry_type`, no token; recipients then browse with the storage routes); `share_by_id.rs` — `GET/PUT/DELETE /api/shares/{id}` (entry owner; update/delete need a session). Owner reads over a session carry the public-link `token`, so the link can be copied at any time; an app password gets `token: null` (ADR 0014). `PUT` without `expires_in_days` keeps the current expiry (`0` clears it). An expired share grants its recipients nothing (`storage_path_access`, `access::ContentAccess`, `has_share_for_storage`)
@@ -26,9 +32,10 @@ Deep reference for ByteBurrow's module layout, request flow, and key patterns. S
     of `.ics` files, address books are directories of `.vcf` files — and go
     through the same `Auth` extractor (Basic auth works for native clients)
     and `require_storage_path_access` / `require_storage_path_write_access`
-    authorization as the REST API. `webdav.rs` implements the core HTTP
-    method surface (OPTIONS, PROPFIND, GET/HEAD/PUT, MKCOL, DELETE, COPY,
-    MOVE, LOCK/UNLOCK, PROPPATCH; GET/HEAD of a file go through the shared
+    authorization as the REST API. `webdav.rs` dispatches the core HTTP
+    method surface and answers OPTIONS; `lock_methods.rs` answers LOCK/UNLOCK
+    and holds the lock check every write method runs; `methods.rs` holds
+    GET/HEAD/PUT, MKCOL, DELETE, COPY, MOVE and PROPPATCH (GET/HEAD of a file go through the shared
     read-API response builder `content.rs`, a collection GET renders the
     shared index page); `propfind.rs` lists within the caller's bound
     (`PathAccess::within`, `Storage::list_visible`) with percent-encoded
@@ -38,8 +45,8 @@ Deep reference for ByteBurrow's module layout, request flow, and key patterns. S
     `calendar-query`/`calendar-multiget` REPORT; `carddav.rs` adds
     `addressbook-query`/`addressbook-multiget` REPORT (the REPORT body
     parsing both share lives in `report.rs`); `util.rs` holds the
-    XML (de)serialization, `207 Multi-Status` rendering, and the in-memory
-    lock manager; `destination.rs` parses the COPY/MOVE `Destination` header
+    XML (de)serialization and `207 Multi-Status` rendering; `lock.rs` the
+    in-memory lock manager (shadowed to `dav_lock`, rehydrated at startup); `destination.rs` parses the COPY/MOVE `Destination` header
     (percent-decoded, validated, same storage only — cross-storage COPY/MOVE
     is a 400). MOVE needs write access on source and destination, COPY read
     on the source and write on the destination.
@@ -62,7 +69,7 @@ Deep reference for ByteBurrow's module layout, request flow, and key patterns. S
   - OpenAPI documentation via `utoipa` + `utoipa-swagger-ui` (available at `/api/docs/`)
 
 - **`src/auth/mod.rs`**: Authentication system
-  - `Auth` extractor for Axum handlers (supports Bearer tokens, Basic auth, and the `session_token` cookie; `?token=` query auth was removed as a leakage vector, issue #36)
+  - `Auth` extractor for Axum handlers (`extract.rs`, with `extract_token` and `resolve_ip_address`; supports Bearer tokens, Basic auth, and the `session_token` cookie; `?token=` query auth was removed as a leakage vector, issue #36)
   - Token-based authentication with expiration and activity tracking
   - Password hashing using Argon2id with a per-user random salt (`Auth::hash_password` / `basic::verify_password`); only Argon2id PHC hashes verify (the legacy SHA-256 path was removed, ADR 0009). Session tokens and app passwords are hashed at rest with `Auth::hash_token` — HMAC-SHA256 keyed by the token subkey derived from `BYTEBURROW__SECRET_KEY`; share tokens are stored plain (ADR 0016).
   - User session management
@@ -70,7 +77,7 @@ Deep reference for ByteBurrow's module layout, request flow, and key patterns. S
   - `src/auth/basic.rs` — password verification for Basic auth and `POST /api/user/login` (ADR 0013): Argon2 in `spawn_blocking`; a 5-min, 1024-entry cache of successful verifications keyed by the HMAC of `username\0password` (a hit is re-checked against the user's current password hash and `enabled`); a dummy Argon2 verification for unknown usernames; failed attempts rate-limited per client IP and per username (429 + `Retry-After`)
 
 - **`src/storage/`**: Core storage abstraction — local filesystem only (the Nextcloud backend of ADR 0008 was removed in #87; ADR 0015)
-  - `Storage` wrapper (`mod.rs`): reads — `list_directory_fs`, `list_directory`, `stat_entry -> EntryStat`, `entry_exists`, `read_file`, `read_file_prefix`; every user-driven path goes through `resolve_safe_path*` (canonicalized, traversal rejected)
+  - `Storage` wrapper (`mod.rs`): reads — `list_directory_fs`, `list_directory`, `stat_entry -> EntryStat`, `entry_exists`, `read_file`, `read_file_prefix`; every user-driven path goes through `resolve_safe_path*` (`resolve.rs`: canonicalized, traversal rejected; `get_full_path` joins lexically)
   - `read.rs` — the **backend-independent read API** (ADR 0016, #90): `stat(path) -> ObjectStat` (kind, size, mtime, strong `etag` from size + mtime in µs (the DB's precision), content type by extension else magic bytes) and `read_range(path, range) -> ByteStream` (streamed, never buffered; `UnexpectedEof` when the opened file is shorter than the range, so a planned `Content-Length` is never cut short); `kind(path)` (kind only, no content sniffing); `list_visible(path, within)` — the HTML index, the JSON listing (`Storage::list_directory` merges it with the DB rows), DAV collection GET and PROPFIND: no upload temp files, ignored names hidden only when share-bounded (`within` not empty — token holders, share-only recipients; owners see `.git` for DAV sync), symlinks reported as their target (kind, size, times) and dropped when broken or outside `within`; children keep the requested path, also through a symlinked directory (`list_directory_fs`); `resolves_within(root, path)` — canonical containment, confines share tokens and recipients. The file-byte responses (raw, index, `/s/`, DAV GET) go through `stat` + `read_range`; `read_file` (CalDAV/CardDAV REPORT), `stat_entry` (PROPFIND), `kind` (the JSON listing's directory check) and `list_directory_fs` (REPORT, listings via `list_visible`) still read the local filesystem and are further obligations of a non-local backend (S3, #97); the local backend keeps its rules here (regular files only — a FIFO/socket/device is `NotFound` and never opened — and symlinks leaving the storage root refused)
   - **Single write path** (ADR 0011, #89) — `write.rs` (`put` streaming upload, `put_bytes`, `mkdir`, `rename`, `remove`) and `copy.rs` (`copy`): each changes the filesystem **and** the `entry` rows in one DB transaction (every DB statement first, the FS operation last, right before commit — a failing statement leaves the disk untouched, a failing FS operation rolls the rows back; the transactional part runs on a spawned task, so a client disconnect cannot cancel it between the FS operation and the commit), garbage-collects content no entry references any more and enqueues processing. `put` streams the body to a `.byteburrow-upload-*` temp file in the target directory while hashing (SHA-256), up to `BYTEBURROW__MAX_UPLOAD_BYTES` (413 beyond), fsyncs, renames it into place and stores the hash in the same transaction — no body is buffered. `rename.rs` (`rename`, locking source and destination in path order and deleting any stale rows at the destination) keeps row ids (shares, owners, notify flags survive) and rewrites a subtree in one `UPDATE … path = new || substr(path, …)` (an untracked source is indexed at the destination, a directory by a scan after commit, and stale rows under it are dropped); `remove` removes a dangling symlink itself and forgets the rows of a path already gone from disk; `copy` copies the tree (symlinks and special files skipped, never followed) to a temp sibling *before* the transaction and only swaps it into place inside it, carrying the source hash when the source row is current and the file unchanged since copying. `rename`/`copy` re-check the destination under its path lock and replace an existing one (the link itself counts, even a dangling symlink) only with `overwrite` (WebDAV `Overwrite: T`; REST and share renames get 409) and refuse a destination inside the source or containing it (it would delete the source). Every door uses them: REST (incl. share-scoped), WebDAV/CalDAV/CardDAV, inotify and scan; handlers never write `entry`
   - `rows.rs` — row primitives used inside those transactions: `INSERT … ON CONFLICT (storage_id, path)` upserts, ancestors ensured top-down with `FOR KEY SHARE` before the target rows are locked, a subtree delete locking parent-first (`ORDER BY path FOR UPDATE`) — one consistent row lock order — subtree delete/move with an escaped `LIKE` (a delete also drops the deleted entries' `hash` tasks), an upsert with an unknown hash keeping the existing one while kind/size/mtime match, and `lock_path_row` (row lock, or an advisory path lock when the row does not exist yet, so racing creators see each other's replaced content)
@@ -127,9 +134,13 @@ Deep reference for ByteBurrow's module layout, request flow, and key patterns. S
   - `highlight.js`: syntax highlighting for code files
   - `marked`: Markdown parsing and rendering
   - `@lucide/vue` (1.x, successor of the deprecated `lucide-vue-next`): icon system — use the canonical 1.x icon names (`Trash`, `Pen`, `LoaderCircle`, …), not the legacy aliases
-- **Components**: located in `frontend/src/components/`
-  - Reusable UI components like FileExplorer, FileViewer, UserSelect
-  - Management pages mirror each other (header + list + modal + confirm pattern): UserManagement, GroupManagement, TagManagement, StorageManagement, ShareManagement, FaceManagement (contacts + face review queue, `/faces` — the UI half of the #26 confirmation flow)
+- **Components**: located in `frontend/src/components/` (pages and shared widgets such as UserSelect, TagDialog), with the pieces of the larger views in subfolders:
+  - `explorer/` — the directory listing both file views share (`EntryList`, `EntryFilterBar`, `PathBreadcrumbs`, name/delete dialogs, `ShareSelector`, `InlineRename`): FileExplorer (`/files`) and SharedWithMe (`/shared`) compose them
+  - `viewer/` — `ViewerHeader` (shared by FileViewer and MediaViewer) and `TextContentPane` (preview / Markdown split editor)
+  - `share/` — `ShareModal` + `ShareSettingsForm` (shared by ShareDialog and GlobalShareEditDialog), `EntryShareList`
+  - `photos/` — PhotoLibrary's `PhotoDateNav` and `PhotoLightbox`; `layout/` — App's `AppSidebar` and `UserMenu`
+  - Management pages mirror each other (header + list + modal + confirm pattern): UserManagement, GroupManagement, TagManagement, StorageManagement, ShareManagement, FaceManagement (contacts + face review queue, `/faces` — the UI half of the #26 confirmation flow); users, groups and storages share `src/styles/management.css` (imported with `<style scoped src>`), the `EditDialog` shell and the `useEditDialog` composable
+- **Composables** (`frontend/src/composables/`): `useAuth` (session), `useRoutedDirectory` (a storage/share + path kept in the route), `useEntryFilter` (name/tag filter of a listing), `useTags` (tag names), `useEditDialog` (create/edit form state), `usePhotoDate` (photo date selection in the route); view-independent logic lives in `frontend/src/utils/` (`share.ts`, `shareSettings.ts`, `photo.ts`, `highlight.ts`, …), each with a `*.test.ts`
 - **Generated API client** (`frontend/src/api/`): request/response types come from
   the server's OpenAPI spec, not hand-written duplicates — see below. `frontend/src/types`
   and `frontend/src/services` re-export / consume these generated types so the
@@ -145,29 +156,29 @@ Deep reference for ByteBurrow's module layout, request flow, and key patterns. S
 
 ## OpenAPI / Swagger
 
-All API endpoints are annotated with `#[utoipa::path(...)]` and grouped by tags. The central `ApiDoc` derive lives in `src/web/mod.rs`.
+All API endpoints are annotated with `#[utoipa::path(...)]` and grouped by tags. The central `ApiDoc` derive lives in `src/web/openapi.rs`.
 
 **Tag grouping:**
 
 | Tag | Description | Module |
 |-----|-------------|--------|
-| `user` | User management (login, CRUD, password, own app passwords) | `src/web/user.rs`, `src/web/app_password.rs` |
+| `user` | User management (login, CRUD, password, own app passwords) | `src/web/user.rs`, `src/web/user/session.rs`, `src/web/app_password.rs` |
 | `group` | Group management (CRUD) | `src/web/group.rs` |
 | `tag` | Tag management (CRUD) | `src/web/tag.rs` |
-| `storage` | Storage CRUD (list, get, create, update, delete) + scan | `src/web/storage.rs` |
+| `storage` | Storage CRUD (list, get, create, update, delete) + scan | `src/web/storage/crud.rs`, `src/web/storage/maintenance.rs` (scan) |
 | `file` | File bytes (`GET`/`PUT raw/{path}`, `?download=1`) | `src/web/entries.rs` |
 | `entry` | Entries by `?path=` (list, create, rename, remove, tags) | `src/web/entries.rs` |
 | `share` | Share management (`/api/storage/{id}/shares`, `/api/shares…`) and the token API (`/api/share…`, `X-Share-Token`) | `src/web/shares.rs`, `src/web/share_by_id.rs`, `src/web/share_token.rs` |
-| `thumbnail` | Thumbnail serving (stored thumbnails only — none are generated in core since #88) and hash/processing trigger | `src/web/storage.rs` |
-| `meta` | File meta lookup + service `health`/`version` | `src/web/storage.rs`, `src/web/mod.rs` |
+| `thumbnail` | Thumbnail serving (stored thumbnails only — none are generated in core since #88) and hash/processing trigger | `src/web/storage/lookup.rs`, `src/web/storage/maintenance.rs` (hash trigger) |
+| `meta` | File meta lookup + service `health`/`version` | `src/web/storage/lookup.rs`, `src/web/meta.rs` |
 | `photo` | Photo listing by date | `src/web/photo.rs` |
 
 **When adding a new endpoint:**
 1. Add `#[utoipa::path(..., tag = "...", ...)]` annotation to the handler
-2. Register the handler in `ApiDoc`'s `paths(...)` in `src/web/mod.rs`
+2. Register the handler in `ApiDoc`'s `paths(...)` in `src/web/openapi.rs`
 3. Register any new request/response schemas in `components(schemas(...))`
 4. If introducing a new tag, add it to the `tags(...)` list
-5. Make the handler `pub(crate)` so the macro can reference it
+5. Make the handler reachable from `src/web/openapi.rs`: `pub(crate)` in a top-level route module, or `pub(super)` in a submodule its parent re-exports with `pub use`
 6. Run `make openapi-generate` to refresh `frontend/openapi.json` and the generated
    TypeScript types, then commit both — `make lint` runs `openapi-check`, which fails
    the build if the committed spec has drifted from the Rust code
@@ -178,7 +189,7 @@ All API endpoints are annotated with `#[utoipa::path(...)]` and grouped by tags.
 
 The frontend does not hand-write API types. The spec is the single source of truth:
 
-- `pub fn openapi_json()` in `src/web/mod.rs` serializes `ApiDoc::openapi()`; the
+- `pub fn openapi_json()` in `src/web/openapi.rs` serializes `ApiDoc::openapi()`; the
   `byteburrow openapi` subcommand prints it (no DB / server needed).
 - `make openapi-spec` dumps it to `frontend/openapi.json` (committed).
 - `frontend/src/api/schema.d.ts` is generated from that file by `openapi-typescript`
@@ -343,7 +354,7 @@ owner/group and admins retain control regardless of who created a given share.
 
 ### Response Envelopes
 The JSON surface follows a small set of shared shapes (see
-[ADR 0004](adr/0004-api-response-conventions.md)); all live in `src/web/mod.rs`:
+[ADR 0004](adr/0004-api-response-conventions.md)); errors and acknowledgements live in `src/web/error.rs`, pagination in `src/web/pagination.rs`:
 
 - **Errors** — `ErrorResponse { error }`, produced by the `ApiError` enum's
   `IntoResponse`. Handlers propagate with `?` / the `bad_request(..)`,

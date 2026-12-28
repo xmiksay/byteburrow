@@ -15,7 +15,7 @@ make run              # Build and run everything (frontend + server) in release 
 make dev              # Run the server in debug mode (no frontend build)
 make build            # Build everything for release
 make frontend-dev     # Frontend dev server with hot reload
-make lint             # cargo fmt --check + clippy -D warnings + openapi drift check + frontend typecheck
+make lint             # cargo fmt --check + clippy -D warnings + 400-line file cap + openapi drift check + frontend typecheck/lint
 make test             # full gate: test-guard + test-unit + test-integration + test-frontend
 make test-backend     # unit + integration only (also test-unit, test-integration, test-frontend)
 make test-list        # list every Rust test without running it
@@ -26,6 +26,8 @@ make migrate-up       # Apply pending database migrations (also runs automatical
 ```
 
 The frontend API client (types) is **generated from the OpenAPI spec**, not hand-written — see the "Generated TypeScript client" section in [docs/architecture.md](docs/architecture.md). After changing an API type, run `make openapi-generate` and commit both `frontend/openapi.json` and `frontend/src/api/schema.d.ts`; `make lint` fails if the committed spec drifts from the Rust code.
+
+**400-line file cap** (#91): `make lint` runs `scripts/check-file-size.sh`, which fails on any file over 400 lines in `src/` or `frontend/src/`. Exempt by rule: generated `frontend/src/api/schema.d.ts`, `src/migration/`, unit-test files (`tests.rs`, `*_tests.rs`, `*.spec.ts`, `*.test.ts`) and `tests/`. Inline `#[cfg(test)] mod tests { … }` counts — move it to a sibling `x/tests.rs` (`#[cfg(test)] mod tests;`). Split an oversized file by responsibility; an allowlist entry in the script needs a one-line reason and should stay rare.
 
 Toolchain: Rust **1.101.0** pinned in `rust-toolchain.toml` (edition 2024, resolver 3; CI installs the same pin), Node **26** pinned in `frontend/.nvmrc`. Key backend crates: axum 0.8 (route captures are `{id}` / `{*path}`), SeaORM 2.0 (with `postgres-use-serial-pk` so the existing migrations keep emitting `serial`), utoipa 6. Frontend: Vue 3.5, Vite 8, vue-router 5, TypeScript 5.9 (typescript-eslint does not support 7.x yet).
 
@@ -89,8 +91,8 @@ Tests: the lib unit tests and **one** integration binary, `tests/integration/mai
 ## Additional Notes
 
 - The application uses `build.rs` to embed the current git commit hash into the binary (accessible via `env!("GIT_COMMIT")`)
-- Frontend assets are embedded into the server binary at compile time via `rust_embed` (`#[folder = "frontend/dist"]` in `src/web/mod.rs`) and served by a fallback handler with SPA `index.html` routing — there is no runtime asset directory
-- CORS is opt-in and driven by `BYTEBURROW__CORS_ALLOWED_ORIGINS` (`build_cors_layer` in `src/web/mod.rs`); it is empty by default, so cross-origin access is disabled unless explicitly configured
+- Frontend assets are embedded into the server binary at compile time via `rust_embed` (`#[folder = "frontend/dist"]` in `src/web/frontend.rs`) and served by a fallback handler with SPA `index.html` routing — there is no runtime asset directory
+- CORS is opt-in and driven by `BYTEBURROW__CORS_ALLOWED_ORIGINS` (`build_cors_layer` in `src/web/security.rs`); it is empty by default, so cross-origin access is disabled unless explicitly configured
 - Secrets (DB URL, `SECRET_KEY`, geocode API key, passwords in request DTOs) are `secrecy::SecretString` and exposed only at the point of use; `Config` and the `user` entity have redacting `Debug` and no `Serialize`
 - Request paths (REST storage/share routes incl. the `?path=` query, `/s/` links, DAV incl. the `Destination` header) with a `.`/`..` segment or a control character are rejected with 400 at the router boundary (`src/web/safe_path.rs`, ADR 0005); body-borne paths are validated by `Scope` before authorization — authz helpers never see them
 - The frontend's JSON calls go through `openapi-fetch` over the generated schema (`frontend/src/utils/api.ts`); URLs with a file path in them come only from `frontend/src/utils/url.ts` (per-segment `encodeURIComponent`). `frontend/public/base.css` is the base stylesheet (light + dark) shared by the SPA and the server-rendered index pages (`/base.css`)

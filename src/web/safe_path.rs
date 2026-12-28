@@ -10,7 +10,7 @@
 //! [`crate::web::scope::Scope`] before authorization.
 //!
 //! Why reject instead of normalize: the authorization helpers match a share's
-//! subtree by path prefix (`path_prefixes` in `web/mod.rs`) and do not collapse
+//! subtree by path prefix (`path_prefixes` in `web/authz.rs`) and do not collapse
 //! `..`, so a recipient of `shared` asking for `shared/../private/x` would pass
 //! the prefix check while the filesystem resolves outside the share.
 //! [`Storage::resolve_safe_path`](crate::storage::Storage) only confines to the

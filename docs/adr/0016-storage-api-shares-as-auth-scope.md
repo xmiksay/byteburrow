@@ -154,7 +154,7 @@ else: the browsable index (relative links, Kodi), raw file bytes (`<img>`,
   `kind` (the JSON listing's kind-only directory check, no content
   sniffing) and `list_directory_fs` (DAV REPORT and, through `list_visible`,
   every listing).
-- Path authz (`storage_path_access`, `src/web/mod.rs`) returns
+- Path authz (`storage_path_access`, `src/web/authz.rs`) returns
   `PathAccess::Share(root)` when a logged-in caller's access comes only from
   a share; the path must then resolve inside that root (like a token's
   `Scope::confine`). Every listing — the index, the JSON listing

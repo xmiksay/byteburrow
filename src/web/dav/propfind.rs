@@ -21,7 +21,8 @@ use crate::storage::{EntryStat, Storage, determine_content_type, etag};
 use crate::web::index::encode_path;
 use crate::web::{ApiError, AppState, internal, storage_path_access};
 
-use super::util::{DavProp, DavResponse, LockManager, PropFind, multistatus};
+use super::lock::LockManager;
+use super::util::{DavProp, DavResponse, PropFind, multistatus};
 use super::webdav::{escape_html, map_io_to_api, parse_depth};
 
 /// RFC 4918 §9.1: the precondition a refused `Depth: infinity` names.

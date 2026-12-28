@@ -1,23 +1,14 @@
 <script setup lang="ts">
-import { ref, computed } from 'vue'
-import {
-  X,
-  Maximize2,
-  Minimize2,
-  Music,
-  Video,
-  ImageIcon,
-  Info,
-  Tag as TagIcon
-} from '@lucide/vue'
-import { tagService } from '../services/tag'
+import { ref, computed, onMounted } from 'vue'
+import { Music, Video, ImageIcon } from '@lucide/vue'
 import { useAuth } from '../composables/useAuth'
+import { useTags } from '../composables/useTags'
+import ViewerHeader from './viewer/ViewerHeader.vue'
 import TagDialog from './TagDialog.vue'
 import FileMetaPanel from './FileMetaPanel.vue'
 import Thumb from './Thumb.vue'
-import type { Storage, DirectoryEntry, Tag } from '../types'
+import type { Storage, DirectoryEntry } from '../types'
 import { isVideo as isVideoFile, isAudio as isAudioFile, isImage as isImageFile, getBasename, getThumbnailUrl } from '../utils/file'
-import { onMounted } from 'vue'
 import { rawUrl } from '../utils/url'
 
 const { user } = useAuth()
@@ -38,21 +29,8 @@ const mediaUrl = computed(() => rawUrl(props.storage.id, props.entry.path))
 const isFullscreen = ref(false)
 const showMeta = ref(false)
 
-const toggleFullscreen = () => {
-  isFullscreen.value = !isFullscreen.value
-}
-
-// Tags logic
-const allTags = ref<Tag[]>([])
+const { getTagName, fetchTags } = useTags()
 const showTagsModal = ref(false)
-
-const fetchTags = async () => {
-  try {
-    allTags.value = await tagService.getTags()
-  } catch (err: any) {
-    console.error('Failed to fetch tags:', err)
-  }
-}
 
 const handleTagsUpdated = (newTags: number[]) => {
   props.entry.tags = newTags
@@ -64,42 +42,22 @@ onMounted(fetchTags)
 <template>
   <div class="media-viewer-overlay" :class="{ fullscreen: isFullscreen }" @click.self="emit('close')">
     <div class="media-viewer-container glass-panel fade-in">
-      <header class="viewer-header">
-        <div class="file-info">
+      <ViewerHeader
+        v-model:show-meta="showMeta"
+        v-model:fullscreen="isFullscreen"
+        :entry="entry"
+        :tag-name="getTagName"
+        :is-admin="!!user?.admin"
+        :can-fullscreen="isVideo || isImg"
+        @tags="showTagsModal = true"
+        @close="emit('close')"
+      >
+        <template #icon>
           <Video v-if="isVideo" :size="20" class="file-icon" />
           <Music v-else-if="isAudio" :size="20" class="file-icon" />
           <ImageIcon v-else :size="20" class="file-icon" />
-          <div class="file-meta">
-            <h3>{{ getBasename(entry.path) }}</h3>
-            <span class="path-label">{{ entry.path }}</span>
-          </div>
-        </div>
-
-        <div class="header-tags" v-if="entry.tags?.length">
-          <span v-for="tagId in entry.tags" :key="tagId" class="tag-pill">
-            {{ allTags.find(t => t.id === tagId)?.name || 'Tag' }}
-          </span>
-        </div>
-
-        <div class="viewer-actions">
-          <button class="btn-icon" :class="{ active: showMeta }" @click="showMeta = !showMeta" title="File Info">
-            <Info :size="20" />
-          </button>
-
-          <button v-if="user?.admin" class="btn-icon" @click="showTagsModal = true" title="Manage Tags">
-            <TagIcon :size="20" />
-          </button>
-
-          <button v-if="isVideo || isImg" class="btn-icon" @click="toggleFullscreen" :title="isFullscreen ? 'Exit Fullscreen' : 'Fullscreen'">
-            <Minimize2 v-if="isFullscreen" :size="20" />
-            <Maximize2 v-else :size="20" />
-          </button>
-
-          <button class="btn-icon close" @click="emit('close')" title="Close">
-            <X :size="20" />
-          </button>
-        </div>
-      </header>
+        </template>
+      </ViewerHeader>
 
       <div class="viewer-body" :class="{ 'with-sidebar': showMeta }">
         <div class="media-content">
@@ -109,7 +67,6 @@ onMounted(fetchTags)
 
           <div v-else-if="isVideo" class="video-wrapper">
             <video
-              ref="videoRef"
               :src="mediaUrl"
               class="video-player"
               controls
@@ -126,7 +83,6 @@ onMounted(fetchTags)
               </Thumb>
             </div>
             <audio
-              ref="audioRef"
               :src="mediaUrl"
               class="audio-player"
               controls
@@ -195,85 +151,6 @@ onMounted(fetchTags)
   max-width: 100%;
   max-height: 100%;
   border-radius: 0;
-}
-
-.viewer-header {
-  display: flex;
-  justify-content: space-between;
-  align-items: center;
-  padding: 16px 24px;
-  background: rgba(255, 255, 255, 0.03);
-  border-bottom: 1px solid var(--border-color);
-  z-index: 10;
-}
-
-.file-info {
-  display: flex;
-  align-items: center;
-  gap: 16px;
-}
-
-.file-icon {
-  color: var(--accent-color);
-}
-
-.file-meta h3 {
-  font-size: 1.125rem;
-  font-weight: 600;
-  margin: 0;
-}
-
-.path-label {
-  font-family: monospace;
-}
-
-.header-tags {
-  display: flex;
-  gap: 8px;
-  margin-left: 20px;
-  flex: 1;
-  overflow: hidden;
-}
-
-.tag-pill {
-  font-size: 0.7rem;
-  padding: 2px 8px;
-  background: rgba(59, 130, 246, 0.2);
-  color: var(--accent-color);
-  border-radius: 4px;
-  white-space: nowrap;
-  border: 1px solid rgba(59, 130, 246, 0.3);
-}
-
-.viewer-actions {
-  display: flex;
-  align-items: center;
-  gap: 16px;
-}
-
-.btn-icon {
-  padding: 8px;
-  border-radius: 8px;
-  background: none;
-  border: none;
-  color: var(--text-secondary);
-  cursor: pointer;
-  transition: all 0.2s;
-}
-
-.btn-icon:hover {
-  color: var(--text-primary);
-  background: rgba(255, 255, 255, 0.05);
-}
-
-.btn-icon.close:hover {
-  color: #ef4444;
-  background: rgba(239, 68, 68, 0.1);
-}
-
-.btn-icon.active {
-  color: var(--accent-color);
-  background: rgba(59, 130, 246, 0.1);
 }
 
 .viewer-body {
@@ -398,99 +275,5 @@ audio::-webkit-media-controls-enclosure {
   background: var(--text-secondary);
   border-radius: 50%;
   opacity: 0.3;
-}
-
-.fade-in {
-  animation: fadeIn 0.3s ease-out;
-}
-
-@keyframes fadeIn {
-  from { opacity: 0; transform: translateY(10px); }
-  to { opacity: 1; transform: translateY(0); }
-}
-
-/* Modal Inner styles */
-.modal-overlay-inner {
-  position: absolute;
-  inset: 0;
-  background: rgba(0, 0, 0, 0.6);
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  z-index: 100;
-  backdrop-filter: blur(4px);
-}
-
-.modal {
-  width: 90%;
-  max-width: 400px;
-}
-
-.modal-header {
-  display: flex;
-  justify-content: space-between;
-  align-items: center;
-  padding: 16px 20px;
-  border-bottom: 1px solid var(--border-color);
-}
-
-.modal-body {
-  padding: 20px;
-}
-
-.tags-selection-grid {
-  display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(110px, 1fr));
-  gap: 8px;
-  margin-bottom: 20px;
-  max-height: 250px;
-  overflow-y: auto;
-}
-
-.tag-checkbox-item {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  padding: 10px;
-  cursor: pointer;
-  transition: all 0.2s;
-  font-size: 0.875rem;
-}
-
-.tag-checkbox-item.selected {
-  background: rgba(59, 130, 246, 0.15);
-  border-color: var(--accent-color);
-  color: var(--accent-color);
-}
-
-.hidden-checkbox {
-  display: none;
-}
-
-.modal-footer {
-  display: flex;
-  justify-content: flex-end;
-  gap: 12px;
-}
-
-.btn-primary {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  padding: 8px 16px;
-  background: var(--accent-color);
-  border: none;
-  border-radius: 8px;
-  color: white;
-  cursor: pointer;
-}
-
-.btn-secondary {
-  padding: 8px 16px;
-  background: rgba(255, 255, 255, 0.05);
-  border: 1px solid var(--border-color);
-  border-radius: 8px;
-  color: var(--text-primary);
-  cursor: pointer;
 }
 </style>

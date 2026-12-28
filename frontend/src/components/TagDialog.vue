@@ -5,10 +5,15 @@ import { tagService } from '../services/tag'
 import { storageService } from '../services/storage'
 import type { Tag, DirectoryEntry, Storage } from '../types'
 
-const props = defineProps<{
+const props = withDefaults(defineProps<{
   storage: Storage
   entry: DirectoryEntry
-}>()
+  submitLabel?: string
+  submittingLabel?: string
+}>(), {
+  submitLabel: 'Save Tags',
+  submittingLabel: 'Saving...',
+})
 
 const emit = defineEmits(['close', 'updated'])
 
@@ -103,7 +108,7 @@ onMounted(fetchTags)
           </button>
           <button type="button" class="btn-primary" @click="handleTagsSubmit" :disabled="submitting || loading">
             <Save :size="16" />
-            <span>{{ submitting ? 'Saving...' : 'Save Tags' }}</span>
+            <span>{{ submitting ? submittingLabel : submitLabel }}</span>
           </button>
         </div>
       </div>

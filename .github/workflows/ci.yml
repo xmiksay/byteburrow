@@ -48,6 +48,7 @@ jobs:
       - run: make fmt-check
       - run: make clippy
       - run: make openapi-check
+      - run: make file-size-check
       - run: make test-unit
       - run: make test-integration
 

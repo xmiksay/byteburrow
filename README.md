@@ -63,7 +63,8 @@ Common commands are wrapped in the root `Makefile` (`make help` for the full lis
 | `make clippy` | Lint the whole workspace (`-D warnings`) |
 | `make frontend-typecheck` | Type-check the frontend (`vue-tsc --noEmit`) |
 | `make frontend-lint` | Lint the frontend (ESLint flat config, Vue 3 + TS) |
-| `make lint` | `fmt-check` + `clippy` + `frontend-typecheck` + `frontend-lint` |
+| `make file-size-check` | Fail on a source file over 400 lines (`src/`, `frontend/src/`; exemptions in `scripts/check-file-size.sh`) |
+| `make lint` | `fmt-check` + `clippy` + `file-size-check` + `openapi-check` + `frontend-typecheck` + `frontend-lint` |
 | `make test-unit` | Lib unit tests (`--lib`; DB-backed ones use `TEST_DATABASE_URL`) |
 | `make test-integration` | Integration tests — the one `tests/integration` binary, run against `TEST_DATABASE_URL` (migrations run automatically) |
 | `make test-backend` | Unit + integration tests in one cargo run, no frontend |
@@ -82,11 +83,11 @@ The `frontend-*` and `test-frontend` targets handle the frontend's `nvm use` ste
 
 ### Testing & CI
 
-- **Unit tests** live next to the code they cover (`#[cfg(test)] mod tests` — see `src/auth/mod.rs`, `src/job/mod.rs`, `src/job/exif.rs`); a few (`src/test_support.rs`) use the test database.
+- **Unit tests** sit next to the code they cover: an inline `mod tests`, or a sibling `x/tests.rs` (`#[cfg(test)] mod tests;` — see `src/auth/tests.rs`, `src/job/exif/tests.rs`) when the file would otherwise pass the 400-line cap on production files (`make file-size-check`); a few (`src/test_support.rs`) use the test database.
 - **Integration tests** are one test binary, `tests/integration/main.rs`, with a module per suite (e.g. `tests/integration/auth_integration.rs`) and the shared harness in `tests/integration/common/`; they exercise real DB round trips against a local Postgres test database. Set `TEST_DATABASE_URL` in `.env` (e.g. `postgres:///byteburrow_test?host=/run/postgresql`); `make test-unit` / `make test-integration` export it as `DATABASE_URL` via `scripts/test-db.sh`, which refuses any database whose name does not end in `_test`. CI sets `DATABASE_URL` directly.
 - **Frontend tests** use [Vitest](https://vitest.dev/) + `@vue/test-utils` and live next to the code they cover as `*.test.ts` (e.g. `frontend/src/utils/file.test.ts`, `frontend/src/composables/useAuth.test.ts`). Run them with `make test-frontend`. Frontend linting uses ESLint (flat config, Vue 3 + TS) via `make frontend-lint`.
 - Run `make install-hooks` once per clone to enable a `pre-push` git hook (`.githooks/pre-push`) that runs `make test-unit` before every push.
-- GitLab CI (`.gitlab-ci.yml`) runs `fmt-check` + `clippy` + `frontend-typecheck` + `frontend-lint` + `test-unit`/`test-integration` + Vitest on every push and MR; a `coverage` job runs `cargo-llvm-cov` and publishes an HTML report, gated to tag pipelines (releases).
+- GitLab CI (`.gitlab-ci.yml`) runs `fmt-check` + `clippy` + `file-size-check` + `frontend-typecheck` + `frontend-lint` + `test-unit`/`test-integration` + Vitest on every push and MR; a `coverage` job runs `cargo-llvm-cov` and publishes an HTML report, gated to tag pipelines (releases).
 
 ## 📦 Installation & Setup
 
@@ -187,7 +188,7 @@ The system is designed with a clear separation of concerns:
 - **`src/entity/`**: Database models and shared types.
 - **`src/job/`**: background runner — hashing, EXIF extraction, reverse geocoding, face re-match.
 - **`services/face-embed/`**: standalone face-embedding service for the future processing worker (not part of the workspace).
-- **`frontend/src/components/`**: Reusable Vue components (FileExplorer, FileViewer, UserSelect, etc.).
+- **`frontend/src/components/`**: Vue components (FileExplorer, FileViewer, UserSelect, etc.), with the pieces of larger views in `explorer/`, `viewer/`, `share/`, `photos/` and `layout/`; logic shared between views lives in `frontend/src/composables/`.
 
 Full module map, request flow, and key patterns: [`docs/architecture.md`](docs/architecture.md). Engineering rules and dev commands: [`CLAUDE.md`](CLAUDE.md). Architecture decisions: [`docs/adr/`](docs/adr/).
 
