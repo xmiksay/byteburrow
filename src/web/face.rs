@@ -13,7 +13,7 @@
 //!
 //! Access rules (#109, `web::access`): a face is visible iff the caller
 //! reaches an entry with its hash — a whole storage, or under one of their
-//! unexpired shares (same rule as thumbnails/meta). Assigning, confirming and
+//! unexpired shares (same rule as meta). Assigning, confirming and
 //! unconfirming a face needs write on such an entry (a writable share
 //! suffices); a face the caller does not see is 404, like a missing one.
 //! The full re-match is admin-only. Share tokens reach none of this.

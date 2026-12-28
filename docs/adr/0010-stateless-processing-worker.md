@@ -128,9 +128,8 @@ A PC on the LAN already runs the face-embedding service and will run llama.cpp
    static icon for the type category (image, video, audio, PDF, text/code,
    archive, office document, generic). The worker produces thumbnails for
    the types it can render (images first; video frames and PDF pages may
-   follow). Implemented with the worker (#94); until then the authenticated
-   `GET /api/storage/thumbnail/{hash}/{size}` serves whatever exists and the
-   frontend shows a placeholder on 404.
+   follow). **Implemented in #119** (see the thumbnails amendment below); the
+   authenticated `GET /api/storage/thumbnail/{hash}/{size}` is gone.
 9. **Everything a task needs travels with the task; the worker has no
    access to the DB or to storages.** Examples beyond images: a video frame
    or PDF page, film metadata and poster, subtitles.
@@ -199,8 +198,9 @@ re-match is a queued task (`POST /api/face/rematch` → 202). The worker API
   sized so a slow keyword call doesn't block faces (split ops if not).
 - Pipeline passes the decoded image between plugins without copies; peak
   worker memory per image ≈ one decode.
-- Thumbnail response shape (multipart vs. one size per call) — pick the one
-  that keeps core code simplest.
+- ~~Thumbnail response shape (multipart vs. one size per call)~~ — decided
+  in #119: one `multipart/form-data` POST with every size (see the
+  thumbnails amendment).
 
 ## Amendment (2026-12-28, #118): WebSocket control, HTTP data, EXIF on the worker
 
@@ -235,7 +235,7 @@ Decided in #94/#118; supersedes decision 3's claim long-poll and its
    original never blocks the control channel: `GET
    /api/worker/tasks/{id}/content` (the shared read API and response
    builder, Range) and `POST /api/worker/tasks/{id}/result` (JSON now;
-   `multipart/form-data` for thumbnails in #119). Both answer 404 unless the
+   `multipart/form-data` for thumbnails since #119). Both answer 404 unless the
    task is leased (unexpired) to the calling worker; the worker then drops
    the task without reporting a failure (its lease is gone). Content
    garbage-collected after the assignment completes the task in core (404);
@@ -349,3 +349,69 @@ the worker serving it was last seen outside the grace window).
   rustc); runtime `.so` loading is given up deliberately. If third-party
   binary plugins are ever needed, that is a new ADR with a C-stable ABI.
 - Re-processing after a model change = re-enqueue tasks of that `kind`.
+
+## Amendment (2026-12-28, #119): thumbnails on the worker
+
+Implements decision 8 with the decision-4 rule (worker offline → wait,
+icons meanwhile).
+
+1. **Task kind `thumbnails`**, worker-only: in `queue::WORKER_KINDS`, never
+   in `CORE_KINDS`, so core's runner never claims it — not even with no
+   worker (it is not part of amendment 5's grace-window fallback). It is
+   queued with `metadata` by `queue::enqueue_content` (the write path, copy,
+   the re-hash of a scan/inotify change) for content whose extension names
+   one of `api::THUMBNAIL_TYPES` — JPEG, PNG, WebP, GIF (first frame), TIFF,
+   BMP — deduplicated per hash like every content kind. HEIC, RAW, video,
+   PDF and extension-less files get no task (an icon). Assignment settles a
+   task whose sniffed content type is not one of these.
+2. **Rendering** (`worker/src/ops/thumbnails.rs`): the `image` crate (those
+   six decoders only) and lossy WebP through libwebp (`webp` crate, built
+   from bundled C sources and linked statically — no system library, the
+   musl release builds it). Sizes `mini` 128, `small` 384, `large` 1280 px
+   on the long edge (`api::THUMBNAIL_SIZES`), aspect kept, EXIF orientation
+   applied, never upscaled — a small image yields its own size, so every
+   size always exists. Images over `THUMBNAIL_MAX_PIXELS` (default 100 MP)
+   fail permanently before their pixels are allocated, as does anything
+   undecodable; quality `THUMBNAIL_QUALITY` (default 80). Core's dependency
+   tree gains no image crate: it never decodes or encodes an image.
+3. **Result = one `multipart/form-data` POST** to the result endpoint, one
+   `image/webp` part per size, named by the size (`api::thumbnail_multipart`;
+   the JSON path stays for `metadata`). Core (`src/web/worker/thumbnails.rs`)
+   requires exactly the three known size names, each part `image/webp`, at
+   most 2 MiB (`api::MAX_THUMBNAIL_BYTES`, enforced while the part streams;
+   the route's body limit is the sum plus framing) and starting with
+   `RIFF….WEBP` — else 400/413 and nothing is written. Then, in one
+   transaction (`storage::thumbnail::store`): the hash lock, the fence on the
+   worker still holding the task (a result for a lost lease writes nothing,
+   404), the files — `{THUMBNAIL_STORAGE}/{h[0..4]}/{h[4..6]}/{h[6..]}_{size}.webp`,
+   each through a temp file and a rename — and a `thumbnail(hash)` presence
+   row (migration `m20261228_000003_thumbnail`), only while an entry still
+   references the content. GC deletes the row in its transaction and the
+   files after its commit.
+4. **Public route and listings**: `GET /thumbnail/{hash}/{size}` as decision
+   8 describes (`src/web/thumbnail.rs`; not in the OpenAPI spec, which
+   documents `/api` only). Directory listings (owner, recipient, share
+   token) carry `content_type` (by extension) and `has_thumbnail`, photos
+   `has_thumbnail` — joined from `thumbnail` with one query per listing, no
+   filesystem probe. Icons are Lucide SVGs (ISC) in
+   `frontend/public/icons/`, embedded on their own and served at
+   `/icons/{category}.svg`; the HTML/Kodi index shows the mini thumbnail or
+   the icon per row (`web::icons::category`; the SPA has the twin mapping).
+
+Validated by (#119): `worker/src/ops/thumbnails/tests.rs` (fit maths, every
+size WebP at its long edge, no upscale, EXIF orientation, every format,
+alpha, pixel limit and garbage fail permanently), `worker/src/api.rs` and
+`worker/src/http.rs` (the multipart framing), `src/web/worker/thumbnails.rs`
+(missing/duplicate/unknown size, non-WebP part, oversized part 413),
+`src/storage/thumbnail.rs` (path layout, hash/size validation, atomic
+write), `src/web/icons.rs` (category mapping, every icon embedded),
+`src/job/queue/tests.rs` (thumbnails never claimable by core, wanted by
+extension), `src/web/index.rs`
+(`rows_show_the_mini_thumbnail_or_the_type_icon`) and
+`tests/integration/thumbnail_integration.rs` (only common images queued and
+core's runner never runs them; the public route without login, immutable
+headers, 400 before any filesystem access incl. traversal, 404 when
+missing; icons; invalid or foreign results write nothing; GC removes row
+and files; a real worker renders, `has_thumbnail` flips, the index shows
+the mini thumbnail), `tests/integration/security_hardening_integration.rs`
+(the authenticated route is gone).

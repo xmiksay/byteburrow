@@ -172,8 +172,9 @@ else: the browsable index (relative links, Kodi), raw file bytes (`<img>`,
   percent-encoded. Only an unexpired share grants a recipient anything
   (`shared::Model::is_expired`) — nor lists its storage
   (`has_share_for_storage`, one join per storage, no entry-id list).
-- Content reached by hash — photos, faces, meta, thumbnails — follows the
-  same scope (#109, ADR 0005 amendment): `web::access::ContentAccess`.
+- Content reached by hash — photos, faces, meta — follows the same scope
+  (#109, ADR 0005 amendment): `web::access::ContentAccess`. Thumbnails are
+  public by content hash since #119 (ADR 0010 decision 8).
   A logged-in recipient sees, inside the share, everything (photos, EXIF,
   place, tags, faces with contact names) and, on a writable share, may change
   tags and label/confirm faces; a token holder gets files only.

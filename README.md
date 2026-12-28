@@ -29,7 +29,7 @@ New and changed photos are processed in the background:
 - **Reverse geocoding**: EXIF coordinates resolved into a place name.
 - **Face contacts**: label and confirm stored faces; confirmations re-match the rest.
 
-Face detection, keyword and colour classification, and thumbnail generation return as further ops of the stateless processing worker ([ADR 0010](docs/adr/0010-stateless-processing-worker.md), [`worker/README.md`](worker/README.md)).
+Thumbnails (WebP, rendered by the worker, served publicly by content hash; a type icon until one exists) come from the stateless processing worker; face detection and keyword and colour classification return as further ops of it ([ADR 0010](docs/adr/0010-stateless-processing-worker.md), [`worker/README.md`](worker/README.md)).
 
 ## 🛠️ Tech Stack
 
@@ -121,7 +121,7 @@ BYTEBURROW__TRUST_FORWARDED_HEADERS=false
 | `BYTEBURROW__DATABASE_URL` | Yes | — | PostgreSQL connection string |
 | `BYTEBURROW__SERVER_ADDR` | No | `0.0.0.0:3000` | Address and port the server binds to |
 | `BYTEBURROW__SECRET_KEY` | Yes | — | Master key, 32 random bytes base64 (`openssl rand -base64 32`). Keys token hashing and at-rest secret encryption (ADR 0009) |
-| `BYTEBURROW__THUMBNAIL_STORAGE` | No | `/tmp/thumbnails` | Directory thumbnails are served from (not generated in core; the worker will, ADR 0010) |
+| `BYTEBURROW__THUMBNAIL_STORAGE` | No | `/tmp/thumbnails` | Where core stores the WebP thumbnails the worker renders, served at `/thumbnail/{hash}/{size}` (ADR 0010) |
 | `BYTEBURROW__BASE_URL` | No | `http://localhost:3000` | Public base URL of the application |
 | `BYTEBURROW__TOKEN_EXPIRATION_DAYS` | No | `30` | How long auth tokens remain valid |
 | `BYTEBURROW__TOKEN_LENGTH` | No | `32` | Length of generated auth tokens |
@@ -150,12 +150,13 @@ when run on a terminal.
 
 ### Processing worker (optional)
 `byteburrow-worker` (`worker/`) runs on another machine (or the same one),
-connects to core over a WebSocket and does the content analysis — EXIF today,
-thumbnails, faces, colours and keywords next. Create its token as an admin
+connects to core over a WebSocket and does the content analysis — EXIF and
+thumbnails today, faces, colours and keywords next. Create its token as an admin
 (`byteburrow worker add <name>`, printed once), then run it with
 `BYTEBURROW_WORKER__CORE_URL=https://core.example` and
 `BYTEBURROW_WORKER__TOKEN=bbwrk_…` — see [`worker/README.md`](worker/README.md).
-Without a worker, core extracts EXIF itself.
+Without a worker, core extracts EXIF itself; thumbnails wait for a worker
+(the clients show type icons meanwhile).
 
 ### Frontend Setup
 1. Navigate to the `frontend` directory:
@@ -196,7 +197,7 @@ All endpoints are grouped by resource tags:
 | `file` | File content operations (view, download, update) |
 | `entry` | Entry management (create, rename, remove, list directory) |
 | `share` | Sharing (create, list, update, delete, share-based file access) |
-| `thumbnail` | Thumbnail serving (stored thumbnails only) and hash calculation |
+| `thumbnail` | Hash calculation and processing triggers (thumbnails are public at `/thumbnail/{hash}/{size}`) |
 | `photo` | Photo listing by date |
 | `worker` | Processing-worker credentials (admin: create, list, revoke) |
 
