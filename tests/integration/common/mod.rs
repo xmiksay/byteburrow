@@ -144,6 +144,57 @@ pub async fn make_storage(
     (stor, root)
 }
 
+/// A storage owned by `owner` with `default_group`, rooted in a fresh temp
+/// dir (share access resolves paths inside the root, so it must exist).
+pub async fn storage_for(
+    db: &DatabaseConnection,
+    owner: Uuid,
+    default_group: Uuid,
+) -> storage::Model {
+    let root = std::env::temp_dir().join(format!("byteburrow_it_{}", uniq()));
+    std::fs::create_dir_all(&root).expect("create storage root");
+    storage::ActiveModel {
+        name: Set(format!("it_storage_{}", uniq())),
+        description: Set(None),
+        path: Set(root.to_string_lossy().into_owned()),
+        default_user: Set(owner),
+        default_group: Set(default_group),
+        ignore_patterns: Set(String::new()),
+        ..Default::default()
+    }
+    .insert(db)
+    .await
+    .expect("insert storage")
+}
+
+/// A file entry row at a unique path (no file on disk), optionally hashed.
+pub async fn file_entry(
+    db: &DatabaseConnection,
+    stor: &storage::Model,
+    owner: Uuid,
+    group: Uuid,
+    hash: Option<Vec<u8>>,
+) -> entry::Model {
+    let now = Utc::now();
+    entry::ActiveModel {
+        storage_id: Set(stor.id),
+        user_id: Set(owner),
+        group_id: Set(group),
+        parent_id: Set(None),
+        path: Set(format!("it_entry_{}", uniq())),
+        hash: Set(hash),
+        entry_type: Set(EntryType::File),
+        notify: Set(false),
+        size: Set(0),
+        modified_at: Set(now),
+        created_at: Set(now),
+        ..Default::default()
+    }
+    .insert(db)
+    .await
+    .expect("insert entry")
+}
+
 /// Create a directory entry at `path` and share it with `recipient`.
 /// Returns the share id.
 pub async fn share_dir(
@@ -328,4 +379,19 @@ pub async fn run_task(
 /// not a UUID.
 pub fn json_uuid(v: &serde_json::Value) -> Option<uuid::Uuid> {
     v.as_str()?.parse().ok()
+}
+
+/// A response body as text.
+pub async fn body_string(res: axum::response::Response) -> String {
+    let bytes = axum::body::to_bytes(res.into_body(), usize::MAX)
+        .await
+        .expect("read body");
+    String::from_utf8_lossy(&bytes).into_owned()
+}
+
+/// A JSON `{"tags": [...]}` request body of tag ids `ns` (as `Uuid::from_u128`;
+/// `meta.tags` holds ids without an FK, so no tag rows are needed).
+pub fn tags_body(ns: &[u128]) -> Body {
+    let tags: Vec<Uuid> = ns.iter().map(|&n| Uuid::from_u128(n)).collect();
+    Body::from(serde_json::json!({ "tags": tags }).to_string())
 }

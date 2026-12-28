@@ -15,8 +15,7 @@ use axum::body::Body;
 use axum::http::{Request, StatusCode};
 use byteburrow::auth::Auth;
 use byteburrow::config::Config;
-use byteburrow::entity::entry::EntryType;
-use byteburrow::entity::{contact, entry, face_reference, group, meta, storage, user};
+use byteburrow::entity::{contact, face_reference, group, meta, user};
 use byteburrow::face_match::floats_to_bytes;
 use byteburrow::web::{AppState, face as face_web};
 use minijinja::Environment;
@@ -66,48 +65,6 @@ async fn make_group(db: &DatabaseConnection) -> group::Model {
     .insert(db)
     .await
     .expect("insert group")
-}
-
-async fn make_storage(db: &DatabaseConnection, owner: Uuid, default_group: Uuid) -> storage::Model {
-    storage::ActiveModel {
-        name: Set(format!("fm_storage_{}", uniq())),
-        description: Set(None),
-        path: Set("/tmp".to_string()),
-        default_user: Set(owner),
-        default_group: Set(default_group),
-        ignore_patterns: Set(String::new()),
-        ..Default::default()
-    }
-    .insert(db)
-    .await
-    .expect("insert storage")
-}
-
-async fn make_entry(
-    db: &DatabaseConnection,
-    storage_id: Uuid,
-    owner: Uuid,
-    owning_group: Uuid,
-    hash: Option<Vec<u8>>,
-) -> entry::Model {
-    let now = chrono::Utc::now();
-    entry::ActiveModel {
-        storage_id: Set(storage_id),
-        user_id: Set(owner),
-        group_id: Set(owning_group),
-        parent_id: Set(None),
-        path: Set(format!("fm_entry_{}", uniq())),
-        hash: Set(hash),
-        entry_type: Set(EntryType::File),
-        notify: Set(false),
-        size: Set(0),
-        modified_at: Set(now),
-        created_at: Set(now),
-        ..Default::default()
-    }
-    .insert(db)
-    .await
-    .expect("insert entry")
 }
 
 async fn make_contact_direct(db: &DatabaseConnection, name: &str) -> contact::Model {
@@ -300,11 +257,7 @@ fn contact_crud_lifecycle() {
         )
         .await;
         assert_eq!(st, StatusCode::OK, "body: {body}");
-        let id = body["id"]
-            .as_str()
-            .expect("contact id")
-            .parse::<Uuid>()
-            .expect("uuid id");
+        let id = common::json_uuid(&body["id"]).expect("contact id");
         assert_eq!(body["name"].as_str(), Some(name.as_str()));
 
         // Duplicate name conflicts.
@@ -351,11 +304,7 @@ fn contact_crud_lifecycle() {
             Some(json!({ "name": name2 })),
         )
         .await;
-        let id2 = body2["id"]
-            .as_str()
-            .expect("second contact id")
-            .parse::<Uuid>()
-            .expect("uuid id");
+        let id2 = common::json_uuid(&body2["id"]).expect("second contact id");
         let (st, _) = call(
             &app,
             "PUT",
@@ -409,12 +358,12 @@ fn face_refs_listing_respects_storage_access() {
         let owner = make_user(db, "visowner", false).await;
         let outsider = make_user(db, "visout", false).await;
         let grp = make_group(db).await;
-        let stor = make_storage(db, owner.id, grp.id).await;
+        let stor = common::storage_for(db, owner.id, grp.id).await;
 
         // hash_visible has an entry in the owner's storage; hash_hidden has none.
         let hash_visible = uuid::Uuid::new_v4().as_bytes().to_vec();
         let hash_hidden = uuid::Uuid::new_v4().as_bytes().to_vec();
-        make_entry(db, stor.id, owner.id, grp.id, Some(hash_visible.clone())).await;
+        common::file_entry(db, &stor, owner.id, grp.id, Some(hash_visible.clone())).await;
 
         let model = format!("fm-vis-{}", uniq());
         let mut e = vec![0.0f32; 64];

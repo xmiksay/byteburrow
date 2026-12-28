@@ -6,14 +6,15 @@
 use crate::common;
 use common::{make_storage, make_user, runtime, test_db, uniq};
 
-use byteburrow::entity::{entry, storage, task};
+use byteburrow::entity::{contact, face_reference, group_user, storage, tag};
 use byteburrow::job::queue;
 use byteburrow::migration::Migrator;
 use byteburrow::storage::Storage;
+use byteburrow::web::dav::lock::persist_lock;
 use sea_orm::sqlx::postgres::{PgConnectOptions, PgPoolOptions};
 use sea_orm::{
-    ConnectionTrait, DatabaseConnection, EntityTrait, FromQueryResult, SqlxPostgresConnector,
-    Statement,
+    ActiveModelTrait, ConnectionTrait, DatabaseConnection, EntityTrait, FromQueryResult, Set,
+    SqlxPostgresConnector, Statement,
 };
 use sea_orm_migration::MigratorTrait;
 use std::str::FromStr;
@@ -79,14 +80,15 @@ async fn has_vector(db: &impl ConnectionTrait) -> bool {
     .is_empty()
 }
 
-/// A fresh scratch database (name ends in `_test`, like the guard requires),
-/// dropped again by the caller.
-async fn scratch_db(admin: &DatabaseConnection) -> (String, DatabaseConnection) {
+/// A fresh scratch database (name ends in `_test`, like the guard requires).
+/// The returned guard drops it again, also when an assertion panics.
+async fn scratch_db(admin: &DatabaseConnection) -> (ScratchDb, DatabaseConnection) {
     let name = format!("bb_baseline_{}_test", uniq());
     admin
         .execute_unprepared(&format!("CREATE DATABASE \"{name}\""))
         .await
         .expect("create scratch database");
+    let guard = ScratchDb(name.clone());
     let opts = PgConnectOptions::from_str(&common::test_database_url())
         .expect("test url")
         .database(&name);
@@ -95,7 +97,40 @@ async fn scratch_db(admin: &DatabaseConnection) -> (String, DatabaseConnection) 
         .connect_with(opts)
         .await
         .expect("connect scratch database");
-    (name, SqlxPostgresConnector::from_sqlx_postgres_pool(pool))
+    (guard, SqlxPostgresConnector::from_sqlx_postgres_pool(pool))
+}
+
+/// Drops the scratch database on scope exit. `Drop` runs inside the test's
+/// `block_on` (or while unwinding from it), so it uses its own thread and
+/// runtime; `WITH (FORCE)` ends the scratch connection still open on a panic.
+struct ScratchDb(String);
+
+impl Drop for ScratchDb {
+    fn drop(&mut self) {
+        let sql = format!("DROP DATABASE IF EXISTS \"{}\" WITH (FORCE)", self.0);
+        let dropped = std::thread::spawn(move || {
+            let rt = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .expect("build drop runtime");
+            rt.block_on(async {
+                let pool = PgPoolOptions::new()
+                    .max_connections(1)
+                    .connect(&common::test_database_url())
+                    .await
+                    .map_err(|e| e.to_string())?;
+                SqlxPostgresConnector::from_sqlx_postgres_pool(pool)
+                    .execute_unprepared(&sql)
+                    .await
+                    .map(|_| ())
+                    .map_err(|e| e.to_string())
+            })
+        })
+        .join();
+        if !matches!(dropped, Ok(Ok(()))) {
+            eprintln!("could not drop scratch database {}: {dropped:?}", self.0);
+        }
+    }
 }
 
 /// `up` on an empty database creates the whole schema (tables, the entry
@@ -105,7 +140,7 @@ async fn scratch_db(admin: &DatabaseConnection) -> (String, DatabaseConnection) 
 fn baseline_applies_on_an_empty_database_and_down_reverts_it() {
     runtime().block_on(async {
         let admin = test_db().await;
-        let (name, db) = scratch_db(admin).await;
+        let (_scratch, db) = scratch_db(admin).await;
 
         assert!(app_tables(&db).await.is_empty());
         Migrator::up(&db, None).await.expect("up");
@@ -126,17 +161,16 @@ fn baseline_applies_on_an_empty_database_and_down_reverts_it() {
         assert_eq!(app_tables(&db).await, TABLES);
 
         db.close().await.expect("close scratch database");
-        admin
-            .execute_unprepared(&format!("DROP DATABASE \"{name}\" WITH (FORCE)"))
-            .await
-            .expect("drop scratch database");
     });
 }
 
 /// Every `id` is a `uuid` without a database default, every FK and id array
 /// is `uuid`/`uuid[]` (`face_reference.model_id` names an embedding model,
-/// it is no row id), and rows written by each insert path (ActiveModel,
-/// the entry upsert SQL, the queue SQL) carry UUIDv7 keys.
+/// it is no row id), and every row of every table with an `id` is a UUIDv7:
+/// one row per table is written through its real insert path (ActiveModel
+/// `before_save`, the entry upsert SQL of the scan, the queue SQL,
+/// `app_password::create`, `persist_lock`). The suite DB is shared, so the
+/// check also covers every row the other suites wrote.
 #[test]
 fn every_id_is_a_rust_generated_uuid_v7() {
     runtime().block_on(async {
@@ -161,30 +195,91 @@ fn every_id_is_a_rust_generated_uuid_v7() {
         let (stor, root) = make_storage(db, &owner).await;
         std::fs::write(root.join("f.txt"), b"x").expect("write");
         Storage::new(stor.clone()).scan(db, "").await.expect("scan");
-        let row = entry::Entity::find()
-            .all(db)
+        common::share_dir(db, &stor, "v7dir", &owner, false).await;
+        common::app_password_basic(db, &owner).await;
+        queue::enqueue_content(db, format!("uuidv7-{}", uniq()).as_bytes())
             .await
-            .expect("entries")
-            .into_iter()
-            .find(|e| e.storage_id == stor.id && e.path == "f.txt")
-            .expect("scanned entry");
-        let hash = format!("uuidv7-{}", uniq()).into_bytes();
-        queue::enqueue_content(db, &hash).await.expect("enqueue");
-        let tasks: Vec<task::Model> = task::Entity::find()
-            .all(db)
-            .await
-            .expect("tasks")
-            .into_iter()
-            .filter(|t| t.hash == hash)
-            .collect();
-        assert!(!tasks.is_empty());
-
-        let ids = [owner.id, stor.id, stor.default_group, row.id]
-            .into_iter()
-            .chain(tasks.iter().map(|t| t.id));
-        for id in ids {
-            assert_eq!(id.get_version_num(), 7, "{id} is not a UUIDv7");
+            .expect("enqueue");
+        group_user::ActiveModel {
+            user_id: Set(owner.id),
+            group_id: Set(stor.default_group),
+            admin: Set(false),
+            ..Default::default()
         }
+        .insert(db)
+        .await
+        .expect("insert membership");
+        tag::ActiveModel {
+            name: Set(format!("v7_tag_{}", uniq())),
+            description: Set(None),
+            ..Default::default()
+        }
+        .insert(db)
+        .await
+        .expect("insert tag");
+        contact::ActiveModel {
+            name: Set(format!("v7_contact_{}", uniq())),
+            ..Default::default()
+        }
+        .insert(db)
+        .await
+        .expect("insert contact");
+        face_reference::ActiveModel {
+            contact_id: Set(None),
+            hash: Set(format!("v7-face-{}", uniq()).into_bytes()),
+            face_index: Set(0),
+            bbox_x: Set(0),
+            bbox_y: Set(0),
+            bbox_w: Set(1),
+            bbox_h: Set(1),
+            embedding: Set(vec![0; 4]),
+            model_id: Set(format!("v7-{}", uniq())),
+            model_version: Set("1".into()),
+            dim: Set(1),
+            confirmed: Set(false),
+            pinned: Set(false),
+            ..Default::default()
+        }
+        .insert(db)
+        .await
+        .expect("insert face");
+        let expires = std::time::SystemTime::now() + std::time::Duration::from_secs(60);
+        let lock_token = format!("opaquelocktoken:v7-{}", uniq());
+        persist_lock(
+            db,
+            stor.id,
+            "v7dir",
+            0,
+            "v7",
+            owner.id,
+            expires,
+            &lock_token,
+        )
+        .await;
+
+        let tables = strings(
+            db,
+            "SELECT table_name::text AS v FROM information_schema.columns \
+             WHERE table_schema = current_schema() AND column_name = 'id' ORDER BY 1",
+        )
+        .await;
+        let keyless = ["meta", "photo", "token"];
+        assert_eq!(tables.len() + keyless.len(), TABLES.len(), "{tables:?}");
+        for table in tables {
+            let counts = strings(
+                db,
+                &format!(
+                    "SELECT count(*) || '/' || count(*) FILTER \
+                         (WHERE uuid_extract_version(id) IS DISTINCT FROM 7) AS v \
+                     FROM \"{table}\""
+                ),
+            )
+            .await;
+            let (rows, non_v7) = counts[0].split_once('/').expect("count pair");
+            assert_ne!(rows, "0", "{table} has no row to check");
+            assert_eq!(non_v7, "0", "{table} holds non-v7 ids ({rows} rows)");
+        }
+
         let stored = storage::Entity::find_by_id(stor.id)
             .one(db)
             .await

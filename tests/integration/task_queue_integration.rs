@@ -4,7 +4,6 @@
 //! unchanged re-scan neither reads the file nor queues work.
 
 use crate::common;
-use uuid::Uuid;
 
 use std::os::unix::fs::PermissionsExt;
 
@@ -121,7 +120,7 @@ fn expired_lease_is_reclaimed_once_and_attempts_are_capped() {
             "leased"
         );
 
-        let expire = |id: Uuid| async move {
+        let expire = |id: uuid::Uuid| async move {
             db.execute_raw(Statement::from_sql_and_values(
                 sea_orm::DbBackend::Postgres,
                 "UPDATE task SET lease_until = now() - interval '1 second' WHERE id = $1",

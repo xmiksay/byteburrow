@@ -9,14 +9,12 @@
 
 use crate::common;
 use common::{runtime, test_db};
-use uuid::Uuid;
 
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
 use byteburrow::auth::Auth;
 use byteburrow::config::Config;
-use byteburrow::entity::entry::EntryType;
-use byteburrow::entity::{entry, group, group_user, shared, storage, user};
+use byteburrow::entity::{group, group_user, shared, user};
 use byteburrow::web::{ApiError, AppState, require_entry_owner};
 use minijinja::Environment;
 use sea_orm::{ActiveModelTrait, DatabaseConnection, Set};
@@ -58,54 +56,14 @@ async fn make_group(db: &DatabaseConnection) -> group::Model {
     .expect("insert group")
 }
 
-async fn make_storage(db: &DatabaseConnection, owner: Uuid, default_group: Uuid) -> storage::Model {
-    storage::ActiveModel {
-        name: Set(format!("so_storage_{}", uniq())),
-        description: Set(None),
-        path: Set("/tmp".to_string()),
-        default_user: Set(owner),
-        default_group: Set(default_group),
-        ignore_patterns: Set(String::new()),
-        ..Default::default()
-    }
-    .insert(db)
-    .await
-    .expect("insert storage")
-}
-
-async fn make_entry(
-    db: &DatabaseConnection,
-    storage_id: Uuid,
-    owner: Uuid,
-    owning_group: Uuid,
-) -> entry::Model {
-    let now = chrono::Utc::now();
-    entry::ActiveModel {
-        storage_id: Set(storage_id),
-        user_id: Set(owner),
-        group_id: Set(owning_group),
-        parent_id: Set(None),
-        path: Set(format!("so_entry_{}", uniq())),
-        entry_type: Set(EntryType::File),
-        notify: Set(false),
-        size: Set(0),
-        modified_at: Set(now),
-        created_at: Set(now),
-        ..Default::default()
-    }
-    .insert(db)
-    .await
-    .expect("insert entry")
-}
-
 #[test]
 fn owner_is_granted_access() {
     runtime().block_on(async {
         let db = test_db().await;
         let owner = make_user(db, "owner", false).await;
         let grp = make_group(db).await;
-        let stor = make_storage(db, owner.id, grp.id).await;
-        let ent = make_entry(db, stor.id, owner.id, grp.id).await;
+        let stor = common::storage_for(db, owner.id, grp.id).await;
+        let ent = common::file_entry(db, &stor, owner.id, grp.id, None).await;
 
         require_entry_owner(&Auth::new(owner), &ent, db)
             .await
@@ -120,8 +78,8 @@ fn non_owner_is_denied_access() {
         let owner = make_user(db, "owner", false).await;
         let stranger = make_user(db, "stranger", false).await;
         let grp = make_group(db).await;
-        let stor = make_storage(db, owner.id, grp.id).await;
-        let ent = make_entry(db, stor.id, owner.id, grp.id).await;
+        let stor = common::storage_for(db, owner.id, grp.id).await;
+        let ent = common::file_entry(db, &stor, owner.id, grp.id, None).await;
 
         let err = require_entry_owner(&Auth::new(stranger), &ent, db)
             .await
@@ -140,8 +98,8 @@ fn recipient_of_a_share_is_not_granted_management_access() {
         let recipient = make_user(db, "recipient", false).await;
         let grp = make_group(db).await;
         let other_grp = make_group(db).await;
-        let stor = make_storage(db, owner.id, grp.id).await;
-        let ent = make_entry(db, stor.id, owner.id, grp.id).await;
+        let stor = common::storage_for(db, owner.id, grp.id).await;
+        let ent = common::file_entry(db, &stor, owner.id, grp.id, None).await;
 
         // recipient belongs to an unrelated group, not the entry's group.
         group_user::ActiveModel {
@@ -168,8 +126,8 @@ fn group_member_is_granted_access() {
         let owner = make_user(db, "owner", false).await;
         let member = make_user(db, "member", false).await;
         let grp = make_group(db).await;
-        let stor = make_storage(db, owner.id, grp.id).await;
-        let ent = make_entry(db, stor.id, owner.id, grp.id).await;
+        let stor = common::storage_for(db, owner.id, grp.id).await;
+        let ent = common::file_entry(db, &stor, owner.id, grp.id, None).await;
 
         group_user::ActiveModel {
             user_id: Set(member.id),
@@ -194,8 +152,8 @@ fn admin_is_granted_access() {
         let owner = make_user(db, "owner", false).await;
         let admin = make_user(db, "admin", true).await;
         let grp = make_group(db).await;
-        let stor = make_storage(db, owner.id, grp.id).await;
-        let ent = make_entry(db, stor.id, owner.id, grp.id).await;
+        let stor = common::storage_for(db, owner.id, grp.id).await;
+        let ent = common::file_entry(db, &stor, owner.id, grp.id, None).await;
 
         require_entry_owner(&Auth::new(admin), &ent, db)
             .await
@@ -223,13 +181,6 @@ fn make_app_state(db: DatabaseConnection) -> Arc<AppState> {
     })
 }
 
-async fn body_string(res: axum::response::Response) -> String {
-    let bytes = axum::body::to_bytes(res.into_body(), usize::MAX)
-        .await
-        .expect("read body");
-    String::from_utf8_lossy(&bytes).into_owned()
-}
-
 async fn bearer_token(db: &DatabaseConnection, user: user::Model) -> String {
     Auth::new(user)
         .create_token(db, None, None)
@@ -244,8 +195,8 @@ fn list_and_create_share_reject_non_owner_and_allow_owner() {
         let owner = make_user(&db, "owner", false).await;
         let stranger = make_user(&db, "stranger", false).await;
         let grp = make_group(&db).await;
-        let stor = make_storage(&db, owner.id, grp.id).await;
-        let ent = make_entry(&db, stor.id, owner.id, grp.id).await;
+        let stor = common::storage_for(&db, owner.id, grp.id).await;
+        let ent = common::file_entry(&db, &stor, owner.id, grp.id, None).await;
         let entry_path = ent.path.clone();
 
         let owner_token = bearer_token(&db, owner).await;
@@ -308,7 +259,12 @@ fn list_and_create_share_reject_non_owner_and_allow_owner() {
             ))
             .unwrap();
         let res = app.clone().oneshot(req).await.unwrap();
-        assert_eq!(res.status(), StatusCode::OK, "{}", body_string(res).await);
+        assert_eq!(
+            res.status(),
+            StatusCode::OK,
+            "{}",
+            common::body_string(res).await
+        );
     });
 }
 
@@ -323,8 +279,8 @@ fn my_shares_are_keyed_on_creator_not_entry_ownership() {
         let owner = make_user(&db, "owner", false).await;
         let member = make_user(&db, "member", false).await;
         let grp = make_group(&db).await;
-        let stor = make_storage(&db, owner.id, grp.id).await;
-        let ent = make_entry(&db, stor.id, owner.id, grp.id).await;
+        let stor = common::storage_for(&db, owner.id, grp.id).await;
+        let ent = common::file_entry(&db, &stor, owner.id, grp.id, None).await;
         let entry_path = ent.path.clone();
 
         // `member` is in the entry's owning group, so require_entry_owner lets
@@ -365,7 +321,7 @@ fn my_shares_are_keyed_on_creator_not_entry_ownership() {
         let res = app.clone().oneshot(req).await.unwrap();
         assert_eq!(res.status(), StatusCode::OK);
         let created: serde_json::Value =
-            serde_json::from_str(&body_string(res).await).expect("parse share response");
+            serde_json::from_str(&common::body_string(res).await).expect("parse share response");
         assert_eq!(created["owner_id"], owner_id.to_string());
         let share_id = common::json_uuid(&created["id"]).expect("share id");
 
@@ -378,7 +334,7 @@ fn my_shares_are_keyed_on_creator_not_entry_ownership() {
         let res = app.clone().oneshot(req).await.unwrap();
         assert_eq!(res.status(), StatusCode::OK);
         let owner_shares: Vec<serde_json::Value> =
-            serde_json::from_str(&body_string(res).await).expect("parse owner shares");
+            serde_json::from_str(&common::body_string(res).await).expect("parse owner shares");
         assert!(
             owner_shares
                 .iter()
@@ -396,7 +352,7 @@ fn my_shares_are_keyed_on_creator_not_entry_ownership() {
         let res = app.clone().oneshot(req).await.unwrap();
         assert_eq!(res.status(), StatusCode::OK);
         let member_shares: Vec<serde_json::Value> =
-            serde_json::from_str(&body_string(res).await).expect("parse member shares");
+            serde_json::from_str(&common::body_string(res).await).expect("parse member shares");
         assert!(
             !member_shares
                 .iter()
@@ -413,8 +369,8 @@ fn update_and_delete_share_reject_non_owner_and_allow_owner() {
         let owner = make_user(&db, "owner", false).await;
         let stranger = make_user(&db, "stranger", false).await;
         let grp = make_group(&db).await;
-        let stor = make_storage(&db, owner.id, grp.id).await;
-        let ent = make_entry(&db, stor.id, owner.id, grp.id).await;
+        let stor = common::storage_for(&db, owner.id, grp.id).await;
+        let ent = common::file_entry(&db, &stor, owner.id, grp.id, None).await;
 
         let now = chrono::Utc::now();
         let share = shared::ActiveModel {
@@ -479,7 +435,12 @@ fn update_and_delete_share_reject_non_owner_and_allow_owner() {
             .body(update_body())
             .unwrap();
         let res = app.clone().oneshot(req).await.unwrap();
-        assert_eq!(res.status(), StatusCode::OK, "{}", body_string(res).await);
+        assert_eq!(
+            res.status(),
+            StatusCode::OK,
+            "{}",
+            common::body_string(res).await
+        );
 
         let req = Request::builder()
             .uri(format!("/api/shares/{}", share.id))
@@ -488,6 +449,11 @@ fn update_and_delete_share_reject_non_owner_and_allow_owner() {
             .body(Body::empty())
             .unwrap();
         let res = app.clone().oneshot(req).await.unwrap();
-        assert_eq!(res.status(), StatusCode::OK, "{}", body_string(res).await);
+        assert_eq!(
+            res.status(),
+            StatusCode::OK,
+            "{}",
+            common::body_string(res).await
+        );
     });
 }
