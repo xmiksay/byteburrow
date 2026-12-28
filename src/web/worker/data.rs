@@ -2,7 +2,9 @@
 //! control WebSocket, so a large original never blocks it. Both answer 404
 //! for any task this worker does not hold an unexpired lease on — another
 //! worker's, a finished one, an unknown id alike — and the worker drops such
-//! a task without reporting a failure (its lease is gone).
+//! a task without reporting a failure (its lease is gone). A file that
+//! vanishes between locating and reading it is a 409, which the worker
+//! reports as a retryable failure, so 404 keeps meaning "not yours".
 
 use std::sync::Arc;
 
@@ -42,7 +44,9 @@ pub(super) async fn content_handler(
             // Data access on behalf of the storage owner (ADR 0010
             // decision 7): logged with the worker, never the path.
             tracing::debug!(worker = %worker.name, task_id = %id, "Worker reads task content");
-            content::file_response(&storage, &path, &method, &headers, false).await
+            content::file_response(&storage, &path, &method, &headers, false)
+                .await
+                .map_err(vanished_is_conflict)
         }
         // Like core's own run: content garbage-collected meanwhile leaves
         // nothing to do — the task is done, and the 404 tells the worker to
@@ -101,6 +105,17 @@ pub(super) async fn result_handler(
     Ok(message("Result stored"))
 }
 
+/// The file vanished or was replaced after `locate` (a 404 from the read
+/// API): transient, like `Source::Stale` — the retry locates it anew.
+fn vanished_is_conflict(e: ApiError) -> ApiError {
+    match e {
+        ApiError::NotFound { .. } | ApiError::NotFoundMsg { .. } => {
+            conflict("Task content changed while being read")
+        }
+        other => other,
+    }
+}
+
 fn parse_result(body: &[u8]) -> Result<TaskResult, ApiError> {
     let envelope: Envelope<TaskResult> =
         serde_json::from_slice(body).map_err(|e| bad_request(format!("Invalid result: {e}")))?;
@@ -123,5 +138,18 @@ mod tests {
         assert!(parse_result(br#"{"v":2,"kind":"metadata"}"#).is_err());
         assert!(parse_result(br#"{"v":1,"kind":"thumbnails"}"#).is_err());
         assert!(parse_result(b"not json").is_err());
+    }
+
+    #[test]
+    fn a_vanished_file_is_a_conflict_not_a_lost_lease() {
+        let status = |e: ApiError| axum::response::IntoResponse::into_response(e).status();
+        assert_eq!(
+            status(vanished_is_conflict(not_found_msg("File not found"))),
+            axum::http::StatusCode::CONFLICT
+        );
+        assert_eq!(
+            status(vanished_is_conflict(bad_request("x"))),
+            axum::http::StatusCode::BAD_REQUEST
+        );
     }
 }

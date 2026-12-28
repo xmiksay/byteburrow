@@ -86,7 +86,9 @@ pub struct Metadata;
 /// usually suffices.
 const HEAD_BYTES: u64 = 256 * 1024;
 /// Largest image read whole when the head is not enough (other containers
-/// may keep EXIF anywhere). Beyond it the result is empty.
+/// may keep EXIF anywhere). A larger one fails permanently — visible in
+/// `task.last_error` — rather than storing an empty result core's own
+/// fallback (which reads any size) would not have.
 const MAX_FULL_BYTES: u64 = 256 * 1024 * 1024;
 
 impl Op for Metadata {
@@ -105,7 +107,13 @@ impl Op for Metadata {
                 return Ok(TaskResult::Metadata(found));
             }
             if task.size > MAX_FULL_BYTES {
-                return empty();
+                return Err(OpError::permanent(format!(
+                    "no EXIF in the first {} KiB and the image ({} bytes) is over the \
+                     worker's {} MiB full-read limit",
+                    HEAD_BYTES / 1024,
+                    task.size,
+                    MAX_FULL_BYTES / (1024 * 1024)
+                )));
             }
         }
         let full = core.content(task.task_id, None, MAX_FULL_BYTES)?;
@@ -202,6 +210,22 @@ mod tests {
         let out = Metadata.run(&assignment("image/png", 18), &fake).unwrap();
         assert_eq!(out, TaskResult::Metadata(Default::default()));
         assert_eq!(*fake.requests.lock().unwrap(), vec![None]);
+    }
+
+    #[test]
+    fn a_huge_image_without_exif_in_its_head_fails_permanently() {
+        let fake = Fake {
+            data: vec![0u8; 1024],
+            requests: Mutex::default(),
+        };
+        let err = Metadata
+            .run(
+                &assignment("image/tiff", MAX_FULL_BYTES as usize + 1),
+                &fake,
+            )
+            .unwrap_err();
+        assert!(!err.retryable && !err.lease_lost, "{err:?}");
+        assert_eq!(*fake.requests.lock().unwrap(), vec![Some(0..HEAD_BYTES)]);
     }
 
     #[test]

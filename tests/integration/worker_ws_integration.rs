@@ -334,3 +334,43 @@ fn leases_follow_the_connection_and_stay_with_their_worker() {
         db.close().await.expect("close scratch db");
     });
 }
+
+#[test]
+fn an_expired_lease_frees_its_slot_on_a_live_connection() {
+    runtime().block_on(async {
+        let (_scratch, db, addr, _state) = server().await;
+        let owner = make_user(&db, "expired", "pw").await;
+        let (stor, root) = make_storage(&db, &owner).await;
+        let storage = Storage::new(stor);
+        let (_, token) = new_worker(&db, "expired").await;
+
+        let mut socket = connect(addr, &token, 1).await;
+        let one = put_image(&db, &storage, "one.jpg").await;
+        let first = next_assign(&mut socket).await;
+        assert_eq!(first.task_id, metadata_task(&db, &one).await.id);
+        let two = put_image(&db, &storage, "two.jpg").await;
+
+        // The worker dropped the task silently (a lease-lost 404) and never
+        // heartbeated: once the lease lapses, the slot is free again even
+        // though the row still names this worker.
+        use sea_orm::ConnectionTrait;
+        db.execute_raw(sea_orm::Statement::from_sql_and_values(
+            sea_orm::DbBackend::Postgres,
+            "UPDATE task SET lease_until = now() - interval '1 second' WHERE id = $1",
+            [first.task_id.into()],
+        ))
+        .await
+        .expect("expire the lease");
+        queue::wake();
+        let next = next_assign(&mut socket).await;
+        let two_task = metadata_task(&db, &two).await;
+        assert!(
+            [first.task_id, two_task.id].contains(&next.task_id),
+            "an assignment after the lease lapsed"
+        );
+
+        drop(socket);
+        std::fs::remove_dir_all(root).ok();
+        db.close().await.expect("close scratch db");
+    });
+}

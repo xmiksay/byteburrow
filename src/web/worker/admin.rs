@@ -12,7 +12,8 @@ use axum::{
 };
 use chrono::{DateTime, Utc};
 use sea_orm::{
-    ColumnTrait, EntityTrait, PaginatorTrait, QueryFilter, QueryOrder, SqlErr, TransactionTrait,
+    ColumnTrait, EntityTrait, PaginatorTrait, QueryFilter, QueryOrder, QuerySelect, SqlErr,
+    TransactionTrait,
 };
 use secrecy::SecretString;
 use serde::{Deserialize, Serialize};
@@ -200,8 +201,20 @@ async fn revoke_worker_handler(
 /// Delete worker `id`, returning its leases to the queue in the same
 /// transaction. `false` when there was no such worker. (A live connection
 /// in another process notices within its keepalive interval.)
+///
+/// The worker row is locked first: a live session's claim sets
+/// `task.worker_id`, whose FK check takes a key-share lock on that row, so a
+/// claim committed before the lock is released below and one after it
+/// fails on the deleted row — no task is left leased to nobody.
 pub async fn revoke(db: &sea_orm::DatabaseConnection, id: Uuid) -> Result<bool, sea_orm::DbErr> {
     let txn = db.begin().await?;
+    let locked = worker::Entity::find_by_id(id)
+        .lock_exclusive()
+        .one(&txn)
+        .await?;
+    if locked.is_none() {
+        return Ok(false);
+    }
     queue::release_worker(&txn, id).await?;
     let res = worker::Entity::delete_by_id(id).exec(&txn).await?;
     txn.commit().await?;

@@ -42,7 +42,9 @@ Environment variables (a `.env` file in the working directory is read too):
 | `BYTEBURROW_WORKER__RECONNECT_MAX_SECS` | No | `60` | Longest reconnect delay |
 
 An unknown `BYTEBURROW_WORKER__*` variable is an error (a typo must not go
-unnoticed). Logging uses `RUST_LOG` (default `byteburrow_worker=info`).
+unnoticed). TLS (`https://`/`wss://`) trusts the public webpki roots only:
+core must present a publicly trusted certificate — there is no custom-CA
+option yet. On a trusted LAN or a WireGuard tunnel use `http://`/`ws://`. Logging uses `RUST_LOG` (default `byteburrow_worker=info`).
 
 ## Protocol
 
@@ -64,10 +66,12 @@ core and the worker.
   connection silent for 90 s.
 - **Data — plain HTTP(S)**, same Bearer token, valid only for a task leased
   to this worker (404 otherwise — the worker drops the task without a
-  `fail`; 409 = content being re-hashed, retried):
+  `fail`; 409 = content being re-hashed or changed while read, retried):
   - `GET /api/worker/tasks/{id}/content` — the file, `Range` supported (the
     `metadata` op fetches the first 256 KiB and reads the whole file only
-    when the EXIF block is not in it);
+    when the EXIF block is not in it — up to 256 MiB; a larger image with
+    no EXIF in its head fails permanently, where core's own fallback would
+    read it whole);
   - `POST /api/worker/tasks/{id}/result` — `application/json`
     `{"v": 1, "kind": "metadata", "latitude", "longitude", "date_unix",
     "custom": {"exif": {…}}}`. Binary results (thumbnails) will use

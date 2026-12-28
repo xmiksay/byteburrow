@@ -145,6 +145,11 @@ impl Session<'_> {
         let mut wake = queue::subscribe();
         let mut keepalive = tokio::time::interval(KEEPALIVE);
         keepalive.tick().await;
+        // A persistent interval, not a per-iteration timeout: frames and
+        // refills must not keep postponing the poll.
+        let mut poll = tokio::time::interval(POLL);
+        poll.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        poll.tick().await;
         let mut heard = Instant::now();
         self.fill(socket).await?;
         loop {
@@ -166,7 +171,11 @@ impl Session<'_> {
                     }
                 }
                 _ = reg.signals.refill.notified() => self.fill(socket).await?,
-                _ = queue::wait_for_work(&mut wake, POLL) => self.fill(socket).await?,
+                changed = wake.changed() => {
+                    changed.context("queue wake channel closed")?;
+                    self.fill(socket).await?;
+                }
+                _ = poll.tick() => self.fill(socket).await?,
                 _ = keepalive.tick() => {
                     if heard.elapsed() > SILENT_LIMIT {
                         bail!("worker silent for {}s", heard.elapsed().as_secs());
