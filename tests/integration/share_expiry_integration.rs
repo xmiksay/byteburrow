@@ -22,6 +22,7 @@
 
 use crate::common;
 use common::{runtime, test_db};
+use uuid::Uuid;
 
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
@@ -105,7 +106,7 @@ async fn body_string(res: axum::response::Response) -> String {
 /// inside it, and the DB rows for storage + directory entry. Returns
 /// `(storage_id, owner_bearer_token, test_dir)`; the temp dir is left in
 /// place for the lifetime of the test, like the sibling fixtures.
-async fn setup_storage(db: &DatabaseConnection) -> (i32, String, std::path::PathBuf) {
+async fn setup_storage(db: &DatabaseConnection) -> (Uuid, String, std::path::PathBuf) {
     let owner = make_user(db, "owner").await;
     let grp = make_group(db).await;
 
@@ -128,7 +129,7 @@ async fn setup_storage(db: &DatabaseConnection) -> (i32, String, std::path::Path
     .await
     .expect("insert storage");
 
-    let now = Utc::now().naive_utc();
+    let now = Utc::now();
     entry::ActiveModel {
         storage_id: Set(stor.id),
         user_id: Set(owner.id),
@@ -155,9 +156,9 @@ async fn setup_storage(db: &DatabaseConnection) -> (i32, String, std::path::Path
 async fn create_public_share(
     app: &axum::Router,
     bearer: &str,
-    storage_id: i32,
+    storage_id: Uuid,
     expires_in_days: serde_json::Value,
-) -> (i32, String) {
+) -> (Uuid, String) {
     let req = Request::builder()
         .uri(format!("/api/storage/{storage_id}/shares?path=shared"))
         .method("POST")
@@ -182,7 +183,11 @@ async fn create_public_share(
     assert_eq!(res.status(), StatusCode::OK, "share creation must succeed");
 
     let body: serde_json::Value = serde_json::from_str(&body_string(res).await).unwrap();
-    let share_id = body["id"].as_i64().expect("share id") as i32;
+    let share_id = body["id"]
+        .as_str()
+        .expect("share id")
+        .parse::<Uuid>()
+        .expect("uuid id");
     let token = body["token"]
         .as_str()
         .expect("create response must include the plaintext token")
@@ -194,8 +199,8 @@ async fn create_public_share(
 /// `shared::ActiveModel`) — the "time has passed" step of the fixture.
 async fn set_expires_at(
     db: &DatabaseConnection,
-    share_id: i32,
-    expires_at: Option<chrono::NaiveDateTime>,
+    share_id: Uuid,
+    expires_at: Option<chrono::DateTime<chrono::Utc>>,
 ) {
     let mut active: shared::ActiveModel = shared::Entity::find_by_id(share_id)
         .one(db)
@@ -231,17 +236,12 @@ fn expired_share_returns_410_gone_on_share_index() {
             .expires_at
             .expect("expires_in_days=7 must set expires_at");
         assert!(
-            expires_at > Utc::now().naive_utc(),
+            expires_at > Utc::now(),
             "fresh share must not already be expired"
         );
 
         // Backdate the row directly, as if the days had elapsed.
-        set_expires_at(
-            &db,
-            share_id,
-            Some(Utc::now().naive_utc() - chrono::Duration::hours(1)),
-        )
-        .await;
+        set_expires_at(&db, share_id, Some(Utc::now() - chrono::Duration::hours(1))).await;
 
         // Share index (file inside the shared directory): 410 + exact body.
         let req = Request::builder()
@@ -307,10 +307,7 @@ fn expiry_boundary_one_second_ago_is_expired() {
         let (share_id, token) =
             create_public_share(&app, &owner_token, storage_id, serde_json::json!(7)).await;
 
-        for expires_at in [
-            Utc::now().naive_utc() - chrono::Duration::seconds(1),
-            Utc::now().naive_utc(),
-        ] {
+        for expires_at in [Utc::now() - chrono::Duration::seconds(1), Utc::now()] {
             set_expires_at(&db, share_id, Some(expires_at)).await;
 
             let req = Request::builder()

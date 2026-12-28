@@ -5,8 +5,8 @@ use sea_orm::entity::prelude::*;
 #[derive(Clone, PartialEq, DeriveEntityModel, Eq)]
 #[sea_orm(table_name = "user")]
 pub struct Model {
-    #[sea_orm(primary_key, auto_increment = true)]
-    pub id: i32,
+    #[sea_orm(primary_key, auto_increment = false)]
+    pub id: Uuid,
     pub name: String,
     pub description: Option<String>,
     pub username: String,
@@ -28,7 +28,7 @@ impl Related<super::group::Entity> for Entity {
     }
 }
 
-impl ActiveModelBehavior for ActiveModel {}
+super::uuid_pk_behavior!();
 
 impl std::fmt::Debug for Model {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -51,7 +51,7 @@ mod tests {
     #[test]
     fn debug_redacts_password_hash() {
         let user = Model {
-            id: 1,
+            id: Uuid::from_u128(1),
             name: "n".into(),
             description: None,
             username: "u".into(),

@@ -21,12 +21,13 @@ use sea_orm::{
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::sync::Arc;
+use uuid::Uuid;
 
 // The counts cover only faces the caller sees (#109).
 /// A named person faces can be matched to.
 #[derive(Debug, Serialize, utoipa::ToSchema)]
 pub struct ContactResponse {
-    pub id: i32,
+    pub id: Uuid,
     pub name: String,
     /// Faces of this contact that are confirmed exemplars.
     pub confirmed_faces: i64,
@@ -82,8 +83,8 @@ pub(super) async fn list_contacts_handler(
     if let Some(f) = access.hash_filter(FACE_HASH, false) {
         counts = counts.filter(f);
     }
-    let counts: HashMap<i32, (i64, i64)> = counts
-        .into_tuple::<(i32, i64, i64)>()
+    let counts: HashMap<Uuid, (i64, i64)> = counts
+        .into_tuple::<(Uuid, i64, i64)>()
         .all(&state.db)
         .await?
         .into_iter()
@@ -158,7 +159,7 @@ pub(super) async fn create_contact_handler(
     put,
     path = "/api/face/contacts/{id}",
     tag = "face",
-    params(("id" = i32, Path, description = "Contact ID")),
+    params(("id" = Uuid, Path, description = "Contact ID")),
     request_body = UpdateContactRequest,
     responses(
         (status = 200, description = "Contact renamed", body = ContactResponse),
@@ -170,7 +171,7 @@ pub(super) async fn create_contact_handler(
 )]
 pub(super) async fn update_contact_handler(
     auth: Auth,
-    Path(contact_id): Path<i32>,
+    Path(contact_id): Path<Uuid>,
     State(state): State<Arc<AppState>>,
     Json(payload): Json<UpdateContactRequest>,
 ) -> Result<Json<ContactResponse>, ApiError> {
@@ -211,7 +212,7 @@ pub(super) async fn update_contact_handler(
     delete,
     path = "/api/face/contacts/{id}",
     tag = "face",
-    params(("id" = i32, Path, description = "Contact ID")),
+    params(("id" = Uuid, Path, description = "Contact ID")),
     responses(
         (status = 200, description = "Contact deleted, re-match queued", body = MessageResponse),
         (status = 403, description = "Admin access required", body = ErrorResponse),
@@ -221,7 +222,7 @@ pub(super) async fn update_contact_handler(
 )]
 pub(super) async fn delete_contact_handler(
     auth: Auth,
-    Path(contact_id): Path<i32>,
+    Path(contact_id): Path<Uuid>,
     State(state): State<Arc<AppState>>,
 ) -> Result<Json<MessageResponse>, ApiError> {
     require_admin(&auth)?;

@@ -6,9 +6,9 @@ use sea_orm::entity::prelude::*;
 #[derive(Clone, PartialEq, DeriveEntityModel, Eq)]
 #[sea_orm(table_name = "app_password")]
 pub struct Model {
-    #[sea_orm(primary_key, auto_increment = true)]
-    pub id: i32,
-    pub user_id: i32,
+    #[sea_orm(primary_key, auto_increment = false)]
+    pub id: Uuid,
+    pub user_id: Uuid,
     pub name: String,
     #[sea_orm(unique)]
     pub token_hash: String,
@@ -45,7 +45,7 @@ impl Related<super::user::Entity> for Entity {
     }
 }
 
-impl ActiveModelBehavior for ActiveModel {}
+super::uuid_pk_behavior!();
 
 #[cfg(test)]
 mod tests {
@@ -54,8 +54,8 @@ mod tests {
     #[test]
     fn debug_redacts_token_hash() {
         let m = Model {
-            id: 1,
-            user_id: 2,
+            id: Uuid::from_u128(1),
+            user_id: Uuid::from_u128(2),
             name: "phone".into(),
             token_hash: "deadbeefsecret".into(),
             created_at: chrono::Utc::now(),

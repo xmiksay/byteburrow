@@ -12,6 +12,7 @@
 
 use crate::common;
 use common::{runtime, test_db};
+use uuid::Uuid;
 
 use std::sync::Arc;
 use std::time::SystemTime;
@@ -58,7 +59,7 @@ async fn create_test_user(db: &DatabaseConnection, username: &str) -> (user::Mod
 
 /// Create a group and return its id. Storages reference a default_group via
 /// FK, so we need a real row.
-async fn create_test_group(db: &DatabaseConnection, name: &str) -> i32 {
+async fn create_test_group(db: &DatabaseConnection, name: &str) -> Uuid {
     use byteburrow::entity::group;
     let g = group::ActiveModel {
         name: Set(name.to_string()),
@@ -74,8 +75,8 @@ async fn create_test_group(db: &DatabaseConnection, name: &str) -> i32 {
 /// A fresh temp-dir-backed storage owned by `user_id`.
 async fn create_test_storage(
     db: &DatabaseConnection,
-    user_id: i32,
-    group_id: i32,
+    user_id: Uuid,
+    group_id: Uuid,
     label: &str,
 ) -> storage::Model {
     let unique = SystemTime::now()

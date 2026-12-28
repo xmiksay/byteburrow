@@ -107,7 +107,7 @@ fn written_image_gets_metadata_task_that_extracts_exif() {
         assert!((lat - (50.0 + 5.0 / 60.0)).abs() < 1e-9, "lat {lat}");
         assert!((lon - (14.0 + 25.0 / 60.0)).abs() < 1e-9, "lon {lon}");
         assert_eq!(
-            row.date.map(|d| d.and_utc().timestamp()),
+            row.date.map(|d| d.timestamp()),
             Some(1_623_758_400),
             "2021-06-15 12:00:00 UTC"
         );

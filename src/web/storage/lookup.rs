@@ -15,12 +15,13 @@ use sea_orm::EntityTrait;
 use std::sync::Arc;
 use tokio::fs;
 use tracing::instrument;
+use uuid::Uuid;
 
 /// Meta response
 #[derive(Debug, serde::Serialize, utoipa::ToSchema)]
 pub struct MetaResponse {
     pub hash: String,
-    pub tags: Vec<i32>,
+    pub tags: Vec<Uuid>,
     pub keywords: Vec<String>,
     pub custom: serde_json::Value,
 }

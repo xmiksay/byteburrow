@@ -21,7 +21,7 @@ async fn file_share(
     path: &str,
     can_write: bool,
 ) -> String {
-    let now = Utc::now().naive_utc();
+    let now = Utc::now();
     let e = entry::ActiveModel {
         storage_id: Set(stor.id),
         user_id: Set(stor.default_user),

@@ -4,6 +4,7 @@
 //! (`Config`, rate limiters, credential cache) is set up here once and
 //! fixtures use unique names ([`uniq`]).
 #![allow(dead_code)]
+use uuid::Uuid;
 
 #[path = "../../../src/test_db_guard.rs"]
 mod test_db_guard;
@@ -151,8 +152,8 @@ pub async fn share_dir(
     path: &str,
     recipient: &user::Model,
     can_write: bool,
-) -> i32 {
-    let now = Utc::now().naive_utc();
+) -> Uuid {
+    let now = Utc::now();
     let e = dir_entry(db, stor, path).await;
     shared::ActiveModel {
         path_id: Set(e.id),
@@ -182,7 +183,7 @@ pub async fn dir_entry(db: &DatabaseConnection, stor: &storage::Model, path: &st
     {
         return e;
     }
-    let now = Utc::now().naive_utc();
+    let now = Utc::now();
     entry::ActiveModel {
         storage_id: Set(stor.id),
         user_id: Set(stor.default_user),
@@ -218,7 +219,7 @@ pub async fn public_share(
         user_ids: Set(vec![]),
         group_ids: Set(vec![]),
         expires_at: Set(None),
-        created_at: Set(Utc::now().naive_utc()),
+        created_at: Set(Utc::now()),
         ..Default::default()
     }
     .insert(db)
@@ -321,4 +322,10 @@ pub async fn run_task(
         tokio::time::sleep(std::time::Duration::from_millis(50)).await;
     }
     panic!("task ({kind}, {params_key}) never finished");
+}
+
+/// A JSON id field (a UUID string, #93) as a `Uuid`; `None` when absent or
+/// not a UUID.
+pub fn json_uuid(v: &serde_json::Value) -> Option<uuid::Uuid> {
+    v.as_str()?.parse().ok()
 }

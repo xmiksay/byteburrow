@@ -6,6 +6,7 @@
 //! all confined — while storage owners and default-group members are not.
 
 use crate::common;
+use uuid::Uuid;
 
 use axum::body::Body;
 use axum::http::{HeaderName, Method, Request, StatusCode, header};
@@ -18,7 +19,7 @@ use std::os::unix::fs::symlink;
 struct Fixture {
     db: sea_orm::DatabaseConnection,
     root: std::path::PathBuf,
-    sid: i32,
+    sid: Uuid,
     owner: String,
     /// User recipient of the writable share `album/` (Bearer, DAV Basic).
     recipient: String,
@@ -72,7 +73,7 @@ async fn fixture() -> Fixture {
         user_ids: Set(vec![]),
         group_ids: Set(vec![grp.id]),
         expires_at: Set(None),
-        created_at: Set(Utc::now().naive_utc()),
+        created_at: Set(Utc::now()),
         ..Default::default()
     }
     .insert(&db)
@@ -95,7 +96,7 @@ async fn fixture() -> Fixture {
 async fn join(
     db: &sea_orm::DatabaseConnection,
     user: &byteburrow::entity::user::Model,
-    group: i32,
+    group: Uuid,
 ) {
     group_user::ActiveModel {
         user_id: Set(user.id),
@@ -169,7 +170,7 @@ fn an_expired_share_grants_its_recipient_nothing() {
         std::fs::write(f.root.join("old/x.txt"), "x").expect("write");
         let id = share_dir(db, &stor, "old", &recipient, true).await;
         let mut share: shared::ActiveModel = shared_by_id(db, id).await.into();
-        share.expires_at = Set(Some(Utc::now().naive_utc() - chrono::Duration::days(1)));
+        share.expires_at = Set(Some(Utc::now() - chrono::Duration::days(1)));
         share.update(db).await.expect("expire");
 
         let who = bearer(db, &recipient).await;
@@ -345,7 +346,7 @@ fn moves_copies_and_new_dirs_cannot_land_behind_a_link() {
     });
 }
 
-async fn storage_model(db: &sea_orm::DatabaseConnection, id: i32) -> storage::Model {
+async fn storage_model(db: &sea_orm::DatabaseConnection, id: Uuid) -> storage::Model {
     use sea_orm::EntityTrait;
     storage::Entity::find_by_id(id)
         .one(db)
@@ -354,7 +355,7 @@ async fn storage_model(db: &sea_orm::DatabaseConnection, id: i32) -> storage::Mo
         .expect("storage")
 }
 
-async fn shared_by_id(db: &sea_orm::DatabaseConnection, id: i32) -> shared::Model {
+async fn shared_by_id(db: &sea_orm::DatabaseConnection, id: Uuid) -> shared::Model {
     use sea_orm::EntityTrait;
     shared::Entity::find_by_id(id)
         .one(db)

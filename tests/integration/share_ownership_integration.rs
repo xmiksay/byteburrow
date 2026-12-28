@@ -9,6 +9,7 @@
 
 use crate::common;
 use common::{runtime, test_db};
+use uuid::Uuid;
 
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
@@ -57,7 +58,7 @@ async fn make_group(db: &DatabaseConnection) -> group::Model {
     .expect("insert group")
 }
 
-async fn make_storage(db: &DatabaseConnection, owner: i32, default_group: i32) -> storage::Model {
+async fn make_storage(db: &DatabaseConnection, owner: Uuid, default_group: Uuid) -> storage::Model {
     storage::ActiveModel {
         name: Set(format!("so_storage_{}", uniq())),
         description: Set(None),
@@ -74,11 +75,11 @@ async fn make_storage(db: &DatabaseConnection, owner: i32, default_group: i32) -
 
 async fn make_entry(
     db: &DatabaseConnection,
-    storage_id: i32,
-    owner: i32,
-    owning_group: i32,
+    storage_id: Uuid,
+    owner: Uuid,
+    owning_group: Uuid,
 ) -> entry::Model {
-    let now = chrono::Utc::now().naive_utc();
+    let now = chrono::Utc::now();
     entry::ActiveModel {
         storage_id: Set(storage_id),
         user_id: Set(owner),
@@ -365,8 +366,8 @@ fn my_shares_are_keyed_on_creator_not_entry_ownership() {
         assert_eq!(res.status(), StatusCode::OK);
         let created: serde_json::Value =
             serde_json::from_str(&body_string(res).await).expect("parse share response");
-        assert_eq!(created["owner_id"], owner_id);
-        let share_id = created["id"].as_i64().expect("share id");
+        assert_eq!(created["owner_id"], owner_id.to_string());
+        let share_id = common::json_uuid(&created["id"]).expect("share id");
 
         // Owner's "my shares" includes it.
         let req = Request::builder()
@@ -381,7 +382,7 @@ fn my_shares_are_keyed_on_creator_not_entry_ownership() {
         assert!(
             owner_shares
                 .iter()
-                .any(|s| s["id"].as_i64() == Some(share_id)),
+                .any(|s| common::json_uuid(&s["id"]) == Some(share_id)),
             "owner's my-shares must contain the share they created"
         );
 
@@ -399,7 +400,7 @@ fn my_shares_are_keyed_on_creator_not_entry_ownership() {
         assert!(
             !member_shares
                 .iter()
-                .any(|s| s["id"].as_i64() == Some(share_id)),
+                .any(|s| common::json_uuid(&s["id"]) == Some(share_id)),
             "a non-creator must not see the share in their my-shares"
         );
     });
@@ -415,7 +416,7 @@ fn update_and_delete_share_reject_non_owner_and_allow_owner() {
         let stor = make_storage(&db, owner.id, grp.id).await;
         let ent = make_entry(&db, stor.id, owner.id, grp.id).await;
 
-        let now = chrono::Utc::now().naive_utc();
+        let now = chrono::Utc::now();
         let share = shared::ActiveModel {
             path_id: Set(ent.id),
             owner_id: Set(owner.id),

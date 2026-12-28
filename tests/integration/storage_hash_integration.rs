@@ -9,6 +9,7 @@
 
 use crate::common;
 use common::{runtime, test_db};
+use uuid::Uuid;
 
 use byteburrow::entity::{entry, group, storage, user};
 use byteburrow::storage::{Reconciled, Storage};
@@ -81,7 +82,7 @@ async fn make_storage(db: &DatabaseConnection) -> (Storage, std::path::PathBuf) 
     (Storage::new(model), root)
 }
 
-async fn reload(db: &DatabaseConnection, id: i32) -> entry::Model {
+async fn reload(db: &DatabaseConnection, id: Uuid) -> entry::Model {
     entry::Entity::find()
         .filter(entry::Column::Id.eq(id))
         .one(db)

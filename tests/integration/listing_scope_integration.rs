@@ -250,7 +250,10 @@ fn an_expired_share_shows_neither_index_nor_storage() {
         assert!(reaches(access), "a valid share reaches its subtree");
         let recipient = bearer(&f.db, &f.recipient).await;
         let (_, list) = f.get(&recipient, "/api/storage?per_page=200").await;
-        assert!(list.contains(&format!("\"id\":{},", f.stor.id)), "{list}");
+        assert!(
+            list.contains(&format!("\"id\":\"{}\",", f.stor.id)),
+            "{list}"
+        );
 
         let album = dir_entry(&f.db, &f.stor, "album").await;
         let shares = shared::Entity::find()
@@ -263,14 +266,17 @@ fn an_expired_share_shows_neither_index_nor_storage() {
             .filter(|s| s.user_ids.contains(&f.recipient.id))
         {
             let mut active = share.into_active_model();
-            let past = chrono::Utc::now().naive_utc() - chrono::Duration::hours(1);
+            let past = chrono::Utc::now() - chrono::Duration::hours(1);
             active.expires_at = Set(Some(past));
             active.update(&f.db).await.expect("expire");
         }
         let access = ContentAccess::load(&auth, &f.db).await.expect("access");
         assert!(!reaches(access), "an expired share reaches nothing");
         let (_, list) = f.get(&recipient, "/api/storage?per_page=200").await;
-        assert!(!list.contains(&format!("\"id\":{},", f.stor.id)), "{list}");
+        assert!(
+            !list.contains(&format!("\"id\":\"{}\",", f.stor.id)),
+            "{list}"
+        );
         let index = format!("/api/storage/{}/index/album/", f.stor.id);
         let app_pw = app_password_basic(&f.db, &f.recipient).await;
         assert_eq!(f.get(&app_pw, &index).await.0, StatusCode::FORBIDDEN);

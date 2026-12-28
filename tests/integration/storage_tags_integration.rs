@@ -8,6 +8,7 @@
 
 use crate::common;
 use common::{runtime, test_db};
+use uuid::Uuid;
 
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
@@ -25,6 +26,11 @@ use tower::ServiceExt;
 static COUNTER: AtomicU32 = AtomicU32::new(0);
 
 /// Unique suffix so parallel tests don't collide on unique columns.
+/// A tag id. `meta.tags` holds ids without an FK, so these need no tag rows.
+fn tag(n: u128) -> Uuid {
+    Uuid::from_u128(n)
+}
+
 fn uniq() -> u32 {
     COUNTER.fetch_add(1, Ordering::Relaxed)
 }
@@ -65,7 +71,7 @@ fn storage_root() -> std::path::PathBuf {
     root
 }
 
-async fn make_storage(db: &DatabaseConnection, owner: i32, default_group: i32) -> storage::Model {
+async fn make_storage(db: &DatabaseConnection, owner: Uuid, default_group: Uuid) -> storage::Model {
     storage::ActiveModel {
         name: Set(format!("st_storage_{}", uniq())),
         description: Set(None),
@@ -84,12 +90,12 @@ async fn make_storage(db: &DatabaseConnection, owner: i32, default_group: i32) -
 /// `meta`, keyed by the entry's hash).
 async fn make_entry(
     db: &DatabaseConnection,
-    storage_id: i32,
-    owner: i32,
-    owning_group: i32,
+    storage_id: Uuid,
+    owner: Uuid,
+    owning_group: Uuid,
     hash: Option<Vec<u8>>,
 ) -> entry::Model {
-    let now = chrono::Utc::now().naive_utc();
+    let now = chrono::Utc::now();
     entry::ActiveModel {
         storage_id: Set(storage_id),
         user_id: Set(owner),
@@ -154,7 +160,7 @@ fn owner_can_update_tags_on_a_hashed_entry() {
             .header("Authorization", format!("Bearer {owner_token}"))
             .header("Content-Type", "application/json")
             .body(Body::from(
-                serde_json::json!({ "tags": [1, 2] }).to_string(),
+                serde_json::json!({ "tags": [tag(1), tag(2)] }).to_string(),
             ))
             .unwrap();
         let res = app.clone().oneshot(req).await.unwrap();
@@ -165,7 +171,7 @@ fn owner_can_update_tags_on_a_hashed_entry() {
             .await
             .expect("query meta")
             .expect("meta row created");
-        assert_eq!(saved.tags, vec![1, 2]);
+        assert_eq!(saved.tags, vec![tag(1), tag(2)]);
     });
 }
 
@@ -181,7 +187,7 @@ fn updating_tags_preserves_existing_keywords_and_custom() {
 
         meta::ActiveModel {
             hash: Set(hash.clone()),
-            tags: Set(vec![9]),
+            tags: Set(vec![tag(9)]),
             keywords: Set(vec!["sunset".to_string()]),
             custom: Set(serde_json::json!({"faces": 2})),
         }
@@ -200,7 +206,9 @@ fn updating_tags_preserves_existing_keywords_and_custom() {
             .method("PUT")
             .header("Authorization", format!("Bearer {owner_token}"))
             .header("Content-Type", "application/json")
-            .body(Body::from(serde_json::json!({ "tags": [3] }).to_string()))
+            .body(Body::from(
+                serde_json::json!({ "tags": [tag(3)] }).to_string(),
+            ))
             .unwrap();
         let res = app.clone().oneshot(req).await.unwrap();
         assert_eq!(res.status(), StatusCode::OK, "{}", body_string(res).await);
@@ -210,7 +218,7 @@ fn updating_tags_preserves_existing_keywords_and_custom() {
             .await
             .expect("query meta")
             .expect("meta row still exists");
-        assert_eq!(saved.tags, vec![3]);
+        assert_eq!(saved.tags, vec![tag(3)]);
         assert_eq!(saved.keywords, vec!["sunset".to_string()]);
         assert_eq!(saved.custom, serde_json::json!({"faces": 2}));
     });
@@ -236,7 +244,9 @@ fn updating_tags_on_an_unhashed_entry_is_rejected() {
             .method("PUT")
             .header("Authorization", format!("Bearer {owner_token}"))
             .header("Content-Type", "application/json")
-            .body(Body::from(serde_json::json!({ "tags": [1] }).to_string()))
+            .body(Body::from(
+                serde_json::json!({ "tags": [tag(1)] }).to_string(),
+            ))
             .unwrap();
         let res = app.clone().oneshot(req).await.unwrap();
         assert_eq!(
@@ -270,7 +280,9 @@ fn non_owner_without_access_cannot_update_tags() {
             .method("PUT")
             .header("Authorization", format!("Bearer {stranger_token}"))
             .header("Content-Type", "application/json")
-            .body(Body::from(serde_json::json!({ "tags": [1] }).to_string()))
+            .body(Body::from(
+                serde_json::json!({ "tags": [tag(1)] }).to_string(),
+            ))
             .unwrap();
         let res = app.clone().oneshot(req).await.unwrap();
         assert_eq!(
@@ -294,7 +306,7 @@ fn writable_share_can_update_tags_but_read_only_share_cannot() {
         let grp = make_group(&db).await;
         let stor = make_storage(&db, owner.id, grp.id).await;
 
-        let now = chrono::Utc::now().naive_utc();
+        let now = chrono::Utc::now();
         let dir_path = format!("st_dir_{}", uniq());
         std::fs::create_dir_all(std::path::Path::new(&stor.path).join(&dir_path))
             .expect("create shared directory");
@@ -361,7 +373,9 @@ fn writable_share_can_update_tags_but_read_only_share_cannot() {
             .method("PUT")
             .header("Authorization", format!("Bearer {recipient_token}"))
             .header("Content-Type", "application/json")
-            .body(Body::from(serde_json::json!({ "tags": [1] }).to_string()))
+            .body(Body::from(
+                serde_json::json!({ "tags": [tag(1)] }).to_string(),
+            ))
             .unwrap();
         let res = app.clone().oneshot(req).await.unwrap();
         assert_eq!(
@@ -395,7 +409,7 @@ fn writable_share_can_update_tags_but_read_only_share_cannot() {
             .header("Authorization", format!("Bearer {recipient_token}"))
             .header("Content-Type", "application/json")
             .body(Body::from(
-                serde_json::json!({ "tags": [4, 5] }).to_string(),
+                serde_json::json!({ "tags": [tag(4), tag(5)] }).to_string(),
             ))
             .unwrap();
         let res = app.clone().oneshot(req).await.unwrap();
@@ -406,6 +420,6 @@ fn writable_share_can_update_tags_but_read_only_share_cannot() {
             .await
             .expect("query meta")
             .expect("meta row created");
-        assert_eq!(saved.tags, vec![4, 5]);
+        assert_eq!(saved.tags, vec![tag(4), tag(5)]);
     });
 }

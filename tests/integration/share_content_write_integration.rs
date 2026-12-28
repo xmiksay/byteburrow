@@ -107,7 +107,7 @@ fn a_face_outside_reach_answers_like_a_missing_one() {
         c.share("docs", &[r.id], &[], true, None).await;
         let auth = bearer(&c.db, &r).await;
         let h = [("authorization", auth.as_str())];
-        let missing = c.faces.values().max().expect("faces") + 1_000_000;
+        let missing = uuid::Uuid::now_v7();
         for face in [missing, c.faces["b"], c.faces["secret"]] {
             for (method, uri) in [
                 ("PUT", format!("/api/face/refs/{face}/assignment")),

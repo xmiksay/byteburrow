@@ -7,6 +7,7 @@ use anyhow::{Context, anyhow, bail};
 use clap::Subcommand;
 use sea_orm::{ActiveModelTrait, DatabaseConnection, EntityTrait, Set};
 use std::collections::HashMap;
+use uuid::Uuid;
 
 #[derive(Debug, Subcommand)]
 pub enum FaceCommand {
@@ -16,7 +17,7 @@ pub enum FaceCommand {
     /// is this contact and assign them to it (unconfirmed).
     Match {
         /// Contact ID to test candidate faces against
-        contact_id: i32,
+        contact_id: Uuid,
         /// Similarity threshold (0.0-1.0). Defaults to the configured
         /// `face_match_threshold`.
         #[arg(short, long)]
@@ -68,7 +69,7 @@ pub async fn run(command: FaceCommand) -> anyhow::Result<()> {
     }
 }
 
-async fn contact_names(db: &DatabaseConnection) -> anyhow::Result<HashMap<i32, String>> {
+async fn contact_names(db: &DatabaseConnection) -> anyhow::Result<HashMap<Uuid, String>> {
     let contacts = contact::Entity::find()
         .all(db)
         .await
@@ -76,7 +77,7 @@ async fn contact_names(db: &DatabaseConnection) -> anyhow::Result<HashMap<i32, S
     Ok(contacts.into_iter().map(|c| (c.id, c.name)).collect())
 }
 
-fn contact_name(names: &HashMap<i32, String>, id: Option<i32>) -> &str {
+fn contact_name(names: &HashMap<Uuid, String>, id: Option<Uuid>) -> &str {
     id.and_then(|id| names.get(&id))
         .map(String::as_str)
         .unwrap_or("-")
@@ -120,7 +121,7 @@ async fn list(db: &DatabaseConnection) -> anyhow::Result<()> {
 
 async fn match_contact(
     db: &DatabaseConnection,
-    contact_id: i32,
+    contact_id: Uuid,
     params: MatchParams,
 ) -> anyhow::Result<()> {
     let contact = contact::Entity::find_by_id(contact_id)
@@ -136,7 +137,7 @@ async fn match_contact(
         .all(db)
         .await
         .context("listing face references")?;
-    let confirmed: Vec<(i32, &face_reference::Model, Vec<f32>)> = all_refs
+    let confirmed: Vec<(Uuid, &face_reference::Model, Vec<f32>)> = all_refs
         .iter()
         .filter(|r| r.confirmed)
         .filter_map(|r| {

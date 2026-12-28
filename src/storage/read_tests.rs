@@ -3,15 +3,16 @@
 use super::*;
 use crate::entity::storage;
 use futures_util::TryStreamExt;
+use uuid::Uuid;
 
 fn local(root: &std::path::Path) -> Storage {
     Storage::new(storage::Model {
-        id: 1,
+        id: Uuid::from_u128(1),
         name: "t".into(),
         description: None,
         path: root.to_string_lossy().into_owned(),
-        default_user: 1,
-        default_group: 1,
+        default_user: Uuid::from_u128(1),
+        default_group: Uuid::from_u128(1),
         ignore_patterns: String::new(),
     })
 }

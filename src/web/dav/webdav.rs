@@ -11,6 +11,7 @@ use axum::{
     response::{IntoResponse, Response},
 };
 use std::sync::Arc;
+use uuid::Uuid;
 
 use crate::auth::Auth;
 use crate::storage::{Storage, WriteError};
@@ -60,7 +61,7 @@ pub async fn root_handler() -> impl IntoResponse {
 pub async fn dispatch_root(
     auth: Auth,
     State(state): State<Arc<AppState>>,
-    AxumPath(id): AxumPath<i32>,
+    AxumPath(id): AxumPath<Uuid>,
     request: Request,
 ) -> Result<Response, ApiError> {
     let (parts, body) = request.into_parts();
@@ -71,7 +72,7 @@ pub async fn dispatch_root(
 pub async fn dispatch(
     auth: Auth,
     State(state): State<Arc<AppState>>,
-    AxumPath((id, path)): AxumPath<(i32, String)>,
+    AxumPath((id, path)): AxumPath<(Uuid, String)>,
     request: Request,
 ) -> Result<Response, ApiError> {
     let (parts, body) = request.into_parts();
@@ -81,7 +82,7 @@ pub async fn dispatch(
 async fn dispatch_inner(
     auth: Auth,
     state: &Arc<AppState>,
-    storage_id: i32,
+    storage_id: Uuid,
     path: &str,
     method: Method,
     headers: HeaderMap,

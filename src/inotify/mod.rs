@@ -4,6 +4,7 @@
 //! cost a `stat`. Rename halves are paired so a moved file or directory keeps
 //! its rows — and with them shares and flags (`events.rs`).
 
+use uuid::Uuid;
 mod events;
 
 use crate::entity::{entry, storage};
@@ -32,13 +33,13 @@ pub struct InotifyHandler {
     db: Arc<DatabaseConnection>,
     watcher: Option<RecommendedWatcher>,
     /// entry_id -> watched entry metadata
-    watched_entries: HashMap<i32, WatchedEntry>,
+    watched_entries: HashMap<Uuid, WatchedEntry>,
     /// Signal from the web layer that watched entries changed (H12).
     notify_reload: Arc<tokio::sync::Notify>,
     queue: EventQueue,
     /// Watch only this storage's `notify` directories ([`Self::only_storage`]);
     /// `None` (production) watches every storage.
-    storage_filter: Option<i32>,
+    storage_filter: Option<Uuid>,
 }
 
 impl InotifyHandler {
@@ -55,7 +56,7 @@ impl InotifyHandler {
 
     /// Restrict the handler to one storage — for tests sharing a database
     /// with other suites, whose `notify` directories it must not reconcile.
-    pub fn only_storage(mut self, storage_id: i32) -> Self {
+    pub fn only_storage(mut self, storage_id: Uuid) -> Self {
         self.storage_filter = Some(storage_id);
         self
     }
@@ -134,7 +135,7 @@ impl InotifyHandler {
             .all(self.db.as_ref())
             .await?;
 
-        let mut new_watched: HashMap<i32, WatchedEntry> = HashMap::new();
+        let mut new_watched: HashMap<Uuid, WatchedEntry> = HashMap::new();
 
         for entry_model in notify_entries {
             let Some(storage_model) = storage::Entity::find_by_id(entry_model.storage_id)
@@ -224,7 +225,7 @@ impl InotifyHandler {
             let result = match &action {
                 Action::Rename { from, to } => match (self.locate(from), self.locate(to)) {
                     (Some((s, f)), Some((d, t))) if s.model.id == d.model.id => {
-                        info!(storage_id = s.model.id, from = %f, to = %t, "Renamed outside ByteBurrow");
+                        info!(storage_id = %s.model.id, from = %f, to = %t, "Renamed outside ByteBurrow");
                         s.reconcile_rename(db, &f, &t).await
                     }
                     (src, dst) => {

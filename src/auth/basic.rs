@@ -19,6 +19,7 @@
 use std::collections::HashMap;
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
+use uuid::Uuid;
 
 use sea_orm::{ColumnTrait, ConnectionTrait, EntityTrait, QueryFilter};
 use zeroize::Zeroizing;
@@ -39,7 +40,7 @@ pub(crate) type Verifier = fn(&str, &str) -> bool;
 
 #[derive(Clone)]
 struct Cached {
-    user_id: i32,
+    user_id: Uuid,
     password_hash: String,
     inserted: Instant,
 }
@@ -78,7 +79,7 @@ impl CredentialCache {
         }
     }
 
-    fn insert(&self, key: String, user_id: i32, password_hash: String) {
+    fn insert(&self, key: String, user_id: Uuid, password_hash: String) {
         let mut map = self.lock();
         if !map.contains_key(&key) && map.len() >= self.capacity {
             let ttl = self.ttl;

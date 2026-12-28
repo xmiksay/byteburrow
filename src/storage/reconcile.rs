@@ -6,6 +6,7 @@
 
 use std::collections::HashSet;
 use std::io;
+use uuid::Uuid;
 
 use sea_orm::{ColumnTrait, DatabaseConnection, EntityTrait, QueryFilter, TransactionTrait};
 
@@ -309,7 +310,7 @@ impl Storage {
         &self,
         db: &C,
         path: &str,
-        parent_id: Option<i32>,
+        parent_id: Option<Uuid>,
     ) -> Result<entry::Model, WriteError> {
         let stat = self.stat_entry(path).await?;
         self.insert_with_stat(db, path, parent_id, &stat).await
@@ -322,7 +323,7 @@ impl Storage {
         &self,
         db: &C,
         path: &str,
-        parent_id: Option<i32>,
+        parent_id: Option<Uuid>,
         stat: &EntryStat,
     ) -> Result<entry::Model, WriteError> {
         let row = self
@@ -333,7 +334,7 @@ impl Storage {
                     parent_id,
                     entry_type: stat.entry_type,
                     size: stat.size as i64,
-                    modified_at: stat.modified_at.naive_utc(),
+                    modified_at: stat.modified_at,
                     hash: None,
                 },
             )
@@ -357,7 +358,7 @@ impl Storage {
         &self,
         db: &C,
         path: &str,
-        parent_id: Option<i32>,
+        parent_id: Option<Uuid>,
         stat: &EntryStat,
     ) -> Result<(), WriteError> {
         self.insert_with_stat(db, path, parent_id, stat).await?;
@@ -371,7 +372,7 @@ impl Storage {
         db: &DatabaseConnection,
         sub_path: &str,
         notify: bool,
-    ) -> Result<i32, WriteError> {
+    ) -> Result<Uuid, WriteError> {
         let row = self.ensure_entry(db, sub_path).await?;
         entry::Entity::update_many()
             .col_expr(

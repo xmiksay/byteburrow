@@ -1,3 +1,4 @@
+use uuid::Uuid;
 pub mod app_password;
 pub mod basic;
 mod extract;
@@ -275,7 +276,7 @@ impl Auth {
     /// Revoke all tokens for a given user id (used after a password change,
     /// which may be performed by an admin on behalf of another user).
     pub async fn revoke_all_tokens_by_user_id<C: ConnectionTrait>(
-        user_id: i32,
+        user_id: Uuid,
         db: &C,
     ) -> Result<(), AuthError> {
         token::Entity::delete_many()
@@ -291,14 +292,17 @@ impl Auth {
 // ============================================================================
 
 /// Check if a user exists by ID
-pub async fn user_exists<C: ConnectionTrait>(user_id: i32, db: &C) -> Result<bool, sea_orm::DbErr> {
+pub async fn user_exists<C: ConnectionTrait>(
+    user_id: Uuid,
+    db: &C,
+) -> Result<bool, sea_orm::DbErr> {
     let user = user::Entity::find_by_id(user_id).one(db).await?;
     Ok(user.is_some())
 }
 
 /// Check if a group exists by ID
 pub async fn group_exists<C: ConnectionTrait>(
-    group_id: i32,
+    group_id: Uuid,
     db: &C,
 ) -> Result<bool, sea_orm::DbErr> {
     let group = group::Entity::find_by_id(group_id).one(db).await?;

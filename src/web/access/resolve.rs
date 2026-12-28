@@ -9,14 +9,15 @@ use sea_orm::{DatabaseConnection, EntityTrait};
 use std::collections::HashMap;
 use std::collections::hash_map::Entry;
 use std::path::PathBuf;
+use uuid::Uuid;
 
 /// Storage wrappers and canonical share roots of one request.
 #[derive(Debug, Default)]
 pub struct RootCache {
     /// `None`: the storage row is gone.
-    storages: HashMap<i32, Option<Storage>>,
+    storages: HashMap<Uuid, Option<Storage>>,
     /// `None`: the root does not exist or leaves the storage (logged once).
-    bounds: HashMap<(i32, String), Option<PathBuf>>,
+    bounds: HashMap<(Uuid, String), Option<PathBuf>>,
 }
 
 impl RootCache {
@@ -25,7 +26,7 @@ impl RootCache {
     /// real I/O error (EIO, EACCES) is a 500, not a denial.
     pub async fn within(
         &mut self,
-        storage_id: i32,
+        storage_id: Uuid,
         root: &str,
         path: &str,
         db: &DatabaseConnection,
@@ -48,7 +49,7 @@ impl RootCache {
                 })?;
                 if bound.is_none() {
                     tracing::warn!(
-                        storage_id,
+                        %storage_id,
                         root,
                         "share root unresolvable; it reaches nothing"
                     );

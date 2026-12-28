@@ -3,6 +3,7 @@
 use std::collections::HashMap;
 use std::io;
 use std::path::Path;
+use uuid::Uuid;
 
 use sea_orm::{DatabaseConnection, TransactionTrait};
 use tokio::fs;
@@ -76,7 +77,7 @@ impl Storage {
             .map(Vec::as_slice)
             .collect();
         queue::lock_hashes(&txn, &touched).await?;
-        let mut ids: HashMap<String, i32> = HashMap::new();
+        let mut ids: HashMap<String, Uuid> = HashMap::new();
         for ((_, dst_rel, _), hash) in pairs.into_iter().zip(hashes) {
             // Stat the copy where it still is (the temp tree).
             let in_tmp = match dst_rel.strip_prefix(&format!("{to}/")) {
@@ -97,7 +98,7 @@ impl Storage {
                         parent_id,
                         entry_type: stat.entry_type,
                         size: stat.size as i64,
-                        modified_at: stat.modified_at.naive_utc(),
+                        modified_at: stat.modified_at,
                         hash: hash.clone(),
                     },
                 )

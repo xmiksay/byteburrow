@@ -4,13 +4,13 @@ use sea_orm::entity::prelude::*;
 #[derive(Clone, Debug, PartialEq, DeriveEntityModel, Eq)]
 #[sea_orm(table_name = "storage")]
 pub struct Model {
-    #[sea_orm(primary_key, auto_increment = true)]
-    pub id: i32,
+    #[sea_orm(primary_key, auto_increment = false)]
+    pub id: Uuid,
     pub name: String,
     pub description: Option<String>,
     pub path: String,
-    pub default_user: i32,
-    pub default_group: i32,
+    pub default_user: Uuid,
+    pub default_group: Uuid,
     pub ignore_patterns: String,
 }
 
@@ -38,4 +38,4 @@ impl Related<super::entry::Entity> for Entity {
     }
 }
 
-impl ActiveModelBehavior for ActiveModel {}
+super::uuid_pk_behavior!();

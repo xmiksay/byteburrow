@@ -16,6 +16,7 @@ use serde::{Deserialize, Serialize};
 use std::net::SocketAddr;
 use std::sync::Arc;
 use utoipa::ToSchema;
+use uuid::Uuid;
 
 /// Login request payload
 #[derive(Debug, Deserialize, ToSchema)]
@@ -48,7 +49,7 @@ pub struct ChangePasswordRequest {
     post,
     path = "/api/user/{id}/password",
     tag = "user",
-    params(("id" = i32, Path, description = "User ID")),
+    params(("id" = Uuid, Path, description = "User ID")),
     request_body = ChangePasswordRequest,
     responses(
         (status = 200, description = "Password changed successfully"),
@@ -60,7 +61,7 @@ pub struct ChangePasswordRequest {
 )]
 pub(super) async fn change_password_handler(
     auth: Auth,
-    Path(id): Path<i32>,
+    Path(id): Path<Uuid>,
     State(state): State<Arc<AppState>>,
     Json(payload): Json<ChangePasswordRequest>,
 ) -> Result<impl IntoResponse, AuthOrApiError> {
@@ -205,7 +206,7 @@ pub(super) async fn logout_handler(
 /// Current-user summary returned by `GET /api/user/me`.
 #[derive(Debug, Serialize, ToSchema)]
 pub struct MeResponse {
-    pub id: i32,
+    pub id: Uuid,
     pub username: String,
     pub name: String,
     pub admin: bool,

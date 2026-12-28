@@ -288,7 +288,10 @@ fn dav_move_requires_write_on_destination() {
 fn dav_rejects_cross_storage_copy_and_move() {
     runtime().block_on(async {
         let f = fixture().await;
-        let dest = format!("http://localhost/dav/storage/{}/x.txt", f.stor.id + 100_000);
+        let dest = format!(
+            "http://localhost/dav/storage/{}/x.txt",
+            uuid::Uuid::now_v7()
+        );
         for m in ["COPY", "MOVE"] {
             assert_eq!(
                 f.dav(m, "rw/a.txt", Some(&dest)).await,

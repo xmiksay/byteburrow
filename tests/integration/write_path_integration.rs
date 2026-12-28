@@ -4,6 +4,7 @@
 //! and per-hash data is garbage-collected only with the last reference.
 
 use crate::common;
+use uuid::Uuid;
 
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
@@ -18,7 +19,7 @@ use sea_orm::{
 };
 use sha2::{Digest, Sha256};
 
-async fn row(db: &DatabaseConnection, storage_id: i32, path: &str) -> Option<entry::Model> {
+async fn row(db: &DatabaseConnection, storage_id: Uuid, path: &str) -> Option<entry::Model> {
     entry::Entity::find()
         .filter(entry::Column::StorageId.eq(storage_id))
         .filter(entry::Column::Path.eq(path))
@@ -27,7 +28,7 @@ async fn row(db: &DatabaseConnection, storage_id: i32, path: &str) -> Option<ent
         .expect("query entry")
 }
 
-async fn rows_at(db: &DatabaseConnection, storage_id: i32, path: &str) -> u64 {
+async fn rows_at(db: &DatabaseConnection, storage_id: Uuid, path: &str) -> u64 {
     entry::Entity::find()
         .filter(entry::Column::StorageId.eq(storage_id))
         .filter(entry::Column::Path.eq(path))
@@ -36,7 +37,7 @@ async fn rows_at(db: &DatabaseConnection, storage_id: i32, path: &str) -> u64 {
         .expect("count entries")
 }
 
-async fn share(db: &DatabaseConnection, path_id: i32, owner: i32) -> shared::Model {
+async fn share(db: &DatabaseConnection, path_id: Uuid, owner: Uuid) -> shared::Model {
     shared::ActiveModel {
         path_id: Set(path_id),
         owner_id: Set(owner),
@@ -45,7 +46,7 @@ async fn share(db: &DatabaseConnection, path_id: i32, owner: i32) -> shared::Mod
         user_ids: Set(vec![]),
         group_ids: Set(vec![]),
         expires_at: Set(None),
-        created_at: Set(Utc::now().naive_utc()),
+        created_at: Set(Utc::now()),
         ..Default::default()
     }
     .insert(db)

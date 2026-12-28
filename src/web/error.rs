@@ -6,6 +6,7 @@ use axum::{
     response::IntoResponse,
 };
 use serde::Serialize;
+use uuid::Uuid;
 
 /// Error response
 #[derive(Debug, Serialize, utoipa::ToSchema)]
@@ -41,7 +42,7 @@ pub enum ApiError {
     /// A database error (logged, maps to 500 Internal Server Error).
     Db(sea_orm::DbErr),
     /// An entity lookup returned no row (404 Not Found).
-    NotFound { entity: &'static str, id: i32 },
+    NotFound { entity: &'static str, id: Uuid },
     /// A 404 with a fully custom message (e.g. "Photo not found").
     NotFoundMsg { msg: String },
     /// A conflicting resource already exists (409 Conflict).
@@ -175,7 +176,7 @@ pub fn forbidden<S: Into<String>>(msg: S) -> ApiError {
 }
 
 /// Construct a not-found error for a given entity and id.
-pub fn not_found(entity: &'static str, id: i32) -> ApiError {
+pub fn not_found(entity: &'static str, id: Uuid) -> ApiError {
     ApiError::NotFound { entity, id }
 }
 

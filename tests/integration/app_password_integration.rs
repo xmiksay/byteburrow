@@ -3,6 +3,7 @@
 //! authentication with an app password via Basic (WebDAV PROPFIND) and Bearer.
 
 use crate::common;
+use uuid::Uuid;
 
 use axum::Router;
 use axum::body::Body;
@@ -38,7 +39,7 @@ async fn call(
 }
 
 /// Create an app password through the API; returns `(id, token)`.
-async fn create(db: &DatabaseConnection, session: &str, name: &str) -> (i32, String) {
+async fn create(db: &DatabaseConnection, session: &str, name: &str) -> (Uuid, String) {
     let (status, body) = call(
         db,
         Method::POST,
@@ -51,10 +52,17 @@ async fn create(db: &DatabaseConnection, session: &str, name: &str) -> (i32, Str
     let v: serde_json::Value = serde_json::from_str(&body).expect("json");
     assert_eq!(v["name"], name);
     let token = v["token"].as_str().expect("token").to_string();
-    (v["id"].as_i64().expect("id") as i32, token)
+    (
+        v["id"]
+            .as_str()
+            .expect("id")
+            .parse::<Uuid>()
+            .expect("uuid id"),
+        token,
+    )
 }
 
-async fn propfind(db: &DatabaseConnection, storage_id: i32, auth: &str) -> StatusCode {
+async fn propfind(db: &DatabaseConnection, storage_id: Uuid, auth: &str) -> StatusCode {
     let req = Request::builder()
         .method(Method::from_bytes(b"PROPFIND").expect("method"))
         .uri(format!("/dav/storage/{storage_id}"))
@@ -85,7 +93,7 @@ fn create_list_revoke_and_list_never_contains_token() {
         assert_eq!(status, StatusCode::OK);
         let v: serde_json::Value = serde_json::from_str(&body).expect("json");
         assert_eq!(v["total"], 1);
-        assert_eq!(v["items"][0]["id"], id);
+        assert_eq!(v["items"][0]["id"], id.to_string());
         assert_eq!(v["items"][0]["name"], "Pixel DAVx5");
         assert!(v["items"][0]["last_used_at"].is_null());
         assert!(!body.contains(&token), "list leaks the token");

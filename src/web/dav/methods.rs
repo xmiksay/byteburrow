@@ -8,6 +8,7 @@ use axum::{
     response::{IntoResponse, Response},
 };
 use std::sync::Arc;
+use uuid::Uuid;
 
 use crate::auth::Auth;
 use crate::storage::{Storage, etag};
@@ -58,7 +59,7 @@ pub(super) async fn get_handler(
     stat_response(storage, path, &stat, method, headers, false).await
 }
 
-pub(super) fn redirect_to_collection(storage_id: i32, path: &str) -> Result<Response, ApiError> {
+pub(super) fn redirect_to_collection(storage_id: Uuid, path: &str) -> Result<Response, ApiError> {
     // The path is user-controlled: percent-encode it so it is always a valid
     // header value (and a valid URL).
     let loc = format!("/dav/storage/{storage_id}/{}/", encode_path(path));
@@ -108,7 +109,7 @@ pub(super) async fn put_handler(
         )
         .await
         .map_err(|e| map_write_err(e, path))?;
-    let etag = etag(row.size as u64, row.modified_at.and_utc());
+    let etag = etag(row.size as u64, row.modified_at);
 
     let mut headers = HeaderMap::new();
     headers.insert(header::ETAG, header_value(&etag)?);

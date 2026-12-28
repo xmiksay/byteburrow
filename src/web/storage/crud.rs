@@ -16,16 +16,17 @@ use sea_orm::{ActiveModelTrait, ColumnTrait, EntityTrait, PaginatorTrait, QueryF
 use serde::Deserialize;
 use std::sync::Arc;
 use tracing::instrument;
+use uuid::Uuid;
 /// Storage response
 #[derive(Debug, serde::Serialize, utoipa::ToSchema)]
 pub struct StorageResponse {
-    pub id: i32,
+    pub id: Uuid,
     pub name: String,
     pub description: Option<String>,
     /// Filesystem root of the storage.
     pub path: String,
-    pub default_user: i32,
-    pub default_group: i32,
+    pub default_user: Uuid,
+    pub default_group: Uuid,
     pub ignore_patterns: String,
 }
 
@@ -50,8 +51,8 @@ pub struct CreateStorageRequest {
     pub description: Option<String>,
     /// Filesystem directory path.
     pub path: String,
-    pub default_user: i32,
-    pub default_group: i32,
+    pub default_user: Uuid,
+    pub default_group: Uuid,
     pub ignore_patterns: Option<String>,
 }
 
@@ -61,8 +62,8 @@ pub struct UpdateStorageRequest {
     pub name: Option<String>,
     pub description: Option<String>,
     pub path: Option<String>,
-    pub default_user: Option<i32>,
-    pub default_group: Option<i32>,
+    pub default_user: Option<Uuid>,
+    pub default_group: Option<Uuid>,
     pub ignore_patterns: Option<String>,
 }
 
@@ -141,7 +142,7 @@ pub(super) async fn create_storage_handler(
     get,
     path = "/api/storage/{id}",
     tag = "storage",
-    params(("id" = i32, Path, description = "Storage ID")),
+    params(("id" = Uuid, Path, description = "Storage ID")),
     responses(
         (status = 200, description = "Storage found", body = StorageResponse),
         (status = 403, description = "Access denied to this storage", body = ErrorResponse),
@@ -152,7 +153,7 @@ pub(super) async fn create_storage_handler(
 #[instrument(skip(state, auth))]
 pub(super) async fn get_storage_handler(
     auth: Auth,
-    AxumPath(storage_id): AxumPath<i32>,
+    AxumPath(storage_id): AxumPath<Uuid>,
     State(state): State<Arc<AppState>>,
 ) -> Result<Json<StorageResponse>, ApiError> {
     let storage = storage::Entity::find_by_id(storage_id)
@@ -171,7 +172,7 @@ pub(super) async fn get_storage_handler(
     put,
     path = "/api/storage/{id}",
     tag = "storage",
-    params(("id" = i32, Path, description = "Storage ID")),
+    params(("id" = Uuid, Path, description = "Storage ID")),
     request_body = UpdateStorageRequest,
     responses(
         (status = 200, description = "Storage updated", body = StorageResponse),
@@ -185,7 +186,7 @@ pub(super) async fn get_storage_handler(
 #[instrument(skip(state, auth))]
 pub(super) async fn update_storage_handler(
     auth: Auth,
-    AxumPath(storage_id): AxumPath<i32>,
+    AxumPath(storage_id): AxumPath<Uuid>,
     State(state): State<Arc<AppState>>,
     Json(payload): Json<UpdateStorageRequest>,
 ) -> Result<Json<StorageResponse>, ApiError> {
@@ -274,7 +275,7 @@ pub(super) async fn update_storage_handler(
     delete,
     path = "/api/storage/{id}",
     tag = "storage",
-    params(("id" = i32, Path, description = "Storage ID")),
+    params(("id" = Uuid, Path, description = "Storage ID")),
     responses(
         (status = 200, description = "Storage deleted"),
         (status = 403, description = "Admin access required", body = ErrorResponse),
@@ -286,7 +287,7 @@ pub(super) async fn update_storage_handler(
 #[instrument(skip(state, auth))]
 pub(super) async fn delete_storage_handler(
     auth: Auth,
-    AxumPath(storage_id): AxumPath<i32>,
+    AxumPath(storage_id): AxumPath<Uuid>,
     State(state): State<Arc<AppState>>,
 ) -> Result<Json<MessageResponse>, ApiError> {
     require_admin(&auth)?;

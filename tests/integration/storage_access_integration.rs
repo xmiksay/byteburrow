@@ -8,6 +8,7 @@
 
 use crate::common;
 use common::{runtime, test_db};
+use uuid::Uuid;
 
 use byteburrow::auth::Auth;
 use byteburrow::entity::{group, group_user, storage, user};
@@ -49,7 +50,7 @@ async fn make_group(db: &DatabaseConnection) -> group::Model {
     .expect("insert group")
 }
 
-async fn make_storage(db: &DatabaseConnection, owner: i32, default_group: i32) -> storage::Model {
+async fn make_storage(db: &DatabaseConnection, owner: Uuid, default_group: Uuid) -> storage::Model {
     storage::ActiveModel {
         name: Set(format!("sa_storage_{}", uniq())),
         description: Set(None),

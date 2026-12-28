@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 pub struct Model {
     #[sea_orm(primary_key, auto_increment = false)]
     pub hash: Vec<u8>,
-    pub tags: Vec<i32>,
+    pub tags: Vec<Uuid>,
     pub keywords: Vec<String>,
     pub custom: Json,
 }

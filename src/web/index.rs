@@ -223,13 +223,14 @@ pub async fn dav_listing(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use uuid::Uuid;
 
     fn entry(path: &str, dir: bool) -> DirectoryEntry {
         DirectoryEntry {
             id: None,
-            storage_id: Some(1),
-            user_id: Some(1),
-            group_id: Some(1),
+            storage_id: Some(Uuid::from_u128(1)),
+            user_id: Some(Uuid::from_u128(1)),
+            group_id: Some(Uuid::from_u128(1)),
             parent_id: None,
             path: path.to_string(),
             hash: None,

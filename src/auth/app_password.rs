@@ -24,6 +24,7 @@ use sea_orm::{
     ActiveModelTrait, ColumnTrait, Condition, ConnectionTrait, EntityTrait, QueryFilter, Set,
 };
 use secrecy::SecretString;
+use uuid::Uuid;
 
 use super::{Auth, AuthError, basic};
 use crate::entity::{app_password, user};
@@ -56,7 +57,7 @@ pub fn generate() -> Result<SecretString, AuthError> {
 /// token (the only time it exists outside the client).
 pub async fn create<C: ConnectionTrait>(
     db: &C,
-    user_id: i32,
+    user_id: Uuid,
     name: String,
 ) -> Result<(app_password::Model, SecretString), AuthError> {
     use secrecy::ExposeSecret;
@@ -149,7 +150,7 @@ pub(crate) async fn authenticate_with<C: ConnectionTrait>(
             // a request that presented a valid credential.
             if let Err(err) = touch(db, &ap, Utc::now()).await {
                 tracing::warn!(
-                    app_password_id = ap.id,
+                    app_password_id = %ap.id,
                     ?err,
                     "failed to update last_used_at"
                 );

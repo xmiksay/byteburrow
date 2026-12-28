@@ -5,6 +5,7 @@
 //! and a dangling symlink at a move/copy destination counts as existing.
 
 use crate::common;
+use uuid::Uuid;
 
 use std::time::Duration;
 
@@ -13,7 +14,7 @@ use byteburrow::storage::Storage;
 use common::{make_storage, make_user, runtime, test_db};
 use sea_orm::{ActiveModelTrait, ColumnTrait, DatabaseConnection, EntityTrait, QueryFilter, Set};
 
-async fn row(db: &DatabaseConnection, storage_id: i32, path: &str) -> Option<entry::Model> {
+async fn row(db: &DatabaseConnection, storage_id: Uuid, path: &str) -> Option<entry::Model> {
     entry::Entity::find()
         .filter(entry::Column::StorageId.eq(storage_id))
         .filter(entry::Column::Path.eq(path))
@@ -107,7 +108,7 @@ fn renaming_an_untracked_directory_indexes_its_subtree() {
         std::fs::write(root.join("src/deep/f.txt"), b"f").unwrap();
         std::fs::write(root.join("src/g.txt"), b"g").unwrap();
         // A stale descendant row without the directory's own row.
-        let now = chrono::Utc::now().naive_utc();
+        let now = chrono::Utc::now();
         entry::ActiveModel {
             storage_id: Set(stor.id),
             user_id: Set(owner.id),

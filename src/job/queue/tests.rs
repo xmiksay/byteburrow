@@ -25,14 +25,24 @@ fn rematch_scope_round_trips_params() {
 #[test]
 fn rehash_params_change_with_the_file_stat_only() {
     let t = DateTime::from_timestamp(1_700_000_000, 123_456_789).unwrap();
-    assert_eq!(rehash_params(7, 10, t), rehash_params(7, 10, t));
     assert_eq!(
-        rehash_params(7, 10, t)["mtime"],
+        rehash_params(Uuid::from_u128(7), 10, t),
+        rehash_params(Uuid::from_u128(7), 10, t)
+    );
+    assert_eq!(
+        rehash_params(Uuid::from_u128(7), 10, t)["mtime"],
         json!(1_700_000_000_123_456_i64)
     );
-    assert_ne!(rehash_params(7, 10, t), rehash_params(7, 11, t));
     assert_ne!(
-        rehash_params(7, 10, t),
-        rehash_params(7, 10, t + chrono::Duration::microseconds(1))
+        rehash_params(Uuid::from_u128(7), 10, t),
+        rehash_params(Uuid::from_u128(7), 11, t)
+    );
+    assert_ne!(
+        rehash_params(Uuid::from_u128(7), 10, t),
+        rehash_params(
+            Uuid::from_u128(7),
+            10,
+            t + chrono::Duration::microseconds(1)
+        )
     );
 }

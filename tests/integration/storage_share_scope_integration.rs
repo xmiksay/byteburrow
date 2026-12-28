@@ -114,7 +114,7 @@ async fn setup_storage_with_scoped_share(
     .await
     .expect("insert storage");
 
-    let now = Utc::now().naive_utc();
+    let now = Utc::now();
     let shared_entry = entry::ActiveModel {
         storage_id: Set(stor.id),
         user_id: Set(owner.id),

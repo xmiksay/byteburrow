@@ -21,15 +21,15 @@ fn like_prefix_escapes_wildcards() {
 
 fn scoped(write_root: bool) -> ContentAccess {
     ContentAccess::Scoped {
-        full: vec![1],
+        full: vec![Uuid::from_u128(1)],
         roots: vec![
             ShareRoot {
-                storage_id: 2,
+                storage_id: Uuid::from_u128(2),
                 path: "ro".into(),
                 can_write: false,
             },
             ShareRoot {
-                storage_id: 2,
+                storage_id: Uuid::from_u128(2),
                 path: "rw".into(),
                 can_write: write_root,
             },

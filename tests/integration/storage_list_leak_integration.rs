@@ -9,6 +9,7 @@
 
 use crate::common;
 use common::{runtime, test_db};
+use uuid::Uuid;
 
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
@@ -57,7 +58,7 @@ async fn make_group(db: &DatabaseConnection) -> group::Model {
     .expect("insert group")
 }
 
-async fn make_storage(db: &DatabaseConnection, owner: i32, default_group: i32) -> storage::Model {
+async fn make_storage(db: &DatabaseConnection, owner: Uuid, default_group: Uuid) -> storage::Model {
     storage::ActiveModel {
         name: Set(format!("sl_storage_{}", uniq())),
         description: Set(None),
@@ -127,19 +128,19 @@ fn list_storages_only_returns_storages_the_caller_can_access() {
         assert_eq!(res.status(), StatusCode::OK);
 
         let body = body_json(res).await;
-        let ids: Vec<i64> = body["items"]
+        let ids: Vec<Uuid> = body["items"]
             .as_array()
             .expect("paginated list body must have an items array")
             .iter()
-            .map(|s| s["id"].as_i64().expect("id field"))
+            .map(|s| common::json_uuid(&s["id"]).expect("id field"))
             .collect();
 
         assert!(
-            !ids.contains(&(owned.id as i64)),
+            !ids.contains(&owned.id),
             "stranger must not see a storage they don't own/share: {ids:?}"
         );
         assert!(
-            !ids.contains(&(unrelated.id as i64)),
+            !ids.contains(&unrelated.id),
             "stranger must not see an unrelated storage: {ids:?}"
         );
     });
@@ -178,14 +179,14 @@ fn list_storages_includes_owned_and_group_shared_storages() {
             assert_eq!(res.status(), StatusCode::OK);
 
             let body = body_json(res).await;
-            let ids: Vec<i64> = body["items"]
+            let ids: Vec<Uuid> = body["items"]
                 .as_array()
                 .expect("paginated list body must have an items array")
                 .iter()
-                .map(|s| s["id"].as_i64().expect("id field"))
+                .map(|s| common::json_uuid(&s["id"]).expect("id field"))
                 .collect();
             assert!(
-                ids.contains(&(stor.id as i64)),
+                ids.contains(&stor.id),
                 "owner/group member must see their storage: {ids:?}"
             );
         }
@@ -207,7 +208,7 @@ fn list_storages_admin_sees_everything() {
         // Walk every page of the admin list: a shared scratch DB accumulates
         // storages across runs, so the freshly inserted one (highest id) need
         // not be on the default first page.
-        let mut ids: Vec<i64> = Vec::new();
+        let mut ids: Vec<Uuid> = Vec::new();
         let mut page = 1u64;
         loop {
             let req = Request::builder()
@@ -221,7 +222,11 @@ fn list_storages_admin_sees_everything() {
             let body = body_json(res).await;
             let items = body["items"].as_array().expect("items array").clone();
             let total_pages = body["total_pages"].as_u64().expect("total_pages field");
-            ids.extend(items.iter().map(|s| s["id"].as_i64().expect("id field")));
+            ids.extend(
+                items
+                    .iter()
+                    .map(|s| common::json_uuid(&s["id"]).expect("id field")),
+            );
             if page >= total_pages || items.is_empty() {
                 break;
             }
@@ -229,7 +234,7 @@ fn list_storages_admin_sees_everything() {
         }
 
         assert!(
-            ids.contains(&(stor.id as i64)),
+            ids.contains(&stor.id),
             "admin must see all storages: {ids:?}"
         );
     });

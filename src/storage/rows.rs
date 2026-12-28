@@ -3,8 +3,9 @@
 //! against the unique `(storage_id, path)`, so concurrent writers of one path
 //! converge on one row (ADR 0011 decision 3).
 
-use chrono::{NaiveDateTime, Utc};
+use chrono::{DateTime, Utc};
 use sea_orm::{ConnectionTrait, DbBackend, DbErr, FromQueryResult, Statement, Value};
+use uuid::Uuid;
 
 use super::{EntryStat, Storage};
 use crate::entity::entry::{self, EntryType};
@@ -39,7 +40,7 @@ pub(crate) fn descendants_pattern(path: &str) -> String {
 pub(crate) fn same_stat(row: &entry::Model, stat: &EntryStat) -> bool {
     row.entry_type == stat.entry_type
         && row.size == stat.size as i64
-        && (row.modified_at - stat.modified_at.naive_utc())
+        && (row.modified_at - stat.modified_at)
             .num_microseconds()
             .is_some_and(|d| d.abs() <= 1)
 }
@@ -55,7 +56,7 @@ fn entry_type_str(t: EntryType) -> &'static str {
 /// The row at `path`, locked for the rest of the transaction.
 pub(crate) async fn row_for_update<C: ConnectionTrait>(
     db: &C,
-    storage_id: i32,
+    storage_id: Uuid,
     path: &str,
 ) -> Result<Option<entry::Model>, DbErr> {
     entry::Model::find_by_statement(Statement::from_sql_and_values(
@@ -73,7 +74,7 @@ pub(crate) async fn row_for_update<C: ConnectionTrait>(
 /// second sees the first one's row — and so the content it replaces.
 pub(crate) async fn lock_path_row<C: ConnectionTrait>(
     db: &C,
-    storage_id: i32,
+    storage_id: Uuid,
     path: &str,
 ) -> Result<Option<entry::Model>, DbErr> {
     if let Some(row) = row_for_update(db, storage_id, path).await? {
@@ -91,7 +92,7 @@ pub(crate) async fn lock_path_row<C: ConnectionTrait>(
 /// The row at `path` (no lock).
 pub(crate) async fn find_row<C: ConnectionTrait>(
     db: &C,
-    storage_id: i32,
+    storage_id: Uuid,
     path: &str,
 ) -> Result<Option<entry::Model>, DbErr> {
     entry::Entity::find()
@@ -104,10 +105,10 @@ pub(crate) async fn find_row<C: ConnectionTrait>(
 /// A row to upsert at one path.
 pub(crate) struct NewRow<'a> {
     pub path: &'a str,
-    pub parent_id: Option<i32>,
+    pub parent_id: Option<Uuid>,
     pub entry_type: EntryType,
     pub size: i64,
-    pub modified_at: NaiveDateTime,
+    pub modified_at: DateTime<Utc>,
     pub hash: Option<Vec<u8>>,
 }
 
@@ -125,9 +126,9 @@ impl Storage {
         let hash: Value = row.hash.into();
         entry::Model::find_by_statement(Statement::from_sql_and_values(
             DbBackend::Postgres,
-            "INSERT INTO entry (storage_id, user_id, group_id, parent_id, path, hash, \
+            "INSERT INTO entry (id, storage_id, user_id, group_id, parent_id, path, hash, \
                  entry_type, notify, size, modified_at, created_at) \
-             VALUES ($1, $2, $3, $4, $5, $6, $7::entry_type_enum, false, $8, $9, $10) \
+             VALUES ($11, $1, $2, $3, $4, $5, $6, $7::entry_type_enum, false, $8, $9, $10) \
              ON CONFLICT (storage_id, path) DO UPDATE SET parent_id = EXCLUDED.parent_id, \
                  hash = CASE WHEN EXCLUDED.hash IS NULL \
                          AND entry.entry_type = EXCLUDED.entry_type \
@@ -147,7 +148,8 @@ impl Storage {
                 entry_type_str(row.entry_type).into(),
                 row.size.into(),
                 row.modified_at.into(),
-                Utc::now().naive_utc().into(),
+                Utc::now().into(),
+                crate::entity::new_id().into(),
             ],
         ))
         .one(db)
@@ -167,7 +169,7 @@ impl Storage {
         &self,
         db: &C,
         path: &str,
-    ) -> Result<Option<i32>, DbErr> {
+    ) -> Result<Option<Uuid>, DbErr> {
         let mut parent_id = None;
         let Some(parent) = parent_of(path) else {
             return Ok(None);
@@ -180,8 +182,8 @@ impl Storage {
             let modified_at = self
                 .stat_entry(dir)
                 .await
-                .map(|s| s.modified_at.naive_utc())
-                .unwrap_or_else(|_| Utc::now().naive_utc());
+                .map(|s| s.modified_at)
+                .unwrap_or_else(|_| Utc::now());
             // A concurrent delete of the ancestor can commit between the
             // insert (a no-op: the row still existed) and the lock (which
             // then finds nothing): insert again.
@@ -211,14 +213,14 @@ impl Storage {
         &self,
         db: &C,
         dir: &str,
-        parent_id: Option<i32>,
-        modified_at: NaiveDateTime,
+        parent_id: Option<Uuid>,
+        modified_at: DateTime<Utc>,
     ) -> Result<(), DbErr> {
         db.execute_raw(Statement::from_sql_and_values(
             DbBackend::Postgres,
-            "INSERT INTO entry (storage_id, user_id, group_id, parent_id, path, \
+            "INSERT INTO entry (id, storage_id, user_id, group_id, parent_id, path, \
                  entry_type, notify, size, modified_at, created_at) \
-             VALUES ($1, $2, $3, $4, $5, 'directory', false, 0, $6, $7) \
+             VALUES ($8, $1, $2, $3, $4, $5, 'directory', false, 0, $6, $7) \
              ON CONFLICT (storage_id, path) DO NOTHING",
             [
                 self.model.id.into(),
@@ -227,7 +229,8 @@ impl Storage {
                 parent_id.into(),
                 dir.into(),
                 modified_at.into(),
-                Utc::now().naive_utc().into(),
+                Utc::now().into(),
+                crate::entity::new_id().into(),
             ],
         ))
         .await?;
@@ -244,7 +247,7 @@ impl Storage {
     ) -> Result<Vec<Vec<u8>>, DbErr> {
         #[derive(FromQueryResult)]
         struct Deleted {
-            id: i32,
+            id: Uuid,
             hash: Option<Vec<u8>>,
         }
         // Lock the subtree parent-first (a path sorts before its
@@ -276,7 +279,7 @@ impl Storage {
         ))
         .all(db)
         .await?;
-        let ids: Vec<i32> = rows.iter().map(|r| r.id).collect();
+        let ids: Vec<Uuid> = rows.iter().map(|r| r.id).collect();
         crate::job::queue::delete_rehash_tasks(db, &ids).await?;
         Ok(rows.into_iter().filter_map(|r| r.hash).collect())
     }
@@ -287,10 +290,10 @@ impl Storage {
     pub(crate) async fn move_rows<C: ConnectionTrait>(
         &self,
         db: &C,
-        id: i32,
+        id: Uuid,
         from: &str,
         to: &str,
-        parent_id: Option<i32>,
+        parent_id: Option<Uuid>,
     ) -> Result<(), DbErr> {
         db.execute_raw(Statement::from_sql_and_values(
             DbBackend::Postgres,
@@ -336,18 +339,18 @@ mod tests {
     fn same_stat_tolerates_db_microsecond_rounding_only() {
         let now = Utc::now();
         let row = entry::Model {
-            id: 1,
-            storage_id: 1,
-            user_id: 1,
-            group_id: 1,
+            id: Uuid::from_u128(1),
+            storage_id: Uuid::from_u128(1),
+            user_id: Uuid::from_u128(1),
+            group_id: Uuid::from_u128(1),
             parent_id: None,
             path: "f".into(),
             hash: None,
             entry_type: EntryType::File,
             notify: false,
             size: 10,
-            modified_at: now.naive_utc(),
-            created_at: now.naive_utc(),
+            modified_at: now,
+            created_at: now,
         };
         let stat = EntryStat {
             entry_type: EntryType::File,

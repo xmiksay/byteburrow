@@ -9,6 +9,7 @@
 
 use crate::common;
 use common::{runtime, test_db};
+use uuid::Uuid;
 
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
@@ -67,7 +68,7 @@ async fn make_group(db: &DatabaseConnection) -> group::Model {
     .expect("insert group")
 }
 
-async fn make_storage(db: &DatabaseConnection, owner: i32, default_group: i32) -> storage::Model {
+async fn make_storage(db: &DatabaseConnection, owner: Uuid, default_group: Uuid) -> storage::Model {
     storage::ActiveModel {
         name: Set(format!("fm_storage_{}", uniq())),
         description: Set(None),
@@ -84,12 +85,12 @@ async fn make_storage(db: &DatabaseConnection, owner: i32, default_group: i32) -
 
 async fn make_entry(
     db: &DatabaseConnection,
-    storage_id: i32,
-    owner: i32,
-    owning_group: i32,
+    storage_id: Uuid,
+    owner: Uuid,
+    owning_group: Uuid,
     hash: Option<Vec<u8>>,
 ) -> entry::Model {
-    let now = chrono::Utc::now().naive_utc();
+    let now = chrono::Utc::now();
     entry::ActiveModel {
         storage_id: Set(storage_id),
         user_id: Set(owner),
@@ -160,7 +161,7 @@ async fn make_meta(db: &DatabaseConnection, hash: &[u8]) -> meta::Model {
     .expect("insert meta")
 }
 
-async fn face_row(db: &DatabaseConnection, id: i32) -> face_reference::Model {
+async fn face_row(db: &DatabaseConnection, id: Uuid) -> face_reference::Model {
     face_reference::Entity::find_by_id(id)
         .one(db)
         .await
@@ -231,12 +232,12 @@ async fn call(
 }
 
 /// Extract the listed face ids out of a paginated `/refs` response.
-fn listed_ids(body: &Value) -> Vec<i64> {
+fn listed_ids(body: &Value) -> Vec<Uuid> {
     body["items"]
         .as_array()
         .expect("items array")
         .iter()
-        .filter_map(|r| r["id"].as_i64())
+        .filter_map(|r| common::json_uuid(&r["id"]))
         .collect()
 }
 
@@ -244,7 +245,7 @@ fn listed_ids(body: &Value) -> Vec<i64> {
 /// accumulates face rows across runs, so freshly inserted fixtures (random
 /// UUID hashes, ordered anywhere in the list) need not be on the default
 /// first page.
-async fn all_ref_ids(app: &axum::Router, token: &str, query: &str) -> Vec<i64> {
+async fn all_ref_ids(app: &axum::Router, token: &str, query: &str) -> Vec<Uuid> {
     let mut ids = Vec::new();
     let mut page = 1u64;
     loop {
@@ -257,7 +258,7 @@ async fn all_ref_ids(app: &axum::Router, token: &str, query: &str) -> Vec<i64> {
         assert_eq!(st, StatusCode::OK, "uri={uri} body: {body}");
         let items = body["items"].as_array().expect("items array").clone();
         let total_pages = body["total_pages"].as_u64().expect("total_pages field");
-        ids.extend(items.iter().filter_map(|r| r["id"].as_i64()));
+        ids.extend(items.iter().filter_map(|r| common::json_uuid(&r["id"])));
         if page >= total_pages || items.is_empty() {
             break;
         }
@@ -299,7 +300,11 @@ fn contact_crud_lifecycle() {
         )
         .await;
         assert_eq!(st, StatusCode::OK, "body: {body}");
-        let id = body["id"].as_i64().expect("contact id") as i32;
+        let id = body["id"]
+            .as_str()
+            .expect("contact id")
+            .parse::<Uuid>()
+            .expect("uuid id");
         assert_eq!(body["name"].as_str(), Some(name.as_str()));
 
         // Duplicate name conflicts.
@@ -346,7 +351,11 @@ fn contact_crud_lifecycle() {
             Some(json!({ "name": name2 })),
         )
         .await;
-        let id2 = body2["id"].as_i64().expect("second contact id") as i32;
+        let id2 = body2["id"]
+            .as_str()
+            .expect("second contact id")
+            .parse::<Uuid>()
+            .expect("uuid id");
         let (st, _) = call(
             &app,
             "PUT",
@@ -384,7 +393,7 @@ fn contact_crud_lifecycle() {
             .as_array()
             .expect("contacts array")
             .iter()
-            .find(|c| c["id"].as_i64() == Some(id as i64))
+            .find(|c| common::json_uuid(&c["id"]) == Some(id))
             .expect("renamed contact in list");
         assert_eq!(me["name"].as_str(), Some(new_name.as_str()));
         assert_eq!(me["confirmed_faces"].as_i64(), Some(0));
@@ -420,9 +429,9 @@ fn face_refs_listing_respects_storage_access() {
 
         // Owner sees the accessible-hash face only.
         let ids = all_ref_ids(&app, &owner_token, "").await;
-        assert!(ids.contains(&(f_visible.id as i64)));
+        assert!(ids.contains(&f_visible.id));
         assert!(
-            !ids.contains(&(f_hidden.id as i64)),
+            !ids.contains(&f_hidden.id),
             "faces of inaccessible files must not be listed"
         );
 
@@ -432,24 +441,24 @@ fn face_refs_listing_respects_storage_access() {
 
         // Admin sees both.
         let ids = all_ref_ids(&app, &admin_token, "").await;
-        assert!(ids.contains(&(f_visible.id as i64)));
-        assert!(ids.contains(&(f_hidden.id as i64)));
+        assert!(ids.contains(&f_visible.id));
+        assert!(ids.contains(&f_hidden.id));
 
         // The unassigned filter keeps the review queue shape.
         let ids = all_ref_ids(&app, &admin_token, "unassigned=true").await;
-        assert!(ids.contains(&(f_visible.id as i64)));
+        assert!(ids.contains(&f_visible.id));
 
         // Filtering by contact narrows to labeled faces (none of ours).
         let (st, body) = call(
             &app,
             "GET",
-            "/refs?contact_id=123456789",
+            &format!("/refs?contact_id={}", uuid::Uuid::now_v7()),
             &admin_token,
             None,
         )
         .await;
         assert_eq!(st, StatusCode::OK);
-        assert!(!listed_ids(&body).contains(&(f_visible.id as i64)));
+        assert!(!listed_ids(&body).contains(&f_visible.id));
     });
 }
 
@@ -553,7 +562,7 @@ fn confirm_withdrawal_and_assignment_clear_semantics() {
         let (st, _) = call(
             &app,
             "POST",
-            "/refs/999999999/confirm",
+            &format!("/refs/{}/confirm", uuid::Uuid::now_v7()),
             &token,
             Some(json!({ "contact_id": contact.id })),
         )
@@ -564,7 +573,7 @@ fn confirm_withdrawal_and_assignment_clear_semantics() {
             "POST",
             &format!("/refs/{}/confirm", face0.id),
             &token,
-            Some(json!({ "contact_id": 999999999 })),
+            Some(json!({ "contact_id": uuid::Uuid::now_v7() })),
         )
         .await;
         assert_eq!(st, StatusCode::BAD_REQUEST);

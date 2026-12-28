@@ -6,6 +6,7 @@
 //! (`Content-Disposition: attachment` — the Download-button fix).
 
 use crate::common;
+use uuid::Uuid;
 
 use axum::body::Body;
 use axum::http::{HeaderMap, Method, Request, StatusCode, header};
@@ -32,7 +33,7 @@ fn query(path: &str) -> String {
 struct Fixture {
     db: sea_orm::DatabaseConnection,
     auth: String,
-    id: i32,
+    id: Uuid,
     root: std::path::PathBuf,
 }
 

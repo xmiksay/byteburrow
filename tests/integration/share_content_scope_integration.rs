@@ -73,7 +73,7 @@ fn an_expired_share_shows_nothing() {
     runtime().block_on(async {
         let c = content().await;
         let r = make_user(&c.db, "cs_expired", "pw").await;
-        let past = chrono::Utc::now().naive_utc() - chrono::Duration::hours(1);
+        let past = chrono::Utc::now() - chrono::Duration::hours(1);
         c.share("docs", &[r.id], &[], true, Some(past)).await;
         let auth = bearer(&c.db, &r).await;
         assert!(c.photos(&auth).await.is_empty());
@@ -153,7 +153,7 @@ fn contact_face_counts_cover_only_faces_the_caller_sees() {
                     .as_array()
                     .expect("array")
                     .iter()
-                    .find(|x| x["id"] == c.contact.id)
+                    .find(|x| x["id"] == c.contact.id.to_string())
                     .cloned()
                     .expect("global contact list");
                 (me["total_faces"].as_i64(), me["confirmed_faces"].as_i64())

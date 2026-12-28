@@ -5,6 +5,7 @@
 use std::collections::HashMap;
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, SystemTime};
+use uuid::Uuid;
 
 use axum::http::HeaderValue;
 
@@ -17,7 +18,7 @@ pub struct Lock {
     pub owner: String,
     /// User that owns this lock — used for token-ownership enforcement
     /// on UNLOCK and write operations (C4 Part A).
-    pub user_id: i32,
+    pub user_id: Uuid,
     pub expires: SystemTime,
 }
 
@@ -38,7 +39,7 @@ fn locks() -> &'static LockManager {
 }
 
 impl LockManager {
-    fn key(storage_id: i32, path: &str) -> String {
+    fn key(storage_id: Uuid, path: &str) -> String {
         format!("{}:{}", storage_id, path.trim_matches('/'))
     }
 
@@ -47,12 +48,12 @@ impl LockManager {
     ///
     /// `user_id` binds the lock to its owner (C4 Part A).
     pub fn lock(
-        storage_id: i32,
+        storage_id: Uuid,
         path: &str,
         owner: String,
         depth: u8,
         timeout_secs: u64,
-        user_id: i32,
+        user_id: Uuid,
     ) -> String {
         let token = format!("opaquelocktoken:{}", uuid::Uuid::new_v4().hyphenated());
         let lock = Lock {
@@ -72,7 +73,13 @@ impl LockManager {
     /// Release a lock. Returns true if a matching lock was removed.
     ///
     /// Only the lock's owner (or an admin) may release it (C4 Part A).
-    pub fn unlock(storage_id: i32, path: &str, token: &str, user_id: i32, is_admin: bool) -> bool {
+    pub fn unlock(
+        storage_id: Uuid,
+        path: &str,
+        token: &str,
+        user_id: Uuid,
+        is_admin: bool,
+    ) -> bool {
         let key = Self::key(storage_id, path);
         let mut map = locks().locks.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(list) = map.get_mut(&key) {
@@ -85,7 +92,7 @@ impl LockManager {
 
     /// Return the active lock for `path`, if any (ignoring expired ones and
     /// pruning them as a side effect).
-    pub fn active(storage_id: i32, path: &str) -> Option<Lock> {
+    pub fn active(storage_id: Uuid, path: &str) -> Option<Lock> {
         let key = Self::key(storage_id, path);
         let mut map = locks().locks.lock().unwrap_or_else(|e| e.into_inner());
         let now = SystemTime::now();
@@ -100,7 +107,7 @@ impl LockManager {
     /// `path` itself plus locks on ancestor directories whose depth is
     /// infinity (they lock the whole subtree). Used by write enforcement
     /// (C4 Part B).
-    pub fn active_locks_covering(storage_id: i32, path: &str) -> Vec<Lock> {
+    pub fn active_locks_covering(storage_id: Uuid, path: &str) -> Vec<Lock> {
         let map = locks().locks.lock().unwrap_or_else(|e| e.into_inner());
         let now = SystemTime::now();
         let normalized = path.trim_matches('/');
@@ -109,7 +116,7 @@ impl LockManager {
             let Some((sid_str, lock_path)) = key.split_once(':') else {
                 continue;
             };
-            if sid_str.parse::<i32>().unwrap_or(-1) != storage_id {
+            if sid_str.parse::<Uuid>().ok() != Some(storage_id) {
                 continue;
             }
             let lock_path = lock_path.trim_matches('/');
@@ -153,9 +160,9 @@ pub struct LockConflict {
 /// and the request's `If` header does not present that lock's token. Admins
 /// bypass all locks.
 pub fn check_lock_for_write(
-    storage_id: i32,
+    storage_id: Uuid,
     path: &str,
-    user_id: i32,
+    user_id: Uuid,
     is_admin: bool,
     if_header_tokens: &[String],
 ) -> Result<(), LockConflict> {
@@ -175,11 +182,11 @@ pub fn check_lock_for_write(
 #[allow(clippy::too_many_arguments)]
 pub async fn persist_lock(
     db: &sea_orm::DatabaseConnection,
-    storage_id: i32,
+    storage_id: Uuid,
     path: &str,
     depth: u8,
     owner: &str,
-    user_id: i32,
+    user_id: Uuid,
     expires: SystemTime,
     token: &str,
 ) {
@@ -310,10 +317,23 @@ mod tests {
 
     #[test]
     fn lock_roundtrip() {
-        let t = LockManager::lock(999_999, "/x", "owner".into(), 0, 60, 1);
-        assert!(LockManager::active(999_999, "/x").is_some());
-        assert!(LockManager::unlock(999_999, "/x", &t, 1, false));
-        assert!(LockManager::active(999_999, "/x").is_none());
+        let t = LockManager::lock(
+            Uuid::from_u128(999_999),
+            "/x",
+            "owner".into(),
+            0,
+            60,
+            Uuid::from_u128(1),
+        );
+        assert!(LockManager::active(Uuid::from_u128(999_999), "/x").is_some());
+        assert!(LockManager::unlock(
+            Uuid::from_u128(999_999),
+            "/x",
+            &t,
+            Uuid::from_u128(1),
+            false
+        ));
+        assert!(LockManager::active(Uuid::from_u128(999_999), "/x").is_none());
     }
 
     #[test]

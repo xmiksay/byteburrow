@@ -2,8 +2,9 @@ use super::*;
 use crate::entity::contact;
 use crate::face_match::floats_to_bytes;
 use crate::test_support::{runtime, test_db};
-use chrono::{FixedOffset, Utc};
+use chrono::Utc;
 use sea_orm::EntityTrait;
+use uuid::Uuid;
 
 /// The rematch pass operates on the whole `face_reference` table (a
 /// `scope = None` pass re-decides every suggestion in the DB), and cargo
@@ -23,10 +24,10 @@ fn uniq() -> i32 {
 }
 
 /// A contact with a DB-assigned id (never collides across tests or runs).
-async fn make_contact(db: &DatabaseConnection, name: &str) -> i32 {
+async fn make_contact(db: &DatabaseConnection, name: &str) -> Uuid {
     contact::ActiveModel {
         name: Set(name.to_string()),
-        created_at: Set(Utc::now().with_timezone(&FixedOffset::east_opt(0).unwrap())),
+        created_at: Set(Utc::now()),
         ..Default::default()
     }
     .insert(db)
@@ -40,7 +41,7 @@ async fn insert_face(
     db: &DatabaseConnection,
     hash: &[u8],
     face_index: i16,
-    contact_id: Option<i32>,
+    contact_id: Option<Uuid>,
     embedding: &[f32],
     model_id: &str,
     confirmed: bool,
@@ -79,7 +80,7 @@ async fn insert_meta(db: &DatabaseConnection, hash: &[u8]) {
     .expect("insert meta");
 }
 
-async fn face_by_id(db: &DatabaseConnection, id: i32) -> face_reference::Model {
+async fn face_by_id(db: &DatabaseConnection, id: Uuid) -> face_reference::Model {
     face_reference::Entity::find_by_id(id)
         .one(db)
         .await
