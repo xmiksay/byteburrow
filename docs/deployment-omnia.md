@@ -169,8 +169,9 @@ barely changes RSS, only the thread count. PostgreSQL is not included.
 The database must have `pgvector` (ADR 0019): the baseline migration runs
 `CREATE EXTENSION IF NOT EXISTS vector` and `migrate up` / `serve` fail with
 "the database needs the pgvector extension" when it is not installed. The
-role running the migration needs the right to create it (or create it once as
-a superuser beforehand). The schema is one baseline (#93) — a database created
+role running the migration needs the right to create it — `vector` is not a
+trusted extension, so a superuser, or create it once as a superuser
+beforehand. The schema is one baseline (#93) — a database created
 before it is recreated, not upgraded. Two options:
 
 - **Remote database** (recommended when another machine is always on): point

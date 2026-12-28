@@ -237,3 +237,11 @@ Known limitations (accepted for now):
   PDF, `application/octet-stream`) carries `Content-Security-Policy: sandbox`
   — HTML, SVG and every XML/XSLT type included — so it never runs as the
   app. A separate user-content origin may follow.
+
+## Note (2026-12-28): migrations squashed
+
+#93 folded every migration, `m20220101_000028_share_token_plain` included,
+into one baseline (`src/migration/m20261228_000001_baseline.rs`), which
+creates `shared.token` as a plain unique column (`uq_shared_token`); there is
+no upgrade path from an older database. Share ids, like every row id, are now
+UUIDv7 strings, not integers.
