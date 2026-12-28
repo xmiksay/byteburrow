@@ -46,6 +46,8 @@ pub struct Registration {
     worker_id: Uuid,
     serial: Uuid,
     pub signals: Arc<Signals>,
+    /// This session replaced a live one of the same worker.
+    pub superseded: bool,
     _session: OwnedMutexGuard<()>,
 }
 
@@ -66,13 +68,15 @@ impl WorkerHub {
     pub async fn register(self: &Arc<Self>, worker_id: Uuid) -> Option<Registration> {
         let session = lock(&self.sessions).entry(worker_id).or_default().clone();
         let serial = Uuid::now_v7();
-        {
+        let superseded = {
             let mut conns = lock(&self.conns);
             conns.newest.insert(worker_id, serial);
-            if let Some(conn) = conns.live.get(&worker_id) {
+            let live = conns.live.get(&worker_id);
+            if let Some(conn) = live {
                 conn.signals.close.notify_one();
             }
-        }
+            live.is_some()
+        };
         let guard = session.lock_owned().await;
         let signals = Arc::new(Signals::default());
         {
@@ -95,6 +99,7 @@ impl WorkerHub {
             worker_id,
             serial,
             signals,
+            superseded,
             _session: guard,
         })
     }
@@ -143,6 +148,7 @@ mod tests {
             let hub = Arc::new(WorkerHub::default());
             let id = Uuid::from_u128(1);
             let first = hub.register(id).await.expect("first");
+            assert!(!first.superseded, "nothing to replace");
             assert_eq!(hub.connected(), HashSet::from([id]));
 
             let hub2 = hub.clone();
@@ -155,6 +161,7 @@ mod tests {
             assert!(!second.is_finished(), "waits for the old session");
             drop(first);
             let second = second.await.expect("registered");
+            assert!(second.superseded, "replaced a live session");
             assert_eq!(hub.connected(), HashSet::from([id]), "new one stays");
 
             hub.task_done(id);

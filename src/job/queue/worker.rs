@@ -52,8 +52,10 @@ async fn held<C: ConnectionTrait>(
 /// ownership, not on one exact `lease_until` like [`lease::complete`]: the
 /// worker's result and its heartbeats are separate requests, so a heartbeat
 /// may renew the lease while the result is in flight. The row is locked, so
-/// a concurrent renew or release waits. `false` when the worker no longer
-/// holds the task.
+/// a concurrent renew or release waits. The re-read model carries the
+/// current attempts, so a re-arm while leased is caught by the attempts = 0
+/// guard of [`lease::complete`]. `false` when the worker no longer holds
+/// the task.
 pub async fn complete_for_worker<C: ConnectionTrait>(
     db: &C,
     task_id: Uuid,

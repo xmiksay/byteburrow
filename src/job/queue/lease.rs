@@ -73,15 +73,19 @@ pub(super) async fn claim_as<C: ConnectionTrait>(
 }
 
 /// Mark a claimed task done — or `pending` again when it was re-armed while
-/// running ([`super::OnExisting::Rearm`]). A no-op returning `false` when the
+/// running ([`super::OnExisting::Rearm`]). A re-arm shows as attempts that
+/// differ from the claim's, or as attempts = 0 on a leased row (a claim
+/// always leaves ≥ 1) — the latter also when `task` was re-read after the
+/// re-arm, as the worker path does. A no-op returning `false` when the
 /// lease was lost (expired and re-claimed).
 pub async fn complete<C: ConnectionTrait>(db: &C, task: &task::Model) -> Result<bool, DbErr> {
     let res = db
         .execute_raw(Statement::from_sql_and_values(
             DbBackend::Postgres,
             "UPDATE task SET \
-             status = CASE WHEN attempts = $3 THEN 'done' ELSE 'pending' END, \
-             next_attempt_at = CASE WHEN attempts = $3 THEN next_attempt_at ELSE now() END, \
+             status = CASE WHEN attempts = $3 AND attempts > 0 THEN 'done' ELSE 'pending' END, \
+             next_attempt_at = CASE WHEN attempts = $3 AND attempts > 0 \
+                 THEN next_attempt_at ELSE now() END, \
              lease_until = NULL, last_error = NULL \
          WHERE id = $1 AND status = 'leased' AND lease_until = $2",
             [
@@ -96,7 +100,8 @@ pub async fn complete<C: ConnectionTrait>(db: &C, task: &task::Model) -> Result<
 
 /// Record a failed attempt: back to `pending` after [`backoff_secs`] when
 /// `retryable` and attempts remain, otherwise `failed`. A task re-armed
-/// while running is `pending` again at once (the failure was on old input).
+/// while running (see [`complete`]) is `pending` again at once (the failure
+/// was on old input).
 pub async fn fail<C: ConnectionTrait>(
     db: &C,
     task: &task::Model,
@@ -106,9 +111,9 @@ pub async fn fail<C: ConnectionTrait>(
     db.execute_raw(Statement::from_sql_and_values(
         DbBackend::Postgres,
         "UPDATE task SET \
-             status = CASE WHEN attempts <> $7 OR ($3 AND attempts < $4) \
+             status = CASE WHEN attempts <> $7 OR attempts = 0 OR ($3 AND attempts < $4) \
                  THEN 'pending' ELSE 'failed' END, \
-             next_attempt_at = CASE WHEN attempts <> $7 THEN now() \
+             next_attempt_at = CASE WHEN attempts <> $7 OR attempts = 0 THEN now() \
                  ELSE now() + make_interval(secs => $5::double precision) END, \
              lease_until = NULL, last_error = $2 \
          WHERE id = $1 AND status = 'leased' AND lease_until = $6",

@@ -22,9 +22,9 @@ use futures_util::FutureExt;
 use sea_orm::DatabaseConnection;
 use tracing::{info, warn};
 
-use super::WorkerAuth;
 use super::assign::{Prepared, prepare};
 use super::hub::Registration;
+use super::{PeerIp, WorkerAuth};
 use crate::auth::worker::{announce, touch};
 use crate::entity::worker;
 use crate::job::queue;
@@ -52,12 +52,14 @@ const SEND_TIMEOUT: Duration = Duration::from_secs(10);
 
 pub(super) async fn ws_handler(
     WorkerAuth(worker): WorkerAuth,
+    PeerIp(peer): PeerIp,
     ws: WebSocketUpgrade,
     State(state): State<Arc<AppState>>,
 ) -> Response {
     ws.on_upgrade(move |socket| async move {
         let name = worker.name.clone();
-        if let Err(e) = session(socket, state, worker).await {
+        let peer = peer.as_deref().unwrap_or("unknown");
+        if let Err(e) = session(socket, state, worker, peer).await {
             warn!(worker = %name, error = %format!("{e:#}"), "Worker session ended");
         }
     })
@@ -89,6 +91,7 @@ async fn session(
     mut socket: WebSocket,
     state: Arc<AppState>,
     worker: worker::Model,
+    peer: &str,
 ) -> anyhow::Result<()> {
     let hello = tokio::time::timeout(HELLO_TIMEOUT, recv(&mut socket))
         .await
@@ -100,6 +103,12 @@ async fn session(
         let _ = send_frame(&mut socket, Message::Close(None)).await;
         bail!("superseded by a newer connection");
     };
+    if registration.superseded {
+        // Allowed (a reconnect may beat the old connection's timeout), but
+        // two hosts sharing one token would keep kicking each other off.
+        warn!(worker = %worker.name, %peer,
+              "New connection replaced the worker's live session; two hosts sharing one token?");
+    }
     let db = &state.db;
     // Leases left by an earlier session (a core restart, a dropped
     // connection whose cleanup did not run) belong to no live connection.
@@ -112,7 +121,7 @@ async fn session(
         },
     )
     .await?;
-    info!(worker = %worker.name, %version, capacity, ?kinds, "Worker connected");
+    info!(worker = %worker.name, %peer, %version, capacity, ?kinds, "Worker connected");
 
     let session = Session {
         db,

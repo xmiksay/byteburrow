@@ -254,9 +254,15 @@ Decided in #94/#118; supersedes decision 3's claim long-poll and its
    of the same worker, or revoked — core returns all its leases to the queue
    at once (due immediately; the claim's attempt stays counted, so a task
    that keeps killing workers is failed after the attempts cap instead of
-   looping); a panicking session releases them too. A revoke from another
-   process (CLI) is noticed at the next 30 s refresh. Of two connections
-   racing to replace a live one, the newest wins. The worker's `capacity`
+   looping — once the cause is fixed, the hash endpoint's `?mode=force`
+   re-arms its `metadata` task); a panicking session releases them too. A
+   revoke from another process (CLI) is noticed at the next 30 s refresh.
+   Of two connections racing to replace a live one, the newest wins; a
+   replacement of a live session is logged as a warning with the new peer's
+   address (two hosts sharing one token would keep replacing each other —
+   one token per host). A re-arm while a worker holds the task (attempts
+   reset to 0 on the leased row; a claim always leaves ≥ 1) survives the
+   worker's result or failure: the task is `pending` again. The worker's `capacity`
    bounds the ops running in its process: an op that outlives its task
    (cancelled, connection dropped) keeps its slot until it returns, and new
    assignments wait for a slot (heartbeated meanwhile); a re-assign of a

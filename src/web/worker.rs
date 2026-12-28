@@ -50,3 +50,18 @@ impl FromRequestParts<Arc<AppState>> for WorkerAuth {
             .map(Self)
     }
 }
+
+/// The client address of a request (proxy headers honoured only with
+/// `TRUST_FORWARDED_HEADERS`), for logging a worker connection.
+pub(super) struct PeerIp(pub Option<String>);
+
+impl FromRequestParts<Arc<AppState>> for PeerIp {
+    type Rejection = std::convert::Infallible;
+
+    async fn from_request_parts(
+        parts: &mut Parts,
+        _: &Arc<AppState>,
+    ) -> Result<Self, Self::Rejection> {
+        Ok(Self(client_ip(parts).await))
+    }
+}

@@ -332,3 +332,80 @@ fn stale_content_is_a_retryable_conflict() {
         std::fs::remove_dir_all(root).ok();
     });
 }
+
+/// Re-arm the `metadata` task of `hash` (as the hash endpoint's `force` does).
+async fn rearm(db: &DatabaseConnection, hash: &[u8]) {
+    queue::enqueue(
+        db,
+        hash,
+        queue::KIND_METADATA,
+        serde_json::json!({}),
+        "",
+        queue::OnExisting::Rearm,
+    )
+    .await
+    .expect("re-arm");
+}
+
+async fn status_of(db: &DatabaseConnection, id: uuid::Uuid) -> task::Model {
+    task::Entity::find_by_id(id)
+        .one(db)
+        .await
+        .expect("query task")
+        .expect("task")
+}
+
+/// A re-arm while a worker holds the task (attempts → 0, still leased) is
+/// not lost when the worker's result arrives: the task is `pending` again,
+/// not `done` — the result was for the old input.
+#[test]
+fn a_result_for_a_task_re_armed_while_leased_leaves_it_pending() {
+    runtime().block_on(async {
+        let db = test_db().await;
+        let (w, w_auth) = worker(db, "rearm-result").await;
+        let (task, _, root) = leased_image(db, w.id).await;
+        rearm(db, &task.hash).await;
+        let leased = status_of(db, task.id).await;
+        assert_eq!((leased.status.as_str(), leased.attempts), ("leased", 0));
+
+        let result = format!("/api/worker/tasks/{}/result", task.id);
+        let body = serde_json::json!({ "v": 1, "kind": "metadata" }).to_string();
+        let (status, _, body) = call(
+            db,
+            Method::POST,
+            &result,
+            &[auth(&w_auth), JSON],
+            Some(body),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let after = status_of(db, task.id).await;
+        assert_eq!(after.status, "pending", "the re-arm survives");
+        assert!(after.next_attempt_at <= chrono::Utc::now(), "due at once");
+        std::fs::remove_dir_all(root).ok();
+    });
+}
+
+/// The same for a non-retryable failure the worker reports (the control
+/// channel's path: re-read with `leased_to`, then `fail`): `pending` at
+/// once, not `failed`.
+#[test]
+fn a_failure_for_a_task_re_armed_while_leased_leaves_it_pending() {
+    runtime().block_on(async {
+        let db = test_db().await;
+        let (w, _) = worker(db, "rearm-fail").await;
+        let (task, _, root) = leased_image(db, w.id).await;
+        rearm(db, &task.hash).await;
+        let held = queue::leased_to(db, task.id, w.id)
+            .await
+            .expect("query lease")
+            .expect("still leased to the worker");
+        queue::fail(db, &held, "bad input", false)
+            .await
+            .expect("fail");
+        let after = status_of(db, task.id).await;
+        assert_eq!(after.status, "pending", "the re-arm survives");
+        assert!(after.next_attempt_at <= chrono::Utc::now(), "due at once");
+        std::fs::remove_dir_all(root).ok();
+    });
+}

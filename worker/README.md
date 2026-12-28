@@ -29,6 +29,11 @@ ops.
 Revoke a worker with `byteburrow worker revoke <name|id>` (or the SPA): its
 connection is closed and its tasks go back to the queue.
 
+**One token per host.** Core keeps one connection per worker: a new
+connection with the same token replaces the live one (logged as a warning
+with the new peer's address), so two hosts sharing a token would keep
+kicking each other off. Create a token for each host.
+
 ## Configuration
 
 Environment variables (a `.env` file in the working directory is read too):
@@ -78,7 +83,11 @@ core and the worker.
     `multipart/form-data` on the same path.
 - **Liveness and leases**: the connection is the worker's liveness. When it
   ends, core returns the worker's leased tasks to the queue at once; after a
-  reconnect the worker simply gets new assignments. The worker reconnects
+  reconnect the worker simply gets new assignments. The claim's attempt
+  stays counted, so a task whose worker keeps dying (e.g. an image that
+  crashes it) is `failed` after the attempts cap; once fixed, re-run it with
+  `POST /api/storage/{id}/hash?path=…&mode=force`, which re-arms its
+  `metadata` task. The worker reconnects
   as well after 90 s without any frame from core (core pings every 30 s).
   `CAPACITY` bounds the ops running in the process: an op that outlives its
   task keeps its slot until it returns, and new assignments wait for one.
