@@ -18,7 +18,6 @@
 //! suffices); a face the caller does not see is 404, like a missing one.
 //! The full re-match is admin-only. Share tokens reach none of this.
 
-use uuid::Uuid;
 pub mod contacts;
 
 use crate::auth::Auth;
@@ -41,6 +40,7 @@ use sea_orm::{
 };
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
+use uuid::Uuid;
 
 /// The hash column a face's visibility hangs on ([`ContentAccess::hash_filter`]).
 const FACE_HASH: &str = r#""face_reference"."hash""#;

@@ -6,7 +6,10 @@
 //! - Every table with a surrogate key has `id uuid`, a UUIDv7 generated in
 //!   Rust (`crate::entity::new_id`) — no database default, so an insert that
 //!   forgets it fails loudly. UUIDv7 is time-ordered, so `ORDER BY id` is
-//!   insertion order. Content-addressed tables keep their hash key.
+//!   creation-time order (millisecond precision, monotonic per process; ids
+//!   are made before the INSERT, so concurrent writers may commit out of id
+//!   order) — deterministic, which is all the listings need.
+//!   Content-addressed tables keep their hash key.
 //! - Timestamps are `timestamptz`; text columns are `text`.
 //! - Names: `pk_<table>`, `fk_<table>_<col>`, `uq_<table>_<cols>`,
 //!   `idx_<table>_<cols>`, `ck_<table>_<col>`. Every FK column leads an index.
@@ -53,7 +56,8 @@ impl MigrationTrait for Migration {
             .await
             .map_err(|e| {
                 DbErr::Migration(format!(
-                    "the database needs the pgvector extension (ADR 0019): {e}"
+                    "could not create the pgvector extension (ADR 0019) — is it \
+                     installed, and may this role create it? {e}"
                 ))
             })?;
         accounts::up(manager).await?;

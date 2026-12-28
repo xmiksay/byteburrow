@@ -12,7 +12,9 @@ use axum::{
     Json,
     extract::{Path as AxumPath, Query, State},
 };
-use sea_orm::{ActiveModelTrait, ColumnTrait, EntityTrait, PaginatorTrait, QueryFilter, Set};
+use sea_orm::{
+    ActiveModelTrait, ColumnTrait, EntityTrait, PaginatorTrait, QueryFilter, QueryOrder, Set,
+};
 use serde::Deserialize;
 use std::sync::Arc;
 use tracing::instrument;
@@ -338,7 +340,10 @@ pub(super) async fn list_storages_handler(
     Query(pagination): Query<Pagination>,
     State(state): State<Arc<AppState>>,
 ) -> Result<Json<Page<StorageResponse>>, ApiError> {
-    let storages = storage::Entity::find().all(&state.db).await?;
+    let storages = storage::Entity::find()
+        .order_by_asc(storage::Column::Id)
+        .all(&state.db)
+        .await?;
 
     // Access is enforced per-row in Rust (mirrors `require_storage_access`),
     // so pagination is applied to the filtered set rather than at the SQL layer.

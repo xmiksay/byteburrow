@@ -17,7 +17,9 @@ pub mod user;
 use sea_orm::prelude::Uuid;
 
 /// A fresh primary key. Every surrogate key is a UUIDv7 generated here, not
-/// by the database (#93): time-ordered, so `ORDER BY id` is insertion order.
+/// by the database (#93): time-ordered, so `ORDER BY id` is creation-time
+/// order — millisecond precision, monotonic per process, and made before the
+/// INSERT, so concurrent writers may commit out of id order; deterministic.
 pub fn new_id() -> Uuid {
     Uuid::now_v7()
 }
