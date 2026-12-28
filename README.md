@@ -75,6 +75,8 @@ Common commands are wrapped in the root `Makefile` (`make help` for the full lis
 | `make coverage` | HTML code coverage report (`cargo-llvm-cov`) into `coverage/` |
 | `make install-hooks` | Wire up `.githooks/` (adds a `pre-push` hook that runs `test-unit`) |
 | `make migrate-up` / `make migrate-down` | Apply / roll back database migrations |
+| `make build-musl` / `make build-armv7` | Static x86_64 / ARMv7 (Turris Omnia) musl release binary via `cross` (docker), frontend embedded |
+| `make cross-build TARGET=<triple>` | The same for any target, using an already built `frontend/dist` |
 | `make clean` | Remove build artifacts |
 
 Every cargo test target (`test-unit`, `test-integration`, `test-backend`, `test-list`) takes an optional `T=<filter>` passed to `cargo test` as the test-name filter, e.g. `make test-integration T=dav`, `make test-unit T=rate_limit`, `make test-backend T=share_`.
@@ -87,7 +89,7 @@ The `frontend-*` and `test-frontend` targets handle the frontend's `nvm use` ste
 - **Integration tests** are one test binary, `tests/integration/main.rs`, with a module per suite (e.g. `tests/integration/auth_integration.rs`) and the shared harness in `tests/integration/common/`; they exercise real DB round trips against a local Postgres test database. Set `TEST_DATABASE_URL` in `.env` (e.g. `postgres:///byteburrow_test?host=/run/postgresql`); `make test-unit` / `make test-integration` export it as `DATABASE_URL` via `scripts/test-db.sh`, which refuses any database whose name does not end in `_test`. CI sets `DATABASE_URL` directly.
 - **Frontend tests** use [Vitest](https://vitest.dev/) + `@vue/test-utils` and live next to the code they cover as `*.test.ts` (e.g. `frontend/src/utils/file.test.ts`, `frontend/src/composables/useAuth.test.ts`). Run them with `make test-frontend`. Frontend linting uses ESLint (flat config, Vue 3 + TS) via `make frontend-lint`.
 - Run `make install-hooks` once per clone to enable a `pre-push` git hook (`.githooks/pre-push`) that runs `make test-unit` before every push.
-- GitLab CI (`.gitlab-ci.yml`) runs `fmt-check` + `clippy` + `file-size-check` + `frontend-typecheck` + `frontend-lint` + `test-unit`/`test-integration` + Vitest on every push and MR; a `coverage` job runs `cargo-llvm-cov` and publishes an HTML report, gated to tag pipelines (releases).
+- GitHub Actions: `.github/workflows/ci.yml` runs `fmt-check` + `clippy` + `openapi-check` + `file-size-check` + `test-unit`/`test-integration` and the frontend lint/typecheck/Vitest on every push to `main` and every PR; `.github/workflows/release.yml` builds the static musl binaries (x86_64 and ARMv7 via `cross`) on a `v*` tag — the tag must equal the Cargo version — and publishes them as a GitHub Release with `SHA256SUMS` (a manual run only builds them). Coverage is local: `make coverage`.
 
 ## 📦 Installation & Setup
 

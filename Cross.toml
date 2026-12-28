@@ -1,0 +1,8 @@
+# `cross` builds of the static release binaries (`make build-musl`,
+# `make build-armv7`, `.github/workflows/release.yml`). The default
+# cross-rs images carry the musl C toolchains that aws-lc-sys and ring need.
+
+[build.env]
+# Keep the workspace build-job cap inside the container, and hand the commit
+# to build.rs (the image has no git).
+passthrough = ["CARGO_BUILD_JOBS", "GIT_COMMIT"]
