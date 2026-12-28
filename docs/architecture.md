@@ -68,7 +68,7 @@ Deep reference for ByteBurrow's module layout, request flow, and key patterns. S
   - OpenAPI documentation via `utoipa` + `utoipa-swagger-ui` (available at `/api/docs/`)
 
 - **`src/auth/mod.rs`**: Authentication system
-  - `Auth` extractor for Axum handlers (supports Bearer tokens, Basic auth, and the `session_token` cookie; `?token=` query auth was removed as a leakage vector, issue #36)
+  - `Auth` extractor for Axum handlers (`extract.rs`, with `extract_token` and `resolve_ip_address`; supports Bearer tokens, Basic auth, and the `session_token` cookie; `?token=` query auth was removed as a leakage vector, issue #36)
   - Token-based authentication with expiration and activity tracking
   - Password hashing using Argon2id with a per-user random salt (`Auth::hash_password` / `basic::verify_password`); only Argon2id PHC hashes verify (the legacy SHA-256 path was removed, ADR 0009). Session tokens and app passwords are hashed at rest with `Auth::hash_token` — HMAC-SHA256 keyed by the token subkey derived from `BYTEBURROW__SECRET_KEY`; share tokens are stored plain (ADR 0016).
   - User session management
