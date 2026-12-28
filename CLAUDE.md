@@ -89,8 +89,8 @@ Tests: the lib unit tests and **one** integration binary, `tests/integration/mai
 ## Additional Notes
 
 - The application uses `build.rs` to embed the current git commit hash into the binary (accessible via `env!("GIT_COMMIT")`)
-- Frontend assets are embedded into the server binary at compile time via `rust_embed` (`#[folder = "frontend/dist"]` in `src/web/mod.rs`) and served by a fallback handler with SPA `index.html` routing — there is no runtime asset directory
-- CORS is opt-in and driven by `BYTEBURROW__CORS_ALLOWED_ORIGINS` (`build_cors_layer` in `src/web/mod.rs`); it is empty by default, so cross-origin access is disabled unless explicitly configured
+- Frontend assets are embedded into the server binary at compile time via `rust_embed` (`#[folder = "frontend/dist"]` in `src/web/frontend.rs`) and served by a fallback handler with SPA `index.html` routing — there is no runtime asset directory
+- CORS is opt-in and driven by `BYTEBURROW__CORS_ALLOWED_ORIGINS` (`build_cors_layer` in `src/web/security.rs`); it is empty by default, so cross-origin access is disabled unless explicitly configured
 - Secrets (DB URL, `SECRET_KEY`, geocode API key, passwords in request DTOs) are `secrecy::SecretString` and exposed only at the point of use; `Config` and the `user` entity have redacting `Debug` and no `Serialize`
 - Request paths (REST storage/share routes incl. the `?path=` query, `/s/` links, DAV incl. the `Destination` header) with a `.`/`..` segment or a control character are rejected with 400 at the router boundary (`src/web/safe_path.rs`, ADR 0005); body-borne paths are validated by `Scope` before authorization — authz helpers never see them
 - The frontend's JSON calls go through `openapi-fetch` over the generated schema (`frontend/src/utils/api.ts`); URLs with a file path in them come only from `frontend/src/utils/url.ts` (per-segment `encodeURIComponent`). `frontend/public/base.css` is the base stylesheet (light + dark) shared by the SPA and the server-rendered index pages (`/base.css`)

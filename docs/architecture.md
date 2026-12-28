@@ -6,7 +6,13 @@ Deep reference for ByteBurrow's module layout, request flow, and key patterns. S
 
 - **`src/web/`**: Axum HTTP layer
   - `access.rs` — content reached by hash (#109): `ContentAccess` (admin → all; otherwise whole storages — owner, default group — plus the roots of the caller's unexpired shares elsewhere) builds the SQL filters `entry_filter` / `hash_filter` (`entry.storage_id = ANY(full)` or a path-prefix match on share roots bound as three arrays via `unnest`, `%`/`_` escaped — constant bind count) used by the photo listing, the face listing (paginated in SQL; a page may come back short), the contact face counts, `require_hash_access` (meta, thumbnails — fast path: one query for an entry in a storage the caller reaches whole, share roots loaded only on a miss) and the face mutations (`write`); `first_reachable` additionally requires an entry reached only through a share to resolve inside its root, so a symlink in the share pointing elsewhere does not count. `access/resolve.rs` (`RootCache`) keeps the storage wrappers and canonical share roots for the whole request — one storage query and one root resolution each, however many items; a root gone from disk reaches nothing (logged once), a real I/O error is a 500. `received_shares` is the one query builder for "unexpired share where I am a user or group recipient", shared with `has_share_for_storage` and `share_roots_for_path`
-  - `mod.rs` — `routes()` assembles every route (API under `/api` with a JSON 404 fallback, DAV, public links `/s/`, Swagger, SPA fallback); `run()` adds the CSRF/CORS/security-header layers and serves it. Integration tests that need the real nesting use `routes()`
+  - `mod.rs` — `routes()` assembles every route (API under `/api` with a JSON 404 fallback, DAV, public links `/s/`, Swagger, SPA fallback); `run()` adds the CSRF/CORS/security-header layers and serves it. Integration tests that need the real nesting use `routes()`. The rest of the web core sits beside it, one concern per file and re-exported from `web` so handlers keep using `crate::web::…` / `super::…`:
+    - `error.rs` — `ApiError` + its `IntoResponse`, `ErrorResponse`, `MessageResponse` / `message(..)`, the `bad_request(..)`, `forbidden(..)`, … constructors and `INTERNAL_BODY`
+    - `pagination.rs` — `Pagination` (`?page=&per_page=`, clamped) and the `Page<T>` envelope
+    - `authz.rs` — `require_admin`, `user_group_ids`, `require_storage_access`, `storage_path_access` / `PathAccess` / `require_storage_path[_write]_access`, `require_entry_owner`
+    - `db.rs` — `*_name_taken` / `storage_path_taken`, `insert_or_err` / `save_or_err`, `apply_optional`, `require_{user,group,contact}_exists`
+    - `security.rs` — the stateless CSRF guard (`Sec-Fetch-Site`, `Origin` fallback), `security_headers` (nosniff, frame-deny, no-referrer, CSP, HSTS on https) and `build_cors_layer`
+    - `openapi.rs` — the `ApiDoc` derive and `openapi_json()`; `meta.rs` — `health` / `version`; `frontend.rs` — the `rust_embed` `frontend/dist` assets and the SPA fallback
   - Route modules: `user.rs`, `app_password.rs`, `group.rs`, `storage.rs`, `entries.rs`, `shares.rs`, `share_by_id.rs`, `share_token.rs`, `share_public.rs`, `index.rs`, `tag.rs`, `photo.rs`, `face.rs`
   - **Storage API (ADR 0016, #90)** — JSON routes take the path as a `?path=` query (no verb segments, no root twins); only raw bytes, the index, public links and DAV keep the path in the URL:
     - `storage.rs` — `/api/storage` router: storage CRUD, `POST /{id}/scan`, `POST /{id}/hash?path=&mode=` (admin), `meta/{hash}`, `thumbnail/{hash}/{size}`
@@ -145,7 +151,7 @@ Deep reference for ByteBurrow's module layout, request flow, and key patterns. S
 
 ## OpenAPI / Swagger
 
-All API endpoints are annotated with `#[utoipa::path(...)]` and grouped by tags. The central `ApiDoc` derive lives in `src/web/mod.rs`.
+All API endpoints are annotated with `#[utoipa::path(...)]` and grouped by tags. The central `ApiDoc` derive lives in `src/web/openapi.rs`.
 
 **Tag grouping:**
 
@@ -159,12 +165,12 @@ All API endpoints are annotated with `#[utoipa::path(...)]` and grouped by tags.
 | `entry` | Entries by `?path=` (list, create, rename, remove, tags) | `src/web/entries.rs` |
 | `share` | Share management (`/api/storage/{id}/shares`, `/api/shares…`) and the token API (`/api/share…`, `X-Share-Token`) | `src/web/shares.rs`, `src/web/share_by_id.rs`, `src/web/share_token.rs` |
 | `thumbnail` | Thumbnail serving (stored thumbnails only — none are generated in core since #88) and hash/processing trigger | `src/web/storage.rs` |
-| `meta` | File meta lookup + service `health`/`version` | `src/web/storage.rs`, `src/web/mod.rs` |
+| `meta` | File meta lookup + service `health`/`version` | `src/web/storage.rs`, `src/web/meta.rs` |
 | `photo` | Photo listing by date | `src/web/photo.rs` |
 
 **When adding a new endpoint:**
 1. Add `#[utoipa::path(..., tag = "...", ...)]` annotation to the handler
-2. Register the handler in `ApiDoc`'s `paths(...)` in `src/web/mod.rs`
+2. Register the handler in `ApiDoc`'s `paths(...)` in `src/web/openapi.rs`
 3. Register any new request/response schemas in `components(schemas(...))`
 4. If introducing a new tag, add it to the `tags(...)` list
 5. Make the handler `pub(crate)` so the macro can reference it
@@ -178,7 +184,7 @@ All API endpoints are annotated with `#[utoipa::path(...)]` and grouped by tags.
 
 The frontend does not hand-write API types. The spec is the single source of truth:
 
-- `pub fn openapi_json()` in `src/web/mod.rs` serializes `ApiDoc::openapi()`; the
+- `pub fn openapi_json()` in `src/web/openapi.rs` serializes `ApiDoc::openapi()`; the
   `byteburrow openapi` subcommand prints it (no DB / server needed).
 - `make openapi-spec` dumps it to `frontend/openapi.json` (committed).
 - `frontend/src/api/schema.d.ts` is generated from that file by `openapi-typescript`
@@ -343,7 +349,7 @@ owner/group and admins retain control regardless of who created a given share.
 
 ### Response Envelopes
 The JSON surface follows a small set of shared shapes (see
-[ADR 0004](adr/0004-api-response-conventions.md)); all live in `src/web/mod.rs`:
+[ADR 0004](adr/0004-api-response-conventions.md)); errors and acknowledgements live in `src/web/error.rs`, pagination in `src/web/pagination.rs`:
 
 - **Errors** — `ErrorResponse { error }`, produced by the `ApiError` enum's
   `IntoResponse`. Handlers propagate with `?` / the `bad_request(..)`,
