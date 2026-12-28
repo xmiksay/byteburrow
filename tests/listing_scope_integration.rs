@@ -11,6 +11,7 @@ use axum::body::Body;
 use axum::http::{HeaderName, Method, Request, StatusCode, header};
 use byteburrow::auth::Auth;
 use byteburrow::entity::{shared, storage, user};
+use byteburrow::web::access::ContentAccess;
 use common::*;
 use sea_orm::{ActiveModelTrait, ColumnTrait, EntityTrait, IntoActiveModel, QueryFilter, Set};
 
@@ -241,11 +242,12 @@ fn an_expired_share_shows_neither_index_nor_storage() {
     runtime().block_on(async {
         let f = fixture().await;
         let auth = Auth::new(f.recipient.clone());
-        let visible = |ids: Option<Vec<i32>>| ids.expect("non-admin").contains(&f.stor.id);
-        let ids = byteburrow::web::accessible_storage_ids(&auth, &f.db)
-            .await
-            .expect("ids");
-        assert!(visible(ids), "a valid share shows the storage");
+        let reaches = |a: ContentAccess| match a {
+            ContentAccess::Scoped { roots, .. } => roots.iter().any(|r| r.storage_id == f.stor.id),
+            ContentAccess::All => panic!("non-admin"),
+        };
+        let access = ContentAccess::load(&auth, &f.db).await.expect("access");
+        assert!(reaches(access), "a valid share reaches its subtree");
         let recipient = bearer(&f.db, &f.recipient).await;
         let (_, list) = f.get(&recipient, "/api/storage?per_page=200").await;
         assert!(list.contains(&format!("\"id\":{},", f.stor.id)), "{list}");
@@ -265,10 +267,8 @@ fn an_expired_share_shows_neither_index_nor_storage() {
             active.expires_at = Set(Some(past));
             active.update(&f.db).await.expect("expire");
         }
-        let ids = byteburrow::web::accessible_storage_ids(&auth, &f.db)
-            .await
-            .expect("ids");
-        assert!(!visible(ids), "an expired share shows nothing");
+        let access = ContentAccess::load(&auth, &f.db).await.expect("access");
+        assert!(!reaches(access), "an expired share reaches nothing");
         let (_, list) = f.get(&recipient, "/api/storage?per_page=200").await;
         assert!(!list.contains(&format!("\"id\":{},", f.stor.id)), "{list}");
         let index = format!("/api/storage/{}/index/album/", f.stor.id);

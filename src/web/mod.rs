@@ -1,3 +1,4 @@
+pub mod access;
 pub mod app_password;
 pub mod content;
 pub mod dav;
@@ -560,74 +561,26 @@ pub async fn require_storage_access(
     Err(forbidden("Access denied to this storage"))
 }
 
-/// Load the set of storage ids a non-admin user is authorized to *see*
-/// (for listing purposes, mirroring [`require_storage_access`]): they own
-/// the storage, are in its default group, or have a share referencing any
-/// entry in it.
-///
-/// Returns `Ok(None)` for admins — meaning "no filter, all storages". For
-/// non-admins returns `Ok(Some(ids))`, which is empty when the user has
-/// access to no storage at all. Callers use the result to scope photo
-/// listings (see `src/web/photo.rs`): a photo is visible to a non-admin iff
-/// at least one of its entries lives in an accessible storage.
-pub async fn accessible_storage_ids(
-    auth: &Auth,
-    db: &DatabaseConnection,
-) -> Result<Option<Vec<i32>>, ApiError> {
-    if auth.user.admin {
-        return Ok(None);
-    }
-    let user_id = auth.user.id;
-    let groups = user_group_ids(db, user_id).await?;
-
-    let mut ids = Vec::new();
-    for storage in crate::entity::storage::Entity::find().all(db).await? {
-        if is_owner(&storage, user_id)
-            || groups.contains(&storage.default_group)
-            || has_share_for_storage(db, storage.id, user_id, &groups).await?
-        {
-            ids.push(storage.id);
-        }
-    }
-    Ok(Some(ids))
-}
-
 /// The user is the storage's default owner.
 fn is_owner(storage: &crate::entity::storage::Model, user_id: i32) -> bool {
     storage.default_user == user_id
 }
 
-/// There is an unexpired share in this storage whose `user_ids` contains the
-/// user or whose `group_ids` intersects `groups`. One `EXISTS`-style query
-/// joining each share to its entry, so no list of the storage's entry ids
-/// is bound (that overflowed Postgres' 65535 bind parameters).
+/// There is an unexpired share in this storage the user receives
+/// ([`access::received_shares`]). One query joining each share to its entry,
+/// so no list of the storage's entry ids is bound (that overflowed Postgres'
+/// 65535 bind parameters).
 async fn has_share_for_storage(
     db: &DatabaseConnection,
     storage_id: i32,
     user_id: i32,
     groups: &[i32],
 ) -> Result<bool, ApiError> {
-    use crate::entity::{entry, shared};
-    use sea_orm::sea_query::{Condition, Expr};
-    use sea_orm::{ColumnTrait, EntityTrait, JoinType, QueryFilter, QuerySelect, RelationTrait};
+    use crate::entity::entry;
+    use sea_orm::{ColumnTrait, QueryFilter};
 
-    let now = chrono::Utc::now().naive_utc();
-    let found = shared::Entity::find()
-        .join(JoinType::InnerJoin, shared::Relation::Path.def())
+    let found = access::received_shares(user_id, groups)
         .filter(entry::Column::StorageId.eq(storage_id))
-        .filter(
-            Condition::any()
-                .add(shared::Column::ExpiresAt.is_null())
-                .add(shared::Column::ExpiresAt.gt(now)),
-        )
-        .filter(
-            Condition::any()
-                .add(Expr::cust_with_expr("$1 = ANY(shared.user_ids)", user_id))
-                .add(Expr::cust_with_expr(
-                    "shared.group_ids && $1",
-                    groups.to_vec(),
-                )),
-        )
         .one(db)
         .await?;
     Ok(found.is_some())
@@ -742,10 +695,10 @@ fn path_prefixes(path: &str) -> Vec<String> {
     prefixes
 }
 
-/// Storage paths (outermost first) of the unexpired shares on `path` itself
-/// or an ancestor directory of `path` whose `user_ids` contains the user or
-/// whose `group_ids` intersects `groups`. When `require_write` is set, only
-/// shares with `can_write` count.
+/// Storage paths (outermost first) of the shares the user receives
+/// ([`access::received_shares`]) on `path` itself or an ancestor directory
+/// of `path`. When `require_write` is set, only shares with `can_write`
+/// count.
 async fn share_roots_for_path(
     db: &DatabaseConnection,
     storage_id: i32,
@@ -755,32 +708,23 @@ async fn share_roots_for_path(
     require_write: bool,
 ) -> Result<Vec<String>, ApiError> {
     use crate::entity::{entry, shared};
-    use sea_orm::{ColumnTrait, EntityTrait, QueryFilter};
+    use sea_orm::{ColumnTrait, QueryFilter, QuerySelect};
 
-    // Entries in this storage whose path is an ancestor of (or equal to)
-    // the requested path — i.e. the requested path lies within their subtree.
-    let entries = entry::Entity::find()
+    let mut find = access::received_shares(user_id, groups)
         .filter(entry::Column::StorageId.eq(storage_id))
-        .filter(entry::Column::Path.is_in(path_prefixes(path)))
-        .all(db)
-        .await?;
-    if entries.is_empty() {
-        return Ok(vec![]);
+        .filter(entry::Column::Path.is_in(path_prefixes(path)));
+    if require_write {
+        find = find.filter(shared::Column::CanWrite.eq(true));
     }
-
-    let shares = shared::Entity::find()
-        .filter(shared::Column::PathId.is_in(entries.iter().map(|e| e.id)))
+    let paths: Vec<String> = find
+        .select_only()
+        .column(entry::Column::Path)
+        .into_tuple()
         .all(db)
         .await?;
-
-    let now = chrono::Utc::now().naive_utc();
-    let mut roots: Vec<String> = shares
+    let mut roots: Vec<String> = paths
         .iter()
-        .filter(|s| !s.is_expired(now))
-        .filter(|s| !require_write || s.can_write)
-        .filter(|s| s.user_ids.contains(&user_id) || s.group_ids.iter().any(|g| groups.contains(g)))
-        .filter_map(|s| entries.iter().find(|e| e.id == s.path_id))
-        .map(|e| e.path.trim_matches('/').to_string())
+        .map(|p| p.trim_matches('/').to_string())
         .collect();
     roots.sort_by_key(String::len);
     roots.dedup();
@@ -898,10 +842,10 @@ pub struct AppState {
         photo::list_by_year_month,
         photo::list_by_year_month_day,
         // Face endpoints (contacts/faces management, #26/#27)
-        face::list_contacts_handler,
-        face::create_contact_handler,
-        face::update_contact_handler,
-        face::delete_contact_handler,
+        face::contacts::list_contacts_handler,
+        face::contacts::create_contact_handler,
+        face::contacts::update_contact_handler,
+        face::contacts::delete_contact_handler,
         face::list_face_refs_handler,
         face::assign_face_handler,
         face::confirm_face_handler,
@@ -946,10 +890,10 @@ pub struct AppState {
             storage::MetaResponse,
             entries::DirectoryListingResponse,
             share_token::ShareInfoResponse,
-            face::ContactResponse,
+            face::contacts::ContactResponse,
             face::FaceRefResponse,
-            face::CreateContactRequest,
-            face::UpdateContactRequest,
+            face::contacts::CreateContactRequest,
+            face::contacts::UpdateContactRequest,
             face::AssignFaceRequest,
             face::ConfirmFaceRequest,
             Page<face::FaceRefResponse>,

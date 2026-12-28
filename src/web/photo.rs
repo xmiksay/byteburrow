@@ -1,15 +1,16 @@
 use crate::auth::Auth;
 use crate::entity::{entry, photo};
-use crate::web::{ApiError, AppState, ErrorResponse, accessible_storage_ids, bad_request};
+use crate::web::access::ContentAccess;
+use crate::web::{ApiError, AppState, ErrorResponse, bad_request};
 use axum::{
     Json, Router,
     extract::{Path, State},
     routing::get,
 };
 use chrono::{NaiveDate, NaiveDateTime};
-use sea_orm::{ColumnTrait, EntityTrait, QueryFilter, QueryOrder};
+use sea_orm::sea_query::Condition;
+use sea_orm::{ColumnTrait, EntityTrait, JoinType, QueryFilter, QueryOrder, QuerySelect};
 use serde::Serialize;
-use std::collections::HashMap;
 use std::sync::Arc;
 
 #[derive(Debug, Serialize, utoipa::ToSchema)]
@@ -35,72 +36,68 @@ pub fn router() -> Router<Arc<AppState>> {
         .route("/list/{year}/{month}/{day}", get(list_by_year_month_day))
 }
 
-async fn enrich_photos(
+/// The photos matching `date` the caller reaches (#109), newest first, each
+/// with one entry the caller reaches (an admin also sees photos no entry
+/// references). One query joins photos to the entries the caller may read
+/// ([`ContentAccess::entry_filter`]); share-only entries must also resolve
+/// inside their share root (each root resolved once for the whole list).
+async fn visible_photos(
+    auth: &Auth,
     db: &sea_orm::DatabaseConnection,
-    photos: Vec<photo::Model>,
-    accessible: Option<&[i32]>,
+    date: Condition,
 ) -> Result<Vec<PhotoResponse>, ApiError> {
-    // Non-admin with access to no storage sees nothing.
-    if matches!(accessible, Some(ids) if ids.is_empty()) {
-        return Ok(vec![]);
+    let mut access = ContentAccess::load(auth, db).await?;
+    let admin = matches!(access, ContentAccess::All);
+    let on_hash = photo::Entity::belongs_to(entry::Entity)
+        .from(photo::Column::Hash)
+        .to(entry::Column::Hash)
+        .into();
+    let mut find = photo::Entity::find()
+        .join(JoinType::LeftJoin, on_hash)
+        .filter(date)
+        .order_by_desc(photo::Column::Date)
+        .order_by_asc(photo::Column::Hash)
+        .order_by_asc(entry::Column::StorageId)
+        .order_by_asc(entry::Column::Path);
+    if let Some(f) = access.entry_filter(false) {
+        find = find.filter(f);
+    }
+    let rows = find.select_also(entry::Entity).all(db).await?;
+
+    // Rows come grouped by photo (ordered by date, then hash).
+    let mut grouped: Vec<(photo::Model, Vec<entry::Model>)> = Vec::new();
+    for (p, e) in rows {
+        match grouped.last_mut() {
+            Some((last, entries)) if last.hash == p.hash => entries.extend(e),
+            _ => grouped.push((p, e.into_iter().collect())),
+        }
     }
 
-    if photos.is_empty() {
-        return Ok(vec![]);
-    }
-
-    let hashes: Vec<Vec<u8>> = photos.iter().map(|p| p.hash.clone()).collect();
-    let entries = entry::Entity::find()
-        .filter(entry::Column::Hash.is_in(hashes))
-        .all(db)
-        .await?;
-
-    // A photo may have several entries (same hash, different storages). A
-    // non-admin may see it iff AT LEAST ONE entry's storage is accessible;
-    // an admin (`accessible == None`) sees all of them.
-    let entries_by_hash: HashMap<Vec<u8>, Vec<&entry::Model>> =
-        entries.iter().fold(HashMap::new(), |mut acc, e| {
-            if let Some(h) = e.hash.as_ref() {
-                acc.entry(h.clone()).or_default().push(e);
-            }
-            acc
+    let mut out = Vec::with_capacity(grouped.len());
+    for (p, entries) in grouped {
+        let reached = access.first_reachable(&entries, false, db).await?;
+        if reached.is_none() && !(entries.is_empty() && admin) {
+            continue;
+        }
+        out.push(PhotoResponse {
+            hash: hex::encode(&p.hash),
+            storage_id: reached.map(|e| e.storage_id),
+            path: reached.map(|e| e.path.clone()),
+            latitude: p.latitude,
+            longitude: p.longitude,
+            place: p.place,
+            date: p.date.map(|d| d.to_string()),
+            keywords: p.keywords,
         });
+    }
+    Ok(out)
+}
 
-    Ok(photos
-        .into_iter()
-        .filter_map(|p| {
-            let Some(ents) = entries_by_hash.get(&p.hash) else {
-                // Orphaned photo with no entry: admins see it, others don't.
-                return accessible.is_none().then_some(PhotoResponse {
-                    hash: hex::encode(&p.hash),
-                    storage_id: None,
-                    path: None,
-                    latitude: p.latitude,
-                    longitude: p.longitude,
-                    place: p.place,
-                    date: p.date.map(|d| d.to_string()),
-                    keywords: p.keywords,
-                });
-            };
-            // Pick the first entry whose storage is accessible (for admins,
-            // any entry). Guarantees we never leak a storage the user can't
-            // open via the chosen `storage_id`/`path`.
-            let entry = match accessible {
-                None => ents.first().copied(),
-                Some(ids) => ents.iter().find(|e| ids.contains(&e.storage_id)).copied(),
-            };
-            entry.map(|e| PhotoResponse {
-                hash: hex::encode(&p.hash),
-                storage_id: Some(e.storage_id),
-                path: Some(e.path.clone()),
-                latitude: p.latitude,
-                longitude: p.longitude,
-                place: p.place,
-                date: p.date.map(|d| d.to_string()),
-                keywords: p.keywords,
-            })
-        })
-        .collect())
+/// Photos taken in `[start, end)`.
+fn taken_between(start: NaiveDateTime, end: NaiveDateTime) -> Condition {
+    Condition::all()
+        .add(photo::Column::Date.gte(start))
+        .add(photo::Column::Date.lt(end))
 }
 
 /// Compute the inclusive-start / exclusive-end `NaiveDateTime` range covering
@@ -157,16 +154,8 @@ pub(crate) async fn list_photos(
     auth: Auth,
     State(state): State<Arc<AppState>>,
 ) -> Result<Json<Vec<PhotoResponse>>, ApiError> {
-    let accessible = accessible_storage_ids(&auth, &state.db).await?;
-
-    let photos = photo::Entity::find()
-        .filter(photo::Column::Date.is_null())
-        .all(&state.db)
-        .await?;
-
-    Ok(Json(
-        enrich_photos(&state.db, photos, accessible.as_deref()).await?,
-    ))
+    let undated = Condition::all().add(photo::Column::Date.is_null());
+    Ok(Json(visible_photos(&auth, &state.db, undated).await?))
 }
 
 /// List photos by year
@@ -189,18 +178,8 @@ pub(crate) async fn list_by_year(
 ) -> Result<Json<Vec<PhotoResponse>>, ApiError> {
     let (start, end) = date_range(year, None, None)?;
 
-    let accessible = accessible_storage_ids(&auth, &state.db).await?;
-
-    let photos = photo::Entity::find()
-        .filter(photo::Column::Date.gte(start))
-        .filter(photo::Column::Date.lt(end))
-        .order_by_desc(photo::Column::Date)
-        .all(&state.db)
-        .await?;
-
-    Ok(Json(
-        enrich_photos(&state.db, photos, accessible.as_deref()).await?,
-    ))
+    let photos = visible_photos(&auth, &state.db, taken_between(start, end)).await?;
+    Ok(Json(photos))
 }
 
 /// List photos by year and month
@@ -226,18 +205,8 @@ pub(crate) async fn list_by_year_month(
 ) -> Result<Json<Vec<PhotoResponse>>, ApiError> {
     let (start, end) = date_range(year, Some(month), None)?;
 
-    let accessible = accessible_storage_ids(&auth, &state.db).await?;
-
-    let photos = photo::Entity::find()
-        .filter(photo::Column::Date.gte(start))
-        .filter(photo::Column::Date.lt(end))
-        .order_by_desc(photo::Column::Date)
-        .all(&state.db)
-        .await?;
-
-    Ok(Json(
-        enrich_photos(&state.db, photos, accessible.as_deref()).await?,
-    ))
+    let photos = visible_photos(&auth, &state.db, taken_between(start, end)).await?;
+    Ok(Json(photos))
 }
 
 /// List photos by year, month, and day
@@ -264,16 +233,6 @@ pub(crate) async fn list_by_year_month_day(
 ) -> Result<Json<Vec<PhotoResponse>>, ApiError> {
     let (start, end) = date_range(year, Some(month), Some(day))?;
 
-    let accessible = accessible_storage_ids(&auth, &state.db).await?;
-
-    let photos = photo::Entity::find()
-        .filter(photo::Column::Date.gte(start))
-        .filter(photo::Column::Date.lt(end))
-        .order_by_desc(photo::Column::Date)
-        .all(&state.db)
-        .await?;
-
-    Ok(Json(
-        enrich_photos(&state.db, photos, accessible.as_deref()).await?,
-    ))
+    let photos = visible_photos(&auth, &state.db, taken_between(start, end)).await?;
+    Ok(Json(photos))
 }

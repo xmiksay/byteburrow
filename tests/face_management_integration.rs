@@ -664,7 +664,8 @@ fn confirm_withdrawal_and_assignment_clear_semantics() {
             json!([contact.id, contact.id])
         );
 
-        // Non-admins cannot mutate faces.
+        // A non-admin who reaches no file with the face does not see it:
+        // 404, like a missing face (#109).
         let (st, _) = call(
             &app,
             "PUT",
@@ -673,7 +674,7 @@ fn confirm_withdrawal_and_assignment_clear_semantics() {
             Some(json!({ "contact_id": null })),
         )
         .await;
-        assert_eq!(st, StatusCode::FORBIDDEN);
+        assert_eq!(st, StatusCode::NOT_FOUND);
         let (st, _) = call(&app, "POST", "/rematch", &pleb_token, None).await;
         assert_eq!(st, StatusCode::FORBIDDEN);
     });

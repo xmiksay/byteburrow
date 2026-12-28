@@ -10,13 +10,13 @@ use crate::job::queue;
 use crate::storage::{
     Storage as StorageWrapper, determine_content_type, thumbnail, validate_storage_path,
 };
+use crate::web::access::require_hash_access;
 use crate::web::entries::{self, write_err};
 use crate::web::{
     ApiError, AppState, ErrorResponse, MessageResponse, Page, Pagination, bad_request, conflict,
-    forbidden, index, internal, message, not_found, not_found_msg, require_admin,
-    require_group_exists, require_storage_access, require_storage_path_access,
-    require_storage_path_write_access, require_user_exists, safe_path, save_or_err, shares,
-    storage_name_taken, storage_path_taken,
+    index, internal, message, not_found, not_found_msg, require_admin, require_group_exists,
+    require_storage_access, require_storage_path_write_access, require_user_exists, safe_path,
+    save_or_err, shares, storage_name_taken, storage_path_taken,
 };
 use axum::{
     Json, Router,
@@ -116,36 +116,6 @@ pub(crate) fn storage_lookup_err(e: sea_orm::DbErr, storage_id: i32) -> ApiError
     }
 }
 
-/// Verify the caller may read content-addressed metadata for `hash`.
-///
-/// Meta rows are content-addressed and not owned directly, so access is granted
-/// when the user can access at least one storage holding an entry with this
-/// hash. Admins always pass.
-async fn require_hash_access(auth: &Auth, hash: &[u8], state: &AppState) -> Result<(), ApiError> {
-    if auth.user.admin {
-        return Ok(());
-    }
-
-    let entries = entry::Entity::find()
-        .filter(entry::Column::Hash.eq(hash.to_vec()))
-        .all(&state.db)
-        .await?;
-
-    for e in entries {
-        let storage = StorageWrapper::find_by_id(&state.db, e.storage_id)
-            .await
-            .map_err(|err| storage_lookup_err(err, e.storage_id))?;
-        if require_storage_path_access(auth, &storage.model, &e.path, &state.db)
-            .await
-            .is_ok()
-        {
-            return Ok(());
-        }
-    }
-
-    Err(forbidden("Access denied to this content"))
-}
-
 // ---------------------------------------------------------------------------
 // Router
 // ---------------------------------------------------------------------------
@@ -218,7 +188,7 @@ pub(crate) async fn get_meta_handler(
 ) -> Result<Json<MetaResponse>, ApiError> {
     let hash_bytes = hex::decode(&hash).map_err(|_| bad_request("Invalid hex hash format"))?;
 
-    require_hash_access(&auth, &hash_bytes, &state).await?;
+    require_hash_access(&auth, &hash_bytes, false, &state.db).await?;
 
     let meta = meta::Entity::find_by_id(hash_bytes)
         .one(&state.db)
@@ -264,7 +234,7 @@ pub(crate) async fn thumbnail_handler(
     }
 
     let hash_bytes = hex::decode(&hash).map_err(|_| bad_request("Invalid hex hash format"))?;
-    require_hash_access(&auth, &hash_bytes, &state).await?;
+    require_hash_access(&auth, &hash_bytes, false, &state.db).await?;
 
     // Construct thumbnail path using the hash and size with distributed directory structure
     let thumbnail_dir = std::path::PathBuf::from(&state.config.thumbnail_storage);

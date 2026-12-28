@@ -205,3 +205,28 @@ async fn resolves_within_follows_symlinks_and_missing_paths() {
     assert_eq!(e.kind(), io::ErrorKind::NotFound);
     std::fs::remove_dir_all(&root).ok();
 }
+
+#[tokio::test]
+async fn share_bound_resolves_once_and_reports_missing_roots_as_none() {
+    let root = scratch("bound");
+    std::fs::create_dir_all(root.join("share")).expect("mkdir");
+    std::fs::create_dir_all(root.join("other")).expect("mkdir");
+    std::os::unix::fs::symlink(root.join("other"), root.join("share/out")).expect("symlink");
+    let outside = scratch("bound_outside");
+    std::fs::create_dir_all(&outside).expect("mkdir");
+    std::os::unix::fs::symlink(&outside, root.join("escape")).expect("symlink");
+    let s = local(&root);
+
+    let bound = s
+        .share_bound("share")
+        .await
+        .expect("bound")
+        .expect("exists");
+    assert!(s.resolves_under(&bound, "share/x").await.expect("inside"));
+    assert!(!s.resolves_under(&bound, "share/out/x").await.expect("out"));
+    assert!(s.share_bound("gone").await.expect("gone").is_none());
+    assert!(s.share_bound("escape").await.expect("escape").is_none());
+    std::fs::remove_dir_all(&root).ok();
+    assert!(s.share_bound("share").await.expect("no storage").is_none());
+    std::fs::remove_dir_all(&outside).ok();
+}

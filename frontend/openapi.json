@@ -358,7 +358,7 @@
             }
           },
           "403": {
-            "description": "Admin access required",
+            "description": "No write access to the face's file",
             "content": {
               "application/json": {
                 "schema": {
@@ -436,7 +436,7 @@
             }
           },
           "403": {
-            "description": "Admin access required",
+            "description": "No write access to the face's file",
             "content": {
               "application/json": {
                 "schema": {
@@ -492,7 +492,7 @@
             }
           },
           "403": {
-            "description": "Admin access required",
+            "description": "No write access to the face's file",
             "content": {
               "application/json": {
                 "schema": {
