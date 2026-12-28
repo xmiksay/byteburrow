@@ -62,8 +62,22 @@ impl Storage {
         // Rows at `to` go even when nothing is on disk there: a row of a
         // file deleted outside ByteBurrow would block the move (unique path).
         let mut stale = self.delete_rows(&txn, to).await?;
+        // A file renamed to an image name gets its thumbnails now: content
+        // is enqueued by its path only when written.
+        let rehomed = row.as_ref().and_then(|r| r.hash.clone());
+        let mut queued = false;
         match row {
-            Some(row) => self.move_rows(&txn, row.id, from, to, parent_id).await?,
+            Some(row) => {
+                self.move_rows(&txn, row.id, from, to, parent_id).await?;
+                if let Some(hash) = &rehomed {
+                    let mut hashes: Vec<&[u8]> = stale.iter().map(Vec::as_slice).collect();
+                    hashes.push(hash);
+                    queue::lock_hashes(&txn, &hashes).await?;
+                    queued =
+                        queue::enqueue_thumbnails(&txn, hash, to, queue::OnExisting::RearmFailed)
+                            .await?;
+                }
+            }
             // Untracked source: index the destination like a new path. Rows
             // of descendants tracked without it would be left pointing at
             // nothing; the subtree is indexed by a scan after commit.
@@ -83,7 +97,7 @@ impl Storage {
         }
         fs::rename(&src_full, &dst_full).await?;
         txn.commit().await?;
-        remove_thumbnails(&orphans).await;
+        remove_thumbnails(db, &orphans).await;
         if row_missing && src_stat.is_dir() {
             // The rename itself succeeded; a failing index is only logged
             // (the next scan retries it).
@@ -91,7 +105,7 @@ impl Storage {
                 tracing::warn!(path = %to, error = %e, "Indexing a moved untracked tree failed");
             }
         }
-        if row_missing {
+        if row_missing || queued {
             queue::wake();
         }
         Ok(())

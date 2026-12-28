@@ -77,7 +77,7 @@ pub(super) async fn trigger_hash_handler(
             )
             .await?;
             if let (true, Some(hash)) = (mode == "force", &row.hash) {
-                crate::storage::requeue_metadata(&state.db, hash).await?;
+                crate::storage::requeue_content(&state.db, hash, &row.path).await?;
             }
             queue::wake();
         }

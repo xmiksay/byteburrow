@@ -65,9 +65,12 @@ pub async fn present<C: ConnectionTrait>(
 /// Store a worker's validated renditions of `hash` (one per [`SIZES`]
 /// name) and complete its task, in one transaction fenced like a metadata
 /// result: under the hash lock, files only while an entry still references
-/// the content (a GC takes the same lock and removes the files after its
-/// commit), and nothing at all once `worker_id` no longer holds `task_id`
-/// (`false`). Each file is written to a temp name and renamed into place.
+/// the content (a GC takes the same lock before it removes the files), and
+/// nothing at all once `worker_id` no longer holds `task_id` (`false`).
+/// Every size is staged to a temp file first and renamed into place only
+/// once all are staged; if a rename, the presence row or the commit fails,
+/// the files already renamed are removed again, so no partial set is left
+/// behind without a row.
 pub async fn store(
     db: &DatabaseConnection,
     dir: &Path,
@@ -83,13 +86,24 @@ pub async fn store(
     if !crate::job::queue::complete_for_worker(&txn, task_id, worker_id).await? {
         return Ok(false);
     }
-    if referenced {
-        let hex = hex::encode(hash);
-        for (size, data) in parts {
-            write_atomic(&get_thumbnail_path(dir, &hex, size), data)
-                .await
-                .with_context(|| format!("writing thumbnail {hex}/{size}"))?;
+    if !referenced {
+        txn.commit().await?;
+        return Ok(true);
+    }
+    let hex = hex::encode(hash);
+    let mut staged = Vec::with_capacity(parts.len());
+    for (size, data) in parts {
+        let path = get_thumbnail_path(dir, &hex, size);
+        match stage(&path, data).await {
+            Ok(tmp) => staged.push((tmp, path)),
+            Err(e) => {
+                discard(staged.iter().map(|(tmp, _)| tmp)).await;
+                return Err(e).with_context(|| format!("writing thumbnail {hex}/{size}"));
+            }
         }
+    }
+    let mut placed = Vec::with_capacity(staged.len());
+    let outcome = async {
         txn.execute_raw(Statement::from_sql_and_values(
             DbBackend::Postgres,
             "INSERT INTO thumbnail (hash) VALUES ($1) \
@@ -97,14 +111,25 @@ pub async fn store(
             [hash.to_vec().into()],
         ))
         .await?;
+        for (tmp, path) in &staged {
+            tokio::fs::rename(tmp, path)
+                .await
+                .with_context(|| format!("placing thumbnail {}", path.display()))?;
+            placed.push(path);
+        }
+        txn.commit().await?;
+        anyhow::Ok(())
     }
-    txn.commit().await?;
-    Ok(true)
+    .await;
+    if outcome.is_err() {
+        discard(staged.iter().map(|(tmp, _)| tmp).chain(placed)).await;
+    }
+    outcome.map(|()| true)
 }
 
-/// Write `data` to `path` through a temp file in the same directory, so a
-/// reader never sees a half-written thumbnail.
-async fn write_atomic(path: &Path, data: &[u8]) -> std::io::Result<()> {
+/// Write `data` to a temp file next to `path` (creating its directory) and
+/// return the temp file's path; nothing is left behind on failure.
+async fn stage(path: &Path, data: &[u8]) -> std::io::Result<PathBuf> {
     let parent = path
         .parent()
         .ok_or_else(|| std::io::Error::other("thumbnail path has no parent"))?;
@@ -114,9 +139,14 @@ async fn write_atomic(path: &Path, data: &[u8]) -> std::io::Result<()> {
         let _ = tokio::fs::remove_file(&tmp).await;
         return Err(e);
     }
-    tokio::fs::rename(&tmp, path).await.inspect_err(|_| {
-        let _ = std::fs::remove_file(&tmp);
-    })
+    Ok(tmp)
+}
+
+/// Best-effort removal of `paths` (missing ones are fine).
+async fn discard<'a>(paths: impl Iterator<Item = &'a PathBuf>) {
+    for path in paths {
+        let _ = tokio::fs::remove_file(path).await;
+    }
 }
 
 #[cfg(test)]
@@ -150,18 +180,21 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn atomic_writes_replace_the_file_and_leave_no_temp() {
+    async fn staging_writes_a_temp_and_discard_removes_it() {
         let dir = std::env::current_exe()
             .expect("exe")
             .with_file_name(format!("thumb-write-{}", Uuid::new_v4()));
         let path = get_thumbnail_path(&dir, HASH, "mini");
-        write_atomic(&path, b"one").await.expect("write");
-        write_atomic(&path, b"two").await.expect("rewrite");
-        assert_eq!(std::fs::read(&path).expect("read"), b"two");
+        let tmp = stage(&path, b"one").await.expect("stage");
+        assert_eq!(tmp.parent(), path.parent());
+        assert_eq!(std::fs::read(&tmp).expect("read"), b"one");
+        assert!(!path.exists(), "not placed before the rename");
+        discard([tmp.clone()].iter()).await;
+        assert!(!tmp.exists());
         let siblings = std::fs::read_dir(path.parent().expect("parent"))
             .expect("list")
             .count();
-        assert_eq!(siblings, 1, "no temp file left behind");
+        assert_eq!(siblings, 0, "no temp file left behind");
         std::fs::remove_dir_all(&dir).expect("cleanup");
     }
 }

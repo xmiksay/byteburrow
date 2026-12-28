@@ -72,7 +72,7 @@ impl Storage {
         let orphans = gc_hashes(&txn, stale).await?;
         queue::enqueue_content(&txn, &hash, &row.path).await?;
         txn.commit().await?;
-        remove_thumbnails(&orphans).await;
+        remove_thumbnails(db, &orphans).await;
         queue::wake();
         info!(path = %row.path, hash = %hex::encode(&hash), "Hash updated");
         Ok(())

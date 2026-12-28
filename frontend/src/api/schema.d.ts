@@ -1089,7 +1089,7 @@ export interface components {
              * @description Stored thumbnails exist for the content (`/thumbnail/{hash}/{size}`,
              *     every size): `true` only in a DB-merged listing.
              */
-            has_thumbnail?: boolean;
+            has_thumbnail: boolean;
             hash?: number[] | null;
             /** Format: uuid */
             id?: string | null;

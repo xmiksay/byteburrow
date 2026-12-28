@@ -402,9 +402,11 @@ Validated by (#119): `worker/src/ops/thumbnails/tests.rs` (fit maths, every
 size WebP at its long edge, no upscale, EXIF orientation, every format,
 alpha, pixel limit and garbage fail permanently), `worker/src/api.rs` and
 `worker/src/http.rs` (the multipart framing), `src/web/worker/thumbnails.rs`
-(missing/duplicate/unknown size, non-WebP part, oversized part 413),
-`src/storage/thumbnail.rs` (path layout, hash/size validation, atomic
-write), `src/web/icons.rs` (category mapping, every icon embedded),
+(missing/duplicate/unknown size, non-WebP part, oversized part 413, a
+body that fails to stream is a retryable 500),
+`src/storage/thumbnail.rs` (path layout, hash/size validation, staged
+writes; a failed store removes what it placed), `src/storage/gc.rs`
+(a late GC keeps files a `thumbnail` row claims again), `src/web/icons.rs` (category mapping, every icon embedded),
 `src/job/queue/tests.rs` (thumbnails never claimable by core, wanted by
 extension), `src/web/index.rs`
 (`rows_show_the_mini_thumbnail_or_the_type_icon`) and
@@ -414,4 +416,6 @@ headers, 400 before any filesystem access incl. traversal, 404 when
 missing; icons; invalid or foreign results write nothing; GC removes row
 and files; a real worker renders, `has_thumbnail` flips, the index shows
 the mini thumbnail), `tests/integration/security_hardening_integration.rs`
-(the authenticated route is gone).
+(the authenticated route is gone),
+`tests/integration/thumbnail_requeue_integration.rs` (a rename to an image
+name queues thumbnails; force re-hash re-arms a failed thumbnails task).

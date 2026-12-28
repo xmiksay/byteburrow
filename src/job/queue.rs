@@ -196,14 +196,35 @@ pub async fn enqueue_content<C: ConnectionTrait>(
     path: &str,
 ) -> Result<(), DbErr> {
     lock_hash(db, hash).await?;
-    let mut kinds = vec![KIND_METADATA];
-    if wants_thumbnails(path) {
-        kinds.push(KIND_THUMBNAILS);
-    }
-    for kind in kinds {
-        enqueue(db, hash, kind, json!({}), "", OnExisting::RearmFailed).await?;
-    }
+    enqueue(
+        db,
+        hash,
+        KIND_METADATA,
+        json!({}),
+        "",
+        OnExisting::RearmFailed,
+    )
+    .await?;
+    enqueue_thumbnails(db, hash, path, OnExisting::RearmFailed).await?;
     Ok(())
+}
+
+/// Queue `thumbnails` for `hash`, now referenced at `path`, when
+/// [`wants_thumbnails`] holds (`true` when it does). Like
+/// [`enqueue_content`], call it in the transaction that references `hash`
+/// — also when a rename gives existing content an image name.
+pub async fn enqueue_thumbnails<C: ConnectionTrait>(
+    db: &C,
+    hash: &[u8],
+    path: &str,
+    on_existing: OnExisting,
+) -> Result<bool, DbErr> {
+    if !wants_thumbnails(path) {
+        return Ok(false);
+    }
+    lock_hash(db, hash).await?;
+    enqueue(db, hash, KIND_THUMBNAILS, json!({}), "", on_existing).await?;
+    Ok(true)
 }
 
 /// Whether content stored at `path` gets a `thumbnails` task: by the

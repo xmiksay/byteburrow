@@ -205,7 +205,7 @@ impl Storage {
         fs::rename(tmp.path(), full).await?;
         tmp.disarm();
         txn.commit().await?;
-        remove_thumbnails(&orphans).await;
+        remove_thumbnails(db, &orphans).await;
         queue::wake();
         Ok(row)
     }
@@ -257,7 +257,7 @@ impl Storage {
             .await?;
         let orphans = gc_hashes(&txn, stale).await?;
         txn.commit().await?;
-        remove_thumbnails(&orphans).await;
+        remove_thumbnails(db, &orphans).await;
         Ok(row)
     }
 
@@ -298,7 +298,7 @@ impl Storage {
         let orphans = gc_hashes(&txn, hashes).await?;
         remove_fs(&full).await?;
         txn.commit().await?;
-        remove_thumbnails(&orphans).await;
+        remove_thumbnails(db, &orphans).await;
         Ok(())
     }
 

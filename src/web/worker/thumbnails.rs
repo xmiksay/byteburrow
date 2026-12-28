@@ -54,10 +54,18 @@ pub(super) async fn read_parts(
     Ok(parts)
 }
 
+/// Malformed framing is the worker's bug (400, permanent); a body that
+/// failed to stream in (axum reports it as a 5xx) is a 500 the worker
+/// retries, so a transient transport problem never fails the task for good.
 fn body_err(e: MultipartError) -> ApiError {
-    if e.status() == StatusCode::PAYLOAD_TOO_LARGE {
+    let status = e.status();
+    if status == StatusCode::PAYLOAD_TOO_LARGE {
         ApiError::TooLarge {
             msg: "Result body too large".into(),
+        }
+    } else if status.is_server_error() {
+        ApiError::Internal {
+            msg: format!("Reading the result body failed: {}", e.body_text()),
         }
     } else {
         bad_request(format!("Invalid multipart body: {}", e.body_text()))
@@ -137,6 +145,27 @@ mod tests {
             read_body(&multipart_content_type("b0und"), jpeg_typed.into_bytes()).await,
             Err(bad)
         );
+    }
+
+    #[tokio::test]
+    async fn a_body_that_fails_to_stream_is_retryable() {
+        let head =
+            String::from_utf8(thumbnail_multipart("b0und", &[("mini", WEBP)])).expect("utf8");
+        let head = head[..head.len() / 2].to_string();
+        let stream = futures_util::stream::iter([
+            Ok::<_, std::io::Error>(axum::body::Bytes::from(head)),
+            Err(std::io::Error::other("connection reset")),
+        ]);
+        let req = Request::builder()
+            .header("content-type", multipart_content_type("b0und"))
+            .body(Body::from_stream(stream))
+            .expect("request");
+        let multipart = Multipart::from_request(req, &()).await.expect("multipart");
+        let status = match read_parts(multipart).await {
+            Ok(_) => panic!("a cut body must fail"),
+            Err(e) => axum::response::IntoResponse::into_response(e).status(),
+        };
+        assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
     }
 
     #[tokio::test]

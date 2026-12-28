@@ -128,7 +128,7 @@ impl Storage {
         fs::rename(tmp.path(), &dst_full).await?;
         tmp.disarm();
         txn.commit().await?;
-        remove_thumbnails(&orphans).await;
+        remove_thumbnails(db, &orphans).await;
         queue::wake();
         Ok(())
     }

@@ -4574,7 +4574,8 @@
           "notify",
           "size",
           "modified_at",
-          "created_at"
+          "created_at",
+          "has_thumbnail"
         ],
         "properties": {
           "content_type": {

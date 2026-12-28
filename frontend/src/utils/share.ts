@@ -29,5 +29,7 @@ export const sharedFileEntry = async (share: Shared): Promise<DirectoryEntry> =>
     modified_at,
     created_at: modified_at,
     notify: false,
+    // Unknown from a HEAD: the type icon is shown.
+    has_thumbnail: false,
   }
 }

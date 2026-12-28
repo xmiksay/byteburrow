@@ -104,7 +104,7 @@ impl Storage {
         };
         let orphans = gc_hashes(&txn, stale).await?;
         txn.commit().await?;
-        remove_thumbnails(&orphans).await;
+        remove_thumbnails(db, &orphans).await;
         if outcome != Reconciled::Unchanged {
             queue::wake();
         }
@@ -142,7 +142,7 @@ impl Storage {
         let hashes = self.delete_rows(&txn, rel).await?;
         let orphans = gc_hashes(&txn, hashes).await?;
         txn.commit().await?;
-        remove_thumbnails(&orphans).await;
+        remove_thumbnails(db, &orphans).await;
         Ok(())
     }
 
@@ -189,7 +189,7 @@ impl Storage {
                 }
                 let orphans = gc_hashes(&txn, stale).await?;
                 txn.commit().await?;
-                remove_thumbnails(&orphans).await;
+                remove_thumbnails(db, &orphans).await;
                 queue::wake();
                 Ok(())
             }
