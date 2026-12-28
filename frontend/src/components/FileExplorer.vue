@@ -253,6 +253,8 @@ const deleteEntry = async (entry: DirectoryEntry) => {
       v-if="entryToTag && selectedStorage"
       :storage="selectedStorage"
       :entry="entryToTag"
+      submit-label="Update Tags"
+      submitting-label="Updating..."
       @close="entryToTag = null"
       @updated="fetchEntries"
     />
