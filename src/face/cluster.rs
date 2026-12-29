@@ -8,7 +8,10 @@
 //! a file the caller does not see, #109).
 //!
 //! The kNN runs over the unknown faces in keyset pages of `batch`; only face
-//! ids (never embeddings) are held in core, for the union-find.
+//! ids (never embeddings) are held in core, for the union-find. That id
+//! footprint is O(unknown faces) for the whole pass — about 10 MB at 200 k
+//! faces — and accepted (ADR 0020): bounding it would mean a union-find in
+//! SQL for no gain at the library sizes ByteBurrow targets.
 
 use std::collections::HashMap;
 
@@ -88,6 +91,8 @@ pub async fn cluster(
         b: Option<Uuid>,
     }
     let max_distance = f64::from(1.0 - threshold);
+    // Every linked face's id lives here until the pass ends: O(unknown
+    // faces) ids, while the embeddings stay in the database.
     let mut sets = UnionFind::default();
     let mut outcome = ClusterOutcome::default();
     let mut after: Option<Uuid> = None;

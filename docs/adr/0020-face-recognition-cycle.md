@@ -113,8 +113,11 @@ lives — must be fixed so the worker stays context-free.
   images no model has looked at yet). Core assigns a
   task only to a worker that announced the model (`hello.models`); when the
   image has `face` rows the assignment carries them (decision 7), and a
-  result with a different face count is refused (409) so the retry embeds
-  the stored ones. Results are validated (`FacesResult::validate`: model and
+  result whose faces do not pair one-to-one with the stored ones is
+  refused (409) so the retry embeds the stored ones — by position when the
+  result echoes the stored boxes, otherwise (a result of the worker's own
+  detection, raced by another model's stored faces) by bbox IoU ≥ 0.5, the
+  overlap decision 7 uses. Results are validated (`FacesResult::validate`: model and
   dimension, finite, unit norm, coordinates 0..1, ≤ 100 faces).
 - **Schema**: `face` (normalised bbox, 5 landmarks, score, detector
   identity, decision columns, `cluster_id`) and `face_embedding` as in
@@ -142,13 +145,19 @@ lives — must be fixed so the worker stays context-free.
   (`hnsw.iterative_scan`), union-find over ids, clusters ≥ 2 stored as
   `face.cluster_id` — an opaque id derived (SHA-256) from the oldest face's
   id, stable while it roots the cluster, never a face id a share recipient
-  could not see otherwise. Debounced: a stored result queues it due in
+  could not see otherwise. Memory: the embeddings are read in keyset
+  batches and never held in core, but the union-find keeps every linked
+  unknown face's id for the whole pass — an O(unknown faces) id footprint,
+  about 10 MB at 200 k faces; accepted (ids only, freed when the pass
+  ends). Debounced: a stored result queues it due in
   `CLUSTER_DEBOUNCE_SECS` (60 s) and never postpones a pending run, a user
   decision brings it forward to now. API: list clusters (with a `revision`,
   a digest of the member ids the caller sees), name one (confirms every
   face the caller may write; 409 unless the `revision` still matches, so a
   cluster that grew or merged since it was shown is never confirmed
-  unseen; a clustering run that moved every face out in between is a 409
+  unseen; the check and the update run in one transaction over the
+  members locked `FOR UPDATE`, the revision recomputed from exactly those
+  rows; a clustering run that moved every face out in between is a 409
   too), remove a face (pinned with no contact). `hnsw.iterative_scan`
   needs pgvector ≥ 0.8 (ADR 0019). Trade-off accepted: linkage is single
   over the 10-NN pairs at the *match* threshold, so a chain of borderline
