@@ -482,3 +482,78 @@ files are fetched by the worker itself from pinned, SHA-256-checked URLs into
 its cache on a background thread while the worker already serves its other
 ops; once they load it reconnects and announces `faces` in a new hello, and
 a worker whose models fail to load never announces it. Details: ADR 0020 "Implementation (#120)".
+
+## Amendment (2026-12-29, #121): colours and keywords on the worker (`analyze`)
+
+1. **One worker-only kind, `analyze`**, returning colours *and* keywords
+   (`api::KIND_ANALYZE`): in `WORKER_KINDS`, never in `CORE_KINDS`, queued
+   with `thumbnails` (`queue::enqueue_thumbnails`, so also by the per-file
+   `force` re-run) for the same detected image types — JPEG, PNG, WebP,
+   GIF, TIFF, BMP — and assigned like them (`is_thumbnailable`). Every
+   worker build announces it.
+2. **Colours** (`worker/src/ops/analyze/colors.rs`): the image (EXIF
+   orientation applied, the `THUMBNAIL_MAX_PIXELS` limit) reduced to 64 px
+   on its long edge, every opaque pixel named by its nearest colour of the
+   fixed 29-name palette of the former colour-classifier plugin
+   (`api::PALETTE`, CIELAB ΔE76), the three most frequent names with their
+   pixel shares (floored to 0.001, so they never sum over 1).
+3. **Keywords** (`worker/src/llm.rs`): llama.cpp's OpenAI-compatible
+   `POST {LLM_URL}/chat/completions` — the image downscaled to 512 px on
+   its long side as a JPEG data URL in an `image_url` part, a prompt asking
+   for a JSON array of 5–20 short lowercase English keywords,
+   `temperature` 0.2, `max_tokens` 300, `chat_template_kwargs:
+   {enable_thinking: false}`. The first JSON array of strings in the
+   answer counts (code fences and prose around it are skipped); keywords
+   are trimmed, whitespace-collapsed, lowercased, at most 40 characters
+   (longer ones dropped), deduplicated, at most 20 (`api::normalize_keywords`).
+   Configuration: `BYTEBURROW_WORKER__LLM_URL` (unset = no LLM),
+   `__LLM_MODEL` (the request's `model`, omitted when unset),
+   `__LLM_API_KEY` (a `SecretString`, sent as Bearer, never logged, no
+   `_FILE` variant), `__LLM_TIMEOUT_SECS` (whole request, default 60).
+4. **LLM failure semantics**: no LLM configured, a timeout, a transport or
+   HTTP error, an unreadable response or an answer without a usable list
+   all mean *no keywords* — the result carries the colours with `keywords`
+   absent and the task ends `done` (no retry for keywords; a forced re-run
+   fills them in later). A worker without an LLM still announces `analyze`
+   and returns colours only. Content that does not decode completes with an
+   empty result (the thumbnails rule); an image over the pixel limit fails
+   permanently.
+5. **The LLM call never holds a CPU permit**: `Op::run_staged` returns the
+   call as a `Staged::Wait`, which the client runs after the op's
+   `capacity` permit is released, on a blocking thread under its own bound
+   (one LLM request at a time per worker), then posts the result; the task
+   stays in the running set and is heartbeated throughout. Core still
+   counts the task against the worker's capacity until its result lands.
+6. **Result and storage**: one JSON `TaskResult::Analyze` (`colors`
+   `[{name, share}]`, optional `keywords`), validated by core
+   (`AnalyzeResult::validate`: at most three distinct palette names,
+   shares finite in 0..1 summing to at most 1, at most 20 distinct
+   normalised keywords — else 400, nothing stored) and stored by
+   `job::analyze::store` in one transaction fenced like every result: the
+   colours replace `meta.custom.colors`, keywords — when present — replace
+   `meta.keywords`; tags, EXIF and the face contact array are untouched,
+   and an empty part keeps what was stored. `photo.keywords`, never
+   written, is dropped (migration `m20261229_000006_drop_photo_keywords`);
+   the photo API reads keywords and colours from `meta` and filters its
+   listings by `?keyword=` (substring of any keyword, case-insensitive) and
+   `?color=` (a palette name, 400 otherwise), scoped by `ContentAccess` as
+   before.
+
+Validated by (#121): `worker/src/api/analyze/tests.rs` (palette, result
+validation, keyword normalisation), `worker/src/ops/analyze/tests.rs`
+(palette self-consistency, ranked shares of opaque pixels, colours only
+without an LLM, a 512 px JPEG to the LLM and its keywords in the result, a
+failing LLM keeps the colours, undecodable and oversized content),
+`worker/src/llm/tests.rs` (request shape against a mock server, HTTP
+error, timeout and unusable answers are errors, robust parsing, the key
+never shown), `worker/src/config.rs` (LLM settings, no `_FILE` variant,
+redacted `Debug`), `src/job/queue/tests.rs` (`analyze` never claimable by
+core), `src/web/photo/filter.rs` (colour reading, filter validation),
+`tests/integration/analyze_integration.rs` (queued for images only and
+never run by core; invalid or foreign results store nothing; a stored
+result keeps tags and other custom keys; a result without keywords keeps
+the stored ones; an empty result completes with nothing stored; the photo
+listings carry and filter by keywords and colours, scoped) and
+`tests/integration/analyze_worker_integration.rs` (the real worker client
+with a mock LLM: a failing LLM still stores the colours and completes the
+task; a forced re-run fills the keywords in).
