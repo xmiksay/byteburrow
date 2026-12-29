@@ -18,7 +18,7 @@ use std::time::SystemTime;
 use crate::auth::Auth;
 use crate::entity::entry::EntryType;
 use crate::storage::{EntryStat, etag};
-use crate::web::{ApiError, AppState, internal, storage_path_access};
+use crate::web::{ApiError, AppState, internal, storage_path_access, write_roots};
 
 use super::lock::LockManager;
 use super::mount::DavMount;
@@ -88,6 +88,18 @@ pub(super) async fn propfind(
             .list_directory(&state.db, path, access.within())
             .await
             .map_err(|e| internal(e.to_string()))?;
+        // A child directory can be writable where its parent is not: a
+        // writable share nested in a read-only one, collapsed into one
+        // top-level folder. Such a child is itself a writable share root
+        // (any ancestor root would make the parent writable too), so the
+        // roots are loaded once and matched in memory.
+        let nested_roots = if mount.is_nextcloud() && !writable {
+            write_roots(auth, &storage.model, &state.db)
+                .await?
+                .unwrap_or_default()
+        } else {
+            Vec::new()
+        };
         for child in children {
             let stat = EntryStat {
                 entry_type: child.entry_type,
@@ -96,16 +108,11 @@ pub(super) async fn propfind(
                 created_at: Some(child.created_at),
             };
             let is_dir = child.entry_type == EntryType::Directory;
-            // A child directory can be writable where its parent is not: a
-            // writable share nested in a read-only one, collapsed into one
-            // top-level folder. Asked per directory only (few, and the ones
-            // the app offers as upload folders).
             let writable = writable
-                || (mount.is_nextcloud()
-                    && is_dir
-                    && storage_path_access(auth, &storage.model, &child.path, true, &state.db)
-                        .await
-                        .is_ok());
+                || (is_dir
+                    && nested_roots
+                        .iter()
+                        .any(|r| r == child.path.trim_matches('/')));
             let content_type = child.content_type.as_deref().unwrap_or_default();
             responses.push(build_response(
                 mount,

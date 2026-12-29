@@ -1,19 +1,20 @@
 //! ADR 0017 (#95) refusals and limits on the Nextcloud-compatible surface:
 //! the read-only virtual root, app passwords only (account password, a
 //! revoked app password and a mismatched `{user}` are refused), share
-//! recipients see their share root, chunk total-length checks and the
-//! stale chunk-directory sweep.
+//! recipients see their share root, chunk total-length checks, chunks of a
+//! revoked writable share, the stale chunk-directory sweep and the clean
+//! 404 of routes the app probes that are not served.
 
 use crate::common;
 use axum::body::Body;
 use axum::http::StatusCode;
 use byteburrow::config::Config;
-use byteburrow::entity::app_password;
+use byteburrow::entity::{app_password, shared};
 use byteburrow::web::index::encode_segment;
 use byteburrow::web::nextcloud::chunk_dir;
 use common::nextcloud::*;
 use common::*;
-use sea_orm::{ColumnTrait, EntityTrait, QueryFilter};
+use sea_orm::{ActiveModelTrait, ColumnTrait, EntityTrait, QueryFilter, Set};
 use std::time::{Duration, SystemTime};
 
 fn files(user: &str) -> String {
@@ -476,5 +477,103 @@ fn a_hostile_device_name_is_escaped_on_the_login_page() {
         assert_eq!(status, StatusCode::OK);
         assert!(html.contains("&lt;script&gt;alert(1)"), "{html}");
         assert!(!html.contains("<script>"), "{html}");
+    });
+}
+
+#[test]
+fn a_chunk_without_destination_needs_write_access_still() {
+    runtime().block_on(async {
+        let db = test_db().await;
+        let app = full_app(db);
+        let owner = make_user(db, "ncrevown", "pw-12345678").await;
+        let recipient = make_user(db, "ncrevrec", "pw-12345678").await;
+        let (stor, root) = make_storage(db, &owner).await;
+        std::fs::create_dir_all(root.join("up")).unwrap();
+        let share = share_dir(db, &stor, "up", &recipient, true).await;
+        let auth = app_password_basic(db, &recipient).await;
+        let dest = format!(
+            "http://localhost:3000{}/{}/v.mp4",
+            files(&recipient.username),
+            encode_segment(&format!("{} (up)", stor.name))
+        );
+        let uploads = format!("/remote.php/dav/uploads/{}/revoked1", recipient.username);
+        let mk = nc_request(
+            "MKCOL",
+            &uploads,
+            Some(&auth),
+            &[("destination", &dest)],
+            Body::empty(),
+        );
+        assert_eq!(send(app.clone(), mk).await.0, StatusCode::CREATED);
+        let chunk = |n: &str| {
+            nc_request(
+                "PUT",
+                &format!("{uploads}/{n}"),
+                Some(&auth),
+                &[],
+                Body::from("abc"),
+            )
+        };
+        assert_eq!(
+            send(app.clone(), chunk("000001")).await.0,
+            StatusCode::CREATED
+        );
+
+        // The share turns read-only: no more chunks fill the disk.
+        let mut active: shared::ActiveModel = shared::Entity::find_by_id(share)
+            .one(db)
+            .await
+            .unwrap()
+            .expect("share")
+            .into();
+        active.can_write = Set(false);
+        active.update(db).await.unwrap();
+        let (status, _, text) = send(app.clone(), chunk("000002")).await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{text}");
+        let dir = chunk_dir::dir_in(&stor, recipient.id, "revoked1");
+        assert!(!dir.join("000002").exists());
+        std::fs::remove_dir_all(root).ok();
+    });
+}
+
+#[test]
+fn unserved_nextcloud_routes_are_a_clean_404() {
+    runtime().block_on(async {
+        let db = test_db().await;
+        let app = full_app(db);
+        // OCS: the envelope the app parses, status code 998.
+        let uri = "/ocs/v2.php/apps/notifications/api/v2/notifications?format=json";
+        let (status, _, text) = send(
+            app.clone(),
+            nc_request("GET", uri, None, &[], Body::empty()),
+        )
+        .await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "{text}");
+        let v: serde_json::Value = serde_json::from_str(&text).expect("json");
+        assert_eq!(v["ocs"]["meta"]["statuscode"], 998);
+        let uri = "/ocs/v1.php/cloud/users/someone";
+        let (status, headers, xml) = send(
+            app.clone(),
+            nc_request("GET", uri, None, &[], Body::empty()),
+        )
+        .await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+        assert!(headers["content-type"].to_str().unwrap().contains("xml"));
+        assert!(xml.contains("<statuscode>998</statuscode>"), "{xml}");
+        // Other trees: a 404, never the SPA's HTML.
+        for uri in [
+            "/remote.php/dav/",
+            "/remote.php/dav/avatars/x/64.png",
+            "/index.php/apps/x",
+        ] {
+            let (status, headers, text) = send(
+                app.clone(),
+                nc_request("GET", uri, None, &[], Body::empty()),
+            )
+            .await;
+            assert_eq!(status, StatusCode::NOT_FOUND, "{uri}: {text}");
+            let ct = headers["content-type"].to_str().unwrap();
+            assert!(!ct.contains("html"), "{uri}: {ct}");
+        }
     });
 }

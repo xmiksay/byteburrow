@@ -22,14 +22,15 @@ use super::chunk_list;
 use super::files::{LEGACY_ROOT, files_root};
 use super::vroot::{self, VMount};
 use crate::auth::Auth;
+use crate::entity::storage;
 use crate::storage::{Storage, WriteError, etag};
 use crate::web::dav::lock::if_header_tokens;
 use crate::web::dav::mount::split_virtual;
 use crate::web::dav::webdav::{MAX_DAV_XML_BODY, map_write_err};
 use crate::web::dav::{enforce_lock_for_write, written_headers};
 use crate::web::{
-    ApiError, AppState, bad_request, internal, not_found_msg, require_storage_path_write_access,
-    safe_path,
+    ApiError, AppState, bad_request, forbidden, internal, not_found_msg,
+    require_storage_path_write_access, safe_path, write_roots,
 };
 
 const H_DESTINATION: HeaderName = HeaderName::from_static("destination");
@@ -163,25 +164,24 @@ async fn mkcol(
     }
 }
 
-/// The upload directory: the one on the `Destination`'s storage when the
-/// request names one, else wherever it is.
+/// The upload directory and its storage: the one on the `Destination`'s
+/// storage when the request names one, else wherever it is.
 pub(super) async fn locate(
     auth: &Auth,
     state: &AppState,
     id: &str,
     dest: Option<&VMount>,
-) -> Result<std::path::PathBuf, ApiError> {
+) -> Result<(storage::Model, std::path::PathBuf), ApiError> {
     if let Some(m) = dest {
         let dir = chunk_dir::dir_in(&m.storage, auth.user.id, id);
         if tokio::fs::metadata(&dir).await.is_ok_and(|m| m.is_dir()) {
-            return Ok(dir);
+            return Ok((m.storage.clone(), dir));
         }
     }
     chunk_dir::find(&state.db, auth.user.id, id)
         .await?
         .into_iter()
         .next()
-        .map(|(_, dir)| dir)
         .ok_or_else(|| not_found_msg("No such upload; MKCOL it first"))
 }
 
@@ -214,7 +214,17 @@ async fn put_chunk(
 ) -> Result<Response, ApiError> {
     let max = state.config.max_upload_bytes;
     let dest = destination(auth, state, user, headers).await?;
-    let dir = locate(auth, state, id, dest.as_ref().map(|(m, _)| m)).await?;
+    let (storage, dir) = locate(auth, state, id, dest.as_ref().map(|(m, _)| m)).await?;
+    // `destination` checked the write access; without one, the caller must
+    // still be able to write somewhere in the storage holding the chunks,
+    // or a revoked writable share would keep filling its disk.
+    if dest.is_none()
+        && write_roots(auth, &storage, &state.db)
+            .await?
+            .is_some_and(|r| r.is_empty())
+    {
+        return Err(forbidden("No write access to this upload's storage"));
+    }
     if let Some(total) = total_length(headers)? {
         if total > max {
             return Err(too_large(max));
@@ -253,7 +263,7 @@ async fn assemble(
     let (mount, dest) = destination(auth, state, user, headers)
         .await?
         .ok_or_else(|| bad_request("Destination header required"))?;
-    let dir = locate(auth, state, id, Some(&mount)).await?;
+    let (_, dir) = locate(auth, state, id, Some(&mount)).await?;
     let chunks = read_chunks(&dir).await?;
     if chunks.is_empty() {
         return Err(bad_request("The upload has no chunks"));

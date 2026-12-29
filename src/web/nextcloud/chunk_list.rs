@@ -24,7 +24,7 @@ pub(super) async fn list(
     headers: &HeaderMap,
     body: &[u8],
 ) -> Result<Response, ApiError> {
-    let dir = locate(auth, state, id, None).await?;
+    let (_, dir) = locate(auth, state, id, None).await?;
     let pf = PropFind::parse(body);
     let base = format!(
         "/remote.php/dav/uploads/{}/{}",
