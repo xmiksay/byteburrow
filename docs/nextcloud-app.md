@@ -102,8 +102,8 @@ assembly; the difference should be a few MB at most.
 
 - Interrupted chunked uploads resume: the app lists the chunks already on
   the server (`PROPFIND` of the upload) and sends the rest. An upload left
-  for 24 h is removed (swept when a new upload starts, and by the storage
-  scan).
+  for 24 h is removed (swept at server start, when a new upload starts, and
+  by the storage scan); resuming it (the app's `MKCOL`) keeps it fresh.
 - `OC-Total-Length` above `BYTEBURROW__MAX_UPLOAD_BYTES` (default 4 GiB) is
   refused with 413.
 - At most 8 chunked uploads per user may be pending at once; a further one

@@ -94,7 +94,7 @@ Deep reference for ByteBurrow's module layout, request flow, and key patterns. S
     `MOVE .file` requires `OC-Total-Length`, checks it and
     `MAX_UPLOAD_BYTES` and streams the concatenated chunks — length-checked
     to the end — into `Storage::put`; stale upload directories swept after
-    24 h). Setup and phone test: `docs/nextcloud-app.md`.
+    24 h, at `serve` startup and at most hourly on `MKCOL`). Setup and phone test: `docs/nextcloud-app.md`.
   - `safe_path.rs` — request-boundary path validation (ADR 0005): a
     `from_fn` layer on the storage, share-token, public-link, DAV and Nextcloud WebDAV routers
     rejects, after percent-decoding, any URL path, `?path=` query value (form

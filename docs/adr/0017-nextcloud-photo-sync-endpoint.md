@@ -128,11 +128,20 @@ sizes) is checked once Android is validated.
   top level — and a write into a top-level folder that does not exist,
   like the app's default `/InstantUpload` — are 403 with a message saying
   to pick a folder inside a storage; `MKCOL` of a top-level folder that
-  exists is 405 ("already exists", like any collection).
+  exists is 405 ("already exists", like any collection). **This is the one
+  place where the implementation departs from the wording of decision 4
+  ("MKCOL at the top level → 403")**: nothing is created, so the root stays
+  read-only, but the app creates every segment of its upload path with
+  `MKCOL` and takes 405 — RFC 4918's answer for an existing collection —
+  as "exists, go on", while a 403 would abort its upload. It awaits the
+  user's sign-off with the phone test.
 - **Login Flow v2**: pending logins live in memory (`LoginFlows`: 20-minute
   TTL, at most 256, starts limited to 10 per client network and minute — an
   IPv4 address, an IPv6 /64 —, at most 3 flows still at the sign-in step
-  per network, a new one evicting that network's oldest; a full store
+  per network, a new one evicting that network's oldest; at most 3 flows
+  past the sign-in step per user, signing in another evicting that user's
+  oldest, so one account cannot fill the store with flows that are never
+  evicted otherwise; a full store
   evicts the oldest flow still at the sign-in step and refuses (503) only
   when every flow is past it, so a few clients cannot lock everyone out);
   the poll
@@ -156,22 +165,29 @@ sizes) is checked once Android is validated.
   external IdP (OIDC) will be added as another step.
 - **Chunked upload v2** (`chunked.rs`, `chunk_dir.rs`): the app sends the
   final `Destination` with `MKCOL`, every chunk `PUT` and the `MOVE` (a
-  chunk `PUT` without one still needs write access somewhere in the
-  storage holding the upload, so a revoked writable share stops filling
-  the disk at once — 403), so
+  chunk `PUT` whose upload directory lies on another storage than its
+  `Destination`, or that has none, still needs write access somewhere in
+  the storage holding the upload, so a revoked writable share stops
+  filling the disk at once — 403), so
   the upload directory is created **in the root of the target storage**
   (`.byteburrow-upload-nc-{user id}-{upload id}`, a temp name the
   reconcilers skip and listings hide) and chunks never touch memory or a
   RAM-backed `/tmp`; an `MKCOL` without `Destination` is a 400. Chunks
-  (numeric names, upload ids `[A-Za-z0-9_-]{1,100}`) stream to a dot-named
+  (numeric names — a chunk re-sent under another spelling of its number,
+  `1` for `000001`, replaces the first, so it is never assembled twice —,
+  upload ids `[A-Za-z0-9_-]{1,100}`) stream to a dot-named
   part file renamed into place, so `PROPFIND` (the app's resume check) only
   lists complete chunks; a part file is removed by a drop guard when the
   chunk write fails or the connection drops mid-chunk. `OC-Total-Length`
   over `MAX_UPLOAD_BYTES` is a 413 at once, and so is a chunk that would
-  push the stored total over it. A user may have at most 8 uploads pending
+  push the stored total over it (checked against a snapshot of the stored
+  chunks, so concurrent chunk `PUT`s of one upload may together exceed it
+  — accepted: only disk until the sweep, and the assembly refuses the
+  total). A user may have at most 8 uploads pending
   (`chunk_dir::MAX_PENDING`, across storages): a further `MKCOL` is 507
   until one is assembled, cancelled (`DELETE`) or swept, which bounds the
-  disk pending chunks can fill. `MOVE .file` requires `OC-Total-Length`
+  disk pending chunks can fill (counted before the create, so concurrent
+  `MKCOL`s may slip a few past it — likewise accepted). `MOVE .file` requires `OC-Total-Length`
   (from the `MOVE` or recorded from the chunks; without it a gap in the
   chunk numbering would go unseen), compares it with the chunks' total —
   400 on a mismatch — and streams the concatenated chunks (64 KiB reads)
@@ -183,17 +199,22 @@ sizes) is checked once Android is validated.
   file), no buffering. `X-OC-MTime` is ignored: the file keeps its upload
   time (photo dates come from EXIF).
 - **Stale chunks**: an upload directory untouched for 24 h is removed by
-  `chunk_dir::sweep_stale` (run in the background at most hourly, triggered
-  by `MKCOL`) and by the storage scan's temp sweep.
+  `chunk_dir::sweep_stale` (run in the background once at `serve` startup
+  and at most hourly, triggered by `MKCOL`) and by the storage scan's temp
+  sweep. An `MKCOL` that finds its upload directory (the app resuming)
+  refreshes its mtime before the sweep starts, so a resume after 24 h keeps
+  its chunks.
 
 Validated by (once the phone test passes):
 `tests/integration/nextcloud_integration.rs` (the app's request sequence),
 `tests/integration/nextcloud_access_integration.rs` (read-only root,
 account / revoked / foreign app passwords, `{user}` mismatch, share
 recipients, nested writable shares, total-length checks, the pending
-upload cap, the escaped device name, stale sweep), unit tests in
-`src/web/nextcloud/` (`chunk_dir_tests.rs`: the bounded assembly stream,
-its length check, the dropped chunk write) and `src/web/dav/mount_tests.rs`.
+upload cap, the escaped device name, stale sweep, a resumed upload
+outliving it, chunks of a revoked share with a Destination elsewhere), unit
+tests in `src/web/nextcloud/` (`chunk_dir_tests.rs`: the bounded assembly
+stream, its length check, the dropped chunk write, re-spelled chunk
+numbers, `touch`; `login_flow_tests.rs`: the per-network and per-user caps) and `src/web/dav/mount_tests.rs`.
 
 ## Consequences
 
