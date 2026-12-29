@@ -81,7 +81,11 @@ How the code realizes each decision:
      `remove`, which is the single write path (ADR 0011). `put_new` is
      `put` that never replaces: an entry on disk or as a row is
      `AlreadyExists`, checked before the body is read and again under the
-     path lock before the rename into place.
+     path lock before the move into place. That move is
+     `renameat2(RENAME_NOREPLACE)` (`temp::rename_noreplace`), so a file
+     created at the name outside ByteBurrow (another process, Samba) since
+     the check is refused, never replaced; a file system without the flag
+     (EINVAL, e.g. vfat) falls back to check + rename.
    - Uploads are streamed in 64 KiB chunks (`ReaderStream`) and hashed
      while they are written.
    - Passive mode only (libunftp's default; active mode would let a client
@@ -128,9 +132,13 @@ How the code realizes each decision:
 3. **Off by default.** FTP stays off until `BYTEBURROW__FTP_ADDR` is set.
    There is no FTPS (see above).
 4. **Rate limiting.** Failed logins (unknown name or wrong password) are
-   recorded in the ADR 0013 buckets `ip:<addr>` and `user:<name>`
-   (`auth_failure_limiter`). While either bucket is full, every login from
-   that IP or for that name is refused with `530`, a correct one included.
+   recorded in the ADR 0013 limiter (`auth_failure_limiter`), in the
+   buckets `ip:<addr>` and `ftp:<name>`. The name bucket is per drop, not
+   the accounts' `user:<name>`: drop names and usernames are separate
+   namespaces, so failures against a drop named like an account never lock
+   that account's web, Basic or DAV login, and the reverse. While either
+   bucket is full, every login from that IP or for that name is refused
+   with `530`, a correct one included.
 
 Validated in code by:
 
@@ -139,18 +147,22 @@ Validated in code by:
   covers:
   - STOR with hash and queued tasks, MKD and multi-file uploads, and the
     folder-only listing;
-  - `550` on collision and on RNTO onto an existing name;
+  - `550` on collision and on RNTO onto an existing name, and two sessions
+    racing for one new name (exactly one wins, one row, no temp file);
+  - `552` over the upload limit and a data connection reset mid-transfer,
+    both leaving no file, row or temp file;
   - refused RETR and RMD;
   - DELE and rename of the session's own upload, and refused DELE and
     rename of pre-existing files and of another session's uploads;
-  - refused traversal, absolute and symlink escapes;
+  - refused traversal, absolute and symlink escapes (incl. MKD and RNTO);
   - a 32 MiB streamed upload with its hash.
 - `tests/integration/ftp_drop_access_integration.rs`. It covers:
   - login with a drop works, while the account password and an app
     password are refused;
   - the drop is refused on Basic, Bearer, DAV, the Nextcloud surface and
     worker routes;
-  - the per-IP and per-user buckets;
+  - the per-IP and per-drop buckets (and that an account's bucket stays
+    untouched);
   - a revoked drop, and a share turned read-only, stop open sessions and
     new logins;
   - the REST API (create, `409`/`400`/`403`, owner-scoped list and revoke,

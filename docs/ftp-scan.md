@@ -31,10 +31,12 @@ anything above it.
   passwords are **not** accepted over FTP. A drop's credentials work
   nowhere else: not for the web UI, Basic auth, WebDAV, the API, the
   Nextcloud app or workers.
-- **Failed logins** count toward the same per-IP and per-username buckets
-  as failed passwords elsewhere (ADR 0013: 10 per minute). While a bucket is
-  full, every login from that IP or for that name is refused, a correct one
-  included (`530`). The block clears a minute after the last failure.
+- **Failed logins** count toward the same per-IP bucket as failed
+  passwords elsewhere and toward a bucket of the drop's name (ADR 0013: 10
+  per minute). The name bucket is the drop's own: failures against a drop
+  never lock an account of the same name. While a bucket is full, every
+  login from that IP or for that name is refused, a correct one included
+  (`530`). The block clears a minute after the last failure.
 - **Access is checked continuously.** The drop's owner must be able to
   write the folder, as owner, admin, default-group member or recipient of a
   writable share. This is checked when the drop is created, at every login
@@ -116,6 +118,23 @@ Many printers name scans with a timestamp. A printer that reuses a fixed
 name gets `550` for the second scan, because nothing is ever overwritten.
 Configure a unique file name (a date or counter suffix).
 
+**Interrupted transfers.** Plain FTP (stream mode) cannot tell a cut
+upload from a complete one when the data connection is closed normally: the
+part that arrived is stored as a truncated file. A printer that retries
+under the same name in a new session then gets `550` and cannot delete the
+partial file (only the session that uploaded a file may delete it). So add
+a timestamp or counter to the file names, and remove partial files in the
+web UI. A data connection that is reset (an error, not a normal close)
+leaves nothing behind.
+
+### Troubleshooting
+
+The FTP server library logs under the target `libunftp`, at `info` by
+default (transfer errors, data-connection problems). For passive-mode or
+data-channel trouble, raise it:
+`RUST_LOG=byteburrow=debug,tower_http=debug,sea_orm=info,sqlx=warn,libunftp=debug`.
+`RUST_LOG` replaces the whole default filter, so keep the other targets.
+
 ## Manual test checklist (validates ADR 0018)
 
 ADR 0018 stays *Proposed* until this checklist passes with the real
@@ -132,7 +151,9 @@ printer:
 4. The upload is processed: it has a hash, and an image or PDF gets its
    metadata and thumbnail tasks (with a worker connected).
 5. Scan again. The second scan arrives under a new name, or the printer
-   reports an error if it reuses names.
+   reports an error if it reuses names. Check the printer is set to add a
+   timestamp or counter to file names. Cut the printer's network (or power)
+   mid-scan once: a partial file may be stored; remove it in the web UI.
 6. From a laptop on the LAN (e.g. `lftp -u office-printer -p 2121 192.168.1.1`),
    check these:
    - `ls` lists only the drop folder;
