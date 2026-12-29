@@ -6,6 +6,7 @@
 use crate::common::ftp::{MAX_FAILURES, code, login, make_drop, put, retr, start, start_with};
 use crate::common::{make_storage, make_user, runtime, test_db};
 use byteburrow::entity::{entry, task};
+use byteburrow::storage::Storage;
 use byteburrow::web::rate_limit::RateLimiter;
 use sea_orm::{ColumnTrait, EntityTrait, PaginatorTrait, QueryFilter};
 use sha2::{Digest, Sha256};
@@ -133,6 +134,23 @@ fn an_existing_name_is_never_overwritten() {
             b"first"
         );
         assert!(root.join("in/b.pdf").is_file());
+        // `APPE` never extends a file; to a new name it is a plain `STOR`.
+        assert_eq!(
+            code(ftp.append_file("a.pdf", &mut &b"more"[..]).await),
+            550,
+            "APPE to an existing file"
+        );
+        assert_eq!(
+            std::fs::read(root.join("in/a.pdf")).expect("read"),
+            b"first"
+        );
+        ftp.append_file("appe.pdf", &mut &b"new"[..])
+            .await
+            .expect("APPE of a new name");
+        assert_eq!(
+            std::fs::read(root.join("in/appe.pdf")).expect("read"),
+            b"new"
+        );
 
         // Two sessions racing for one new name: exactly one wins.
         let mut other = login(start(db).await, &user, &pass).await.expect("login");
@@ -237,6 +255,29 @@ fn no_download_and_only_this_sessions_uploads_may_be_deleted_or_renamed() {
         put(&mut ftp, "gone.pdf", b"oops").await.expect("STOR");
         ftp.rm("gone.pdf").await.expect("DELE own upload");
         assert!(!root.join("in/gone.pdf").exists());
+
+        // An upload replaced since — by the owner through the write path or
+        // by a directory outside ByteBurrow — is no longer this session's.
+        put(&mut ftp, "over.pdf", b"mine").await.expect("STOR");
+        Storage::new(stor.clone())
+            .put_bytes(db, "in/over.pdf", b"owner")
+            .await
+            .expect("owner replaces it");
+        assert_eq!(code(ftp.rm("over.pdf").await), 550, "DELE replaced");
+        assert_eq!(
+            code(ftp.rename("over.pdf", "o.pdf").await),
+            550,
+            "RNFR replaced"
+        );
+        assert_eq!(
+            std::fs::read(root.join("in/over.pdf")).expect("read"),
+            b"owner"
+        );
+        put(&mut ftp, "swap.pdf", b"mine").await.expect("STOR");
+        std::fs::remove_file(root.join("in/swap.pdf")).expect("rm");
+        std::fs::create_dir_all(root.join("in/swap.pdf/keep")).expect("mkdir");
+        assert_eq!(code(ftp.rm("swap.pdf").await), 550, "DELE of a dir");
+        assert!(root.join("in/swap.pdf/keep").is_dir());
 
         // Another session of the same drop did not upload it.
         let mut other = login(addr, &user, &pass).await.expect("login");

@@ -21,8 +21,9 @@ anything above it.
 | `STOR` (upload) | yes, but **never over an existing name**: an existing file, folder or link gives `550`. Nothing is overwritten or renamed automatically. `STOU` works too. |
 | `MKD` | yes, below the folder (`550` if the name exists) |
 | `CWD`, `PWD`, `LIST`, `NLST`, `MLSD`, `SIZE`, `MDTM` | yes, inside the folder |
-| `DELE`, `RNFR`/`RNTO` | only on files **this FTP session** uploaded (a printer's retry or rename-after-upload). Anything else gives `550`, and so does `RNTO` onto an existing name. |
-| `RETR` (download), `SITE MD5`, `RMD`, `APPE`, `REST`+`STOR` (resume) | no (`550`) |
+| `APPE` | only as a plain upload of a **new** name (like `STOR`); appending to an existing file gives `550` |
+| `DELE`, `RNFR`/`RNTO` | only on files **this FTP session** uploaded and nobody replaced since (a printer's retry or rename-after-upload). Anything else gives `550`, and so does `RNTO` onto an existing name — also one created outside ByteBurrow in the meantime (the move is atomic, never replacing). |
+| `RETR` (download), `SITE MD5`, `RMD`, `REST`+`STOR` (resume) | no (`550`) |
 | `..` above the folder, a path through a symlink | no (`550`). Symlinks are not listed. |
 | Active mode (`PORT`/`EPRT`) | no. Passive mode only (`PASV`/`EPSV`). |
 

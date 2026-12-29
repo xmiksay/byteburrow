@@ -110,10 +110,19 @@ How the code realizes each decision:
      - `STOR`/`STOU`/`MKD` work below the folder.
      - `CWD`, `LIST`, `NLST`, `MLSD`, `SIZE` and `MDTM` work inside it.
      - `DELE` and `RNFR`/`RNTO` work only on paths in the session's upload
-       set. libunftp builds a new user object per login, so the set
-       (`DropSession`) is per session. `RNFR` is refused at once through
-       `symlink_metadata`.
-     - `RETR`, `SITE MD5`, `RMD`, `APPE` and resumes are refused.
+       set, and only while the path still holds that upload: the same
+       `entry` row (id and hash) and a plain file of its size on disk —
+       anything written over it since (WebDAV, REST, outside ByteBurrow,
+       even a directory) is refused. libunftp builds a new user object per
+       login, so the set (`DropSession`) is per session. `RNFR` is refused
+       at once through `symlink_metadata`. `RNTO` is `Storage::rename`
+       without overwrite, whose final move is `renameat2(RENAME_NOREPLACE)`
+       like `put_new`'s, so a name created outside ByteBurrow meanwhile is
+       never replaced.
+     - `RETR`, `SITE MD5`, `RMD` and resumes are refused. `APPE` never
+       extends a file: libunftp starts it at the file's size, which the
+       backend refuses; to a new name it starts at 0 and is a plain `STOR`.
+     - A login without `PASS` counts as a failed one.
    - Paths are rooted at the folder. A `..` above it, a control character,
      a backslash or any symlink component is refused, and symlinks are not
      listed.

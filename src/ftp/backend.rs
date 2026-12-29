@@ -2,7 +2,8 @@
 //! drop's folder is the FTP root. Allowed: `STOR` (never over an existing
 //! name), `MKD`, `CWD`, `LIST`/`NLST`/`SIZE`/`MDTM`; `DELE` and `RNFR`/
 //! `RNTO` only on files this session stored. Refused: `RETR` (and so
-//! `SITE MD5`), `RMD`, `APPE`/`REST` resumes, anything outside the folder
+//! `SITE MD5`), `RMD`, appends (`APPE` only stores a new name, like
+//! `STOR`), `REST` resumes, anything outside the folder
 //! and any path through a symlink. Every operation re-checks the drop
 //! ([`DropBackend::target`]) and every write goes through the single write
 //! path (ADR 0011): streamed and hashed while writing, then processed like
@@ -14,12 +15,12 @@ use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
 use async_trait::async_trait;
-use sea_orm::{DatabaseConnection, EntityTrait};
+use sea_orm::{ColumnTrait, DatabaseConnection, EntityTrait, QueryFilter};
 use unftp_core::storage::{Error, ErrorKind, Fileinfo, Metadata, Result, StorageBackend};
 
-use super::session::DropSession;
+use super::session::{DropSession, Upload};
 use super::{credential, path};
-use crate::entity::{entry::EntryType, ftp_drop};
+use crate::entity::{entry, entry::EntryType, ftp_drop};
 use crate::storage::{Storage, WriteError, is_temp_name};
 use crate::web::ApiError;
 
@@ -72,6 +73,37 @@ impl DropBackend {
             return Err(ErrorKind::PermissionDenied.into());
         }
         self.target(user, ftp_path).await
+    }
+
+    /// Refused unless `at` is still the file this session stored there: the
+    /// same row with the same hash, and a plain file of that size on disk.
+    /// Anything written over it since is not the session's upload.
+    async fn own_upload(&self, user: &DropSession, storage: &Storage, at: &str) -> Result<()> {
+        let Some(upload) = user.upload(at) else {
+            return Err(ErrorKind::PermissionDenied.into());
+        };
+        let row = entry::Entity::find()
+            .filter(entry::Column::StorageId.eq(storage.model.id))
+            .filter(entry::Column::Path.eq(at))
+            .one(&self.db)
+            .await
+            .map_err(|e| Error::new(ErrorKind::LocalError, e))?;
+        let stat = storage.stat_entry(at).await.ok();
+        let unchanged = row.zip(stat).is_some_and(|(row, stat)| {
+            row.is_file()
+                && upload
+                    == Upload {
+                        id: row.id,
+                        hash: row.hash,
+                    }
+                && stat.entry_type == EntryType::File
+                && i64::try_from(stat.size).is_ok_and(|size| size == row.size)
+        });
+        if !unchanged {
+            user.forget(at);
+            return Err(ErrorKind::PermissionDenied.into());
+        }
+        Ok(())
     }
 }
 
@@ -177,10 +209,8 @@ impl StorageBackend<DropSession> for DropBackend {
         user: &DropSession,
         path: P,
     ) -> Result<DropMeta> {
-        let (_, at) = self.target_below(user, path.as_ref()).await?;
-        if !user.uploaded(&at) {
-            return Err(ErrorKind::PermissionDenied.into());
-        }
+        let (storage, at) = self.target_below(user, path.as_ref()).await?;
+        self.own_upload(user, &storage, &at).await?;
         self.metadata(user, path).await
     }
 
@@ -228,7 +258,8 @@ impl StorageBackend<DropSession> for DropBackend {
         path: P,
         start_pos: u64,
     ) -> Result<u64> {
-        // `REST` + `STOR` and `APPE` would extend an existing file.
+        // `REST` + `STOR` and an `APPE` to an existing file would extend it
+        // (libunftp starts an `APPE` at the file's size, at 0 for a new name).
         if start_pos != 0 {
             return Err(ErrorKind::PermissionDenied.into());
         }
@@ -239,15 +270,20 @@ impl StorageBackend<DropSession> for DropBackend {
             .await
             .map_err(write_err)?;
         tracing::info!(drop_id = %user.drop_id, path = %at, size = row.size, "FTP drop stored a file");
-        user.record(at);
-        Ok(u64::try_from(row.size).unwrap_or(0))
+        let size = u64::try_from(row.size).unwrap_or(0);
+        user.record(
+            at,
+            Upload {
+                id: row.id,
+                hash: row.hash,
+            },
+        );
+        Ok(size)
     }
 
     async fn del<P: AsRef<Path> + Send + Debug>(&self, user: &DropSession, path: P) -> Result<()> {
         let (storage, at) = self.target_below(user, path.as_ref()).await?;
-        if !user.uploaded(&at) {
-            return Err(ErrorKind::PermissionDenied.into());
-        }
+        self.own_upload(user, &storage, &at).await?;
         storage.remove(&self.db, &at).await.map_err(write_err)?;
         user.forget(&at);
         Ok(())
@@ -270,15 +306,14 @@ impl StorageBackend<DropSession> for DropBackend {
     ) -> Result<()> {
         let (storage, from) = self.target_below(user, from.as_ref()).await?;
         let (_, to) = self.target_below(user, to.as_ref()).await?;
-        if !user.uploaded(&from) {
-            return Err(ErrorKind::PermissionDenied.into());
-        }
+        self.own_upload(user, &storage, &from).await?;
+        let upload = user.upload(&from).ok_or(ErrorKind::PermissionDenied)?;
         storage
             .rename(&self.db, &from, &to, false)
             .await
             .map_err(write_err)?;
         user.forget(&from);
-        user.record(to);
+        user.record(to, upload);
         Ok(())
     }
 
