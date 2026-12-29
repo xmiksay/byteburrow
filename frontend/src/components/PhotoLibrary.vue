@@ -8,6 +8,7 @@ import { errorMessage } from '../utils/errors'
 import { groupPhotosByDate, photoYears, photoMonths } from '../utils/photo'
 import { usePhotoDate } from '../composables/usePhotoDate'
 import { usePhotoFilter } from '../composables/usePhotoFilter'
+import { usePhotoSearch } from '../composables/usePhotoSearch'
 import Thumb from './Thumb.vue'
 import FileIcon from './FileIcon.vue'
 import PhotoDateNav from './photos/PhotoDateNav.vue'
@@ -21,12 +22,17 @@ const lightboxPhoto = ref<Photo | null>(null)
 
 const { year, month, day, select, label: dateLabel } = usePhotoDate()
 const { keyword, color, filter, active: filterActive, apply, toggleColor, clear } = usePhotoFilter()
+const { total: matches, hasMore, first: searchFirst, next: searchNext } = usePhotoSearch()
+const loadingMore = ref(false)
 
+// An active filter searches the whole library; without one, the selected date is listed
 const fetchPhotos = async () => {
   try {
     loading.value = true
     error.value = null
-    if (year.value === null) {
+    if (filterActive.value) {
+      photos.value = await searchFirst(filter.value)
+    } else if (year.value === null) {
       photos.value = await photoService.listAll(filter.value)
     } else if (day.value !== null && month.value !== null) {
       photos.value = await photoService.listByDay(year.value, month.value, day.value, filter.value)
@@ -42,6 +48,17 @@ const fetchPhotos = async () => {
   }
 }
 
+const loadMore = async () => {
+  try {
+    loadingMore.value = true
+    photos.value = [...photos.value, ...(await searchNext(filter.value))]
+  } catch (err) {
+    error.value = 'Failed to load photos: ' + errorMessage(err)
+  } finally {
+    loadingMore.value = false
+  }
+}
+
 const photosByDate = computed(() => groupPhotosByDate(photos.value))
 // Flat list in display order, for the lightbox's prev/next
 const displayOrder = computed(() => photosByDate.value.flatMap(g => g.photos))
@@ -52,8 +69,12 @@ const formatDate = (dateStr: string) => {
   return d.toLocaleDateString('en-US', { weekday: 'short', month: 'short', day: 'numeric' })
 }
 
-// The filter's values, not the object: it is rebuilt on every navigation, date-only ones too
-watch([year, month, day, () => filter.value.keyword, () => filter.value.color], () => {
+// The filter's values, not the object: it is rebuilt on every navigation, date-only ones too.
+// While searching the date is not used, so only leaving the search refetches the date view.
+watch([year, month, day], () => {
+  if (!filterActive.value) fetchPhotos()
+})
+watch([() => filter.value.keyword, () => filter.value.color], () => {
   fetchPhotos()
 })
 
@@ -66,6 +87,7 @@ onMounted(() => {
   <div class="photo-library">
     <div class="library-header">
       <PhotoDateNav
+        v-if="!filterActive"
         :year="year"
         :month="month"
         :day="day"
@@ -94,10 +116,13 @@ onMounted(() => {
 
     <div v-else-if="photos.length === 0" class="empty-state glass-panel fade-in">
       <Camera :size="48" style="opacity: 0.2" />
-      <p>No photos{{ filterActive ? ' matching the filter' : '' }} for {{ dateLabel }}</p>
+      <p>{{ filterActive ? 'No photos match the filter' : `No photos for ${dateLabel}` }}</p>
     </div>
 
     <div v-else class="photo-content fade-in">
+      <p v-if="filterActive" class="search-summary">
+        {{ matches }} photo{{ matches === 1 ? '' : 's' }} match across the library
+      </p>
       <div v-for="group in photosByDate" :key="group.date" class="date-group">
         <div class="date-group-header">
           <Calendar :size="14" />
@@ -126,6 +151,14 @@ onMounted(() => {
           </div>
         </div>
       </div>
+      <button
+        v-if="filterActive && hasMore"
+        class="btn-secondary load-more"
+        :disabled="loadingMore"
+        @click="loadMore"
+      >
+        {{ loadingMore ? 'Loading…' : 'Load more' }}
+      </button>
     </div>
 
     <PhotoLightbox v-model="lightboxPhoto" :photos="displayOrder" />
@@ -188,6 +221,16 @@ onMounted(() => {
 
 .photo-content::-webkit-scrollbar {
   display: none;
+}
+
+.search-summary {
+  margin: 0;
+  font-size: 0.85rem;
+  color: var(--text-secondary);
+}
+
+.load-more {
+  align-self: center;
 }
 
 .date-group-header {

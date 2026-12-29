@@ -408,6 +408,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/photo/search": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Search the photo library
+         *     GET /api/photo/search
+         */
+        get: operations["search_photos"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/share": {
         parameters: {
             query?: never;
@@ -1496,6 +1516,66 @@ export interface components {
                 /** Format: uuid */
                 id: string;
                 name: string;
+            }[];
+            /**
+             * Format: int64
+             * @description 1-based page number this response represents.
+             */
+            page: number;
+            /**
+             * Format: int64
+             * @description Page size used to build this response.
+             */
+            per_page: number;
+            /**
+             * Format: int64
+             * @description Total number of items across all pages.
+             */
+            total: number;
+            /**
+             * Format: int64
+             * @description Total number of pages at this `per_page` (at least 1).
+             */
+            total_pages: number;
+        };
+        /**
+         * @description A single page of results plus the metadata a client needs to walk the rest.
+         *     The uniform envelope returned by every paginated list endpoint.
+         */
+        Page_PhotoResponse: {
+            /** @description Items in this page. */
+            items: {
+                /**
+                 * @description Up to three dominant colours, most frequent first (#121,
+                 *     `meta.custom.colors`).
+                 */
+                colors: components["schemas"]["PhotoColor"][];
+                /**
+                 * Format: date-time
+                 * @description When the photo was taken (EXIF `DateTimeOriginal`), RFC 3339 in UTC
+                 *     like every other API timestamp. Without an EXIF offset the civil time
+                 *     is stored as UTC, so the UTC wall clock is the camera's; the year /
+                 *     month / day listings bucket by UTC too.
+                 */
+                date?: string | null;
+                /** @description Stored thumbnails exist (`/thumbnail/{hash}/{size}`, every size). */
+                has_thumbnail: boolean;
+                hash: string;
+                /** @description Keywords from the `analyze` op's LLM (#121, `meta.keywords`). */
+                keywords: string[];
+                /** Format: double */
+                latitude?: number | null;
+                /** Format: double */
+                longitude?: number | null;
+                path?: string | null;
+                /**
+                 * @description Human-readable location resolved from the EXIF coordinates by the
+                 *     reverse-geocoding provider seam (`crate::geo`, #2); `null` until a
+                 *     provider is configured / resolves it.
+                 */
+                place?: string | null;
+                /** Format: uuid */
+                storage_id?: string | null;
             }[];
             /**
              * Format: int64
@@ -2824,8 +2904,8 @@ export interface operations {
         parameters: {
             query?: {
                 /**
-                 * @description Only photos with a keyword containing this text, normalised like
-                 *     the stored keywords (lowercased, symbols dropped, spaces collapsed).
+                 * @description Only photos whose keywords match this text: English full-text search
+                 *     (stemmed, every word must match; stopwords and symbols ignored).
                  */
                 keyword?: string;
                 /** @description Only photos with this dominant colour (a palette name, e.g. `blue`). */
@@ -2861,8 +2941,8 @@ export interface operations {
         parameters: {
             query?: {
                 /**
-                 * @description Only photos with a keyword containing this text, normalised like
-                 *     the stored keywords (lowercased, symbols dropped, spaces collapsed).
+                 * @description Only photos whose keywords match this text: English full-text search
+                 *     (stemmed, every word must match; stopwords and symbols ignored).
                  */
                 keyword?: string;
                 /** @description Only photos with this dominant colour (a palette name, e.g. `blue`). */
@@ -2901,8 +2981,8 @@ export interface operations {
         parameters: {
             query?: {
                 /**
-                 * @description Only photos with a keyword containing this text, normalised like
-                 *     the stored keywords (lowercased, symbols dropped, spaces collapsed).
+                 * @description Only photos whose keywords match this text: English full-text search
+                 *     (stemmed, every word must match; stopwords and symbols ignored).
                  */
                 keyword?: string;
                 /** @description Only photos with this dominant colour (a palette name, e.g. `blue`). */
@@ -2943,8 +3023,8 @@ export interface operations {
         parameters: {
             query?: {
                 /**
-                 * @description Only photos with a keyword containing this text, normalised like
-                 *     the stored keywords (lowercased, symbols dropped, spaces collapsed).
+                 * @description Only photos whose keywords match this text: English full-text search
+                 *     (stemmed, every word must match; stopwords and symbols ignored).
                  */
                 keyword?: string;
                 /** @description Only photos with this dominant colour (a palette name, e.g. `blue`). */
@@ -2973,6 +3053,47 @@ export interface operations {
                 };
             };
             /** @description Invalid date or colour */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
+    search_photos: {
+        parameters: {
+            query?: {
+                /**
+                 * @description Only photos whose keywords match this text: English full-text search
+                 *     (stemmed, every word must match; stopwords and symbols ignored).
+                 */
+                keyword?: string;
+                /** @description Only photos with this dominant colour (a palette name, e.g. `blue`). */
+                color?: string;
+                /** @description 1-based page number (default 1). */
+                page?: number;
+                /** @description Items per page (default 50, capped at 200). */
+                per_page?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Matching photos of every date, newest first, undated last */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Page_PhotoResponse"];
+                };
+            };
+            /** @description Unknown colour or keyword too long */
             400: {
                 headers: {
                     [name: string]: unknown;

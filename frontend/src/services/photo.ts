@@ -1,4 +1,5 @@
 import { client, unwrap } from '../utils/api'
+import type { Page } from '../api'
 import type { Photo, PhotoFilter } from '../types'
 
 export const photoService = {
@@ -21,6 +22,13 @@ export const photoService = {
       client.GET('/api/photo/list/{year}/{month}/{day}', {
         params: { path: { year, month, day }, query: filter },
       }),
+    )
+  },
+
+  /** One page of the photos matching `filter` across the whole library, newest first. */
+  search(filter: PhotoFilter, page = 1, perPage = 100): Promise<Page<Photo>> {
+    return unwrap(
+      client.GET('/api/photo/search', { params: { query: { ...filter, page, per_page: perPage } } }),
     )
   },
 }

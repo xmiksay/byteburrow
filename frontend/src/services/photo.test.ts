@@ -28,4 +28,20 @@ describe('photoService', () => {
     )
     expect((await fetchCall(fetchMock.mock.calls[1])).url).toBe('/api/photo?color=red')
   })
+
+  it('searches the whole library with the filter and the page', async () => {
+    const fetchMock = vi
+      .fn()
+      .mockImplementation(() =>
+        Promise.resolve(jsonResponse({ items: [], page: 2, per_page: 50, total: 0, total_pages: 1 })),
+      )
+    vi.stubGlobal('fetch', fetchMock)
+
+    const page = await photoService.search({ keyword: 'beach', color: 'blue' }, 2, 50)
+
+    expect((await fetchCall(fetchMock.mock.calls[0])).url).toBe(
+      '/api/photo/search?keyword=beach&color=blue&page=2&per_page=50',
+    )
+    expect(page.page).toBe(2)
+  })
 })

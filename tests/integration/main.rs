@@ -23,6 +23,7 @@ mod inotify_integration;
 mod job_metadata_integration;
 mod listing_scope_integration;
 mod path_safety_integration;
+mod photo_search_integration;
 mod public_link_integration;
 mod rate_limit_integration;
 mod request_id_integration;

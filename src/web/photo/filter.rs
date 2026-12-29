@@ -17,8 +17,8 @@ use crate::web::{ApiError, bad_request};
 #[derive(Debug, Default, Deserialize, utoipa::IntoParams)]
 #[into_params(parameter_in = Query)]
 pub struct PhotoFilter {
-    /// Only photos with a keyword containing this text, normalised like
-    /// the stored keywords (lowercased, symbols dropped, spaces collapsed).
+    /// Only photos whose keywords match this text: English full-text search
+    /// (stemmed, every word must match; stopwords and symbols ignored).
     pub keyword: Option<String>,
     /// Only photos with this dominant colour (a palette name, e.g. `blue`).
     pub color: Option<String>,
@@ -35,12 +35,16 @@ impl PhotoFilter {
                 "Keyword longer than {MAX_KEYWORD_CHARS} characters"
             )));
         }
-        // Normalised like the stored keywords, so `Sandy  Beach!` finds
-        // `sandy beach`; nothing left (blank, symbols only) is no filter.
+        // Normalised like the stored keywords (blank or symbols only is no
+        // filter), then full-text matched with the `english` configuration
+        // over the indexed `meta_keywords_tsv` (migration 000008): `beaches`
+        // finds `beach`, every word must match. A query of stopwords only
+        // parses to an empty tsquery, which filters nothing.
         if let Some(keyword) = normalize_keyword(keyword) {
             cond = cond.add(Expr::cust_with_values(
-                r#""photo"."hash" IN (SELECT m.hash FROM meta m WHERE EXISTS
-                     (SELECT 1 FROM unnest(m.keywords) k WHERE strpos(k, $1) > 0))"#,
+                r#"(numnode(websearch_to_tsquery('english', $1)) = 0
+                   OR "photo"."hash" IN (SELECT m.hash FROM meta m
+                     WHERE meta_keywords_tsv(m.keywords) @@ websearch_to_tsquery('english', $1)))"#,
                 [keyword],
             ));
         }

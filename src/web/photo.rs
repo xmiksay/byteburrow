@@ -1,9 +1,12 @@
 //! The photo library: photos by the date they were taken, filtered by
-//! keyword and dominant colour (#121), scoped by [`ContentAccess`].
+//! keyword and dominant colour (#121) — per date bucket or, paginated,
+//! across the whole library (`/search`) — scoped by [`ContentAccess`].
 
 mod filter;
+mod search;
 
 pub use filter::{PhotoColor, PhotoFilter};
+pub(crate) use search::{__path_search_photos, search_photos};
 
 use crate::auth::Auth;
 use crate::entity::{entry, photo};
@@ -15,8 +18,8 @@ use axum::{
     routing::get,
 };
 use chrono::{NaiveDate, NaiveDateTime};
-use sea_orm::sea_query::Condition;
-use sea_orm::{ColumnTrait, EntityTrait, JoinType, QueryFilter, QueryOrder, QuerySelect};
+use sea_orm::sea_query::{Condition, NullOrdering, Order};
+use sea_orm::{ColumnTrait, EntityTrait, JoinType, QueryFilter, QueryOrder, QuerySelect, Select};
 use serde::Serialize;
 use std::sync::Arc;
 use uuid::Uuid;
@@ -49,16 +52,13 @@ pub struct PhotoResponse {
 pub fn router() -> Router<Arc<AppState>> {
     Router::new()
         .route("/", get(list_photos))
+        .route("/search", get(search_photos))
         .route("/list/{year}", get(list_by_year))
         .route("/list/{year}/{month}", get(list_by_year_month))
         .route("/list/{year}/{month}/{day}", get(list_by_year_month_day))
 }
 
-/// The photos matching `date` and `filter` the caller reaches (#109),
-/// newest first, each with one entry the caller reaches (an admin also sees
-/// photos no entry references). One query joins photos to the entries the caller may read
-/// ([`ContentAccess::entry_filter`]); share-only entries must also resolve
-/// inside their share root (each root resolved once for the whole list).
+/// The photos matching `date` and `filter` the caller reaches (#109).
 async fn visible_photos(
     auth: &Auth,
     db: &sea_orm::DatabaseConnection,
@@ -67,19 +67,39 @@ async fn visible_photos(
 ) -> Result<Vec<PhotoResponse>, ApiError> {
     let wanted = filter.condition()?;
     let mut access = ContentAccess::load(auth, db).await?;
+    photos_where(&mut access, db, date, wanted).await
+}
+
+/// Newest first, undated last; ties by hash.
+fn newest_first(find: Select<photo::Entity>) -> Select<photo::Entity> {
+    find.order_by_with_nulls(photo::Column::Date, Order::Desc, NullOrdering::Last)
+        .order_by_asc(photo::Column::Hash)
+}
+
+/// The photos matching `which` and `wanted` that `access` reaches, newest
+/// first, each with one entry the caller reaches (an admin also sees
+/// photos no entry references). One query joins photos to the entries the caller may read
+/// ([`ContentAccess::entry_filter`]); share-only entries must also resolve
+/// inside their share root (each root resolved once for the whole list).
+async fn photos_where(
+    access: &mut ContentAccess,
+    db: &sea_orm::DatabaseConnection,
+    which: Condition,
+    wanted: Condition,
+) -> Result<Vec<PhotoResponse>, ApiError> {
     let admin = matches!(access, ContentAccess::All);
     let on_hash = photo::Entity::belongs_to(entry::Entity)
         .from(photo::Column::Hash)
         .to(entry::Column::Hash)
         .into();
-    let mut find = photo::Entity::find()
-        .join(JoinType::LeftJoin, on_hash)
-        .filter(date)
-        .filter(wanted)
-        .order_by_desc(photo::Column::Date)
-        .order_by_asc(photo::Column::Hash)
-        .order_by_asc(entry::Column::StorageId)
-        .order_by_asc(entry::Column::Path);
+    let mut find = newest_first(
+        photo::Entity::find()
+            .join(JoinType::LeftJoin, on_hash)
+            .filter(which)
+            .filter(wanted),
+    )
+    .order_by_asc(entry::Column::StorageId)
+    .order_by_asc(entry::Column::Path);
     if let Some(f) = access.entry_filter(false) {
         find = find.filter(f);
     }

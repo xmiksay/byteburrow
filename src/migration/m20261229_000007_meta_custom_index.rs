@@ -1,9 +1,7 @@
 //! `idx_meta_custom` (#121): a GIN index on `meta.custom` (`jsonb_path_ops`)
 //! for the photo listing's `?color=` filter (`custom @> {"colors": [...]}`),
-//! which would otherwise scan every `meta` row. The `?keyword=` filter is a
-//! substring match over `meta.keywords`, which no plain index serves
-//! (`pg_trgm` is not worth an extension at personal scale): it stays a
-//! sequential scan of `meta` on purpose.
+//! which would otherwise scan every `meta` row. The `?keyword=` filter has
+//! its own full-text index since `m20261229_000008_meta_keywords_fts`.
 
 use sea_orm_migration::prelude::*;
 
