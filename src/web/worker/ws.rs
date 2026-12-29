@@ -5,12 +5,14 @@
 //! worker in `task.worker_id`) up to the worker's free capacity — on every
 //! queue wake, when one of its tasks finishes, and on a slow poll — and sends
 //! each as an `assign`. Heartbeats extend leases, `fail` records a failed
-//! attempt. The connection is the worker's liveness: `last_seen_at` is
+//! attempt; a task reported `waiting` (the `analyze` op's LLM call) leaves
+//! the capacity, up to the hello's `waits`. The connection is the worker's liveness: `last_seen_at` is
 //! refreshed while it lasts, and when it ends (closed, broken, silent,
 //! revoked) the worker's leases go back to the queue at once.
 
+use std::collections::HashSet;
 use std::panic::AssertUnwindSafe;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, bail};
@@ -23,6 +25,7 @@ use byteburrow_worker::api::{
 use futures_util::FutureExt;
 use sea_orm::DatabaseConnection;
 use tracing::{info, warn};
+use uuid::Uuid;
 
 use super::assign::{Prepared, prepare};
 use super::hub::Registration;
@@ -31,6 +34,7 @@ use crate::auth::worker::{announce, touch};
 use crate::entity::worker;
 use crate::job::queue;
 use crate::web::AppState;
+use room::room;
 
 /// How long a new connection has to say hello.
 const HELLO_TIMEOUT: Duration = Duration::from_secs(10);
@@ -76,6 +80,9 @@ struct Offer {
     version: String,
     /// Keys of the known face models it serves.
     face_models: Vec<String>,
+    /// Its tasks that may wait outside `capacity` (0 unless it runs
+    /// `analyze`).
+    waits: u32,
 }
 
 fn accept_hello(msg: WorkerMessage) -> anyhow::Result<Offer> {
@@ -84,12 +91,16 @@ fn accept_hello(msg: WorkerMessage) -> anyhow::Result<Offer> {
         capacity,
         worker_version,
         models,
+        waits,
     } = msg
     else {
         bail!("the first message must be a hello");
     };
     if !(1..=MAX_CAPACITY).contains(&capacity) {
         bail!("capacity must be 1–{MAX_CAPACITY}");
+    }
+    if waits > MAX_CAPACITY {
+        bail!("waits must be at most {MAX_CAPACITY}");
     }
     let face_models: Vec<String> = announced_face_models(models.as_ref())
         .iter()
@@ -99,12 +110,18 @@ fn accept_hello(msg: WorkerMessage) -> anyhow::Result<Offer> {
         .into_iter()
         .filter(|kind| ops.iter().any(|op| op == kind))
         .filter(|kind| *kind != queue::KIND_FACES || !face_models.is_empty())
-        .collect();
+        .collect::<Vec<_>>();
+    let waits = if kinds.contains(&queue::KIND_ANALYZE) {
+        waits
+    } else {
+        0
+    };
     Ok(Offer {
         kinds,
         capacity,
         version: worker_version,
         face_models,
+        waits,
     })
 }
 
@@ -123,6 +140,7 @@ async fn session(
         capacity,
         version,
         face_models,
+        waits,
     } = accept_hello(hello)?;
     let Some(registration) = state.workers.register(worker.id).await else {
         // An even newer connection of this worker arrived meanwhile.
@@ -147,7 +165,7 @@ async fn session(
         },
     )
     .await?;
-    info!(worker = %worker.name, %peer, %version, capacity, ?kinds, ?face_models,
+    info!(worker = %worker.name, %peer, %version, capacity, waits, ?kinds, ?face_models,
           "Worker connected");
 
     let session = Session {
@@ -156,6 +174,8 @@ async fn session(
         kinds,
         capacity,
         face_models,
+        waits,
+        waiting: Mutex::default(),
     };
     // Catch a panic so the leases below are released on every exit path,
     // not left until they expire.
@@ -180,6 +200,9 @@ struct Session<'a> {
     kinds: Vec<&'static str>,
     capacity: u32,
     face_models: Vec<String>,
+    waits: u32,
+    /// Tasks the worker reported `waiting`; pruned to its leases by `fill`.
+    waiting: Mutex<HashSet<Uuid>>,
 }
 
 impl Session<'_> {
@@ -251,9 +274,30 @@ impl Session<'_> {
                 }
                 self.fill(socket).await?;
             }
+            WorkerMessage::Waiting { task_id } => {
+                if self.waits > 0
+                    && queue::leased_to(self.db, task_id, self.worker.id)
+                        .await?
+                        .is_some()
+                {
+                    self.waiting
+                        .lock()
+                        .unwrap_or_else(PoisonError::into_inner)
+                        .insert(task_id);
+                    self.fill(socket).await?;
+                }
+            }
             WorkerMessage::Hello { .. } => bail!("a second hello"),
         }
         Ok(())
+    }
+
+    async fn claim(
+        &self,
+        kinds: &[&str],
+        max: u64,
+    ) -> anyhow::Result<Vec<crate::entity::task::Model>> {
+        Ok(queue::claim_for_worker(self.db, kinds, self.worker.id, max, &self.face_models).await?)
     }
 
     /// Claim and assign tasks until the worker's capacity is used or the
@@ -263,20 +307,32 @@ impl Session<'_> {
         if self.kinds.is_empty() {
             return Ok(());
         }
+        // With a wait budget, `analyze` is claimed on its own, within it.
+        let limited = self.waits > 0;
+        let others: Vec<&str> = self
+            .kinds
+            .iter()
+            .copied()
+            .filter(|kind| !limited || *kind != queue::KIND_ANALYZE)
+            .collect();
         loop {
-            let held = queue::count_leased(self.db, self.worker.id).await?;
-            let free = u64::from(self.capacity).saturating_sub(held);
-            if free == 0 {
+            let leases = queue::leased_by(self.db, self.worker.id).await?;
+            let room = {
+                let mut waiting = self.waiting.lock().unwrap_or_else(PoisonError::into_inner);
+                waiting.retain(|id| leases.iter().any(|l| l.id == *id));
+                room(self.capacity, self.waits, &leases, &waiting)
+            };
+            if room.free == 0 {
                 return Ok(());
             }
-            let tasks = queue::claim_for_worker(
-                self.db,
-                &self.kinds,
-                self.worker.id,
-                free,
-                &self.face_models,
-            )
-            .await?;
+            let mut tasks = Vec::new();
+            if limited && room.analyze > 0 {
+                tasks = self.claim(&[queue::KIND_ANALYZE], room.analyze).await?;
+            }
+            let rest = room.free.saturating_sub(tasks.len() as u64);
+            if rest > 0 && !others.is_empty() {
+                tasks.extend(self.claim(&others, rest).await?);
+            }
             if tasks.is_empty() {
                 return Ok(());
             }
@@ -334,60 +390,6 @@ async fn send_frame(socket: &mut WebSocket, frame: Message) -> anyhow::Result<()
         .context("sending to the worker")
 }
 
+mod room;
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn hello(ops: &[&str], capacity: u32, models: Option<serde_json::Value>) -> WorkerMessage {
-        WorkerMessage::Hello {
-            ops: ops.iter().map(|s| s.to_string()).collect(),
-            capacity,
-            worker_version: "1".into(),
-            models,
-        }
-    }
-
-    #[test]
-    fn hello_keeps_only_kinds_core_hands_to_workers() {
-        let offer = accept_hello(hello(&["metadata", "hash", "x"], 3, None)).unwrap();
-        assert_eq!(offer.kinds, [queue::KIND_METADATA]);
-        assert_eq!(offer.capacity, 3);
-        assert!(accept_hello(hello(&["metadata"], 0, None)).is_err());
-        assert!(accept_hello(hello(&["metadata"], MAX_CAPACITY + 1, None)).is_err());
-        assert!(
-            accept_hello(WorkerMessage::Heartbeat {
-                task_id: uuid::Uuid::nil()
-            })
-            .is_err()
-        );
-    }
-
-    #[test]
-    fn faces_are_offered_only_with_a_known_model() {
-        let none = accept_hello(hello(&["faces"], 1, None)).unwrap();
-        assert!(none.kinds.is_empty() && none.face_models.is_empty());
-        let unknown = serde_json::json!({"faces": ["arcface/9"]});
-        assert!(
-            accept_hello(hello(&["faces"], 1, Some(unknown)))
-                .unwrap()
-                .kinds
-                .is_empty()
-        );
-        let sface = byteburrow_worker::api::announce_face_models(&[crate::face::SFACE]);
-        let offer = accept_hello(hello(&["faces", "metadata"], 1, Some(sface))).unwrap();
-        assert_eq!(offer.kinds, [queue::KIND_METADATA, queue::KIND_FACES]);
-        assert_eq!(offer.face_models, ["sface/2021dec"]);
-    }
-
-    #[test]
-    fn messages_of_another_version_are_refused() {
-        assert!(
-            parse(r#"{"v":2,"type":"heartbeat","task_id":"00000000-0000-0000-0000-000000000000"}"#)
-                .is_err()
-        );
-        assert!(
-            parse(r#"{"v":1,"type":"heartbeat","task_id":"00000000-0000-0000-0000-000000000000"}"#)
-                .is_ok()
-        );
-    }
-}
+mod tests;

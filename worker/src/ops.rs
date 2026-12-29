@@ -109,6 +109,11 @@ pub trait Op: Send + Sync {
     fn run_staged(&self, task: &Assignment, core: &dyn CoreData) -> Result<Staged, OpError> {
         self.run(task, core).map(Staged::Done)
     }
+    /// Whether [`Op::run_staged`] may return [`Staged::Wait`] (the hello
+    /// then declares `waits`).
+    fn waits(&self) -> bool {
+        false
+    }
     /// The face embedding models it serves (announced in the hello).
     fn models(&self) -> Vec<FaceModel> {
         Vec::new()

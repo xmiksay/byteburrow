@@ -126,18 +126,29 @@ impl AnalyzeResult {
     }
 }
 
-/// A keyword as stored: trimmed, lowercased, inner whitespace collapsed to
-/// one space; `None` when empty, over [`MAX_KEYWORD_CHARS`] or holding a
-/// control character.
+/// Characters a keyword may hold besides letters and digits.
+const KEYWORD_PUNCTUATION: &str = " -'&./";
+
+/// A keyword as stored: lowercased; every character but letters, digits
+/// and [`KEYWORD_PUNCTUATION`] removed (symbols, emoji, zero-width and
+/// bidi format characters); inner whitespace collapsed to one space;
+/// anything but letters and digits trimmed from both ends. `None` when that
+/// leaves nothing (no letter or digit), when over [`MAX_KEYWORD_CHARS`] or
+/// holding a control character.
 pub fn normalize_keyword(raw: &str) -> Option<String> {
-    let k = raw
-        .split_whitespace()
-        .collect::<Vec<_>>()
-        .join(" ")
-        .to_lowercase();
-    let ok =
-        !k.is_empty() && k.chars().count() <= MAX_KEYWORD_CHARS && !k.chars().any(char::is_control);
-    ok.then_some(k)
+    if raw.chars().any(|c| c.is_control() && !c.is_whitespace()) {
+        return None;
+    }
+    let kept: String = raw
+        .to_lowercase()
+        .chars()
+        .map(|c| if c.is_whitespace() { ' ' } else { c })
+        .filter(|&c| c.is_alphanumeric() || KEYWORD_PUNCTUATION.contains(c))
+        .collect();
+    let collapsed = kept.split_whitespace().collect::<Vec<_>>().join(" ");
+    let k = collapsed.trim_matches(|c: char| !c.is_alphanumeric());
+    let ok = !k.is_empty() && k.chars().count() <= MAX_KEYWORD_CHARS;
+    ok.then(|| k.to_string())
 }
 
 /// The keywords to store from an LLM's list: each normalised, the invalid

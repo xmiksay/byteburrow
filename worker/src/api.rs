@@ -137,7 +137,18 @@ pub enum WorkerMessage {
         /// ([`announce_face_models`]).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         models: Option<serde_json::Value>,
+        /// How many of its tasks may wait on another service (the LLM) at
+        /// once outside `capacity` (#121); 0 — the default — when no op
+        /// waits. Core then gives it at most this many `analyze` tasks at a
+        /// time.
+        #[serde(default, skip_serializing_if = "is_zero")]
+        waits: u32,
     },
+    /// The task's CPU work is done and it now waits on another service
+    /// (the `analyze` op's LLM call): up to the hello's `waits`, it no
+    /// longer counts against `capacity`. Heartbeats continue until its
+    /// result lands.
+    Waiting { task_id: Uuid },
     /// The task is still running: extend its lease.
     Heartbeat { task_id: Uuid },
     /// The task failed; `retryable` schedules a retry with backoff.
@@ -146,6 +157,10 @@ pub enum WorkerMessage {
         error: String,
         retryable: bool,
     },
+}
+
+fn is_zero(n: &u32) -> bool {
+    *n == 0
 }
 
 /// Core → worker over the WebSocket.
@@ -211,6 +226,7 @@ mod tests {
             capacity: 2,
             worker_version: "0.1.0".into(),
             models: None,
+            waits: 0,
         });
         let wire = serde_json::to_value(&hello).unwrap();
         assert_eq!(

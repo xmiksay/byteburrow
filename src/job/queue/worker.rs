@@ -81,23 +81,25 @@ pub async fn renew_for_worker<C: ConnectionTrait>(
     }
 }
 
-/// How many unexpired leases `worker_id` holds (its capacity in use). An
-/// expired one — a task the worker dropped, e.g. after a lease-lost 404 —
-/// frees its slot, so the claim that re-takes expired leases still runs.
-pub async fn count_leased<C: ConnectionTrait>(db: &C, worker_id: Uuid) -> Result<u64, DbErr> {
-    #[derive(FromQueryResult)]
-    struct Count {
-        n: i64,
-    }
-    let row = Count::find_by_statement(Statement::from_sql_and_values(
+/// One unexpired lease a worker holds: the task and its kind.
+#[derive(Debug, Clone, PartialEq, Eq, FromQueryResult)]
+pub struct Lease {
+    pub id: Uuid,
+    pub kind: String,
+}
+
+/// The unexpired leases `worker_id` holds (its capacity in use). An expired
+/// one — a task the worker dropped, e.g. after a lease-lost 404 — frees its
+/// slot, so the claim that re-takes expired leases still runs.
+pub async fn leased_by<C: ConnectionTrait>(db: &C, worker_id: Uuid) -> Result<Vec<Lease>, DbErr> {
+    Lease::find_by_statement(Statement::from_sql_and_values(
         DbBackend::Postgres,
-        "SELECT count(*) AS n FROM task \
+        "SELECT id, kind FROM task \
          WHERE worker_id = $1 AND status = 'leased' AND lease_until > now()",
         [worker_id.into()],
     ))
-    .one(db)
-    .await?;
-    Ok(row.map_or(0, |r| r.n.max(0) as u64))
+    .all(db)
+    .await
 }
 
 /// Return every task `worker_id` holds to the queue at once (the worker

@@ -111,6 +111,7 @@ async fn connect(addr: SocketAddr, token: &str, capacity: u32) -> Socket {
         capacity,
         worker_version: "test".into(),
         models: None,
+        waits: 0,
     };
     send_msg(&mut socket, hello).await;
     assert!(matches!(

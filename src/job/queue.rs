@@ -32,6 +32,9 @@ pub const KIND_FACE_CLUSTER: &str = "face_cluster";
 /// Queue a model's `faces` tasks for every stored image; `hash` empty,
 /// keyed by the model.
 pub const KIND_FACE_BACKFILL: &str = "face_backfill";
+/// Queue `analyze` for every stored image that has none (#121: a library
+/// stored before the op existed); `hash` empty, queued once.
+pub const KIND_ANALYZE_BACKFILL: &str = "analyze_backfill";
 
 /// Reverse-geocode one photo's EXIF coordinates (per content hash). Queued
 /// whenever metadata with coordinates is stored; always core's (the API key
@@ -55,12 +58,13 @@ pub const KIND_ANALYZE: &str = byteburrow_worker::api::KIND_ANALYZE;
 /// The kinds core executes itself. `metadata` is also a worker kind: the
 /// runner leaves it to workers while one serving it is alive
 /// ([`claimable_core_kinds`]).
-pub const CORE_KINDS: [&str; 6] = [
+pub const CORE_KINDS: [&str; 7] = [
     KIND_HASH,
     KIND_METADATA,
     KIND_FACE_REMATCH,
     KIND_FACE_CLUSTER,
     KIND_FACE_BACKFILL,
+    KIND_ANALYZE_BACKFILL,
     KIND_GEOCODE,
 ];
 
@@ -255,6 +259,20 @@ pub async fn enqueue_thumbnails<C: ConnectionTrait>(
     Ok(true)
 }
 
+/// Queue the `analyze` backfill — once: a done backfill stays done (new
+/// images are queued as they arrive), a failed one starts over.
+pub async fn enqueue_analyze_backfill<C: ConnectionTrait>(db: &C) -> Result<(), DbErr> {
+    enqueue(
+        db,
+        &[],
+        KIND_ANALYZE_BACKFILL,
+        json!({}),
+        "",
+        OnExisting::RearmFailed,
+    )
+    .await
+}
+
 /// [`lock_hash`] every hash a transaction is about to touch, once each and in
 /// sorted order. A transaction that locks more than one hash must take them
 /// all through this first (re-locking a held one later is free): two writers
@@ -337,7 +355,7 @@ pub use faces::{
 };
 pub use lease::{claim, complete, fail, renew};
 pub use worker::{
-    claim_for_worker, complete_for_worker, count_leased, leased_to, release_worker,
+    Lease, claim_for_worker, complete_for_worker, leased_by, leased_to, release_worker,
     renew_for_worker, served_kinds,
 };
 

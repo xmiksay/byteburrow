@@ -14,7 +14,7 @@ use byteburrow::entity::{meta, photo, task};
 use byteburrow::job::queue;
 use byteburrow::storage::Storage;
 use byteburrow::web;
-use byteburrow_worker::api::{AnalyzeResult, ColorShare, Envelope, TaskResult};
+use byteburrow_worker::api::{AnalyzeResult, ColorShare, Envelope, MAX_KEYWORD_CHARS, TaskResult};
 use common::image::bmp;
 use common::*;
 use sea_orm::{ActiveModelTrait, ColumnTrait, DatabaseConnection, EntityTrait, QueryFilter, Set};
@@ -343,9 +343,23 @@ fn photos_carry_their_analysis_and_filter_by_keyword_and_colour() {
             hashes(&listed(db, &auth, "?keyword=beach&color=green").await.1),
             Vec::<String>::new()
         );
+        // Both filters bind their own value: each must match the one photo.
+        assert_eq!(
+            hashes(&listed(db, &auth, "?keyword=sea&color=blue").await.1),
+            [hex[0].clone()]
+        );
+        assert_eq!(
+            hashes(&listed(db, &auth, "?keyword=forest&color=green").await.1),
+            [hex[1].clone()]
+        );
         assert_eq!(
             hashes(&listed(db, &auth, "?color=sky%20blue").await.1),
             Vec::<String>::new()
+        );
+        let too_long = format!("?keyword={}", "x".repeat(MAX_KEYWORD_CHARS + 1));
+        assert_eq!(
+            listed(db, &auth, &too_long).await.0,
+            StatusCode::BAD_REQUEST
         );
         assert_eq!(
             listed(db, &auth, "?color=chartreuse").await.0,
@@ -368,5 +382,27 @@ fn photos_carry_their_analysis_and_filter_by_keyword_and_colour() {
             Vec::<String>::new()
         );
         std::fs::remove_dir_all(root).ok();
+    });
+}
+
+/// The `?color=` filter's containment query is served by a GIN index.
+#[test]
+fn the_colour_filter_has_its_index() {
+    use sea_orm::{ConnectionTrait, DbBackend, Statement};
+    runtime().block_on(async {
+        let db = test_db().await;
+        let row = db
+            .query_one_raw(Statement::from_string(
+                DbBackend::Postgres,
+                "SELECT indexdef FROM pg_indexes WHERE indexname = 'idx_meta_custom'",
+            ))
+            .await
+            .expect("query")
+            .expect("idx_meta_custom exists");
+        let def: String = row.try_get("", "indexdef").expect("indexdef");
+        assert!(
+            def.contains("gin") && def.contains("jsonb_path_ops"),
+            "{def}"
+        );
     });
 }

@@ -3,7 +3,7 @@
 
 use std::collections::HashMap;
 
-use byteburrow_worker::api::{COLORS_CUSTOM_KEY, ColorShare, is_palette_color};
+use byteburrow_worker::api::{COLORS_CUSTOM_KEY, ColorShare, MAX_KEYWORD_CHARS, is_palette_color};
 use sea_orm::sea_query::{Condition, Expr};
 use sea_orm::{ColumnTrait, ConnectionTrait, DbErr, EntityTrait, QueryFilter};
 use serde::{Deserialize, Serialize};
@@ -22,10 +22,16 @@ pub struct PhotoFilter {
 }
 
 impl PhotoFilter {
-    /// The SQL condition on `photo.hash`; 400 for an unknown colour.
+    /// The SQL condition on `photo.hash`; 400 for an unknown colour or a
+    /// keyword longer than any stored one can be.
     pub(super) fn condition(&self) -> Result<Condition, ApiError> {
         let mut cond = Condition::all();
         let keyword = self.keyword.as_deref().map(str::trim).unwrap_or_default();
+        if keyword.chars().count() > MAX_KEYWORD_CHARS {
+            return Err(bad_request(format!(
+                "Keyword longer than {MAX_KEYWORD_CHARS} characters"
+            )));
+        }
         if !keyword.is_empty() {
             cond = cond.add(Expr::cust_with_values(
                 r#""photo"."hash" IN (SELECT m.hash FROM meta m WHERE EXISTS
@@ -124,6 +130,24 @@ mod tests {
         assert!(colors(&json!({"colors": {"raw": [], "names": ["red"]}})).is_empty());
         assert!(colors(&json!({})).is_empty());
         assert!(colors(&json!("not an object")).is_empty());
+    }
+
+    /// The SPA's swatches (`frontend/src/utils/photoColor.ts`) are a copy
+    /// of the worker's palette: same names, anchors and order.
+    #[test]
+    fn the_spa_palette_matches_the_worker_palette() {
+        let ts = include_str!("../../../frontend/src/utils/photoColor.ts");
+        let spa: Vec<String> = ts
+            .lines()
+            .map(str::trim)
+            .filter(|l| l.starts_with("['"))
+            .map(|l| l.trim_end_matches(',').to_string())
+            .collect();
+        let worker: Vec<String> = byteburrow_worker::api::PALETTE
+            .iter()
+            .map(|(name, [r, g, b])| format!("['{name}', '#{r:02x}{g:02x}{b:02x}']"))
+            .collect();
+        assert_eq!(spa, worker);
     }
 
     #[test]

@@ -38,6 +38,10 @@ impl Op for Analyze {
         KIND_ANALYZE
     }
 
+    fn waits(&self) -> bool {
+        self.llm.is_some()
+    }
+
     fn run(&self, task: &Assignment, core: &dyn CoreData) -> Result<Output, OpError> {
         Ok(match self.run_staged(task, core)? {
             Staged::Done(output) => output,

@@ -11,7 +11,9 @@
 //! assigned tasks wait for one — heartbeated meanwhile. An op's wait on
 //! another service ([`Staged::Wait`], the LLM call) gives its permit back
 //! and runs under its own bound, [`WAITS`] at a time; the task stays
-//! running — heartbeated — until its result is posted.
+//! running — heartbeated — until its result is posted, but is reported as
+//! `waiting` and, up to the hello's `waits`, no longer counts against
+//! `capacity` on either side: a slow LLM never holds up the other ops.
 //!
 //! The ops may change while the worker runs (the face models finish
 //! loading after it connected): the session then ends and the next one
@@ -119,6 +121,11 @@ async fn session(
         .await
         .with_context(|| format!("connecting to {}", config.ws_url))?;
 
+    let waits = if ops.iter().any(|op| op.waits()) {
+        WAITS
+    } else {
+        0
+    };
     send(
         &mut socket,
         WorkerMessage::Hello {
@@ -126,6 +133,7 @@ async fn session(
             capacity: config.capacity,
             worker_version: env!("CARGO_PKG_VERSION").to_string(),
             models: announced(ops),
+            waits: waits as u32,
         },
     )
     .await?;
@@ -135,9 +143,11 @@ async fn session(
     *welcomed = true;
     info!(url = %config.ws_url, capacity = config.capacity, "Connected to core");
 
-    let (done_tx, mut done_rx) = mpsc::unbounded_channel::<(Uuid, Result<(), OpError>)>();
+    let (done_tx, mut done_rx) = mpsc::unbounded_channel::<Event>();
     // Running tasks; a cancelled one is removed and its outcome ignored.
     let mut running: HashSet<Uuid> = HashSet::new();
+    // The running tasks past their CPU work, waiting on another service.
+    let mut waiting: HashSet<Uuid> = HashSet::new();
     let mut beat = tokio::time::interval(heartbeat);
     beat.tick().await;
     let mut heard = Instant::now();
@@ -167,7 +177,8 @@ async fn session(
                     CoreMessage::Assign(task) => {
                         let task_id = task.task_id;
                         let op = ops.iter().find(|op| op.kind() == task.kind);
-                        match (admit(&running, config.capacity, task_id, op.is_some()), op) {
+                        let busy = busy(running.len(), waiting.len(), waits);
+                        match (admit(&running, busy, config.capacity, task_id, op.is_some()), op) {
                             (Admit::Run, Some(op)) => {
                                 running.insert(task_id);
                                 spawn(op.clone(), task, http.clone(), permits.clone(), done_tx.clone());
@@ -180,11 +191,22 @@ async fn session(
                     }
                     CoreMessage::Cancel { task_id } => {
                         running.remove(&task_id);
+                        waiting.remove(&task_id);
                     }
                     CoreMessage::Welcome { .. } => {}
                 }
             }
-            Some((task_id, outcome)) = done_rx.recv() => {
+            Some(event) = done_rx.recv() => {
+                let (task_id, outcome) = match event {
+                    Event::Waiting(task_id) => {
+                        if running.contains(&task_id) && waiting.insert(task_id) {
+                            send(&mut socket, WorkerMessage::Waiting { task_id }).await?;
+                        }
+                        continue;
+                    }
+                    Event::Done(task_id, outcome) => (task_id, outcome),
+                };
+                waiting.remove(&task_id);
                 if running.remove(&task_id)
                     && let Err(e) = outcome
                 {
@@ -215,16 +237,36 @@ enum Admit {
     Refuse(&'static str),
 }
 
-fn admit(running: &HashSet<Uuid>, capacity: u32, task_id: Uuid, supported: bool) -> Admit {
+/// The running tasks that count against `capacity`: all but the waiting
+/// ones, of which at most `waits` are let off (core counts the same way).
+fn busy(running: usize, waiting: usize, waits: usize) -> usize {
+    running.saturating_sub(waiting.min(waits))
+}
+
+fn admit(
+    running: &HashSet<Uuid>,
+    busy: usize,
+    capacity: u32,
+    task_id: Uuid,
+    supported: bool,
+) -> Admit {
     if running.contains(&task_id) {
         Admit::Duplicate
     } else if !supported {
         Admit::Refuse("unsupported kind")
-    } else if running.len() >= capacity as usize {
+    } else if busy >= capacity as usize {
         Admit::Refuse("over capacity")
     } else {
         Admit::Run
     }
+}
+
+/// What a spawned task tells its session.
+enum Event {
+    /// Its CPU work is done; it now waits on another service.
+    Waiting(Uuid),
+    /// It finished.
+    Done(Uuid, Result<(), OpError>),
 }
 
 /// The process-wide bounds: `cpu` for running ops (`capacity`), `wait`
@@ -243,14 +285,14 @@ fn spawn(
     task: Assignment,
     http: Arc<CoreHttp>,
     permits: Permits,
-    done: mpsc::UnboundedSender<(Uuid, Result<(), OpError>)>,
+    done: mpsc::UnboundedSender<Event>,
 ) {
     tokio::spawn(async move {
         let task_id = task.task_id;
         // The semaphores are never closed; should one be, report a retry.
         let closed = || OpError::retryable("worker shutting down");
         let Ok(permit) = permits.cpu.acquire_owned().await else {
-            let _ = done.send((task_id, Err(closed())));
+            let _ = done.send(Event::Done(task_id, Err(closed())));
             return;
         };
         let core = http.clone();
@@ -266,12 +308,15 @@ fn spawn(
             Err(_) => Err(OpError::retryable("the op panicked")),
             Ok(Err(e)) => Err(e),
             Ok(Ok(None)) => Ok(()),
-            Ok(Ok(Some(wait))) => match permits.wait.acquire_owned().await {
-                Ok(permit) => finish(wait, task_id, http, permit).await,
-                Err(_) => Err(closed()),
-            },
+            Ok(Ok(Some(wait))) => {
+                let _ = done.send(Event::Waiting(task_id));
+                match permits.wait.acquire_owned().await {
+                    Ok(permit) => finish(wait, task_id, http, permit).await,
+                    Err(_) => Err(closed()),
+                }
+            }
         };
-        let _ = done.send((task_id, outcome));
+        let _ = done.send(Event::Done(task_id, outcome));
     });
 }
 
@@ -337,42 +382,4 @@ async fn send(socket: &mut Socket, msg: WorkerMessage) -> anyhow::Result<()> {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn backoff_doubles_up_to_the_cap() {
-        let max = Duration::from_secs(60);
-        assert_eq!(
-            next_backoff(Duration::from_secs(1), max),
-            Duration::from_secs(2)
-        );
-        assert_eq!(next_backoff(Duration::from_secs(40), max), max);
-    }
-
-    #[test]
-    fn a_reassigned_running_task_is_ignored_not_refused() {
-        let running_id = Uuid::from_u128(1);
-        let running = HashSet::from([running_id]);
-        // Capacity 1 is full, yet the duplicate must not fail the new lease.
-        assert_eq!(admit(&running, 1, running_id, true), Admit::Duplicate);
-        assert_eq!(
-            admit(&running, 1, Uuid::from_u128(2), true),
-            Admit::Refuse("over capacity")
-        );
-        assert_eq!(
-            admit(&running, 2, Uuid::from_u128(2), false),
-            Admit::Refuse("unsupported kind")
-        );
-        assert_eq!(admit(&running, 2, Uuid::from_u128(2), true), Admit::Run);
-    }
-
-    #[test]
-    fn messages_of_another_version_are_refused() {
-        assert!(parse(r#"{"v":2,"type":"welcome","heartbeat_secs":5}"#).is_err());
-        assert_eq!(
-            parse(r#"{"v":1,"type":"welcome","heartbeat_secs":5}"#).unwrap(),
-            CoreMessage::Welcome { heartbeat_secs: 5 }
-        );
-    }
-}
+mod tests;

@@ -2,7 +2,8 @@
 //! on a scratch database and an in-process mock of llama.cpp's
 //! chat-completions endpoint (no real LLM): a failing LLM still stores the
 //! colours and completes the task without keywords; a forced re-run with a
-//! working LLM fills the keywords in.
+//! working LLM fills the keywords in; a slow LLM never holds up the
+//! worker's other ops.
 
 use crate::common;
 use crate::worker_ws_integration::{eventually, new_worker, server};
@@ -24,9 +25,11 @@ use sha2::{Digest, Sha256};
 
 /// The mock LLM: fails with 500 until `healthy`, then answers keywords;
 /// counts the requests that carried an image and `enable_thinking: false`.
+/// While `held`, it answers nothing (a slow LLM).
 #[derive(Default)]
 struct MockLlm {
     healthy: AtomicBool,
+    held: AtomicBool,
     good_requests: AtomicUsize,
 }
 
@@ -41,6 +44,9 @@ async fn mock_llm(mock: Arc<MockLlm>) -> String {
                     .is_some_and(|u| u.starts_with("data:image/jpeg;base64,"));
                 if image && body["chat_template_kwargs"]["enable_thinking"] == false {
                     mock.good_requests.fetch_add(1, Ordering::SeqCst);
+                }
+                while mock.held.load(Ordering::SeqCst) {
+                    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
                 }
                 if !mock.healthy.load(Ordering::SeqCst) {
                     return (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({})));
@@ -60,13 +66,17 @@ async fn mock_llm(mock: Arc<MockLlm>) -> String {
 }
 
 async fn analyze_task(db: &DatabaseConnection, hash: &[u8]) -> task::Model {
+    task_of(db, hash, queue::KIND_ANALYZE).await
+}
+
+async fn task_of(db: &DatabaseConnection, hash: &[u8], kind: &str) -> task::Model {
     task::Entity::find()
         .filter(task::Column::Hash.eq(hash.to_vec()))
-        .filter(task::Column::Kind.eq(queue::KIND_ANALYZE))
+        .filter(task::Column::Kind.eq(kind))
         .one(db)
         .await
         .expect("query")
-        .expect("analyze task")
+        .expect("task queued")
 }
 
 async fn stored(db: &DatabaseConnection, hash: &[u8]) -> meta::Model {
@@ -77,10 +87,21 @@ async fn stored(db: &DatabaseConnection, hash: &[u8]) -> meta::Model {
         .expect("meta row")
 }
 
+/// The real worker client with `capacity` 2 and a 5 s LLM timeout.
 fn worker_client(
     addr: std::net::SocketAddr,
     token: String,
     llm: &str,
+) -> tokio::task::JoinHandle<()> {
+    worker_client_with(addr, token, llm, 2, 5)
+}
+
+fn worker_client_with(
+    addr: std::net::SocketAddr,
+    token: String,
+    llm: &str,
+    capacity: u32,
+    timeout_secs: u64,
 ) -> tokio::task::JoinHandle<()> {
     let config = byteburrow_worker::config::WorkerConfig::from_vars([
         (
@@ -91,7 +112,11 @@ fn worker_client(
         ("BYTEBURROW_WORKER__LLM_URL".to_string(), llm.to_string()),
         (
             "BYTEBURROW_WORKER__LLM_TIMEOUT_SECS".to_string(),
-            "5".into(),
+            timeout_secs.to_string(),
+        ),
+        (
+            "BYTEBURROW_WORKER__CAPACITY".to_string(),
+            capacity.to_string(),
         ),
     ])
     .expect("worker config");
@@ -166,6 +191,109 @@ fn colours_survive_a_failing_llm_and_a_re_run_fills_the_keywords() {
         assert_eq!(row.keywords, ["purple", "pattern"]);
         assert_eq!(row.custom["colors"], serde_json::to_value(&colors).unwrap());
         assert_eq!(analyze_task(&db, &hash).await.status, "done");
+        std::fs::remove_dir_all(root).ok();
+        db.close().await.expect("close scratch db");
+    });
+}
+
+async fn put_image(db: &DatabaseConnection, storage: &Storage, path: &str) -> Vec<u8> {
+    let bytes = bmp(16, 16, &Sha256::digest(uniq().as_bytes()));
+    storage.put_bytes(db, path, &bytes).await.expect("put");
+    Sha256::digest(&bytes).to_vec()
+}
+
+/// Capacity 1 and an LLM that does not answer: the `analyze` task waiting
+/// on it leaves the slot, so a new image's metadata and thumbnails still
+/// run; its own lease holds and no second `analyze` is assigned meanwhile.
+/// Once the LLM answers, both end `done` with keywords.
+#[test]
+fn a_slow_llm_never_holds_up_the_other_ops() {
+    runtime().block_on(async {
+        let (_scratch, db, addr, _state) = server().await;
+        let owner = make_user(&db, "ansl", "pw").await;
+        let (stor, root) = make_storage(&db, &owner).await;
+        let storage = Storage::new(stor);
+        let first = put_image(&db, &storage, "a.bmp").await;
+        let mock = Arc::new(MockLlm::default());
+        mock.healthy.store(true, Ordering::SeqCst);
+        mock.held.store(true, Ordering::SeqCst);
+        let llm = mock_llm(mock.clone()).await;
+        let (_, token) = new_worker(&db, "analyze-slow-llm").await;
+        let client = worker_client_with(addr, token, &llm, 1, 60);
+
+        eventually("the analyze task to wait on the LLM", || async {
+            mock.good_requests.load(Ordering::SeqCst) == 1
+        })
+        .await;
+        let second = put_image(&db, &storage, "b.bmp").await;
+        queue::wake();
+        for kind in [queue::KIND_METADATA, queue::KIND_THUMBNAILS] {
+            for hash in [&first, &second] {
+                eventually(&format!("{kind} to run while the LLM is slow"), || async {
+                    task_of(&db, hash, kind).await.status == "done"
+                })
+                .await;
+            }
+        }
+        assert_eq!(analyze_task(&db, &first).await.status, "leased");
+        assert_eq!(
+            analyze_task(&db, &second).await.status,
+            "pending",
+            "one analyze task at a time on a worker with one LLM slot"
+        );
+        assert_eq!(mock.good_requests.load(Ordering::SeqCst), 1);
+
+        mock.held.store(false, Ordering::SeqCst);
+        for hash in [&first, &second] {
+            eventually("the analyze tasks to finish", || async {
+                analyze_task(&db, hash).await.status == "done"
+            })
+            .await;
+            assert_eq!(stored(&db, hash).await.keywords, ["purple", "pattern"]);
+        }
+        client.abort();
+        std::fs::remove_dir_all(root).ok();
+        db.close().await.expect("close scratch db");
+    });
+}
+
+/// An image stored before `analyze` existed (no task) gets one from the
+/// backfill, queued once at start; a done backfill is not queued again.
+#[test]
+fn the_backfill_queues_analyze_for_images_without_one() {
+    runtime().block_on(async {
+        let (_scratch, db, _addr, _state) = server().await;
+        let owner = make_user(&db, "anbf", "pw").await;
+        let (stor, root) = make_storage(&db, &owner).await;
+        let storage = Storage::new(stor);
+        let old = put_image(&db, &storage, "old.bmp").await;
+        let current = put_image(&db, &storage, "current.bmp").await;
+        task::Entity::delete_by_id(analyze_task(&db, &old).await.id)
+            .exec(&db)
+            .await
+            .expect("forget the old image's analyze");
+        let kept = analyze_task(&db, &current).await;
+
+        queue::enqueue_analyze_backfill(&db).await.expect("enqueue");
+        let backfill = task::Entity::find()
+            .filter(task::Column::Kind.eq(queue::KIND_ANALYZE_BACKFILL))
+            .one(&db)
+            .await
+            .expect("query")
+            .expect("backfill queued");
+        byteburrow::job::run_tasks_until_settled(&db, &[backfill.id])
+            .await
+            .expect("run");
+        assert_eq!(analyze_task(&db, &old).await.status, "pending");
+        assert_eq!(analyze_task(&db, &current).await, kept, "left alone");
+
+        queue::enqueue_analyze_backfill(&db).await.expect("again");
+        let again = task::Entity::find_by_id(backfill.id)
+            .one(&db)
+            .await
+            .expect("query")
+            .expect("backfill row");
+        assert_eq!(again.status, "done", "queued once");
         std::fs::remove_dir_all(root).ok();
         db.close().await.expect("close scratch db");
     });

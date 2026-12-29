@@ -26,6 +26,7 @@ const emit = defineEmits<{
       <input
         v-model="keyword"
         type="search"
+        maxlength="40"
         placeholder="Search keywords"
         aria-label="Search keywords"
         @change="emit('apply')"

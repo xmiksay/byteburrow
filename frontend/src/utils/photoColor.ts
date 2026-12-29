@@ -1,7 +1,8 @@
 /**
  * The colour names the worker's `analyze` op may store (`meta.custom.colors`) with their sRGB
- * anchors — a copy of `PALETTE` in `worker/src/api/analyze.rs`, in the same order. Core rejects
- * any other name in a result and in the photo listing's `?color=` filter.
+ * anchors — a copy of `PALETTE` in `worker/src/api/analyze.rs`, in the same order (one entry per
+ * line: a core unit test in `src/web/photo/filter.rs` compares them). Core rejects any other name
+ * in a result and in the photo listing's `?color=` filter.
  */
 export const PHOTO_PALETTE: readonly (readonly [string, string])[] = [
   ['black', '#000000'],

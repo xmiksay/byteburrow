@@ -57,6 +57,11 @@ fn keywords_must_be_normalised_distinct_and_few() {
         vec![""],
         vec!["beach", "beach"],
         vec!["tab\there"],
+        vec!["\"sea\""],
+        vec!["..."],
+        vec!["sea\u{200B}side"],
+        vec!["\u{202E}beach"],
+        vec!["a<b>"],
     ] {
         assert!(
             result(vec![], Some(bad.clone())).validate().is_err(),
@@ -84,8 +89,32 @@ fn keywords_are_normalised_deduplicated_and_capped() {
         "orange\n  sky",
         &long,
         "x\u{7}",
+        "\"Sea\"",
+        "#beach!",
+        "'big dog '",
+        "...",
+        "\u{1F600}",
+        "rock'n'roll",
+        "sea\u{200B}side",
+        "\u{202E}palm tree\u{202C}",
+        "fish & chips",
+        "{a|b} < c",
     ];
-    assert_eq!(normalize_keywords(&raw), ["sunset", "beach", "orange sky"]);
+    assert_eq!(
+        normalize_keywords(&raw),
+        [
+            "sunset",
+            "beach",
+            "orange sky",
+            "sea",
+            "big dog",
+            "rock'n'roll",
+            "seaside",
+            "palm tree",
+            "fish & chips",
+            "ab c"
+        ]
+    );
     let many: Vec<String> = (0..30).map(|i| format!("k{i}")).collect();
     let kept = normalize_keywords(&many);
     assert_eq!(kept.len(), MAX_KEYWORDS);

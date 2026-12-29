@@ -46,6 +46,10 @@ pub async fn run(config: crate::config::Config) -> anyhow::Result<()> {
             .await
             .context("queueing the face task backfill")?;
     }
+    // Images stored before `analyze` existed (#121) get it once.
+    crate::job::queue::enqueue_analyze_backfill(&db)
+        .await
+        .context("queueing the analyze task backfill")?;
     tracing::info!(active = %config.face.active.key(), params = ?config.face.params,
                    "Face recognition model");
 
