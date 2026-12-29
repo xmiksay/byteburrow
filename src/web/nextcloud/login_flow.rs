@@ -24,6 +24,10 @@ pub const CAPACITY: usize = 256;
 /// Most `Started` flows per client network ([`origin_key`]); a new one
 /// evicts that network's oldest, so a few clients cannot fill the store.
 pub const PER_ORIGIN: usize = 3;
+/// Most flows past the browser step per user; signing in another evicts
+/// that user's oldest, so one account cannot fill the store with flows that
+/// are never evicted otherwise.
+pub const PER_USER: usize = 3;
 
 /// Where a flow is.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -31,6 +35,16 @@ pub enum Stage {
     Started,
     Authenticated { user_id: Uuid, username: String },
     Granted { user_id: Uuid },
+}
+
+impl Stage {
+    /// The user a flow past the browser step belongs to.
+    fn user_id(&self) -> Option<Uuid> {
+        match self {
+            Stage::Started => None,
+            Stage::Authenticated { user_id, .. } | Stage::Granted { user_id } => Some(*user_id),
+        }
+    }
 }
 
 /// What the browser page shows of a flow.
@@ -192,13 +206,25 @@ impl LoginFlows {
         user_id: Uuid,
         username: String,
     ) -> Result<String, FlowError> {
-        self.step(login, nonce, |p| match p.stage {
+        let next = self.step(login, nonce, |p| match p.stage {
             Stage::Started => {
                 p.stage = Stage::Authenticated { user_id, username };
                 Ok(())
             }
             _ => Err(FlowError::Invalid),
-        })
+        })?;
+        let mut map = self.lock();
+        let mut own: Vec<_> = map
+            .iter()
+            .filter(|(l, p)| *l != login && p.stage.user_id() == Some(user_id))
+            .map(|(l, p)| (p.created, l.clone()))
+            .collect();
+        own.sort();
+        let excess = (own.len() + 1).saturating_sub(PER_USER);
+        for (_, l) in own.into_iter().take(excess) {
+            map.remove(&l);
+        }
+        Ok(next)
     }
 
     /// The user confirmed the device.

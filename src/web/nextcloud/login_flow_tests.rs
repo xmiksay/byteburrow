@@ -137,3 +137,30 @@ fn origin_keys_group_ipv6_by_prefix() {
     );
     assert_eq!(origin_key("not an ip"), "not an ip");
 }
+
+#[test]
+fn one_user_holds_at_most_per_user_signed_in_flows() {
+    let flows = LoginFlows::new(TTL, 100);
+    let user = Uuid::from_u128(9);
+    let mut logins = Vec::new();
+    for _ in 0..PER_USER + 2 {
+        let (login, _) = flows.start("d".into(), None).expect("start");
+        let nonce = flows.view(&login).expect("view").nonce;
+        flows
+            .authenticate(&login, &nonce, user, "u".into())
+            .expect("authenticate");
+        logins.push(login);
+    }
+    let alive: Vec<_> = logins.iter().filter(|l| flows.view(l).is_some()).collect();
+    assert_eq!(alive.len(), PER_USER);
+    assert!(flows.view(&logins[0]).is_none(), "oldest evicted first");
+    assert!(flows.view(&logins[PER_USER + 1]).is_some(), "newest kept");
+    // Another user's signed-in flow is unaffected.
+    let (other, _) = flows.start("d".into(), None).expect("start");
+    let nonce = flows.view(&other).expect("view").nonce;
+    flows
+        .authenticate(&other, &nonce, Uuid::from_u128(10), "v".into())
+        .expect("authenticate");
+    assert!(flows.view(&other).is_some());
+    assert_eq!(flows.inner.lock().expect("lock").len(), PER_USER + 1);
+}
