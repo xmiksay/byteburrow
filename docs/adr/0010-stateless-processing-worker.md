@@ -479,5 +479,6 @@ image already has faces — those faces, so the op runs no detection (decision
 9: still no path, storage or hash). The result is one JSON `TaskResult::Faces`
 stored by `face::store` in one transaction fenced like every result. Model
 files are fetched by the worker itself from pinned, SHA-256-checked URLs into
-its cache; a worker whose models fail to load does not announce `faces` and
-keeps serving its other ops. Details: ADR 0020 "Implementation (#120)".
+its cache on a background thread while the worker already serves its other
+ops; once they load it reconnects and announces `faces` in a new hello, and
+a worker whose models fail to load never announces it. Details: ADR 0020 "Implementation (#120)".

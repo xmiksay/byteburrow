@@ -179,7 +179,10 @@ worker serving its model.
 | SFace (embedding, active) | `sface/2021dec` | 128 | 112×112 RGB 0–255 | [`opencv/face_recognition_sface`](https://huggingface.co/opencv/face_recognition_sface) at commit `3d7082438a6e4551e840c9b2bb60b71e8da4b524`, `face_recognition_sface_2021dec.onnx`, SHA-256 `0ba9fbfa01b5270c96627c4ef784da859931e02f04419c829e83484087c34e79` | Apache-2.0 |
 | FaceONNX ResNet-27 (optional) | `faceonnx-recognition-resnet27/1` | 512 | 128×128 BGR `(p − 127.5) / 128` | local file only (`FACEONNX_MODEL`) | see below |
 
-**Downloads.** On start the worker resolves YuNet and SFace: a file in
+**Downloads.** On start the worker connects and serves its other ops at
+once while a background thread resolves YuNet and SFace; when they are
+loaded it reconnects to announce `faces` (and its models) in a new hello.
+A download that stalls fails after 10 minutes. A file in
 `MODEL_DIR` is used when its SHA-256 matches the pinned digest; a missing
 one is downloaded from the pinned URL (the revision is a fixed commit, never
 `main`), checked and written atomically (temp file + rename). A digest

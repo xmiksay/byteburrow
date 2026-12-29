@@ -9,6 +9,10 @@
 //! tasks of one connection: an op that outlives its task (cancelled, or its
 //! connection dropped) keeps its permit until it returns, and newly
 //! assigned tasks wait for one — heartbeated meanwhile.
+//!
+//! The ops may change while the worker runs (the face models finish
+//! loading after it connected): the session then ends and the next one
+//! announces the new set in its hello.
 
 use std::collections::HashSet;
 use std::sync::Arc;
@@ -17,7 +21,7 @@ use std::time::Duration;
 use anyhow::{Context, bail};
 use futures_util::{SinkExt, StreamExt};
 use secrecy::ExposeSecret;
-use tokio::sync::{Semaphore, mpsc};
+use tokio::sync::{Semaphore, mpsc, watch};
 use tokio::time::Instant;
 use tokio_tungstenite::tungstenite::{Message, client::IntoClientRequest, http::HeaderValue};
 use tracing::{info, warn};
@@ -36,14 +40,25 @@ const WELCOME_TIMEOUT: Duration = Duration::from_secs(10);
 /// is dead (a crashed host, a NAT that dropped the flow).
 const SILENT_LIMIT: Duration = Duration::from_secs(90);
 
-/// Run forever: one session per connection, reconnecting with backoff.
+/// The ops a worker serves; a new value reconnects with a new hello.
+pub type Ops = watch::Receiver<Vec<Arc<dyn Op>>>;
+
+/// Run forever with a fixed set of ops.
 pub async fn run(config: WorkerConfig, ops: Vec<Arc<dyn Op>>) {
+    run_watched(config, watch::channel(ops).1).await;
+}
+
+/// Run forever: one session per connection, reconnecting with backoff, and
+/// re-announcing whenever `ops` changes.
+pub async fn run_watched(config: WorkerConfig, mut ops: Ops) {
     let http = Arc::new(CoreHttp::new(&config.http_base, &config.token));
     let permits = Arc::new(Semaphore::new(config.capacity as usize));
     let mut backoff = config.reconnect_min;
     loop {
         let mut welcomed = false;
-        match session(&config, &ops, &http, &permits, &mut welcomed).await {
+        let current = ops.borrow_and_update().clone();
+        let outcome = session(&config, &current, &mut ops, &http, &permits, &mut welcomed).await;
+        match outcome {
             Ok(()) => info!("Disconnected from core"),
             Err(e) => warn!(error = %format!("{e:#}"), "Worker session failed"),
         }
@@ -76,6 +91,7 @@ type Socket =
 async fn session(
     config: &WorkerConfig,
     ops: &[Arc<dyn Op>],
+    changes: &mut Ops,
     http: &Arc<CoreHttp>,
     permits: &Arc<Semaphore>,
     welcomed: &mut bool,
@@ -115,8 +131,17 @@ async fn session(
     let mut beat = tokio::time::interval(heartbeat);
     beat.tick().await;
     let mut heard = Instant::now();
+    // Once the sender is gone the ops are final.
+    let mut watching = true;
     loop {
         tokio::select! {
+            changed = changes.changed(), if watching => {
+                if changed.is_ok() {
+                    info!("The worker's ops changed; reconnecting to announce them");
+                    return Ok(());
+                }
+                watching = false;
+            }
             () = tokio::time::sleep_until(heard + SILENT_LIMIT) => {
                 bail!("core silent for {}s", SILENT_LIMIT.as_secs());
             }

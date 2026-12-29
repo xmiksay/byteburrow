@@ -6,6 +6,7 @@
 
 use std::io::Read;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use anyhow::{Context, bail};
 use sha2::{Digest, Sha256};
@@ -39,6 +40,9 @@ pub const SFACE: ModelFile = ModelFile {
 
 /// Largest model file downloaded.
 const MAX_BYTES: u64 = 256 * 1024 * 1024;
+/// A whole download, connect to last byte: a stalled one fails instead of
+/// holding the `faces` op back forever.
+const DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(600);
 
 /// Where a model comes from: the pinned download, or a local override.
 pub fn resolve(
@@ -98,9 +102,15 @@ fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 
-/// Download `url` with a plain HTTPS GET (following redirects).
+/// Download `url` with a plain HTTPS GET (following redirects), within
+/// [`DOWNLOAD_TIMEOUT`].
 pub fn download(url: &str) -> anyhow::Result<Vec<u8>> {
-    let response = ureq::get(url).call()?;
+    let agent = ureq::Agent::new_with_config(
+        ureq::config::Config::builder()
+            .timeout_global(Some(DOWNLOAD_TIMEOUT))
+            .build(),
+    );
+    let response = agent.get(url).call()?;
     let mut data = Vec::new();
     response
         .into_body()
