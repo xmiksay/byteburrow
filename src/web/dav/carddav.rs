@@ -75,6 +75,7 @@ async fn addressbook_query(
             href: format!("/dav/storage/{}/{}", storage.model.id, rel),
             props,
             status: None,
+            missing: Vec::new(),
         });
     }
 
@@ -114,6 +115,7 @@ async fn addressbook_multiget(
                 href: h.clone(),
                 props: vec![],
                 status: Some(StatusCode::NOT_FOUND),
+                missing: Vec::new(),
             });
             continue;
         }
@@ -130,12 +132,14 @@ async fn addressbook_multiget(
                     href: h,
                     props,
                     status: None,
+                    missing: Vec::new(),
                 });
             }
             Err(_) => responses.push(DavResponse {
                 href: h,
                 props: vec![],
                 status: Some(StatusCode::NOT_FOUND),
+                missing: Vec::new(),
             }),
         }
     }

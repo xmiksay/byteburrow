@@ -56,6 +56,30 @@ async fn resolve_safe_path_rejects_parent_traversal() {
 }
 
 #[tokio::test]
+async fn upload_temp_paths_are_never_read() {
+    let storage = temp_storage().await;
+    let dir = format!("{TMP_PREFIX}nc-someone-abc");
+    fs::create_dir_all(storage.get_full_path(&dir))
+        .await
+        .unwrap();
+    fs::write(storage.get_full_path(&format!("{dir}/000001")), b"chunk")
+        .await
+        .unwrap();
+    for path in [dir.clone(), format!("{dir}/000001")] {
+        let err = storage.stat(&path).await.expect_err("temp path");
+        assert_eq!(err.kind(), io::ErrorKind::NotFound, "{path}");
+        let err = storage.read_range(&path, 0..1).await.err().expect("temp");
+        assert_eq!(err.kind(), io::ErrorKind::NotFound, "{path}");
+        assert!(!storage.entry_exists(&path).await, "{path}");
+    }
+    let err = storage.list_directory_fs(&dir).await.expect_err("temp dir");
+    assert_eq!(err.kind(), io::ErrorKind::NotFound);
+    // The scan still reaches it lexically, to sweep it once stale.
+    assert!(storage.resolve_safe_path_lexical(&dir).await.is_ok());
+    fs::remove_dir_all(&storage.model.path).await.unwrap();
+}
+
+#[tokio::test]
 async fn resolve_safe_path_lexical_rejects_parent_traversal() {
     let storage = temp_storage().await;
     let err = storage

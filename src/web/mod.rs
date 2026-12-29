@@ -12,6 +12,7 @@ pub mod group;
 pub mod icons;
 pub mod index;
 mod meta;
+pub mod nextcloud;
 mod openapi;
 mod pagination;
 pub mod photo;
@@ -125,6 +126,8 @@ pub fn routes() -> Router<Arc<AppState>> {
         // DAV gateway mounts at /dav (not under /api) — WebDAV/CalDAV/CardDAV
         // clients expect a clean path root.
         .merge(dav::router())
+        // Nextcloud-compatible surface for the mobile app (ADR 0017).
+        .merge(nextcloud::router())
         // Public share links: the plain HTML index or file bytes (ADR 0016).
         .merge(share_public::router())
         // Public thumbnails by content hash and the file-type icons (#119).

@@ -63,6 +63,7 @@ hmac = "0.13"
 chacha20poly1305 = "0.11"
 rpassword = "8"
 zeroize = "1"
+subtle = "2.6"
 futures-util = "0.3"
 bytes = "1"
 tokio-util = { version = "0.7", features = ["io"] }

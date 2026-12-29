@@ -1,0 +1,51 @@
+<!DOCTYPE html>
+<html lang="en">
+
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="referrer" content="no-referrer">
+    <title>ByteBurrow – connect a device</title>
+    <link rel="stylesheet" href="/base.css">
+    <style>
+        .flow { max-width: 420px; margin: 3rem auto; padding: 1rem; }
+        .flow label { display: block; margin: 0.75rem 0 0.25rem; }
+        .flow input[type=text], .flow input[type=password] { width: 100%; box-sizing: border-box; padding: 0.5rem; }
+        .flow .actions { margin-top: 1rem; display: flex; gap: 0.5rem; }
+        .flow button { padding: 0.5rem 1rem; }
+        .flow .error { color: #c0392b; }
+        .flow .device { font-weight: bold; word-break: break-word; }
+        .flow .origin { font-size: 0.9em; }
+    </style>
+</head>
+
+<body>
+    <main class="flow">
+        <h1>Connect a device</h1>
+{% if stage == "login" %}        <p>Sign in to let <span class="device">{{ device }}</span> access your files.</p>
+        <p class="origin">Requested from {{ origin or "an unknown address" }}, {{ ago }}.</p>
+{% if error %}        <p class="error">{{ error }}</p>
+{% endif %}        <form method="post" action="{{ action }}">
+            <input type="hidden" name="action" value="login">
+            <input type="hidden" name="nonce" value="{{ nonce }}">
+{% if step == "account_password" %}            <label for="user">Username</label>
+            <input type="text" id="user" name="user" autocomplete="username" autocapitalize="none" required autofocus>
+            <label for="password">Password</label>
+            <input type="password" id="password" name="password" autocomplete="current-password" required>
+{% endif %}            <div class="actions"><button type="submit">Sign in</button></div>
+        </form>
+{% elif stage == "confirm" %}        <p>Grant access to <span class="device">{{ device }}</span> as <strong>{{ username }}</strong>?</p>
+        <p class="origin">This request was started from <strong>{{ origin or "an unknown address" }}</strong>, {{ ago }}. Grant it only if you started it yourself, from this device.</p>
+        <p>The device gets its own app password, which you can revoke at any time.</p>
+        <form method="post" action="{{ action }}">
+            <input type="hidden" name="nonce" value="{{ nonce }}">
+            <div class="actions">
+                <button type="submit" name="action" value="grant">Grant access</button>
+                <button type="submit" name="action" value="cancel">Cancel</button>
+            </div>
+        </form>
+{% else %}        <p>{{ message }}</p>
+{% endif %}    </main>
+</body>
+
+</html>

@@ -31,6 +31,7 @@ use tower::ServiceExt;
 pub mod content;
 pub mod face;
 pub mod image;
+pub mod nextcloud;
 pub mod scratch;
 
 static RUNTIME: OnceLock<tokio::runtime::Runtime> = OnceLock::new();

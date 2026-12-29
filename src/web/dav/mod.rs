@@ -27,10 +27,18 @@ pub mod destination;
 pub mod lock;
 mod lock_methods;
 mod methods;
+pub mod mount;
+pub mod nc_props;
 pub mod propfind;
 pub mod report;
 pub mod util;
 pub mod webdav;
+
+pub(crate) use lock_methods::enforce_lock_for_write;
+pub(crate) use methods::written_headers;
+pub use mount::{DavMount, ROOT_READ_ONLY};
+pub(crate) use webdav::dispatch_mount;
+pub use webdav::escape_html as xml_escape;
 
 use axum::{Router, routing::any};
 

@@ -17,6 +17,10 @@ A modern, high-performance personal cloud storage and file management system bui
 - **Responsive Editor**: A premium text editing experience with auto-detecting language support and fullscreen mode.
 - **Saved Indicators**: Visual "dirty" state tracking for unsaved changes.
 
+### 📱 Access from devices
+- **WebDAV / CalDAV / CardDAV** gateway at `/dav/storage/{id}/`, with per-device app passwords.
+- **Nextcloud Android app** photo/video auto-upload: Login Flow v2 issues an app password per phone, the storages appear as folders, large videos upload in chunks streamed to disk — setup and test guide in [docs/nextcloud-app.md](docs/nextcloud-app.md) (ADR 0017; awaiting a phone test).
+
 ### 🛡️ Security & Administration
 - **Robust Auth**: Secure authentication system using Bearer tokens and JWT-like functionality.
 - **Role-Based Access**: Granular permissions with separate logic for Admin and regular users.

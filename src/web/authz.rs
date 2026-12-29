@@ -190,7 +190,8 @@ pub async fn storage_path_access(
         return Ok(PathAccess::Storage);
     }
 
-    let roots = share_roots_for_path(db, storage.id, path, user_id, &groups, require_write).await?;
+    let prefixes = Some(path_prefixes(path));
+    let roots = share_roots(db, storage.id, prefixes, user_id, &groups, require_write).await?;
     let wrapper = crate::storage::Storage::new(storage.clone());
     for root in roots {
         match wrapper.resolves_within(&root, path).await {
@@ -219,14 +220,35 @@ fn path_prefixes(path: &str) -> Vec<String> {
     prefixes
 }
 
+/// Where the caller may write in `storage`: everywhere (`None`: admin,
+/// owner, default-group member) or only under these writable share roots
+/// (`Some`, possibly empty). One lookup for a whole listing; a path below a
+/// root still needs [`storage_path_access`] for the symlink confinement.
+pub async fn write_roots(
+    auth: &Auth,
+    storage: &crate::entity::storage::Model,
+    db: &DatabaseConnection,
+) -> Result<Option<Vec<String>>, ApiError> {
+    if auth.user.admin || is_owner(storage, auth.user.id) {
+        return Ok(None);
+    }
+    let groups = user_group_ids(db, auth.user.id).await?;
+    if groups.contains(&storage.default_group) {
+        return Ok(None);
+    }
+    share_roots(db, storage.id, None, auth.user.id, &groups, true)
+        .await
+        .map(Some)
+}
+
 /// Storage paths (outermost first) of the shares the user receives
-/// ([`access::received_shares`]) on `path` itself or an ancestor directory
-/// of `path`. When `require_write` is set, only shares with `can_write`
-/// count.
-async fn share_roots_for_path(
+/// ([`access::received_shares`]) in the storage — only those at one of
+/// `paths` when given. When `require_write` is set, only shares with
+/// `can_write` count.
+async fn share_roots(
     db: &DatabaseConnection,
     storage_id: Uuid,
-    path: &str,
+    paths: Option<Vec<String>>,
     user_id: Uuid,
     groups: &[Uuid],
     require_write: bool,
@@ -234,9 +256,11 @@ async fn share_roots_for_path(
     use crate::entity::{entry, shared};
     use sea_orm::{ColumnTrait, QueryFilter, QuerySelect};
 
-    let mut find = access::received_shares(user_id, groups)
-        .filter(entry::Column::StorageId.eq(storage_id))
-        .filter(entry::Column::Path.is_in(path_prefixes(path)));
+    let mut find =
+        access::received_shares(user_id, groups).filter(entry::Column::StorageId.eq(storage_id));
+    if let Some(paths) = paths {
+        find = find.filter(entry::Column::Path.is_in(paths));
+    }
     if require_write {
         find = find.filter(shared::Column::CanWrite.eq(true));
     }

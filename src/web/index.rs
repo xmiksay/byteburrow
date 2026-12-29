@@ -69,6 +69,12 @@ pub fn build_jinja() -> anyhow::Result<minijinja::Environment<'static>> {
             include_str!("../../templates/directory_index.html"),
         )
         .context("compile directory_index template")?;
+    jinja
+        .add_template(
+            "login_flow.html",
+            include_str!("../../templates/login_flow.html"),
+        )
+        .context("compile login_flow template")?;
     jinja.add_filter("format_size", |bytes: i64| format_size(bytes));
     jinja.add_filter("segment", |s: String| encode_segment(&s));
     Ok(jinja)

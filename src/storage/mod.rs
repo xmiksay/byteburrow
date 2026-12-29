@@ -29,6 +29,7 @@ pub use gc::purge_storage;
 pub use read::{ByteStream, ObjectStat, etag};
 pub use reconcile::{Reconciled, ScanSummary};
 pub use temp::{TMP_PREFIX, is_temp_name};
+pub(crate) use temp::{TempGuard, is_stale};
 pub use write::WriteError;
 pub(crate) use {gc::lock_referenced, gc::requeue_content, rows::same_stat};
 

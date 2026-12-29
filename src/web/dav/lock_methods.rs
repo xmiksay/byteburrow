@@ -10,24 +10,25 @@ use std::sync::Arc;
 use uuid::Uuid;
 
 use crate::auth::Auth;
-use crate::storage::Storage;
 use crate::web::{ApiError, AppState, bad_request, conflict, require_storage_path_write_access};
 
 use super::lock::{
     LockManager, check_lock_for_write, delete_lock_async, parse_timeout, persist_lock,
 };
 use super::methods::header_value;
+use super::mount::DavMount;
 use super::webdav::{H_LOCK_TOKEN, H_TIMEOUT, escape_html, map_write_err, parse_depth};
 
 pub(super) async fn lock_handler(
     auth: &Auth,
     state: &Arc<AppState>,
-    storage: &Storage,
+    mount: &DavMount,
     path: &str,
     trailing_slash: bool,
     headers: &HeaderMap,
     body: &Bytes,
 ) -> Result<Response, ApiError> {
+    let storage = &mount.storage;
     require_storage_path_write_access(auth, &storage.model, path, &state.db).await?;
 
     // If the resource doesn't exist yet, create an empty one (a lock can
@@ -77,13 +78,12 @@ pub(super) async fn lock_handler(
          <D:depth>{}</D:depth>\
          <D:timeout>Second-{}</D:timeout>\
          <D:locktoken><D:href>{}</D:href></D:locktoken>\
-         <D:lockroot><D:href>/dav/storage/{}/{}</D:href></D:lockroot>\
+         <D:lockroot><D:href>{}</D:href></D:lockroot>\
          </D:activelock></D:lockdiscovery></D:prop>",
         if depth == 255 { "infinity" } else { "0" },
         timeout,
         escape_html(&token),
-        storage.model.id,
-        path,
+        escape_html(&mount.href(path, trailing_slash)),
     );
 
     let mut hdrs = HeaderMap::new();
@@ -146,7 +146,7 @@ pub(super) async fn unlock_handler(
 ///
 /// Translates a blocking [`LockConflict`](super::lock::LockConflict) into an `ApiError::Locked` (→ 423)
 /// so handlers can use `?`. RFC 4918 §10.6 requires the lock token in the body.
-pub(super) fn enforce_lock_for_write(
+pub(crate) fn enforce_lock_for_write(
     storage_id: Uuid,
     path: &str,
     auth: &Auth,

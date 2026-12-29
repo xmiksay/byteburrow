@@ -8,12 +8,11 @@ use axum::{
     response::{IntoResponse, Response},
 };
 use std::sync::Arc;
-use uuid::Uuid;
 
 use crate::auth::Auth;
 use crate::storage::{Storage, etag};
 use crate::web::content::stat_response;
-use crate::web::index::{dav_listing, encode_path};
+use crate::web::index::dav_listing;
 use crate::web::{
     ApiError, AppState, bad_request, conflict, internal, require_storage_path_access,
     require_storage_path_write_access, storage_path_access,
@@ -21,6 +20,7 @@ use crate::web::{
 
 use super::lock::if_header_tokens;
 use super::lock_methods::enforce_lock_for_write;
+use super::mount::DavMount;
 use super::util::{DavResponse, multistatus};
 use super::webdav::*;
 
@@ -31,12 +31,13 @@ use super::webdav::*;
 pub(super) async fn get_handler(
     auth: &Auth,
     state: &Arc<AppState>,
-    storage: &Storage,
+    mount: &DavMount,
     path: &str,
     trailing_slash: bool,
     method: &Method,
     headers: &HeaderMap,
 ) -> Result<Response, ApiError> {
+    let storage = &mount.storage;
     let access = storage_path_access(auth, &storage.model, path, false, &state.db).await?;
 
     let stat = storage
@@ -48,8 +49,8 @@ pub(super) async fn get_handler(
         // A directory GET without trailing slash → redirect clients to add
         // one (RFC 4918 §8.3). Many clients rely on this to know the resource
         // is a collection.
-        if !trailing_slash && !path.is_empty() {
-            return redirect_to_collection(storage.model.id, path);
+        if !trailing_slash && path != mount.prefix() {
+            return redirect_to_collection(mount, path);
         }
         return dav_listing(state, storage, path, access.within()).await;
     }
@@ -59,10 +60,10 @@ pub(super) async fn get_handler(
     stat_response(storage, path, &stat, method, headers, false).await
 }
 
-pub(super) fn redirect_to_collection(storage_id: Uuid, path: &str) -> Result<Response, ApiError> {
-    // The path is user-controlled: percent-encode it so it is always a valid
-    // header value (and a valid URL).
-    let loc = format!("/dav/storage/{storage_id}/{}/", encode_path(path));
+pub(super) fn redirect_to_collection(mount: &DavMount, path: &str) -> Result<Response, ApiError> {
+    // The path is user-controlled: the href percent-encodes it, so it is
+    // always a valid header value (and a valid URL).
+    let loc = mount.href(path, true);
     let mut headers = HeaderMap::new();
     headers.insert(header::LOCATION, header_value(&loc)?);
     Ok((StatusCode::MOVED_PERMANENTLY, headers, Body::empty()).into_response())
@@ -80,11 +81,12 @@ pub(super) fn header_value(s: &str) -> Result<HeaderValue, ApiError> {
 pub(super) async fn put_handler(
     auth: &Auth,
     state: &Arc<AppState>,
-    storage: &Storage,
+    mount: &DavMount,
     path: &str,
     headers: &HeaderMap,
     body: Body,
 ) -> Result<Response, ApiError> {
+    let storage = &mount.storage;
     if path.is_empty() {
         return Err(bad_request("Cannot PUT to storage root"));
     }
@@ -111,9 +113,29 @@ pub(super) async fn put_handler(
         .map_err(|e| map_write_err(e, path))?;
     let etag = etag(row.size as u64, row.modified_at);
 
+    Ok((
+        StatusCode::CREATED,
+        written_headers(mount, path, &etag)?,
+        Body::empty(),
+    )
+        .into_response())
+}
+
+/// The headers of a successful upload: `ETag`, plus on the Nextcloud mount
+/// the `OC-ETag` / `OC-FileId` its clients record (ADR 0017).
+pub(crate) fn written_headers(
+    mount: &DavMount,
+    path: &str,
+    etag: &str,
+) -> Result<HeaderMap, ApiError> {
     let mut headers = HeaderMap::new();
-    headers.insert(header::ETAG, header_value(&etag)?);
-    Ok((StatusCode::CREATED, headers, Body::empty()).into_response())
+    headers.insert(header::ETAG, header_value(etag)?);
+    if mount.is_nextcloud() {
+        let id = super::nc_props::oc_id(mount.storage.model.id, path);
+        headers.insert("oc-etag", header_value(etag)?);
+        headers.insert("oc-fileid", header_value(&id)?);
+    }
+    Ok(headers)
 }
 
 // ---------------------------------------------------------------------------
@@ -187,16 +209,17 @@ pub(super) async fn mkcol_handler(
 pub(super) async fn copy_move_handler(
     auth: &Auth,
     state: &Arc<AppState>,
-    storage: &Storage,
+    mount: &DavMount,
     src: &str,
     headers: &HeaderMap,
     is_move: bool,
 ) -> Result<Response, ApiError> {
+    let storage = &mount.storage;
     if src.is_empty() {
         return Err(bad_request("Source path required"));
     }
 
-    let dest_path = super::destination::parse(headers, storage.model.id)?;
+    let dest_path = mount.destination(headers)?;
     let dest_path = dest_path.as_str();
 
     // Authorize: MOVE removes the source, so it needs write there; COPY only
@@ -250,19 +273,21 @@ pub(super) async fn copy_move_handler(
 pub(super) async fn proppatch_handler(
     auth: &Auth,
     state: &Arc<AppState>,
-    storage: &Storage,
+    mount: &DavMount,
     path: &str,
     _body: &Bytes,
 ) -> Result<Response, ApiError> {
+    let storage = &mount.storage;
     require_storage_path_access(auth, &storage.model, path, &state.db).await?;
 
     // We don't persist arbitrary dead properties — the filesystem is the
     // source of truth for the live ones we expose. Per RFC 4918 §15 we must
     // still return a 207 acknowledging the request.
     let resp = DavResponse {
-        href: format!("/dav/storage/{}/{}", storage.model.id, path),
+        href: mount.href(path, false),
         props: vec![],
         status: Some(StatusCode::OK),
+        missing: Vec::new(),
     };
     let (_, hdrs, xml) = multistatus(&[resp]);
     Ok((StatusCode::MULTI_STATUS, hdrs, xml).into_response())

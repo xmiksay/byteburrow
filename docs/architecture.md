@@ -52,8 +52,53 @@ Deep reference for ByteBurrow's module layout, request flow, and key patterns. S
     (percent-decoded, validated, same storage only — cross-storage COPY/MOVE
     is a 400). MOVE needs write access on source and destination, COPY read
     on the source and write on the destination.
+    The handlers run on a `DavMount` (`mount.rs`): a storage, or a subtree
+    of it, mounted at a URL path — `DavMount::gateway` is
+    `/dav/storage/{id}`, `DavMount::nextcloud` a top-level folder of the
+    Nextcloud virtual root; the mount renders hrefs and resolves
+    `Destination` (`dispatch_mount` is the shared entry point). On the
+    Nextcloud mount PROPFIND adds the `oc:`/`nc:` properties asked for by
+    name (`nc_props.rs`: numeric `oc:fileid` from storage id + path,
+    `oc:permissions`, …) and uploads return `OC-ETag`/`OC-FileId`; every
+    explicitly requested property a resource lacks gets a `404` propstat.
+    CalDAV/CardDAV stay gateway-only.
+  - **Nextcloud-compatible surface** (`nextcloud/`, ADR 0017, #95) for the
+    Nextcloud Android app's auto-upload, merged at the server root:
+    `ocs.rs` (`GET /status.php`, `GET /ocs/{v1,v2}.php/cloud/{capabilities,user}`
+    in JSON or OCS XML, `POST /index.php/core/wipe/check` → 404,
+    `GET /index.php/204` → empty 204 (the app's connectivity check); any
+    other `/ocs/…` an OCS 998/404, other `/remote.php/…` and `/index.php/…`
+    a JSON 404, never the SPA);
+    `login_flow.rs` + `login_page.rs` (Login Flow v2: `POST /index.php/login/v2`,
+    the server-rendered page `GET`/`POST /login/v2/flow/{token}` (also under
+    `/index.php`, `templates/login_flow.html`), `POST /index.php/login/v2/poll`;
+    pending logins in memory — 20 min TTL, ≤ 256, ≤ 3 at the sign-in step
+    per client network (IPv6 /64), the oldest such flow evicted when full,
+    poll token hashed and
+    compared in constant time, single use, per-step rotating nonce; the
+    sign-in is a pluggable `LoginStep`, today the account password via
+    `auth::basic`; the poll that sees the grant creates a new app password
+    named after the device); `auth.rs` (`NcAuth`: Basic + app password
+    only, account passwords refused and counted as failures, `{user}` must
+    match); `vroot.rs` + `files.rs` (`/remote.php/dav/files/{user}/` and
+    legacy `/remote.php/webdav/`: a read-only virtual root listing every
+    reachable storage — or, for share-only storages, each outermost share
+    root, always as `Storage (folder)` — as a path-safe, unique, stably
+    ordered folder; writes at the top level are 403, `MKCOL` of an existing
+    folder 405 (decision 4 as amended); below a folder the shared DAV handlers run on its mount);
+    `chunked.rs` + `chunk_dir.rs` + `chunk_list.rs` (chunked upload v2 at
+    `/remote.php/dav/uploads/{user}/{id}/`: MKCOL with `Destination`, at most
+    8 pending per user (507), chunk PUTs numbered 1..=10000 (at most 10000
+    chunks, 507) streamed to
+    `.byteburrow-upload-nc-{user}-{id}` in the target storage's root (part
+    files removed by a drop guard; temp names resolve `NotFound` in
+    `Storage`, so no other door reads or removes them), `PROPFIND` lists the chunks for resuming,
+    `MOVE .file` requires `OC-Total-Length`, checks it and
+    `MAX_UPLOAD_BYTES` and streams the concatenated chunks — length-checked
+    to the end — into `Storage::put`; stale upload directories swept after
+    24 h, at `serve` startup and at most hourly on `MKCOL`). Setup and phone test: `docs/nextcloud-app.md`.
   - `safe_path.rs` — request-boundary path validation (ADR 0005): a
-    `from_fn` layer on the storage, share-token, public-link and DAV routers
+    `from_fn` layer on the storage, share-token, public-link, DAV and Nextcloud WebDAV routers
     rejects, after percent-decoding, any URL path, `?path=` query value (form
     decoded) and DAV `Destination` with a `.`/`..` segment, NUL or control
     character with 400 — before `Auth` or any handler runs. `Scope` and the

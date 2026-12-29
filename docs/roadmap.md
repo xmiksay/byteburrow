@@ -121,7 +121,13 @@ Phase 2 is complete.
       and colour dots (ADR 0010 amendment, #121).
 
    Step 1 (the worker) is complete.
-2. #95 **Nextcloud-compatible photo-sync endpoint** (ADR 0017).
+2. ~~#95 **Nextcloud-compatible photo-sync endpoint** (ADR 0017).~~ Done,
+   pending manual validation — `src/web/nextcloud/`: status/OCS discovery,
+   Login Flow v2 issuing an app password per device, a read-only virtual
+   root over the shared DAV handlers (`DavMount`), chunked upload v2
+   streamed to disk on the target storage. ADR 0017 stays Proposed until
+   the phone test of `docs/nextcloud-app.md` passes (Android only; iOS
+   later).
 3. #96 **FTP for scanners** (ADR 0018).
 4. #97 **S3 storage backend** (new ADR; credentials encrypted per ADR 0009).
 5. #98 **S3 API export** of a storage (new ADR).
