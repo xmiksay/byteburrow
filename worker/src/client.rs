@@ -14,12 +14,14 @@
 //! running — heartbeated — until its result is posted, but is reported as
 //! `waiting` and, up to the hello's `waits`, no longer counts against
 //! `capacity` on either side: a slow LLM never holds up the other ops.
+//! A task cancelled or orphaned by its session's end skips a wait it has
+//! not started ([`spawn`]).
 //!
 //! The ops may change while the worker runs (the face models finish
 //! loading after it connected): the session then ends and the next one
 //! announces the new set in its hello.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -32,12 +34,14 @@ use tokio_tungstenite::tungstenite::{Message, client::IntoClientRequest, http::H
 use tracing::{info, warn};
 use uuid::Uuid;
 
-use crate::api::{
-    Assignment, CoreMessage, Envelope, PROTOCOL_VERSION, WorkerMessage, announce_face_models,
-};
+use crate::api::{CoreMessage, Envelope, PROTOCOL_VERSION, WorkerMessage, announce_face_models};
 use crate::config::WorkerConfig;
 use crate::http::CoreHttp;
-use crate::ops::{Op, OpError, Staged, Wait};
+use crate::ops::{Op, OpError};
+
+mod spawn;
+
+use spawn::{Event, Live, Permits, spawn};
 
 /// How long core gets to answer the hello.
 const WELCOME_TIMEOUT: Duration = Duration::from_secs(10);
@@ -144,8 +148,9 @@ async fn session(
     info!(url = %config.ws_url, capacity = config.capacity, "Connected to core");
 
     let (done_tx, mut done_rx) = mpsc::unbounded_channel::<Event>();
-    // Running tasks; a cancelled one is removed and its outcome ignored.
-    let mut running: HashSet<Uuid> = HashSet::new();
+    // Running tasks; a cancelled one is removed (dropping its `Live`, so it
+    // skips a wait not yet started) and its outcome ignored.
+    let mut running: HashMap<Uuid, Live> = HashMap::new();
     // The running tasks past their CPU work, waiting on another service.
     let mut waiting: HashSet<Uuid> = HashSet::new();
     let mut beat = tokio::time::interval(heartbeat);
@@ -178,10 +183,11 @@ async fn session(
                         let task_id = task.task_id;
                         let op = ops.iter().find(|op| op.kind() == task.kind);
                         let busy = busy(running.len(), waiting.len(), waits);
-                        match (admit(&running, busy, config.capacity, task_id, op.is_some()), op) {
+                        let already = running.contains_key(&task_id);
+                        match (admit(already, busy, config.capacity, op.is_some()), op) {
                             (Admit::Run, Some(op)) => {
-                                running.insert(task_id);
-                                spawn(op.clone(), task, http.clone(), permits.clone(), done_tx.clone());
+                                let live = spawn(op.clone(), task, http.clone(), permits.clone(), done_tx.clone());
+                                running.insert(task_id, live);
                             }
                             (Admit::Refuse(error), _) => {
                                 send(&mut socket, fail(task_id, &OpError::retryable(error))).await?;
@@ -199,7 +205,7 @@ async fn session(
             Some(event) = done_rx.recv() => {
                 let (task_id, outcome) = match event {
                     Event::Waiting(task_id) => {
-                        if running.contains(&task_id) && waiting.insert(task_id) {
+                        if running.contains_key(&task_id) && waiting.insert(task_id) {
                             send(&mut socket, WorkerMessage::Waiting { task_id }).await?;
                         }
                         continue;
@@ -207,7 +213,7 @@ async fn session(
                     Event::Done(task_id, outcome) => (task_id, outcome),
                 };
                 waiting.remove(&task_id);
-                if running.remove(&task_id)
+                if running.remove(&task_id).is_some()
                     && let Err(e) = outcome
                 {
                     if e.lease_lost {
@@ -219,7 +225,7 @@ async fn session(
                 }
             }
             _ = beat.tick() => {
-                for task_id in running.iter().copied().collect::<Vec<_>>() {
+                for task_id in running.keys().copied().collect::<Vec<_>>() {
                     send(&mut socket, WorkerMessage::Heartbeat { task_id }).await?;
                 }
             }
@@ -243,14 +249,8 @@ fn busy(running: usize, waiting: usize, waits: usize) -> usize {
     running.saturating_sub(waiting.min(waits))
 }
 
-fn admit(
-    running: &HashSet<Uuid>,
-    busy: usize,
-    capacity: u32,
-    task_id: Uuid,
-    supported: bool,
-) -> Admit {
-    if running.contains(&task_id) {
+fn admit(already_running: bool, busy: usize, capacity: u32, supported: bool) -> Admit {
+    if already_running {
         Admit::Duplicate
     } else if !supported {
         Admit::Refuse("unsupported kind")
@@ -259,83 +259,6 @@ fn admit(
     } else {
         Admit::Run
     }
-}
-
-/// What a spawned task tells its session.
-enum Event {
-    /// Its CPU work is done; it now waits on another service.
-    Waiting(Uuid),
-    /// It finished.
-    Done(Uuid, Result<(), OpError>),
-}
-
-/// The process-wide bounds: `cpu` for running ops (`capacity`), `wait`
-/// for their waits on other services ([`WAITS`]).
-#[derive(Clone)]
-struct Permits {
-    cpu: Arc<Semaphore>,
-    wait: Arc<Semaphore>,
-}
-
-/// Once a CPU permit is free, run `op` on a blocking thread and post its
-/// result; the permit is held until the op returns. An op's wait runs after
-/// it, under a wait permit, and posts the result.
-fn spawn(
-    op: Arc<dyn Op>,
-    task: Assignment,
-    http: Arc<CoreHttp>,
-    permits: Permits,
-    done: mpsc::UnboundedSender<Event>,
-) {
-    tokio::spawn(async move {
-        let task_id = task.task_id;
-        // The semaphores are never closed; should one be, report a retry.
-        let closed = || OpError::retryable("worker shutting down");
-        let Ok(permit) = permits.cpu.acquire_owned().await else {
-            let _ = done.send(Event::Done(task_id, Err(closed())));
-            return;
-        };
-        let core = http.clone();
-        let staged = tokio::task::spawn_blocking(move || {
-            let _permit = permit;
-            match op.run_staged(&task, core.as_ref())? {
-                Staged::Done(result) => core.post_result(task_id, &result).map(|()| None),
-                Staged::Wait(wait) => Ok(Some(wait)),
-            }
-        })
-        .await;
-        let outcome = match staged {
-            Err(_) => Err(OpError::retryable("the op panicked")),
-            Ok(Err(e)) => Err(e),
-            Ok(Ok(None)) => Ok(()),
-            Ok(Ok(Some(wait))) => match permits.wait.acquire_owned().await {
-                // Reported waiting only once its call can run: a task
-                // queued behind another wait still counts as busy.
-                Ok(permit) => {
-                    let _ = done.send(Event::Waiting(task_id));
-                    finish(wait, task_id, http, permit).await
-                }
-                Err(_) => Err(closed()),
-            },
-        };
-        let _ = done.send(Event::Done(task_id, outcome));
-    });
-}
-
-/// Run an op's `wait` on a blocking thread, holding `permit`, and post the
-/// output.
-async fn finish(
-    wait: Wait,
-    task_id: Uuid,
-    http: Arc<CoreHttp>,
-    permit: tokio::sync::OwnedSemaphorePermit,
-) -> Result<(), OpError> {
-    tokio::task::spawn_blocking(move || {
-        let _permit = permit;
-        http.post_result(task_id, &wait())
-    })
-    .await
-    .unwrap_or_else(|_| Err(OpError::retryable("the op panicked")))
 }
 
 fn fail(task_id: Uuid, e: &OpError) -> WorkerMessage {
