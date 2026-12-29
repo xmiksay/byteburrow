@@ -180,9 +180,14 @@ limit) and names its three dominant colours from a fixed 29-colour palette
 (`black`, `white`, `gray`, …, `sky blue`, `navy`, `lavender`) with their
 pixel shares — core stores them in `meta.custom.colors`. With
 `LLM_URL` set it also sends the image, downscaled to 512 px as a JPEG, to a
-vision LLM and stores the keywords it answers in `meta.keywords` (the prompt
-asks for 5–20; up to 20 are kept, lowercased, trimmed of quotes and
-punctuation, deduplicated, at most 40 characters each).
+vision LLM and stores the keywords it answers in `meta.keywords` (up to 20
+are kept, lowercased, trimmed of quotes and punctuation, deduplicated, at
+most 40 characters each). Precision over recall: no keyword is better than
+a wrong one, so the prompt asks only for keywords the model is confident
+are clearly visible, suggests about 5 (a recommendation, not a target;
+0–20 are fine), and tells it to answer `[]` when unsure and never to guess
+places, names, dates or events it cannot see. An empty array is stored as
+no keywords.
 
 The LLM is optional and never fails a task: without one, on a timeout, an
 HTTP error or an answer without a JSON keyword list, the colours are stored
@@ -192,7 +197,10 @@ requests run one at a time and without holding a `CAPACITY` slot: once
 the colours are done the task is reported `waiting` and, like in core, no
 longer counts against `CAPACITY` (it is still heartbeated), so a slow LLM
 never holds up thumbnails, metadata or faces. A worker with an LLM takes
-one `analyze` task at a time (`waits: 1` in its hello). Images stored
+one `analyze` task at a time (`waits: 1` in its hello). A task cancelled
+by core, or orphaned by a dropped connection, skips its LLM call if it has
+not started; a call already in flight runs out (at most `LLM_TIMEOUT_SECS`)
+and its result is not posted. Images stored
 before the op existed get their `analyze` task from core's one-off
 `analyze_backfill`.
 

@@ -500,8 +500,14 @@ a worker whose models fail to load never announces it. Details: ADR 0020 "Implem
 3. **Keywords** (`worker/src/llm.rs`): llama.cpp's OpenAI-compatible
    `POST {LLM_URL}/chat/completions` — the image downscaled to 512 px on
    its long side as a JPEG data URL in an `image_url` part, a prompt asking
-   for a JSON array of 5–20 short lowercase English keywords (up to 20
-   are kept; fewer are accepted as they come),
+   for a JSON array of short lowercase English keywords. **Precision over
+   recall** (user decision, 2026-12-29): no keyword is better than a wrong
+   one, so the prompt asks only for keywords the model is confident are
+   clearly visible, presents about 5 as a soft suggestion — not a target —
+   and allows 0–20, tells it to answer `[]` when unsure and never to guess
+   or invent context it cannot see (places, names, dates, events). A valid
+   empty array is *no keywords*: stored as such (replacing older ones), the
+   task done;
    `temperature` 0.2, `max_tokens` 300, `chat_template_kwargs:
    {enable_thinking: false}`. The first JSON array of strings in the
    answer counts (code fences and prose around it are skipped); keywords
@@ -517,7 +523,8 @@ a worker whose models fail to load never announces it. Details: ADR 0020 "Implem
    `_FILE` variant), `__LLM_TIMEOUT_SECS` (whole request, default 60).
 4. **LLM failure semantics**: no LLM configured, a timeout, a transport or
    HTTP error, an unreadable response or an answer without a usable list
-   all mean *no keywords* — the result carries the colours with `keywords`
+   (no JSON array, or a non-empty one with no usable keyword) all mean
+   *no keywords* — the result carries the colours with `keywords`
    absent and the task ends `done` (no retry for keywords; a forced re-run
    fills them in later). A worker without an LLM still announces `analyze`
    and returns colours only. Content that does not decode completes with an
@@ -549,17 +556,32 @@ a worker whose models fail to load never announces it. Details: ADR 0020 "Implem
    and an empty part keeps what was stored. `photo.keywords`, never
    written, is dropped (migration `m20261229_000006_drop_photo_keywords`);
    the photo API reads keywords and colours from `meta` and filters its
-   listings by `?keyword=` (substring of any keyword, the query normalised
-   like the keywords — `normalize_keyword`; nothing left is no filter) and
+   listings by `?keyword=` (English full-text search, below; the query is
+   first normalised like the keywords — `normalize_keyword`; nothing left
+   is no filter) and
    `?color=` (a palette name, 400 otherwise), scoped by `ContentAccess` as
-   before.
+   before — per date bucket (`/api/photo`, `/api/photo/list/…`) or, the
+   Photos page's search, across the whole library: `GET /api/photo/search`
+   (every date and the undated photos, newest first, undated last,
+   paginated like the other lists — `Page`, `?page=&per_page=`, at most
+   200; a page may come back short when a share-only hit lies outside its
+   share, like the face lists).
 7. **Backfill**: images stored before `analyze` existed get it from the
    core task `analyze_backfill` (`job::analyze::backfill`), queued once at
    `serve` start like the face backfill (a done one stays done): it queues
    `analyze` for every referenced image hash that has no `analyze` task.
    The `?color=` filter is served by the GIN index `idx_meta_custom`
-   (`jsonb_path_ops`, migration `m20261229_000007_meta_custom_index`); the
-   `?keyword=` substring filter scans `meta` on purpose.
+   (`jsonb_path_ops`, migration `m20261229_000007_meta_custom_index`). The
+   `?keyword=` filter is full-text search with the `english` configuration
+   (stemmed: `beaches` finds `beach`; every word must match, across the
+   photo's keywords): `meta_keywords_tsv(keywords) @@
+   websearch_to_tsquery('english', $1)`, served by the GIN expression index
+   `idx_meta_keywords_tsv` (migration
+   `m20261229_000008_meta_keywords_fts`). `meta_keywords_tsv(text[])` is an
+   IMMUTABLE SQL wrapper over `to_tsvector('english', array_to_string(…))`
+   — an expression index, not a stored column, so it can never go stale.
+   A query of stopwords only parses to an empty tsquery and filters
+   nothing.
 
 Validated by (#121): `worker/src/api/analyze/tests.rs` (palette, result
 validation, keyword normalisation), `worker/src/ops/analyze/tests.rs`
@@ -567,8 +589,8 @@ validation, keyword normalisation), `worker/src/ops/analyze/tests.rs`
 without an LLM, a 512 px JPEG to the LLM and its keywords in the result, a
 failing LLM keeps the colours, undecodable and oversized content),
 `worker/src/llm/tests.rs` (request shape against a mock server, HTTP
-error, timeout and unusable answers are errors, robust parsing, the key
-never shown), `worker/src/config.rs` (LLM settings, no `_FILE` variant,
+error, timeout and unusable answers are errors, an empty array is no
+keywords, the precision prompt, robust parsing, the key never shown), `worker/src/config.rs` (LLM settings, no `_FILE` variant,
 redacted `Debug`), `src/job/queue/tests.rs` (`analyze` never claimable by
 core), `src/web/photo/filter.rs` (colour reading, filter validation),
 `tests/integration/analyze_integration.rs` (queued for images only and
@@ -576,7 +598,13 @@ never run by core; invalid or foreign results store nothing; a stored
 result keeps tags and other custom keys; a result without keywords keeps
 the stored ones; an empty result completes with nothing stored; the photo
 listings carry and filter by keywords and colours, alone and combined,
-scoped; the colour filter's index exists) and
+scoped; the colour filter's index exists; an `analyze` result with an
+empty keyword list stores no keywords and completes),
+`tests/integration/photo_search_integration.rs` (the library-wide search
+spans years and undated photos in order, stems, needs every word,
+ignores stopwords/symbols-only queries, filters by colour, paginates,
+follows keyword updates, is scoped; `EXPLAIN` with `enable_seqscan = off`
+uses `idx_meta_keywords_tsv`) and
 `tests/integration/analyze_worker_integration.rs` (the real worker client
 with a mock LLM: a failing LLM still stores the colours and completes the
 task; a forced re-run fills the keywords in; with capacity 1 and an LLM
@@ -585,5 +613,8 @@ the waiting `analyze` keeps its lease, no second one is assigned, and both
 end done; the backfill queues `analyze` for an image without one, once),
 `worker/src/client/tests.rs` and `src/web/worker/ws/room.rs` (waiting
 tasks leave the capacity up to the wait budget, at most `waits` `analyze`
-leases) and `src/web/photo/filter.rs` (the SPA's palette equals
+leases; a task cancelled or orphaned by its session's end skips its wait
+and leaves the permit — `worker/src/client/spawn.rs`: an LLM call already
+in flight cannot be aborted, blocking `ureq`, and runs out under its
+timeout without posting) and `src/web/photo/filter.rs` (the SPA's palette equals
 `api::PALETTE`).
