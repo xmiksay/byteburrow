@@ -116,7 +116,9 @@ Phase 2 is complete.
       `analyze` kind: the three dominant palette colours (CIELAB ΔE) in
       `meta.custom.colors` and LLM keywords (llama.cpp chat completions;
       a failing LLM only drops the keywords) in `meta.keywords`; photo
-      listings filter by `?keyword=`/`?color=` (ADR 0010 amendment, #121).
+      listings filter by `?keyword=`/`?color=`, which the Photos page's
+      keyword search and colour swatches set; the lightbox shows keywords
+      and colour dots (ADR 0010 amendment, #121).
 
    Step 1 (the worker) is complete.
 2. #95 **Nextcloud-compatible photo-sync endpoint** (ADR 0017).

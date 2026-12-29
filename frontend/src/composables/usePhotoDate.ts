@@ -48,7 +48,7 @@ export function usePhotoDate() {
         }
       }
     }
-    router.replace({ name: 'photos', params })
+    router.replace({ name: 'photos', params, query: route.query })
   }
 
   const label = computed(() => {
@@ -64,8 +64,9 @@ export function usePhotoDate() {
     return String(year.value)
   })
 
-  // Sync state when navigating back/forward
-  watch(() => route.params, () => {
+  // Sync state when navigating back/forward. Watch the values, not `route.params`: a query-only
+  // change (the keyword / colour filter) must not reset the default month on a bare `/photos`.
+  watch([() => route.params.year, () => route.params.month, () => route.params.day], () => {
     if (route.name !== 'photos') return
     initFromRoute()
   })

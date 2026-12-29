@@ -7,6 +7,7 @@ import { formatPhotoDate } from '../../utils/photo'
 import { rawUrl } from '../../utils/url'
 import Thumb from '../Thumb.vue'
 import FileIcon from '../FileIcon.vue'
+import PhotoColorDots from './PhotoColorDots.vue'
 
 const props = defineProps<{
   /** The photos to step through, in display order. */
@@ -84,6 +85,7 @@ onUnmounted(() => window.removeEventListener('keydown', onKeydown))
         <MapPin :size="12" />
         {{ photo.latitude.toFixed(4) }}, {{ photo.longitude.toFixed(4) }}
       </p>
+      <PhotoColorDots v-if="photo.colors.length > 0" :colors="photo.colors" />
       <div v-if="photo.keywords.length > 0" class="lightbox-keywords">
         <span v-for="kw in photo.keywords" :key="kw" class="keyword-pill">{{ kw }}</span>
       </div>

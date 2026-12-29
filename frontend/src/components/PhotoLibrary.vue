@@ -4,12 +4,15 @@ import { Camera, Calendar, MapPin } from '@lucide/vue'
 import { photoService } from '../services/photo'
 import type { Photo } from '../types'
 import { getBasename, thumbSrc } from '../utils/file'
+import { errorMessage } from '../utils/errors'
 import { groupPhotosByDate, photoYears, photoMonths } from '../utils/photo'
 import { usePhotoDate } from '../composables/usePhotoDate'
+import { usePhotoFilter } from '../composables/usePhotoFilter'
 import Thumb from './Thumb.vue'
 import FileIcon from './FileIcon.vue'
 import PhotoDateNav from './photos/PhotoDateNav.vue'
 import PhotoLightbox from './photos/PhotoLightbox.vue'
+import PhotoFilterBar from './photos/PhotoFilterBar.vue'
 
 const photos = ref<Photo[]>([])
 const loading = ref(false)
@@ -17,22 +20,23 @@ const error = ref<string | null>(null)
 const lightboxPhoto = ref<Photo | null>(null)
 
 const { year, month, day, select, label: dateLabel } = usePhotoDate()
+const { keyword, color, filter, active: filterActive, apply, toggleColor, clear } = usePhotoFilter()
 
 const fetchPhotos = async () => {
   try {
     loading.value = true
     error.value = null
     if (year.value === null) {
-      photos.value = await photoService.listAll()
+      photos.value = await photoService.listAll(filter.value)
     } else if (day.value !== null && month.value !== null) {
-      photos.value = await photoService.listByDay(year.value, month.value, day.value)
+      photos.value = await photoService.listByDay(year.value, month.value, day.value, filter.value)
     } else if (month.value !== null) {
-      photos.value = await photoService.listByMonth(year.value, month.value)
+      photos.value = await photoService.listByMonth(year.value, month.value, filter.value)
     } else {
-      photos.value = await photoService.listByYear(year.value)
+      photos.value = await photoService.listByYear(year.value, filter.value)
     }
-  } catch (err: any) {
-    error.value = 'Failed to load photos: ' + err.message
+  } catch (err) {
+    error.value = 'Failed to load photos: ' + errorMessage(err)
   } finally {
     loading.value = false
   }
@@ -48,7 +52,8 @@ const formatDate = (dateStr: string) => {
   return d.toLocaleDateString('en-US', { weekday: 'short', month: 'short', day: 'numeric' })
 }
 
-watch([year, month, day], () => {
+// The filter's values, not the object: it is rebuilt on every navigation, date-only ones too
+watch([year, month, day, () => filter.value.keyword, () => filter.value.color], () => {
   fetchPhotos()
 })
 
@@ -68,6 +73,14 @@ onMounted(() => {
         :months="photoMonths(photos)"
         @select="select"
       />
+      <PhotoFilterBar
+        v-model:keyword="keyword"
+        :color="color"
+        :active="filterActive"
+        @apply="apply"
+        @toggle-color="toggleColor"
+        @clear="clear"
+      />
     </div>
 
     <div v-if="error" class="error-state glass-panel fade-in">
@@ -81,7 +94,7 @@ onMounted(() => {
 
     <div v-else-if="photos.length === 0" class="empty-state glass-panel fade-in">
       <Camera :size="48" style="opacity: 0.2" />
-      <p>No photos for {{ dateLabel }}</p>
+      <p>No photos{{ filterActive ? ' matching the filter' : '' }} for {{ dateLabel }}</p>
     </div>
 
     <div v-else class="photo-content fade-in">
