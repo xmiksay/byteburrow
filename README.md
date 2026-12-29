@@ -19,6 +19,7 @@ A modern, high-performance personal cloud storage and file management system bui
 
 ### 📱 Access from devices
 - **WebDAV / CalDAV / CardDAV** gateway at `/dav/storage/{id}/`, with per-device app passwords.
+- **Scan-to-FTP** for office printers and scanners: per-device *FTP drops* — upload-only credentials chrooted to one folder (no download, no overwrite), managed in the settings or with `byteburrow ftp`; plain FTP for the LAN only, off by default — setup, printer and firewall guide in [docs/ftp-scan.md](docs/ftp-scan.md) (ADR 0018; awaiting a printer test).
 - **Nextcloud Android app** photo/video auto-upload: Login Flow v2 issues an app password per phone, the storages appear as folders, large videos upload in chunks streamed to disk — setup and test guide in [docs/nextcloud-app.md](docs/nextcloud-app.md) (ADR 0017; awaiting a phone test).
 
 ### 🛡️ Security & Administration
@@ -135,6 +136,9 @@ BYTEBURROW__TRUST_FORWARDED_HEADERS=false
 | `BYTEBURROW__TASK_CONCURRENCY` | No | `1` | How many queued tasks the low-priority task runner runs at once |
 | `BYTEBURROW__DB_MAX_CONNECTIONS` | No | `4` | Size cap of the one DB pool (ADR 0012); must exceed `TASK_CONCURRENCY` |
 | `BYTEBURROW__WORKER_THREADS` | No | CPU count | Worker threads of the web runtime |
+| `BYTEBURROW__FTP_ADDR` | No | (unset: FTP off) | Listen address of the scan-to-FTP server, e.g. `0.0.0.0:2121` — LAN only, never forward it ([docs/ftp-scan.md](docs/ftp-scan.md)) |
+| `BYTEBURROW__FTP_PASSIVE_PORTS` | No | `50000-50009` | Passive data ports to open in the LAN firewall |
+| `BYTEBURROW__FTP_PASSIVE_HOST` | No | (connection address) | Address announced in `PASV` replies (IPv4 or DNS name) |
 | `BYTEBURROW__WORKER_GRACE_SECS` | No | `120` | Core leaves EXIF extraction to processing workers while one serving it was connected within this many seconds; `0` never waits, otherwise at least `60` |
 2. Run migrations (the server also applies pending ones on startup):
 ```bash
@@ -147,10 +151,10 @@ cargo run            # same as: cargo run -- serve
 ```
 
 `byteburrow` is the server binary; `byteburrow --help` lists the subcommands
-(`serve`, `migrate`, `user`, `face`, `photo`, `worker`, `db`, `openapi`,
-`fixtures`). Commands that drop data (`fixtures`, `migrate
-down|fresh|refresh|reset`) and `worker revoke` need `--yes`, or a typed `yes`
-when run on a terminal.
+(`serve`, `migrate`, `user`, `face`, `photo`, `worker`, `ftp`, `db`,
+`openapi`, `fixtures`). Commands that drop data (`fixtures`, `migrate
+down|fresh|refresh|reset`), `worker revoke` and `ftp revoke` need `--yes`, or
+a typed `yes` when run on a terminal.
 
 ### Processing worker (optional)
 `byteburrow-worker` (`worker/`) runs on another machine (or the same one),

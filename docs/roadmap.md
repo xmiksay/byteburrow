@@ -128,7 +128,14 @@ Phase 2 is complete.
    streamed to disk on the target storage. ADR 0017 stays Proposed until
    the phone test of `docs/nextcloud-app.md` passes (Android only; iOS
    later).
-3. #96 **FTP for scanners** (ADR 0018).
+3. ~~#96 **FTP for scanners** (ADR 0018).~~ Done, pending manual
+   validation — `src/ftp/`: an in-core `libunftp` server (off unless
+   `BYTEBURROW__FTP_ADDR`, passive only, plain FTP for the LAN) serving
+   *FTP drops*: upload-only credentials bound to one folder, writing
+   through the single write path (`Storage::put_new`, never overwriting),
+   managed in the settings, at `/api/user/me/ftp-drops` and with
+   `byteburrow ftp`. ADR 0018 stays Proposed until the printer test of
+   `docs/ftp-scan.md` passes; FTPS is #128.
 4. #97 **S3 storage backend** (new ADR; credentials encrypted per ADR 0009).
 5. #98 **S3 API export** of a storage (new ADR).
 6. #99 **UPnP/DLNA** media access (new ADR).
