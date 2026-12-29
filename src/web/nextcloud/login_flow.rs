@@ -18,8 +18,12 @@ use uuid::Uuid;
 
 /// How long a started login stays usable.
 pub const TTL: Duration = Duration::from_secs(20 * 60);
-/// Most logins pending at once; more are refused until some expire.
+/// Most logins pending at once. A new one evicts the oldest flow still
+/// `Started`; only when every slot is past the browser step is it refused.
 pub const CAPACITY: usize = 256;
+/// Most `Started` flows per client network ([`origin_key`]); a new one
+/// evicts that network's oldest, so a few clients cannot fill the store.
+pub const PER_ORIGIN: usize = 3;
 
 /// Where a flow is.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -57,7 +61,7 @@ pub enum FlowError {
     Gone,
     /// Wrong nonce or a step out of order.
     Invalid,
-    /// [`CAPACITY`] logins are pending.
+    /// [`CAPACITY`] logins are pending, all past the browser step.
     Full,
 }
 
@@ -119,8 +123,15 @@ impl LoginFlows {
         let poll = token()?;
         let nonce = token()?.expose_secret().to_string();
         let mut map = self.lock();
-        if map.len() >= self.capacity {
-            return Err(FlowError::Full);
+        let key = origin.as_deref().map(origin_key);
+        let same_origin = |p: &Pending| key.is_some() && p.origin.as_deref().map(origin_key) == key;
+        // Evicting that network's oldest makes room for this one.
+        let evicted_own = oldest_started(&map, same_origin, PER_ORIGIN)
+            .and_then(|l| map.remove(&l))
+            .is_some();
+        if !evicted_own && map.len() >= self.capacity {
+            let evict = oldest_started(&map, |_| true, 1).ok_or(FlowError::Full)?;
+            map.remove(&evict);
         }
         map.insert(
             login.clone(),
@@ -230,6 +241,38 @@ impl LoginFlows {
             }
             _ => Poll::NotReady,
         }
+    }
+}
+
+/// The login token of the oldest `Started` flow matching `filter`, when at
+/// least `at_least` of them are pending.
+fn oldest_started(
+    map: &HashMap<String, Pending>,
+    filter: impl Fn(&Pending) -> bool,
+    at_least: usize,
+) -> Option<String> {
+    let started: Vec<_> = map
+        .iter()
+        .filter(|(_, p)| p.stage == Stage::Started && filter(p))
+        .collect();
+    if started.len() < at_least {
+        return None;
+    }
+    started
+        .into_iter()
+        .min_by_key(|(_, p)| p.created)
+        .map(|(login, _)| login.clone())
+}
+
+/// The client network an address belongs to: an IPv4 address itself, an
+/// IPv6 address its /64 (one host usually holds the whole prefix).
+pub fn origin_key(ip: &str) -> String {
+    match ip.parse::<std::net::IpAddr>() {
+        Ok(std::net::IpAddr::V6(v6)) => {
+            let s = v6.segments();
+            format!("{:x}:{:x}:{:x}:{:x}::/64", s[0], s[1], s[2], s[3])
+        }
+        _ => ip.to_string(),
     }
 }
 

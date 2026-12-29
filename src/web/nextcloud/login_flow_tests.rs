@@ -58,10 +58,21 @@ fn steps_out_of_order_and_wrong_tokens_are_refused() {
 #[test]
 fn capacity_and_ttl_bound_the_store() {
     let flows = store();
-    flows.start("a".into(), None).expect("first");
-    flows.start("b".into(), None).expect("second");
+    let (first, _) = flows.start("a".into(), None).expect("first");
+    let (second, _) = flows.start("b".into(), None).expect("second");
+    // Full of `Started` flows: the oldest makes room.
+    let (third, _) = flows.start("c".into(), None).expect("evicts the oldest");
+    assert!(flows.view(&first).is_none(), "oldest evicted");
+    assert!(flows.view(&second).is_some());
+    // Flows past the browser step are never evicted.
+    for login in [&second, &third] {
+        let nonce = flows.view(login).expect("view").nonce;
+        flows
+            .authenticate(login, &nonce, Uuid::nil(), "u".into())
+            .expect("authenticate");
+    }
     assert_eq!(
-        flows.start("c".into(), None).map(drop),
+        flows.start("d".into(), None).map(drop),
         Err(FlowError::Full)
     );
 
@@ -94,4 +105,35 @@ fn the_origin_and_age_are_shown() {
     assert_eq!(ago(view.age), "just now");
     assert_eq!(ago(Duration::from_secs(61)), "1 minute ago");
     assert_eq!(ago(Duration::from_secs(5 * 60 + 3)), "5 minutes ago");
+}
+
+#[test]
+fn one_network_holds_at_most_per_origin_started_flows() {
+    let flows = LoginFlows::new(TTL, 100);
+    let mut logins = Vec::new();
+    for i in 0..PER_ORIGIN + 2 {
+        // Different hosts of one IPv6 /64 count as one network.
+        let ip = format!("2001:db8:1:2::{i:x}");
+        logins.push(flows.start("d".into(), Some(ip)).expect("start").0);
+    }
+    let alive = logins.iter().filter(|l| flows.view(l).is_some()).count();
+    assert_eq!(alive, PER_ORIGIN);
+    assert!(flows.view(&logins[0]).is_none(), "oldest evicted first");
+    // Another network and an unknown origin are unaffected.
+    flows
+        .start("d".into(), Some("192.0.2.1".into()))
+        .expect("other network");
+    flows.start("d".into(), None).expect("no origin");
+    assert_eq!(flows.inner.lock().expect("lock").len(), PER_ORIGIN + 2);
+}
+
+#[test]
+fn origin_keys_group_ipv6_by_prefix() {
+    assert_eq!(origin_key("192.0.2.7"), "192.0.2.7");
+    assert_eq!(origin_key("2001:db8:1:2::5"), "2001:db8:1:2::/64");
+    assert_eq!(
+        origin_key("2001:db8:1:2:aaaa:bbbb:cccc:dddd"),
+        "2001:db8:1:2::/64"
+    );
+    assert_eq!(origin_key("not an ip"), "not an ip");
 }

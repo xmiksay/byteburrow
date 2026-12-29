@@ -23,7 +23,7 @@ use serde_json::json;
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
-use super::login_flow::{FlowError, FlowView, Poll, Stage, ago, device_name, flows};
+use super::login_flow::{FlowError, FlowView, Poll, Stage, ago, device_name, flows, origin_key};
 use crate::auth::{AuthError, app_password, basic, client_ip};
 use crate::entity::user;
 use crate::web::rate_limit::RateLimiter;
@@ -100,7 +100,7 @@ pub async fn start(State(state): State<Arc<AppState>>, request: Request) -> Resp
     // No peer address only happens in-process (tests): nothing to key on.
     let ip = client_ip(&mut parts).await;
     if let Some(ip) = &ip
-        && !start_limiter().check(&format!("ip:{ip}"))
+        && !start_limiter().check(&format!("ip:{}", origin_key(ip)))
     {
         return crate::web::rate_limited(start_limiter().window().as_secs()).into_response();
     }
