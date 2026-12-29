@@ -88,9 +88,73 @@ pub(super) async fn sweep_if_stale(full: &Path) {
     }
 }
 
+/// Rename `from` to `to` unless something (a dangling symlink included) is
+/// at `to`: `AlreadyExists` then, and `to` is untouched. `renameat2` with
+/// `RENAME_NOREPLACE` makes the check and the rename one atomic step, so a
+/// file created at `to` outside ByteBurrow meanwhile is never replaced; a
+/// file system without it (EINVAL, e.g. vfat) falls back to check + rename.
+pub(super) async fn rename_noreplace(from: &Path, to: &Path) -> std::io::Result<()> {
+    let (from, to) = (from.to_path_buf(), to.to_path_buf());
+    tokio::task::spawn_blocking(move || rename_noreplace_blocking(&from, &to))
+        .await
+        .map_err(std::io::Error::other)?
+}
+
+fn rename_noreplace_blocking(from: &Path, to: &Path) -> std::io::Result<()> {
+    use std::os::unix::ffi::OsStrExt;
+    let from_c = std::ffi::CString::new(from.as_os_str().as_bytes())?;
+    let to_c = std::ffi::CString::new(to.as_os_str().as_bytes())?;
+    // SAFETY: both pointers are NUL-terminated strings that outlive the call.
+    let rc = unsafe {
+        libc::syscall(
+            libc::SYS_renameat2,
+            libc::AT_FDCWD,
+            from_c.as_ptr(),
+            libc::AT_FDCWD,
+            to_c.as_ptr(),
+            libc::RENAME_NOREPLACE,
+        )
+    };
+    if rc == 0 {
+        return Ok(());
+    }
+    let err = std::io::Error::last_os_error();
+    match err.raw_os_error() {
+        Some(libc::EINVAL | libc::ENOSYS) => {
+            if std::fs::symlink_metadata(to).is_ok() {
+                return Err(std::io::ErrorKind::AlreadyExists.into());
+            }
+            std::fs::rename(from, to)
+        }
+        _ => Err(err),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn rename_noreplace_never_replaces() {
+        let dir = std::env::temp_dir().join(format!("bb_noreplace_{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("a"), b"new").unwrap();
+        std::fs::write(dir.join("taken"), b"old").unwrap();
+        std::os::unix::fs::symlink(dir.join("nowhere"), dir.join("dangling")).unwrap();
+        for target in ["taken", "dangling"] {
+            let err = rename_noreplace(&dir.join("a"), &dir.join(target))
+                .await
+                .expect_err("an occupied name is refused");
+            assert_eq!(err.kind(), std::io::ErrorKind::AlreadyExists);
+        }
+        assert_eq!(std::fs::read(dir.join("taken")).unwrap(), b"old");
+        rename_noreplace(&dir.join("a"), &dir.join("free"))
+            .await
+            .expect("a free name");
+        assert_eq!(std::fs::read(dir.join("free")).unwrap(), b"new");
+        assert!(!dir.join("a").exists());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 
     #[test]
     fn temp_names_are_recognized_in_any_component() {

@@ -23,7 +23,7 @@ use tokio::io::AsyncWriteExt;
 use super::Storage;
 use super::gc::{gc_hashes, remove_thumbnails};
 use super::rows::{NewRow, find_row, lock_path_row, norm, parent_of};
-use super::temp::{TempGuard, is_temp_name, temp_path};
+use super::temp::{TempGuard, is_temp_name, rename_noreplace, temp_path};
 use crate::entity::entry::{self, EntryType};
 use crate::job::queue;
 
@@ -247,7 +247,11 @@ impl Storage {
             .await?;
         let orphans = gc_hashes(&txn, stale).await?;
         queue::enqueue_content(&txn, &hash, content_type).await?;
-        fs::rename(tmp.path(), full).await?;
+        if replace {
+            fs::rename(tmp.path(), full).await?;
+        } else {
+            rename_noreplace(tmp.path(), full).await?;
+        }
         tmp.disarm();
         txn.commit().await?;
         remove_thumbnails(db, &orphans).await;
