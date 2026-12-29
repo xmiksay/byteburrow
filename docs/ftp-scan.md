@@ -37,7 +37,10 @@ anything above it.
   per minute). The name bucket is the drop's own: failures against a drop
   never lock an account of the same name. While a bucket is full, every
   login from that IP or for that name is refused, a correct one included
-  (`530`). The block clears a minute after the last failure.
+  (`530`). A bucket counts failures in a fixed one-minute window that
+  begins with its first failure; the block ends when that window runs out
+  (more attempts while blocked do not extend it). Log lines name the
+  attempted drop only when it exists, never the raw username.
 - **Access is checked continuously.** The drop's owner must be able to
   write the folder, as owner, admin, default-group member or recipient of a
   writable share. This is checked when the drop is created, at every login
@@ -85,7 +88,10 @@ Do **not** add a port forward from `wan`.
 
 - **Web UI:** open the user menu (bottom of the sidebar), then *FTP Drops*.
   Enter a name, pick a storage, type the folder, and copy the password. It
-  is shown only once. The list shows each drop's storage, folder, creation
+  is shown only once. The picker lists every storage you can reach (owned,
+  through a group or through a share); write access to the folder is
+  checked when you create the drop, so a read-only storage or a folder
+  outside a writable share is refused then (`403`). The list shows each drop's storage, folder, creation
   time and last use; the bin icon revokes a drop after you confirm.
 - **API:** send `POST /api/user/me/ftp-drops` with
   `{"name": "office-printer", "storage_id": "<uuid>", "folder": "scans/office"}`.

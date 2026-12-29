@@ -169,6 +169,20 @@ pub async fn find_by_name(
         .await
 }
 
+/// What a log line may say about an attempted FTP username: the drop name
+/// when a drop of that name exists, else `<unknown>` — a password typed
+/// into the username field never reaches the logs.
+pub async fn loggable_name(db: &DatabaseConnection, raw: &str) -> String {
+    const UNKNOWN: &str = "<unknown>";
+    let Ok(name) = validate_name(raw) else {
+        return UNKNOWN.to_owned();
+    };
+    match find_by_name(db, &name).await {
+        Ok(Some(_)) => name,
+        _ => UNKNOWN.to_owned(),
+    }
+}
+
 /// Why an FTP login was refused.
 #[derive(Debug)]
 pub enum LoginError {

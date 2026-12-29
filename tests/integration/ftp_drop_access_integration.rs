@@ -126,6 +126,17 @@ fn failed_logins_fill_the_ip_and_user_buckets() {
         // (Basic, DAV, web login use `user:<name>`) stays unaffected.
         assert!(limiter.is_limited(&format!("ftp:{user}")));
         assert!(!limiter.is_limited(&format!("user:{user}")));
+
+        // Failed-login log lines name only existing drops, never raw input.
+        assert_eq!(
+            credential::loggable_name(db, &user.to_uppercase()).await,
+            user
+        );
+        assert_eq!(credential::loggable_name(db, &pass).await, "<unknown>");
+        assert_eq!(
+            credential::loggable_name(db, "p@ss word").await,
+            "<unknown>"
+        );
         let _ = std::fs::remove_dir_all(root);
     });
 }

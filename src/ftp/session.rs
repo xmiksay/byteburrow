@@ -110,16 +110,22 @@ impl Authenticator for DropAuth {
                     username: found.id.to_string(),
                 })
             }
+            // The raw username is never logged: a password typed into it
+            // would end up in the logs. A refused login is rate-limited, so
+            // the name lookup costs at most a bucket's worth of queries.
             Err(LoginError::Invalid) => {
-                tracing::warn!(%username, %ip, "FTP login failed");
+                let ftp_drop = credential::loggable_name(&self.db, username).await;
+                tracing::warn!(%ftp_drop, %ip, "FTP login failed");
                 Err(AuthenticationError::BadPassword)
             }
             Err(LoginError::RateLimited) => {
-                tracing::warn!(%username, %ip, "FTP login refused: too many failed attempts");
+                tracing::warn!(%ip, "FTP login refused: too many failed attempts");
                 Err(AuthenticationError::new("too many failed attempts"))
             }
             Err(LoginError::Denied(e)) => {
-                tracing::warn!(%username, %ip, error = ?e, "FTP drop may no longer write its folder");
+                // The credential was valid, so `username` is a drop name.
+                let ftp_drop = username.trim().to_ascii_lowercase();
+                tracing::warn!(%ftp_drop, %ip, error = ?e, "FTP drop may no longer write its folder");
                 Err(AuthenticationError::new("access denied"))
             }
             Err(LoginError::Db(e)) => {
