@@ -24,6 +24,7 @@ mod job_metadata_integration;
 mod listing_scope_integration;
 mod nextcloud_access_integration;
 mod nextcloud_integration;
+mod nextcloud_limits_integration;
 mod path_safety_integration;
 mod photo_search_integration;
 mod public_link_integration;

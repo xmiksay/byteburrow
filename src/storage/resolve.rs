@@ -1,7 +1,7 @@
 //! Mapping a storage-relative path onto the filesystem: lexical joining and
 //! the traversal-safe resolution every request-driven operation uses.
 
-use super::Storage;
+use super::{Storage, is_temp_name};
 use std::io;
 use std::path::{Path, PathBuf};
 use tracing::instrument;
@@ -31,8 +31,19 @@ impl Storage {
     /// Returns [`io::ErrorKind::NotFound`] if the path does not exist yet
     /// (canonicalize requires existence); for not-yet-created paths use
     /// [`Self::resolve_safe_path_lexical`].
+    ///
+    /// An in-progress upload temp path ([`is_temp_name`]: write temps,
+    /// chunked-upload directories of other users) is `NotFound` too: this is
+    /// the choke point of every read (stat, ranged read, listing, copy
+    /// source), so no door serves one.
     #[instrument]
     pub async fn resolve_safe_path(&self, sub_path: &str) -> io::Result<PathBuf> {
+        if is_temp_name(sub_path) {
+            return Err(io::Error::new(
+                io::ErrorKind::NotFound,
+                "in-progress upload temp path",
+            ));
+        }
         let root = tokio::fs::canonicalize(&self.model.path)
             .await
             .map_err(|e| {

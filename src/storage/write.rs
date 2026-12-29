@@ -281,6 +281,10 @@ impl Storage {
         if rel.is_empty() {
             return Err(invalid("cannot remove the storage root"));
         }
+        // Another upload's temp file or chunk directory: not an entry.
+        if is_temp_name(rel) {
+            return Err(io::Error::from(io::ErrorKind::NotFound).into());
+        }
         // Containment is checked on the canonical parent; the entry itself is
         // looked at (and removed) lexically, so a symlink — dangling or not —
         // is removed, never its target.
