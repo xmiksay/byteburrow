@@ -54,7 +54,7 @@ Environment variables (a `.env` file in the working directory is read too):
 | `BYTEBURROW_WORKER__MODEL_DIR` | No | `$XDG_CACHE_HOME/byteburrow-worker/models`, else `~/.cache/byteburrow-worker/models` | Cache of the downloaded face models (YuNet, SFace) |
 | `BYTEBURROW_WORKER__FACE_DETECT_MODEL` | No | — | A local YuNet `.onnx` used as is instead of the pinned download (offline hosts; no digest check) |
 | `BYTEBURROW_WORKER__FACE_EMBED_MODEL` | No | — | A local SFace `.onnx` used as is instead of the pinned download |
-| `BYTEBURROW_WORKER__FACEONNX_MODEL` | No | — | The optional FaceONNX `recognition_resnet27.onnx`; set = the worker also serves model `faceonnx-recognition-resnet27/1` (512-dim). Never downloaded |
+| `BYTEBURROW_WORKER__FACEONNX_MODEL` | No | — | The optional FaceONNX `recognition_resnet27.onnx`; set = the worker also serves model `faceonnx-recognition-resnet27/1` (512-dim). Never downloaded; a file that fails to load is logged and skipped, SFace is still served |
 
 Memory: a running `thumbnails` task holds the whole original (up to the
 256 MiB read limit), its decoded pixels (3–8 bytes per pixel, so up to
