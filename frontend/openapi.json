@@ -4384,6 +4384,228 @@
         ]
       }
     },
+    "/api/user/me/ftp-drops": {
+      "get": {
+        "tags": [
+          "user"
+        ],
+        "summary": "List the caller's FTP drops",
+        "operationId": "list_ftp_drops",
+        "parameters": [
+          {
+            "name": "page",
+            "in": "query",
+            "description": "1-based page number (default 1).",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int64",
+              "minimum": 0
+            }
+          },
+          {
+            "name": "per_page",
+            "in": "query",
+            "description": "Items per page (default 50, capped at 200).",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int64",
+              "minimum": 0
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Paginated FTP drops (no passwords)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Page_FtpDropResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not authenticated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Authenticated with an app password",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ]
+      },
+      "post": {
+        "tags": [
+          "user"
+        ],
+        "summary": "Create an FTP drop for the caller",
+        "operationId": "create_ftp_drop",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateFtpDropRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Created; the password is returned only here",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CreatedFtpDropResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid name or folder, or the folder is not a directory",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not authenticated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Authenticated with an app password, or no write access to the folder",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such storage",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "A drop with this name exists",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ]
+      }
+    },
+    "/api/user/me/ftp-drops/{id}": {
+      "delete": {
+        "tags": [
+          "user"
+        ],
+        "summary": "Revoke one of the caller's FTP drops",
+        "operationId": "revoke_ftp_drop",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "FTP drop ID",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Revoked; its FTP sessions are refused from the next command",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MessageResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not authenticated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Authenticated with an app password",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such FTP drop of the caller",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ]
+      }
+    },
     "/api/user/{id}": {
       "get": {
         "tags": [
@@ -4844,6 +5066,28 @@
           }
         }
       },
+      "CreateFtpDropRequest": {
+        "type": "object",
+        "description": "Create request. `name` becomes the FTP username: 1-32 characters of\n`a-z 0-9 . _ -` (lowercased), unique.",
+        "required": [
+          "name",
+          "storage_id",
+          "folder"
+        ],
+        "properties": {
+          "folder": {
+            "type": "string",
+            "description": "Folder inside the storage (`\"\"` or `/` = its root); must exist and be\nwritable by the caller."
+          },
+          "name": {
+            "type": "string"
+          },
+          "storage_id": {
+            "type": "string",
+            "format": "uuid"
+          }
+        }
+      },
       "CreateGroupRequest": {
         "type": "object",
         "description": "Create group request",
@@ -4993,6 +5237,47 @@
           "token": {
             "type": "string",
             "description": "The app password. Shown once; store it in the client now."
+          }
+        }
+      },
+      "CreatedFtpDropResponse": {
+        "type": "object",
+        "description": "Create response: the only place the plaintext password is returned.",
+        "required": [
+          "id",
+          "name",
+          "storage_id",
+          "storage_name",
+          "folder",
+          "created_at",
+          "password"
+        ],
+        "properties": {
+          "created_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "folder": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "name": {
+            "type": "string",
+            "description": "The FTP username."
+          },
+          "password": {
+            "type": "string",
+            "description": "The FTP password. Shown once; enter it in the device now."
+          },
+          "storage_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "storage_name": {
+            "type": "string"
           }
         }
       },
@@ -5249,6 +5534,50 @@
             "type": "number",
             "format": "float",
             "description": "Detection confidence, 0..1."
+          }
+        }
+      },
+      "FtpDropResponse": {
+        "type": "object",
+        "description": "An FTP drop as listed — never the password or its hash.",
+        "required": [
+          "id",
+          "name",
+          "storage_id",
+          "storage_name",
+          "folder",
+          "created_at"
+        ],
+        "properties": {
+          "created_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "folder": {
+            "type": "string",
+            "description": "Folder inside the storage (`\"\"` = its root)."
+          },
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "last_used_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          },
+          "name": {
+            "type": "string",
+            "description": "The drop's name, also its FTP username."
+          },
+          "storage_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "storage_name": {
+            "type": "string"
           }
         }
       },
@@ -5641,6 +5970,91 @@
                   "type": "number",
                   "format": "float",
                   "description": "Detection confidence, 0..1."
+                }
+              }
+            },
+            "description": "Items in this page."
+          },
+          "page": {
+            "type": "integer",
+            "format": "int64",
+            "description": "1-based page number this response represents.",
+            "minimum": 0
+          },
+          "per_page": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Page size used to build this response.",
+            "minimum": 0
+          },
+          "total": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Total number of items across all pages.",
+            "minimum": 0
+          },
+          "total_pages": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Total number of pages at this `per_page` (at least 1).",
+            "minimum": 0
+          }
+        }
+      },
+      "Page_FtpDropResponse": {
+        "type": "object",
+        "description": "A single page of results plus the metadata a client needs to walk the rest.\nThe uniform envelope returned by every paginated list endpoint.",
+        "required": [
+          "items",
+          "page",
+          "per_page",
+          "total",
+          "total_pages"
+        ],
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "description": "An FTP drop as listed — never the password or its hash.",
+              "required": [
+                "id",
+                "name",
+                "storage_id",
+                "storage_name",
+                "folder",
+                "created_at"
+              ],
+              "properties": {
+                "created_at": {
+                  "type": "string",
+                  "format": "date-time"
+                },
+                "folder": {
+                  "type": "string",
+                  "description": "Folder inside the storage (`\"\"` = its root)."
+                },
+                "id": {
+                  "type": "string",
+                  "format": "uuid"
+                },
+                "last_used_at": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "format": "date-time"
+                },
+                "name": {
+                  "type": "string",
+                  "description": "The drop's name, also its FTP username."
+                },
+                "storage_id": {
+                  "type": "string",
+                  "format": "uuid"
+                },
+                "storage_name": {
+                  "type": "string"
                 }
               }
             },

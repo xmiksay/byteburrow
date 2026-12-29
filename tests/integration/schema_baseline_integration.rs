@@ -15,13 +15,14 @@ use byteburrow::web::dav::lock::persist_lock;
 use sea_orm::{ActiveModelTrait, ConnectionTrait, EntityTrait, FromQueryResult, Set, Statement};
 use sea_orm_migration::MigratorTrait;
 
-const TABLES: [&str; 18] = [
+const TABLES: [&str; 19] = [
     "app_password",
     "contact",
     "dav_lock",
     "entry",
     "face",
     "face_embedding",
+    "ftp_drop",
     "group",
     "group_user",
     "meta",
@@ -149,8 +150,9 @@ fn baseline_applies_on_an_empty_database_and_down_reverts_it() {
 /// name a model, they are no row ids), and every row of every table with an `id` is a UUIDv7:
 /// one row per table is written through its real insert path (ActiveModel
 /// `before_save`, the entry upsert SQL of the scan, the queue SQL,
-/// `app_password::create`, `persist_lock`). The suite DB is shared, so the
-/// check also covers every row the other suites wrote.
+/// `app_password::create`, `ftp::credential::create`, `persist_lock`). The
+/// suite DB is shared, so the check also covers every row the other suites
+/// wrote.
 #[test]
 fn every_id_is_a_rust_generated_uuid_v7() {
     runtime().block_on(async {
@@ -177,6 +179,7 @@ fn every_id_is_a_rust_generated_uuid_v7() {
         Storage::new(stor.clone()).scan(db, "").await.expect("scan");
         common::share_dir(db, &stor, "v7dir", &owner, false).await;
         common::app_password_basic(db, &owner).await;
+        common::ftp::make_drop(db, &owner, &stor, "").await;
         byteburrow::auth::worker::create(db, format!("v7-worker-{}", uniq()), Some(owner.id))
             .await
             .expect("create worker");

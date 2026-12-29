@@ -992,6 +992,41 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/user/me/ftp-drops": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List the caller's FTP drops */
+        get: operations["list_ftp_drops"];
+        put?: never;
+        /** Create an FTP drop for the caller */
+        post: operations["create_ftp_drop"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/user/me/ftp-drops/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /** Revoke one of the caller's FTP drops */
+        delete: operations["revoke_ftp_drop"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/user/{id}": {
         parameters: {
             query?: never;
@@ -1134,6 +1169,20 @@ export interface components {
             notify?: boolean;
             path: string;
         };
+        /**
+         * @description Create request. `name` becomes the FTP username: 1-32 characters of
+         *     `a-z 0-9 . _ -` (lowercased), unique.
+         */
+        CreateFtpDropRequest: {
+            /**
+             * @description Folder inside the storage (`""` or `/` = its root); must exist and be
+             *     writable by the caller.
+             */
+            folder: string;
+            name: string;
+            /** Format: uuid */
+            storage_id: string;
+        };
         /** @description Create group request */
         CreateGroupRequest: {
             description?: string | null;
@@ -1178,6 +1227,21 @@ export interface components {
             name: string;
             /** @description The app password. Shown once; store it in the client now. */
             token: string;
+        };
+        /** @description Create response: the only place the plaintext password is returned. */
+        CreatedFtpDropResponse: {
+            /** Format: date-time */
+            created_at: string;
+            folder: string;
+            /** Format: uuid */
+            id: string;
+            /** @description The FTP username. */
+            name: string;
+            /** @description The FTP password. Shown once; enter it in the device now. */
+            password: string;
+            /** Format: uuid */
+            storage_id: string;
+            storage_name: string;
         };
         /** @description Create response: the only place the plaintext token is ever returned. */
         CreatedWorkerResponse: {
@@ -1296,6 +1360,22 @@ export interface components {
              * @description Detection confidence, 0..1.
              */
             score: number;
+        };
+        /** @description An FTP drop as listed — never the password or its hash. */
+        FtpDropResponse: {
+            /** Format: date-time */
+            created_at: string;
+            /** @description Folder inside the storage (`""` = its root). */
+            folder: string;
+            /** Format: uuid */
+            id: string;
+            /** Format: date-time */
+            last_used_at?: string | null;
+            /** @description The drop's name, also its FTP username. */
+            name: string;
+            /** Format: uuid */
+            storage_id: string;
+            storage_name: string;
         };
         /** @description Group response */
         GroupResponse: {
@@ -1483,6 +1563,48 @@ export interface components {
                  * @description Detection confidence, 0..1.
                  */
                 score: number;
+            }[];
+            /**
+             * Format: int64
+             * @description 1-based page number this response represents.
+             */
+            page: number;
+            /**
+             * Format: int64
+             * @description Page size used to build this response.
+             */
+            per_page: number;
+            /**
+             * Format: int64
+             * @description Total number of items across all pages.
+             */
+            total: number;
+            /**
+             * Format: int64
+             * @description Total number of pages at this `per_page` (at least 1).
+             */
+            total_pages: number;
+        };
+        /**
+         * @description A single page of results plus the metadata a client needs to walk the rest.
+         *     The uniform envelope returned by every paginated list endpoint.
+         */
+        Page_FtpDropResponse: {
+            /** @description Items in this page. */
+            items: {
+                /** Format: date-time */
+                created_at: string;
+                /** @description Folder inside the storage (`""` = its root). */
+                folder: string;
+                /** Format: uuid */
+                id: string;
+                /** Format: date-time */
+                last_used_at?: string | null;
+                /** @description The drop's name, also its FTP username. */
+                name: string;
+                /** Format: uuid */
+                storage_id: string;
+                storage_name: string;
             }[];
             /**
              * Format: int64
@@ -4970,6 +5092,168 @@ export interface operations {
                 };
             };
             /** @description No such app password of the caller */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
+    list_ftp_drops: {
+        parameters: {
+            query?: {
+                /** @description 1-based page number (default 1). */
+                page?: number;
+                /** @description Items per page (default 50, capped at 200). */
+                per_page?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Paginated FTP drops (no passwords) */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Page_FtpDropResponse"];
+                };
+            };
+            /** @description Not authenticated */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Authenticated with an app password */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
+    create_ftp_drop: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CreateFtpDropRequest"];
+            };
+        };
+        responses: {
+            /** @description Created; the password is returned only here */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CreatedFtpDropResponse"];
+                };
+            };
+            /** @description Invalid name or folder, or the folder is not a directory */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Not authenticated */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Authenticated with an app password, or no write access to the folder */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description No such storage */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description A drop with this name exists */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
+    revoke_ftp_drop: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description FTP drop ID */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Revoked; its FTP sessions are refused from the next command */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MessageResponse"];
+                };
+            };
+            /** @description Not authenticated */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Authenticated with an app password */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description No such FTP drop of the caller */
             404: {
                 headers: {
                     [name: string]: unknown;

@@ -3,8 +3,8 @@
 //!
 //! Each command loads only the configuration it needs: `openapi` none at
 //! all (it runs in the frontend build), `migrate`, `db`, `user` and
-//! `fixtures` only `BYTEBURROW__DATABASE_URL`, `serve`, `face`, `photo` and
-//! `worker` the full [`crate::config::Config`].
+//! `fixtures` only `BYTEBURROW__DATABASE_URL`, `serve`, `face`, `photo`,
+//! `worker` and `ftp` the full [`crate::config::Config`].
 
 use anyhow::Context;
 use clap::{Parser, Subcommand};
@@ -12,6 +12,7 @@ use clap::{Parser, Subcommand};
 mod confirm;
 mod db;
 mod face;
+mod ftp;
 mod migrate;
 mod photo;
 mod serve;
@@ -62,6 +63,11 @@ pub enum Command {
         #[command(subcommand)]
         command: worker::WorkerCommand,
     },
+    /// FTP drops: upload-only FTP credentials for scanners (ADR 0018)
+    Ftp {
+        #[command(subcommand)]
+        command: ftp::FtpCommand,
+    },
     /// Database checks
     Db {
         #[command(subcommand)]
@@ -111,6 +117,7 @@ async fn run(command: Command) -> anyhow::Result<()> {
         Command::Face { command } => face::run(command).await,
         Command::Photo { command } => photo::run(command).await,
         Command::Worker { command } => worker::run(command).await,
+        Command::Ftp { command } => ftp::run(command).await,
         Command::Db { command } => db::run(command).await,
         Command::Openapi => {
             println!("{}", crate::web::openapi_json());
@@ -122,9 +129,9 @@ async fn run(command: Command) -> anyhow::Result<()> {
 
 impl Command {
     /// The single list of commands that need `--yes` (or a typed `yes` on a
-    /// terminal): `fixtures`, the data-dropping migrations and `worker
-    /// revoke`. Returns the
-    /// gate and a description of what it guards.
+    /// terminal): `fixtures`, the data-dropping migrations, `worker
+    /// revoke` and `ftp revoke`. Returns the gate and a description of what
+    /// it guards.
     pub(crate) fn destructive(&self) -> Option<(&Confirm, String)> {
         match self {
             Self::Fixtures { confirm } => Some((
@@ -133,6 +140,7 @@ impl Command {
             )),
             Self::Migrate { command: Some(m) } => m.destructive(),
             Self::Worker { command } => command.destructive(),
+            Self::Ftp { command } => command.destructive(),
             _ => None,
         }
     }

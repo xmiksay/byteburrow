@@ -9,6 +9,7 @@ pub mod crypto;
 pub mod entity;
 pub mod face;
 pub mod face_match;
+pub mod ftp;
 pub mod geo;
 pub mod ignore;
 pub mod inotify;
