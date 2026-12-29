@@ -1369,7 +1369,7 @@
           {
             "name": "keyword",
             "in": "query",
-            "description": "Only photos with a keyword containing this text (case-insensitive).",
+            "description": "Only photos with a keyword containing this text, normalised like\nthe stored keywords (lowercased, symbols dropped, spaces collapsed).",
             "required": false,
             "schema": {
               "type": "string"
@@ -1438,7 +1438,7 @@
           {
             "name": "keyword",
             "in": "query",
-            "description": "Only photos with a keyword containing this text (case-insensitive).",
+            "description": "Only photos with a keyword containing this text, normalised like\nthe stored keywords (lowercased, symbols dropped, spaces collapsed).",
             "required": false,
             "schema": {
               "type": "string"
@@ -1518,7 +1518,7 @@
           {
             "name": "keyword",
             "in": "query",
-            "description": "Only photos with a keyword containing this text (case-insensitive).",
+            "description": "Only photos with a keyword containing this text, normalised like\nthe stored keywords (lowercased, symbols dropped, spaces collapsed).",
             "required": false,
             "schema": {
               "type": "string"
@@ -1609,7 +1609,7 @@
           {
             "name": "keyword",
             "in": "query",
-            "description": "Only photos with a keyword containing this text (case-insensitive).",
+            "description": "Only photos with a keyword containing this text, normalised like\nthe stored keywords (lowercased, symbols dropped, spaces collapsed).",
             "required": false,
             "schema": {
               "type": "string"

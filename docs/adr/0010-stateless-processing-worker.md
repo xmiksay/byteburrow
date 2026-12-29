@@ -549,7 +549,8 @@ a worker whose models fail to load never announces it. Details: ADR 0020 "Implem
    and an empty part keeps what was stored. `photo.keywords`, never
    written, is dropped (migration `m20261229_000006_drop_photo_keywords`);
    the photo API reads keywords and colours from `meta` and filters its
-   listings by `?keyword=` (substring of any keyword, case-insensitive) and
+   listings by `?keyword=` (substring of any keyword, the query normalised
+   like the keywords — `normalize_keyword`; nothing left is no filter) and
    `?color=` (a palette name, 400 otherwise), scoped by `ContentAccess` as
    before.
 7. **Backfill**: images stored before `analyze` existed get it from the

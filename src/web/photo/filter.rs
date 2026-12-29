@@ -3,7 +3,9 @@
 
 use std::collections::HashMap;
 
-use byteburrow_worker::api::{COLORS_CUSTOM_KEY, ColorShare, MAX_KEYWORD_CHARS, is_palette_color};
+use byteburrow_worker::api::{
+    COLORS_CUSTOM_KEY, ColorShare, MAX_KEYWORD_CHARS, is_palette_color, normalize_keyword,
+};
 use sea_orm::sea_query::{Condition, Expr};
 use sea_orm::{ColumnTrait, ConnectionTrait, DbErr, EntityTrait, QueryFilter};
 use serde::{Deserialize, Serialize};
@@ -15,7 +17,8 @@ use crate::web::{ApiError, bad_request};
 #[derive(Debug, Default, Deserialize, utoipa::IntoParams)]
 #[into_params(parameter_in = Query)]
 pub struct PhotoFilter {
-    /// Only photos with a keyword containing this text (case-insensitive).
+    /// Only photos with a keyword containing this text, normalised like
+    /// the stored keywords (lowercased, symbols dropped, spaces collapsed).
     pub keyword: Option<String>,
     /// Only photos with this dominant colour (a palette name, e.g. `blue`).
     pub color: Option<String>,
@@ -26,17 +29,19 @@ impl PhotoFilter {
     /// keyword longer than any stored one can be.
     pub(super) fn condition(&self) -> Result<Condition, ApiError> {
         let mut cond = Condition::all();
-        let keyword = self.keyword.as_deref().map(str::trim).unwrap_or_default();
+        let keyword = self.keyword.as_deref().unwrap_or_default().trim();
         if keyword.chars().count() > MAX_KEYWORD_CHARS {
             return Err(bad_request(format!(
                 "Keyword longer than {MAX_KEYWORD_CHARS} characters"
             )));
         }
-        if !keyword.is_empty() {
+        // Normalised like the stored keywords, so `Sandy  Beach!` finds
+        // `sandy beach`; nothing left (blank, symbols only) is no filter.
+        if let Some(keyword) = normalize_keyword(keyword) {
             cond = cond.add(Expr::cust_with_values(
                 r#""photo"."hash" IN (SELECT m.hash FROM meta m WHERE EXISTS
                      (SELECT 1 FROM unnest(m.keywords) k WHERE strpos(k, $1) > 0))"#,
-                [keyword.to_lowercase()],
+                [keyword],
             ));
         }
         if let Some(color) = self.color.as_deref().filter(|c| !c.is_empty()) {
@@ -162,6 +167,11 @@ mod tests {
             color: Some(String::new()),
         };
         assert!(blank.condition().unwrap().is_empty());
+        let symbols = PhotoFilter {
+            keyword: Some("!?".into()),
+            color: None,
+        };
+        assert!(symbols.condition().unwrap().is_empty());
         let both = PhotoFilter {
             keyword: Some("Beach".into()),
             color: Some("sky blue".into()),

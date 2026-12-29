@@ -335,6 +335,11 @@ fn photos_carry_their_analysis_and_filter_by_keyword_and_colour() {
             hashes(&listed(db, &auth, "?keyword=%20sea%20").await.1),
             [hex[0].clone()]
         );
+        // Normalised like stored keywords: case, inner spaces, symbols.
+        assert_eq!(
+            hashes(&listed(db, &auth, "?keyword=Sandy%20%20Beach!").await.1),
+            [hex[0].clone()]
+        );
         assert_eq!(
             hashes(&listed(db, &auth, "?color=green").await.1),
             [hex[1].clone()]
@@ -365,11 +370,14 @@ fn photos_carry_their_analysis_and_filter_by_keyword_and_colour() {
             listed(db, &auth, "?color=chartreuse").await.0,
             StatusCode::BAD_REQUEST
         );
-        // `%` and `_` are no wildcards.
+        // `%` and `_` are no wildcards: normalised away, `f%t` is `ft`,
+        // which no keyword contains (`forest` would match `f%t` as a pattern).
         assert_eq!(
-            hashes(&listed(db, &auth, "?keyword=%25").await.1),
+            hashes(&listed(db, &auth, "?keyword=f%25t").await.1),
             Vec::<String>::new()
         );
+        // Symbols only normalise to nothing: no keyword filter.
+        assert_eq!(hashes(&listed(db, &auth, "?keyword=%25").await.1), every);
 
         // Scoped as before: a stranger finds nothing, filter or not.
         let other = bearer(db, &stranger).await;

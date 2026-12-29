@@ -2823,7 +2823,10 @@ export interface operations {
     list_photos: {
         parameters: {
             query?: {
-                /** @description Only photos with a keyword containing this text (case-insensitive). */
+                /**
+                 * @description Only photos with a keyword containing this text, normalised like
+                 *     the stored keywords (lowercased, symbols dropped, spaces collapsed).
+                 */
                 keyword?: string;
                 /** @description Only photos with this dominant colour (a palette name, e.g. `blue`). */
                 color?: string;
@@ -2857,7 +2860,10 @@ export interface operations {
     list_by_year: {
         parameters: {
             query?: {
-                /** @description Only photos with a keyword containing this text (case-insensitive). */
+                /**
+                 * @description Only photos with a keyword containing this text, normalised like
+                 *     the stored keywords (lowercased, symbols dropped, spaces collapsed).
+                 */
                 keyword?: string;
                 /** @description Only photos with this dominant colour (a palette name, e.g. `blue`). */
                 color?: string;
@@ -2894,7 +2900,10 @@ export interface operations {
     list_by_year_month: {
         parameters: {
             query?: {
-                /** @description Only photos with a keyword containing this text (case-insensitive). */
+                /**
+                 * @description Only photos with a keyword containing this text, normalised like
+                 *     the stored keywords (lowercased, symbols dropped, spaces collapsed).
+                 */
                 keyword?: string;
                 /** @description Only photos with this dominant colour (a palette name, e.g. `blue`). */
                 color?: string;
@@ -2933,7 +2942,10 @@ export interface operations {
     list_by_year_month_day: {
         parameters: {
             query?: {
-                /** @description Only photos with a keyword containing this text (case-insensitive). */
+                /**
+                 * @description Only photos with a keyword containing this text, normalised like
+                 *     the stored keywords (lowercased, symbols dropped, spaces collapsed).
+                 */
                 keyword?: string;
                 /** @description Only photos with this dominant colour (a palette name, e.g. `blue`). */
                 color?: string;

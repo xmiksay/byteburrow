@@ -20,7 +20,8 @@ const BACKFILL_PAGE: i64 = 500;
 
 /// Queue `analyze` for every referenced image (the thumbnail types) that
 /// has no `analyze` task, in keyset pages; returns how many hashes were
-/// queued. Like the face backfill (`face::backfill`).
+/// visited (an unreferenced one is skipped, not queued). Like the face
+/// backfill (`face::backfill`).
 pub async fn backfill(db: &DatabaseConnection) -> anyhow::Result<usize> {
     #[derive(FromQueryResult)]
     struct Hash {
