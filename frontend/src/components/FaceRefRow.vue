@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed } from 'vue'
 import { BadgeCheck, Undo2 } from '@lucide/vue'
+import FaceCrop from './FaceCrop.vue'
 import type { Contact, FaceRef } from '../api'
 
 const props = defineProps<{
@@ -38,7 +39,12 @@ const onAssign = (event: Event) => {
 
 <template>
   <tr>
-    <td><span class="mono">#{{ face.id }} · idx {{ face.face_index }}</span></td>
+    <td>
+      <div class="face-cell" :title="face.id">
+        <FaceCrop :face="face" :size="48" />
+        <span class="mono">idx {{ face.face_index }}</span>
+      </div>
+    </td>
     <td><span class="hash" :title="face.hash">{{ face.hash.slice(0, 12) }}…</span></td>
     <td>
       <span class="hash">{{ box }}</span>
@@ -104,6 +110,12 @@ const onAssign = (event: Event) => {
   font-family: monospace;
   font-size: 0.8125rem;
   color: var(--text-secondary);
+}
+
+.face-cell {
+  display: flex;
+  align-items: center;
+  gap: 8px;
 }
 
 .assign-select {

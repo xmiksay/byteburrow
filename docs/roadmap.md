@@ -110,7 +110,8 @@ Phase 2 is complete.
       `faces` kind (YuNet + SFace on tract, pinned SHA-256-checked model
       downloads, optional FaceONNX), `face` + `face_embedding` with a
       partial HNSW index per model, SQL matching, batched re-match,
-      clustering and the "Who is this?" cluster API (ADR 0020 Validated).
+      clustering and the "Who is this?" cluster API and SPA screen (`/who`)
+      (ADR 0020 Validated).
    4. #121 colours and keywords (llama.cpp).
 2. #95 **Nextcloud-compatible photo-sync endpoint** (ADR 0017).
 3. #96 **FTP for scanners** (ADR 0018).

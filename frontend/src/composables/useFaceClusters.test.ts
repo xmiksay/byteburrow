@@ -1,0 +1,145 @@
+import { describe, it, expect, afterEach, vi } from 'vitest'
+import { useFaceClusters, CLUSTERS_PER_PAGE, SAMPLE_FACES } from './useFaceClusters'
+import { faceService } from '../services/face'
+import type { FaceCluster, FaceRef, Page } from '../api'
+
+const uuid = (n: number) => `0193f6a0-7c1e-7d2a-9b3c-${n.toString().padStart(12, '0')}`
+const CONTACT = uuid(900)
+
+const face = (n: number, cluster: string): FaceRef => ({
+  id: uuid(n),
+  hash: 'ab'.repeat(32),
+  face_index: 0,
+  bbox: { x: 0.1, y: 0.1, w: 0.2, h: 0.2 },
+  score: 0.9,
+  confirmed: false,
+  pinned: false,
+  cluster_id: cluster,
+})
+
+const cluster = (n: number, size: number, sample = size): FaceCluster => ({
+  id: uuid(n),
+  size,
+  faces: Array.from({ length: sample }, (_, i) => face(n * 100 + i, uuid(n))),
+})
+
+const page = (items: FaceCluster[], total = items.length, p = 1): Page<FaceCluster> => ({
+  items,
+  page: p,
+  per_page: CLUSTERS_PER_PAGE,
+  total,
+  total_pages: Math.ceil(total / CLUSTERS_PER_PAGE),
+})
+
+async function loaded(items: FaceCluster[], total = items.length) {
+  const list = vi.spyOn(faceService, 'getClusters').mockResolvedValue(page(items, total))
+  const c = useFaceClusters()
+  await c.load(1)
+  return { c, list }
+}
+
+describe('useFaceClusters', () => {
+  afterEach(() => {
+    vi.restoreAllMocks()
+  })
+
+  it('loads a page with the sample size', async () => {
+    const { c, list } = await loaded([cluster(1, 3), cluster(2, 2)])
+    expect(list).toHaveBeenCalledWith(1, CLUSTERS_PER_PAGE, SAMPLE_FACES)
+    expect(c.clusters.value.map((x) => x.size)).toEqual([3, 2])
+    expect(c.total.value).toBe(2)
+    expect(c.error.value).toBeNull()
+  })
+
+  it('reports a failed load', async () => {
+    vi.spyOn(faceService, 'getClusters').mockRejectedValue(new Error('boom'))
+    const c = useFaceClusters()
+    await c.load()
+    expect(c.error.value).toContain('boom')
+    expect(c.loading.value).toBe(false)
+  })
+
+  it('drops a named cluster and returns the count', async () => {
+    const a = cluster(1, 3)
+    const { c } = await loaded([a, cluster(2, 2)])
+    const nameMock = vi
+      .spyOn(faceService, 'nameCluster')
+      .mockResolvedValue({ contact_id: CONTACT, named: 3 })
+
+    expect(await c.name(a, CONTACT)).toBe(3)
+    expect(nameMock).toHaveBeenCalledWith(a.id, CONTACT)
+    expect(c.clusters.value.map((x) => x.id)).toEqual([uuid(2)])
+    expect(c.total.value).toBe(1)
+    expect(c.busyId.value).toBeNull()
+  })
+
+  it('creates the contact before naming with it', async () => {
+    const a = cluster(1, 2)
+    const { c } = await loaded([a])
+    const created = { id: CONTACT, name: 'Alice', confirmed_faces: 0, total_faces: 0 }
+    const create = vi.spyOn(faceService, 'createContact').mockResolvedValue(created)
+    const nameMock = vi
+      .spyOn(faceService, 'nameCluster')
+      .mockResolvedValue({ contact_id: CONTACT, named: 2 })
+
+    expect(await c.nameAsNew(a, '  Alice ')).toEqual(created)
+    expect(create).toHaveBeenCalledWith({ name: 'Alice' })
+    expect(nameMock).toHaveBeenCalledWith(a.id, CONTACT)
+    expect(c.clusters.value).toEqual([])
+  })
+
+  it('keeps the cluster and clears busy when naming fails', async () => {
+    const a = cluster(1, 2)
+    const { c } = await loaded([a])
+    vi.spyOn(faceService, 'nameCluster').mockRejectedValue(new Error('403'))
+
+    await expect(c.name(a, CONTACT)).rejects.toThrow('403')
+    expect(c.clusters.value).toHaveLength(1)
+    expect(c.busyId.value).toBeNull()
+  })
+
+  it('removes a face from the sample and shrinks the cluster', async () => {
+    const a = cluster(1, 3)
+    const { c } = await loaded([a])
+    const remove = vi.spyOn(faceService, 'removeFromCluster').mockResolvedValue(a.faces[0]!)
+
+    await c.removeFace(a, a.faces[0]!.id)
+    expect(remove).toHaveBeenCalledWith(a.id, a.faces[0]!.id)
+    expect(c.clusters.value[0]!.size).toBe(2)
+    expect(c.clusters.value[0]!.faces.map((f) => f.id)).toEqual([a.faces[1]!.id, a.faces[2]!.id])
+  })
+
+  it('drops a cluster whose last face is removed', async () => {
+    const a = cluster(1, 1)
+    const { c } = await loaded([a, cluster(2, 2)])
+    vi.spyOn(faceService, 'removeFromCluster').mockResolvedValue(a.faces[0]!)
+
+    await c.removeFace(a, a.faces[0]!.id)
+    expect(c.clusters.value.map((x) => x.id)).toEqual([uuid(2)])
+    expect(c.total.value).toBe(1)
+  })
+
+  it('refetches when the shown sample runs out but the cluster has more faces', async () => {
+    const a = cluster(1, 5, 1)
+    const { c, list } = await loaded([a])
+    vi.spyOn(faceService, 'removeFromCluster').mockResolvedValue(a.faces[0]!)
+    list.mockResolvedValue(page([cluster(1, 4)]))
+
+    await c.removeFace(a, a.faces[0]!.id)
+    expect(list).toHaveBeenCalledTimes(2)
+    expect(c.clusters.value[0]!.size).toBe(4)
+  })
+
+  it('refills from the server once the page is emptied but more remain', async () => {
+    const a = cluster(1, 2)
+    const { c, list } = await loaded([a], CLUSTERS_PER_PAGE + 1)
+    c.page.value = 2
+    vi.spyOn(faceService, 'nameCluster').mockResolvedValue({ contact_id: CONTACT, named: 2 })
+    list.mockResolvedValue(page([cluster(3, 2)], CLUSTERS_PER_PAGE, 1))
+
+    await c.name(a, CONTACT)
+    // One cluster fewer: the last page is now page 1.
+    expect(list).toHaveBeenLastCalledWith(1, CLUSTERS_PER_PAGE, SAMPLE_FACES)
+    expect(c.clusters.value.map((x) => x.id)).toEqual([uuid(3)])
+  })
+})

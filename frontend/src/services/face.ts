@@ -3,7 +3,9 @@ import type {
   AssignFaceRequest,
   Contact,
   CreateContactRequest,
+  FaceCluster,
   FaceRef,
+  NameClusterResponse,
   Page,
   RenameContactRequest,
 } from '../api'
@@ -13,6 +15,7 @@ export interface FaceRefFilters {
   contact_id?: string
   confirmed?: boolean
   unassigned?: boolean
+  cluster_id?: string
 }
 
 export const faceService = {
@@ -53,6 +56,37 @@ export const faceService = {
 
   withdrawFace(id: string): Promise<{ message: string }> {
     return unwrap(client.DELETE('/api/face/refs/{id}/confirm', { params: { path: { id } } }))
+  },
+
+  /** Clusters of unknown faces, largest first, with up to `sample` faces each. */
+  getClusters(page = 1, perPage = 50, sample = 6): Promise<Page<FaceCluster>> {
+    return unwrap(
+      client.GET('/api/face/clusters', { params: { query: { page, per_page: perPage, sample } } }),
+    )
+  },
+
+  /** Confirm every face of a cluster (that the caller may change) as `contactId`. */
+  nameCluster(id: string, contactId: string): Promise<NameClusterResponse> {
+    return unwrap(
+      client.POST('/api/face/clusters/{id}/name', {
+        params: { path: { id } },
+        body: { contact_id: contactId },
+      }),
+    )
+  },
+
+  /** "Not this person": pin the face without a contact, out of the cluster. */
+  removeFromCluster(id: string, faceId: string): Promise<FaceRef> {
+    return unwrap(
+      client.DELETE('/api/face/clusters/{id}/faces/{face_id}', {
+        params: { path: { id, face_id: faceId } },
+      }),
+    )
+  },
+
+  /** Queue a re-clustering (admin); it runs in the background (202 Accepted). */
+  refreshClusters(): Promise<{ message: string }> {
+    return unwrap(client.POST('/api/face/clusters/refresh'))
   },
 
   /** Queue a full re-match; it runs in the background (202 Accepted). */
