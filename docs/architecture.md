@@ -85,12 +85,14 @@ Deep reference for ByteBurrow's module layout, request flow, and key patterns. S
     reachable storage — or, for share-only storages, each outermost share
     root, always as `Storage (folder)` — as a path-safe, unique, stably
     ordered folder; writes at the top level are 403, `MKCOL` of an existing
-    folder 405; below a folder the shared DAV handlers run on its mount);
+    folder 405 (decision 4 as amended); below a folder the shared DAV handlers run on its mount);
     `chunked.rs` + `chunk_dir.rs` + `chunk_list.rs` (chunked upload v2 at
     `/remote.php/dav/uploads/{user}/{id}/`: MKCOL with `Destination`, at most
-    8 pending per user (507), numbered chunk PUTs streamed to
+    8 pending per user (507), chunk PUTs numbered 1..=10000 (at most 10000
+    chunks, 507) streamed to
     `.byteburrow-upload-nc-{user}-{id}` in the target storage's root (part
-    files removed by a drop guard), `PROPFIND` lists the chunks for resuming,
+    files removed by a drop guard; temp names resolve `NotFound` in
+    `Storage`, so no other door reads or removes them), `PROPFIND` lists the chunks for resuming,
     `MOVE .file` requires `OC-Total-Length`, checks it and
     `MAX_UPLOAD_BYTES` and streams the concatenated chunks — length-checked
     to the end — into `Storage::put`; stale upload directories swept after

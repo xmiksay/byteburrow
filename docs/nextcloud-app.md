@@ -44,7 +44,10 @@ The app's root lists one folder per storage (named after the storage; a
 storage you only reach through shares appears as each shared folder,
 named `Storage (folder)`). The root itself is **read-only**: creating,
 uploading, renaming or deleting at the top level fails with *"The top
-level is read-only …"* (HTTP 403).
+level is read-only …"* (HTTP 403). The one exception: creating a folder
+that already exists at the top level answers 405 ("already exists"), as
+for any existing folder — the app creates each segment of its upload
+path and goes on at a 405; nothing is created.
 
 The folder names stay the same while the storages and shared folders keep
 their names. **Renaming a storage or a shared folder renames its
@@ -108,5 +111,11 @@ assembly; the difference should be a few MB at most.
   refused with 413.
 - At most 8 chunked uploads per user may be pending at once; a further one
   is refused with 507 until one finishes, is cancelled or is swept.
+- An upload holds at most 10000 chunks, numbered 1 to 10000 as in
+  Nextcloud (a chunk number outside that range is a 400). With the app's
+  chunk size that is far above any video.
+- The `.byteburrow-upload-nc-…` directories are not files of the storage:
+  web UI, REST and WebDAV neither list, read nor delete them (404), not
+  even for a user who has the whole storage.
 - The file's modification time is the upload time (`X-OC-MTime` is
   ignored); photo dates come from EXIF.

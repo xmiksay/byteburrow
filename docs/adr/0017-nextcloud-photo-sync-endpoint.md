@@ -49,6 +49,13 @@ apps) is unnecessary for photo sync.
    unique and path-safe; the mapping is stable). The root itself is
    read-only: PUT/MKCOL/MOVE/DELETE at the top level → 403. Everything below a
    storage folder is that storage, with the usual ADR 0005 authorization.
+   *Amended 2026-12-29, approved by the user:* `MKCOL` of a top-level folder
+   that **exists** is 405 ("already exists", RFC 4918's answer for an
+   existing collection) — the app creates every segment of its upload path
+   with `MKCOL` and takes 405 as "exists, go on", while a 403 would abort
+   the upload. Nothing is created, so the root stays read-only; every other
+   write at the top level (incl. `MKCOL` of a folder that does not exist)
+   stays 403.
    The app's upload folder must therefore be chosen once inside a storage
    (e.g. `/Family/Photos`); the default `/InstantUpload` fails with a clear
    403 and the setup docs say so. No per-user configuration.
@@ -69,7 +76,10 @@ Status stays **Proposed**: the code and its integration tests are in, but
 validation awaits the manual phone test of [docs/nextcloud-app.md](../nextcloud-app.md)
 (the "To validate" list above). Android only for now — the iOS app
 (different `User-Agent`, possibly other PROPFIND properties and chunk
-sizes) is checked once Android is validated.
+sizes) is checked once Android is validated. Check in particular whether
+it sends `Destination` with the chunk upload's `MKCOL`: ByteBurrow needs
+it there to place the upload directory on the target storage and answers
+400 without it (the Android app sends it).
 
 - **Module** `src/web/nextcloud/`, merged at the server root: `ocs.rs`
   (`/status.php`, `/ocs/{v1,v2}.php/cloud/{capabilities,user}` — JSON for
@@ -128,13 +138,8 @@ sizes) is checked once Android is validated.
   top level — and a write into a top-level folder that does not exist,
   like the app's default `/InstantUpload` — are 403 with a message saying
   to pick a folder inside a storage; `MKCOL` of a top-level folder that
-  exists is 405 ("already exists", like any collection). **This is the one
-  place where the implementation departs from the wording of decision 4
-  ("MKCOL at the top level → 403")**: nothing is created, so the root stays
-  read-only, but the app creates every segment of its upload path with
-  `MKCOL` and takes 405 — RFC 4918's answer for an existing collection —
-  as "exists, go on", while a 403 would abort its upload. It awaits the
-  user's sign-off with the phone test.
+  exists is 405 ("already exists", like any collection), as decision 4's
+  2026-12-29 amendment records.
 - **Login Flow v2**: pending logins live in memory (`LoginFlows`: 20-minute
   TTL, at most 256, starts limited to 10 per client network and minute — an
   IPv4 address, an IPv6 /64 —, at most 3 flows still at the sign-in step
@@ -172,10 +177,17 @@ sizes) is checked once Android is validated.
   the upload directory is created **in the root of the target storage**
   (`.byteburrow-upload-nc-{user id}-{upload id}`, a temp name the
   reconcilers skip and listings hide) and chunks never touch memory or a
-  RAM-backed `/tmp`; an `MKCOL` without `Destination` is a 400. Chunks
-  (numeric names — a chunk re-sent under another spelling of its number,
-  `1` for `000001`, replaces the first, so it is never assembled twice —,
-  upload ids `[A-Za-z0-9_-]{1,100}`) stream to a dot-named
+  RAM-backed `/tmp`; an `MKCOL` without `Destination` is a 400. The upload
+  directory is no entry of the storage: `Storage`'s path resolution — the
+  choke point of every read (stat, ranged read, listing, copy source) — and
+  `Storage::remove` answer `NotFound` for any temp name, so no other door
+  (REST, WebDAV, share links) reads or deletes it, not even for a user with
+  the whole storage. Chunks
+  (numbers 1..=10000 as Nextcloud allows, zero-padded to at most 10
+  digits — a chunk re-sent under another spelling of its number,
+  `1` for `000001`, replaces the first, so it is never assembled twice —;
+  a chunk `PUT` that would make an upload hold more than 10000 chunks is
+  507; upload ids `[A-Za-z0-9_-]{1,100}`) stream to a dot-named
   part file renamed into place, so `PROPFIND` (the app's resume check) only
   lists complete chunks; a part file is removed by a drop guard when the
   chunk write fails or the connection drops mid-chunk. `OC-Total-Length`
@@ -187,7 +199,10 @@ sizes) is checked once Android is validated.
   (`chunk_dir::MAX_PENDING`, across storages): a further `MKCOL` is 507
   until one is assembled, cancelled (`DELETE`) or swept, which bounds the
   disk pending chunks can fill (counted before the create, so concurrent
-  `MKCOL`s may slip a few past it — likewise accepted). `MOVE .file` requires `OC-Total-Length`
+  `MKCOL`s may slip a few past it — likewise accepted; each `MKCOL` reads
+  every storage root to count them and to find a restarted upload elsewhere,
+  also accepted for now: storages are few and `MKCOL` comes once per
+  upload). `MOVE .file` requires `OC-Total-Length`
   (from the `MOVE` or recorded from the chunks; without it a gap in the
   chunk numbering would go unseen), compares it with the chunks' total —
   400 on a mismatch — and streams the concatenated chunks (64 KiB reads)
@@ -207,6 +222,9 @@ sizes) is checked once Android is validated.
 
 Validated by (once the phone test passes):
 `tests/integration/nextcloud_integration.rs` (the app's request sequence),
+`tests/integration/nextcloud_limits_integration.rs` (chunk number range,
+upload directories unreachable through REST/WebDAV, failed Basic attempts
+ending in 429),
 `tests/integration/nextcloud_access_integration.rs` (read-only root,
 account / revoked / foreign app passwords, `{user}` mismatch, share
 recipients, nested writable shares, total-length checks, the pending
@@ -214,7 +232,7 @@ upload cap, the escaped device name, stale sweep, a resumed upload
 outliving it, chunks of a revoked share with a Destination elsewhere), unit
 tests in `src/web/nextcloud/` (`chunk_dir_tests.rs`: the bounded assembly
 stream, its length check, the dropped chunk write, re-spelled chunk
-numbers, `touch`; `login_flow_tests.rs`: the per-network and per-user caps) and `src/web/dav/mount_tests.rs`.
+numbers, the 10000-chunk cap, `touch`; `login_flow_tests.rs`: the per-network and per-user caps) and `src/web/dav/mount_tests.rs`.
 
 ## Consequences
 
