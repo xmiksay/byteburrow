@@ -6,7 +6,8 @@
 //! Clusters are recomputed in the background, so a name request carries
 //! the `revision` (a digest of the member ids the caller saw listed) and
 //! is refused with 409 once the cluster's membership changed — a cluster
-//! that grew or merged since is never confirmed wholesale unseen.
+//! that grew or merged since is never confirmed wholesale unseen. The
+//! check and the update are one transaction over the locked members.
 
 use super::{FACE_HASH, FaceResponse, queue_followups, writable_face};
 use crate::auth::Auth;
@@ -15,7 +16,7 @@ use crate::face::sync_face_meta;
 use crate::web::access::ContentAccess;
 use crate::web::{
     ApiError, AppState, ErrorResponse, MessageResponse, Page, Pagination, conflict, forbidden,
-    message, not_found, require_admin, require_contact_exists,
+    internal, message, not_found, require_admin, require_contact_exists,
 };
 use axum::{
     Json,
@@ -25,11 +26,11 @@ use axum::{
 };
 use sea_orm::sea_query::Expr;
 use sea_orm::{
-    ColumnTrait, ConnectionTrait, DbBackend, EntityTrait, PaginatorTrait, QueryFilter, QueryOrder,
-    QuerySelect, Statement,
+    ColumnTrait, ConnectionTrait, DatabaseTransaction, DbBackend, EntityTrait, PaginatorTrait,
+    QueryFilter, QueryOrder, QuerySelect, Statement, TransactionTrait,
 };
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashSet};
 use std::sync::Arc;
 use uuid::Uuid;
 
@@ -188,66 +189,86 @@ pub(super) async fn name_cluster_handler(
     let contact_id = payload.contact_id;
     require_contact_exists(contact_id, &state.db).await?;
     let mut access = ContentAccess::load(&auth, &state.db).await?;
-    let mut current = face::Entity::find()
-        .select_only()
-        .column_as(Expr::cust(REVISION), "revision")
-        .filter(face::Column::ClusterId.eq(id));
-    if let Some(f) = access.hash_filter(FACE_HASH, false) {
-        current = current.filter(f);
-    }
-    let current = current
-        .into_tuple::<Option<String>>()
-        .one(&state.db)
+    // Who may change what is decided first, on the pool (share roots may
+    // resolve through the filesystem); the cluster's membership only in the
+    // transaction below.
+    let writable: HashSet<Uuid> = visible(&mut access, &state, id, None, true)
         .await?
-        .flatten();
-    if current.is_some_and(|r| r != payload.revision) {
-        return Err(conflict(
-            "The cluster changed since it was listed; reload it",
-        ));
+        .iter()
+        .map(|f| f.id)
+        .collect();
+    let readable = !writable.is_empty()
+        || !visible(&mut access, &state, id, Some(1), false)
+            .await?
+            .is_empty();
+    let changed = || conflict("The cluster changed since it was listed; reload it");
+    let txn = state.db.begin().await?;
+    // The members the caller sees, locked: a clustering run can no longer
+    // move them, and the revision is of exactly these rows — a face that
+    // joined since the listing changes it (409) instead of being confirmed
+    // unseen.
+    let mut members = face::Entity::find()
+        .select_only()
+        .column(face::Column::Id)
+        .filter(face::Column::ClusterId.eq(id))
+        .order_by_asc(face::Column::Id)
+        .lock_exclusive();
+    if let Some(f) = access.hash_filter(FACE_HASH, false) {
+        members = members.filter(f);
     }
-    let writable = visible(&mut access, &state, id, None, true).await?;
+    let members: Vec<Uuid> = members.into_tuple().all(&txn).await?;
+    if !members.is_empty() && revision(&txn, &members).await? != payload.revision {
+        return Err(changed());
+    }
     if writable.is_empty() {
-        return Err(
-            if visible(&mut access, &state, id, Some(1), false)
-                .await?
-                .is_empty()
-            {
-                not_found("Cluster", id)
-            } else {
-                forbidden("No write access to the faces of this cluster")
-            },
-        );
+        return Err(if readable {
+            forbidden("No write access to the faces of this cluster")
+        } else {
+            not_found("Cluster", id)
+        });
     }
-    // The revision check and this update are not one snapshot: a
-    // clustering run in between may move every face out, then nothing was
-    // named and the caller reloads.
-    let ids: Vec<Uuid> = writable.iter().map(|f| f.id).collect();
-    let named = state
-        .db
+    let ids: Vec<Uuid> = members
+        .into_iter()
+        .filter(|m| writable.contains(m))
+        .collect();
+    let named = txn
         .query_all_raw(Statement::from_sql_and_values(
             DbBackend::Postgres,
             "UPDATE face SET contact_id = $2, confirmed = true, pinned = true, cluster_id = NULL \
-             WHERE id = ANY($1) AND cluster_id = $3 RETURNING hash",
-            [ids.into(), contact_id.into(), id.into()],
+             WHERE id = ANY($1) RETURNING hash",
+            [ids.into(), contact_id.into()],
         ))
         .await?;
+    // A clustering run moved every face out before the lock: nothing named.
     if named.is_empty() {
-        return Err(conflict(
-            "The cluster changed since it was listed; reload it",
-        ));
+        return Err(changed());
     }
     let hashes: BTreeSet<Vec<u8>> = named
         .iter()
         .map(|r| r.try_get::<Vec<u8>>("", "hash"))
         .collect::<Result<_, _>>()?;
     for hash in &hashes {
-        sync_face_meta(&state.db, hash, false).await?;
+        sync_face_meta(&txn, hash, false).await?;
     }
+    txn.commit().await?;
     queue_followups(&state, true).await?;
     Ok(Json(NameClusterResponse {
         contact_id,
         named: named.len(),
     }))
+}
+
+/// [`REVISION`] of the faces `ids`, sorted.
+async fn revision(txn: &DatabaseTransaction, ids: &[Uuid]) -> Result<String, ApiError> {
+    let row = txn
+        .query_one_raw(Statement::from_sql_and_values(
+            DbBackend::Postgres,
+            "SELECT md5(string_agg(id::text, ',' ORDER BY id)) AS r FROM unnest($1::uuid[]) AS id",
+            [ids.to_vec().into()],
+        ))
+        .await?
+        .ok_or_else(|| internal("no revision row"))?;
+    Ok(row.try_get("", "r")?)
 }
 
 /// Remove a face from its cluster: "not this person, not anyone known" —
