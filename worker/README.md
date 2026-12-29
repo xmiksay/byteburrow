@@ -200,7 +200,8 @@ never holds up thumbnails, metadata or faces. A worker with an LLM takes
 one `analyze` task at a time (`waits: 1` in its hello). A task cancelled
 by core, or orphaned by a dropped connection, skips its LLM call if it has
 not started; a call already in flight runs out (at most `LLM_TIMEOUT_SECS`)
-and its result is not posted. Images stored
+and its result is not posted; a late event of a cancelled run never
+touches the same task assigned again. Images stored
 before the op existed get their `analyze` task from core's one-off
 `analyze_backfill`.
 

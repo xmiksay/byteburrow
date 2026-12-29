@@ -137,6 +137,12 @@ fn keyword_lists_are_found_amid_prose_and_fences() {
     // An empty array is a valid "nothing sure": no keywords, not a failure.
     assert_eq!(parse_keywords("[]"), Some(vec![]));
     assert_eq!(parse_keywords("Not sure.\n```json\n[ ]\n```"), Some(vec![]));
+    // The first JSON array wins: an empty one in prose means no keywords even
+    // if a list follows — accepted, no keyword beats a doubtful one.
+    assert_eq!(
+        parse_keywords(r#"Nothing certain: []. Maybe ["cat"]?"#),
+        Some(vec![])
+    );
     for none in ["", "no list", "[1, 2]", "[\"\"]", "[\"unterminated"] {
         assert_eq!(parse_keywords(none), None, "{none}");
     }

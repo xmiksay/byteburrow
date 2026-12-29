@@ -23,14 +23,20 @@ use crate::ops::{Op, OpError, Staged, Wait};
 /// gone (cancelled, or its session ended).
 pub(super) type Live = oneshot::Sender<()>;
 /// The task's end of [`Live`]; nothing is ever sent, only dropped.
-type Alive = oneshot::Receiver<()>;
+pub(super) type Alive = oneshot::Receiver<()>;
 
-/// What a spawned task tells its session.
+/// A running task in its session: its run number and its [`Live`] handle.
+pub(super) struct Running {
+    pub(super) run: u64,
+    pub(super) _live: Live,
+}
+
+/// What a spawned task tells its session, with its run number.
 pub(super) enum Event {
     /// Its CPU work is done; it now waits on another service.
-    Waiting(Uuid),
+    Waiting(Uuid, u64),
     /// It finished.
-    Done(Uuid, Result<(), OpError>),
+    Done(Uuid, u64, Result<(), OpError>),
 }
 
 /// The process-wide bounds: `cpu` for running ops (`capacity`), `wait`
@@ -48,6 +54,7 @@ pub(super) struct Permits {
 pub(super) fn spawn(
     op: Arc<dyn Op>,
     task: Assignment,
+    run: u64,
     http: Arc<CoreHttp>,
     permits: Permits,
     done: mpsc::UnboundedSender<Event>,
@@ -58,7 +65,7 @@ pub(super) fn spawn(
         // The semaphores are never closed; should one be, report a retry.
         let closed = || OpError::retryable("worker shutting down");
         let Ok(permit) = permits.cpu.acquire_owned().await else {
-            let _ = done.send(Event::Done(task_id, Err(closed())));
+            let _ = done.send(Event::Done(task_id, run, Err(closed())));
             return;
         };
         let core = http.clone();
@@ -78,7 +85,7 @@ pub(super) fn spawn(
                 // Reported waiting only once its call can run: a task
                 // queued behind another wait still counts as busy.
                 Some(permit) => {
-                    let _ = done.send(Event::Waiting(task_id));
+                    let _ = done.send(Event::Waiting(task_id, run));
                     finish(wait, task_id, http, permit, alive).await
                 }
                 None if permits.wait.is_closed() => Err(closed()),
@@ -88,7 +95,7 @@ pub(super) fn spawn(
                 }
             },
         };
-        let _ = done.send(Event::Done(task_id, outcome));
+        let _ = done.send(Event::Done(task_id, run, outcome));
     });
     live
 }
@@ -108,8 +115,8 @@ pub(super) async fn wait_permit(
 }
 
 /// Run an op's `wait` on a blocking thread, holding `permit`, and post the
-/// output unless the task is gone by then.
-async fn finish(
+/// output — neither once the task is gone.
+pub(super) async fn finish(
     wait: Wait,
     task_id: Uuid,
     http: Arc<CoreHttp>,
@@ -118,6 +125,9 @@ async fn finish(
 ) -> Result<(), OpError> {
     tokio::task::spawn_blocking(move || {
         let _permit = permit;
+        if gone(&mut alive) {
+            return Err(OpError::lease_lost("the task is gone"));
+        }
         let output = wait();
         if gone(&mut alive) {
             return Err(OpError::lease_lost("the task is gone"));

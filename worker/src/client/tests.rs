@@ -65,9 +65,114 @@ async fn a_gone_task_skips_its_wait_and_leaves_the_permit() {
         async move { spawn::wait_permit(&wait, &mut alive).await.is_some() }
     });
     tokio::task::yield_now().await;
+    assert!(!queued.is_finished(), "queued behind the held permit");
     drop(live);
     assert!(!queued.await.unwrap());
     drop(held);
     let (_live, mut next) = tokio::sync::oneshot::channel::<()>();
     assert!(spawn::wait_permit(&wait, &mut next).await.is_some());
+}
+
+#[test]
+fn a_late_event_of_a_cancelled_run_leaves_the_new_run_alone() {
+    let task_id = Uuid::from_u128(7);
+    let mut running = HashMap::new();
+    let (live, _alive) = tokio::sync::oneshot::channel();
+    running.insert(
+        task_id,
+        Running {
+            run: 1,
+            _live: live,
+        },
+    );
+    assert!(current(&running, task_id, 1));
+    // Cancelled, then assigned again: run 2.
+    running.remove(&task_id);
+    let (live, _alive) = tokio::sync::oneshot::channel();
+    running.insert(
+        task_id,
+        Running {
+            run: 2,
+            _live: live,
+        },
+    );
+    assert!(!current(&running, task_id, 1), "run 1's late Done is stale");
+    assert!(current(&running, task_id, 2));
+    assert!(!current(&running, Uuid::from_u128(8), 2));
+}
+
+/// A wait whose output is a (valid) empty analyze result; `called` records
+/// that it ran, `then` runs inside it.
+fn wait_step(
+    called: Arc<std::sync::atomic::AtomicBool>,
+    then: impl FnOnce() + Send + 'static,
+) -> crate::ops::Wait {
+    Box::new(move || {
+        called.store(true, std::sync::atomic::Ordering::SeqCst);
+        then();
+        crate::ops::Output::Json(crate::api::TaskResult::Analyze(Default::default()))
+    })
+}
+
+#[tokio::test]
+async fn finish_neither_waits_nor_posts_for_a_gone_task() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let quiet = Duration::from_millis(300);
+    let token = secrecy::SecretString::from("bbwrk_test");
+    let wait = Arc::new(Semaphore::new(WAITS));
+    let task_id = Uuid::from_u128(9);
+
+    // Alive throughout: the output is posted (the stub sees the request).
+    let (url, seen) = crate::llm::tests::serve(200, "{}".into(), Duration::ZERO);
+    let http = Arc::new(CoreHttp::new(&url, &token));
+    let (_live, alive) = tokio::sync::oneshot::channel::<()>();
+    let called = Arc::new(AtomicBool::new(false));
+    let permit = wait.clone().acquire_owned().await.unwrap();
+    let posted = spawn::finish(
+        wait_step(called.clone(), || {}),
+        task_id,
+        http,
+        permit,
+        alive,
+    );
+    assert!(posted.await.is_ok());
+    assert!(called.load(Ordering::SeqCst));
+    let (head, _) = seen.recv_timeout(Duration::from_secs(5)).expect("posted");
+    assert!(head.contains(&crate::api::result_path(task_id)), "{head}");
+
+    // Gone before its wait: the wait never runs, nothing is posted.
+    let (url, seen) = crate::llm::tests::serve(200, "{}".into(), Duration::ZERO);
+    let http = Arc::new(CoreHttp::new(&url, &token));
+    let (live, alive) = tokio::sync::oneshot::channel::<()>();
+    drop(live);
+    let called = Arc::new(AtomicBool::new(false));
+    let permit = wait.clone().acquire_owned().await.unwrap();
+    let e = spawn::finish(
+        wait_step(called.clone(), || {}),
+        task_id,
+        http,
+        permit,
+        alive,
+    )
+    .await
+    .unwrap_err();
+    assert!(e.lease_lost);
+    assert!(!called.load(Ordering::SeqCst));
+    assert!(seen.recv_timeout(quiet).is_err(), "nothing posted");
+
+    // Gone during its wait (the session ended mid-call): not posted.
+    let (url, seen) = crate::llm::tests::serve(200, "{}".into(), Duration::ZERO);
+    let http = Arc::new(CoreHttp::new(&url, &token));
+    let (live, alive) = tokio::sync::oneshot::channel::<()>();
+    let called = Arc::new(AtomicBool::new(false));
+    let permit = wait.clone().acquire_owned().await.unwrap();
+    let step = wait_step(called.clone(), move || drop(live));
+    let e = spawn::finish(step, task_id, http, permit, alive)
+        .await
+        .unwrap_err();
+    assert!(e.lease_lost);
+    assert!(called.load(Ordering::SeqCst));
+    assert!(seen.recv_timeout(quiet).is_err(), "nothing posted");
+    // Every permit is back.
+    assert_eq!(wait.available_permits(), WAITS);
 }

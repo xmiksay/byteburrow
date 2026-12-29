@@ -41,7 +41,7 @@ use crate::ops::{Op, OpError};
 
 mod spawn;
 
-use spawn::{Event, Live, Permits, spawn};
+use spawn::{Event, Permits, Running, spawn};
 
 /// How long core gets to answer the hello.
 const WELCOME_TIMEOUT: Duration = Duration::from_secs(10);
@@ -149,8 +149,11 @@ async fn session(
 
     let (done_tx, mut done_rx) = mpsc::unbounded_channel::<Event>();
     // Running tasks; a cancelled one is removed (dropping its `Live`, so it
-    // skips a wait not yet started) and its outcome ignored.
-    let mut running: HashMap<Uuid, Live> = HashMap::new();
+    // skips a wait not yet started) and its outcome ignored. Each spawn gets
+    // a new run number: a cancelled task assigned again is a new run, which
+    // the old run's late events must not touch.
+    let mut running: HashMap<Uuid, Running> = HashMap::new();
+    let mut runs: u64 = 0;
     // The running tasks past their CPU work, waiting on another service.
     let mut waiting: HashSet<Uuid> = HashSet::new();
     let mut beat = tokio::time::interval(heartbeat);
@@ -186,8 +189,9 @@ async fn session(
                         let already = running.contains_key(&task_id);
                         match (admit(already, busy, config.capacity, op.is_some()), op) {
                             (Admit::Run, Some(op)) => {
-                                let live = spawn(op.clone(), task, http.clone(), permits.clone(), done_tx.clone());
-                                running.insert(task_id, live);
+                                runs += 1;
+                                let live = spawn(op.clone(), task, runs, http.clone(), permits.clone(), done_tx.clone());
+                                running.insert(task_id, Running { run: runs, _live: live });
                             }
                             (Admit::Refuse(error), _) => {
                                 send(&mut socket, fail(task_id, &OpError::retryable(error))).await?;
@@ -204,18 +208,22 @@ async fn session(
             }
             Some(event) = done_rx.recv() => {
                 let (task_id, outcome) = match event {
-                    Event::Waiting(task_id) => {
-                        if running.contains_key(&task_id) && waiting.insert(task_id) {
+                    Event::Waiting(task_id, run) => {
+                        if current(&running, task_id, run) && waiting.insert(task_id) {
                             send(&mut socket, WorkerMessage::Waiting { task_id }).await?;
                         }
                         continue;
                     }
-                    Event::Done(task_id, outcome) => (task_id, outcome),
+                    Event::Done(task_id, run, outcome) => {
+                        if !current(&running, task_id, run) {
+                            continue;
+                        }
+                        (task_id, outcome)
+                    }
                 };
                 waiting.remove(&task_id);
-                if running.remove(&task_id).is_some()
-                    && let Err(e) = outcome
-                {
+                running.remove(&task_id);
+                if let Err(e) = outcome {
                     if e.lease_lost {
                         info!(%task_id, error = %e, "Task no longer leased to this worker, dropped");
                     } else {
@@ -241,6 +249,11 @@ enum Admit {
     /// op's result completes it, so the second assign is ignored.
     Duplicate,
     Refuse(&'static str),
+}
+
+/// Whether `run` is the current run of `task_id` (not one cancelled since).
+fn current(running: &HashMap<Uuid, Running>, task_id: Uuid, run: u64) -> bool {
+    running.get(&task_id).is_some_and(|r| r.run == run)
 }
 
 /// The running tasks that count against `capacity`: all but the waiting
