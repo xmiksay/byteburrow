@@ -59,6 +59,9 @@ pub async fn run(config: crate::config::Config) -> anyhow::Result<()> {
         tracing::warn!("Failed to reload WebDAV locks from DB: {e}");
     }
 
+    // Chunked uploads abandoned while the server was down or idle.
+    crate::web::nextcloud::chunk_dir::spawn_sweep(db.clone());
+
     let notify_reload = Arc::new(tokio::sync::Notify::new());
     let inotify_handler = InotifyHandler::new(db.clone(), notify_reload.clone());
 

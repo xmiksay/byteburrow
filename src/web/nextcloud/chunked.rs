@@ -14,7 +14,7 @@ use axum::{
     response::{IntoResponse, Response},
 };
 use std::sync::{Arc, Mutex, OnceLock};
-use std::time::{Duration, Instant, SystemTime};
+use std::time::{Duration, Instant};
 
 use super::auth::NcAuth;
 use super::chunk_dir::{self, Chunk};
@@ -139,7 +139,8 @@ async fn mkcol(
     let (mount, _) = destination(auth, state, user, headers)
         .await?
         .ok_or_else(|| bad_request("MKCOL of an upload needs a Destination header"))?;
-    maybe_sweep(state);
+    // Checked before the create, so concurrent MKCOLs may pass it together:
+    // a few more pending uploads at worst, until the sweep.
     if chunk_dir::pending_others(&state.db, auth.user.id, id).await? >= chunk_dir::MAX_PENDING {
         let msg = format!(
             "{} uploads are already pending; finish or cancel one first",
@@ -155,13 +156,19 @@ async fn mkcol(
             remove_dir(&dir).await;
         }
     }
-    match tokio::fs::create_dir(&target).await {
-        Ok(()) => Ok(StatusCode::CREATED.into_response()),
+    let status = match tokio::fs::create_dir(&target).await {
+        Ok(()) => StatusCode::CREATED,
         Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
-            Ok(StatusCode::METHOD_NOT_ALLOWED.into_response())
+            // A resumed upload: fresh again, so the sweep below keeps it.
+            if let Err(e) = chunk_dir::touch(&target).await {
+                tracing::warn!(path = %target.display(), error = %e, "Failed to touch upload directory");
+            }
+            StatusCode::METHOD_NOT_ALLOWED
         }
-        Err(e) => Err(internal(format!("create upload directory: {e}"))),
-    }
+        Err(e) => return Err(internal(format!("create upload directory: {e}"))),
+    };
+    maybe_sweep(state);
+    Ok(status.into_response())
 }
 
 /// The upload directory and its storage: the one on the `Destination`'s
@@ -215,10 +222,14 @@ async fn put_chunk(
     let max = state.config.max_upload_bytes;
     let dest = destination(auth, state, user, headers).await?;
     let (storage, dir) = locate(auth, state, id, dest.as_ref().map(|(m, _)| m)).await?;
-    // `destination` checked the write access; without one, the caller must
-    // still be able to write somewhere in the storage holding the chunks,
-    // or a revoked writable share would keep filling its disk.
-    if dest.is_none()
+    // `destination` checked the write access to its own storage; when the
+    // chunks lie elsewhere (no Destination, or the upload lives on another
+    // storage) the caller must still be able to write somewhere there, or a
+    // revoked writable share would keep filling its disk.
+    let checked = dest
+        .as_ref()
+        .is_some_and(|(m, _)| m.storage.id == storage.id);
+    if !checked
         && write_roots(auth, &storage, &state.db)
             .await?
             .is_some_and(|r| r.is_empty())
@@ -233,10 +244,15 @@ async fn put_chunk(
             .await
             .map_err(|e| internal(format!("record total length: {e}")))?;
     }
+    let number: u64 = name
+        .parse()
+        .map_err(|_| bad_request("A chunk name is a number"))?;
+    // A snapshot: concurrent chunk PUTs of one upload may together store
+    // more than `max` until the sweep; the assembly refuses that total.
     let others: u64 = read_chunks(&dir)
         .await?
         .iter()
-        .filter(|c| c.name != name)
+        .filter(|c| c.number != number)
         .map(|c| c.size)
         .sum();
     let limit = max.saturating_sub(others);
@@ -338,8 +354,8 @@ async fn remove_dir(dir: &std::path::Path) {
 }
 
 /// Sweep stale upload directories in the background, at most hourly
-/// (triggered by `MKCOL`, so only while uploads happen; the storage scan
-/// sweeps them too).
+/// (triggered by `MKCOL`; `serve` sweeps once at startup and the storage
+/// scan sweeps them too).
 fn maybe_sweep(state: &Arc<AppState>) {
     static LAST: OnceLock<Mutex<Option<Instant>>> = OnceLock::new();
     let mut last = LAST
@@ -350,10 +366,5 @@ fn maybe_sweep(state: &Arc<AppState>) {
         return;
     }
     *last = Some(Instant::now());
-    let db = state.db.clone();
-    tokio::spawn(async move {
-        if let Err(e) = chunk_dir::sweep_stale(&db, SystemTime::now()).await {
-            tracing::warn!(error = %e, "Sweeping stale uploads failed");
-        }
-    });
+    chunk_dir::spawn_sweep(state.db.clone());
 }

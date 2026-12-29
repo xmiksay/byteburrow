@@ -142,3 +142,48 @@ async fn a_dropped_chunk_write_leaves_no_part_file() {
     assert_empty_soon(&dir).await;
     std::fs::remove_dir_all(&dir).expect("cleanup");
 }
+
+#[tokio::test]
+async fn a_chunk_resent_under_another_spelling_replaces_the_first() {
+    let dir = scratch("respell");
+    write_chunk(&dir, "000001", Body::from("old"), 100)
+        .await
+        .expect("write");
+    write_chunk(&dir, "2", Body::from("b"), 100)
+        .await
+        .expect("write");
+    write_chunk(&dir, "1", Body::from("new"), 100)
+        .await
+        .expect("rewrite");
+    let listed = chunks(&dir).await.expect("list");
+    let names: Vec<&str> = listed.iter().map(|c| c.name.as_str()).collect();
+    assert_eq!(names, ["1", "2"]);
+    let paths = listed.into_iter().map(|c| c.path).collect();
+    let frames: Vec<Bytes> = concat(paths, 4).try_collect().await.expect("read");
+    assert_eq!(frames.concat(), b"newb");
+    std::fs::remove_dir_all(&dir).expect("cleanup");
+}
+
+#[tokio::test]
+async fn touch_refreshes_the_directory_mtime() {
+    let dir = scratch("touch");
+    let old = SystemTime::now() - std::time::Duration::from_secs(48 * 3600);
+    std::fs::File::open(&dir)
+        .expect("open")
+        .set_modified(old)
+        .expect("age");
+    assert!(is_stale(
+        std::fs::metadata(&dir)
+            .expect("meta")
+            .modified()
+            .expect("mtime"),
+        SystemTime::now()
+    ));
+    touch(&dir).await.expect("touch");
+    let mtime = std::fs::metadata(&dir)
+        .expect("meta")
+        .modified()
+        .expect("mtime");
+    assert!(!is_stale(mtime, SystemTime::now()));
+    std::fs::remove_dir_all(&dir).expect("cleanup");
+}

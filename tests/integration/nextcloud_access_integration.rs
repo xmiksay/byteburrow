@@ -2,7 +2,8 @@
 //! the read-only virtual root, app passwords only (account password, a
 //! revoked app password and a mismatched `{user}` are refused), share
 //! recipients see their share root, chunk total-length checks, chunks of a
-//! revoked writable share, the stale chunk-directory sweep and the clean
+//! revoked writable share (with or without a Destination elsewhere), the
+//! stale chunk-directory sweep, a resumed upload outliving it, and the clean
 //! 404 of routes the app probes that are not served.
 
 use crate::common;
@@ -10,11 +11,14 @@ use axum::body::Body;
 use axum::http::StatusCode;
 use byteburrow::config::Config;
 use byteburrow::entity::{app_password, shared};
+use byteburrow::migration::Migrator;
 use byteburrow::web::index::encode_segment;
 use byteburrow::web::nextcloud::chunk_dir;
 use common::nextcloud::*;
+use common::scratch::scratch_db_with;
 use common::*;
 use sea_orm::{ActiveModelTrait, ColumnTrait, EntityTrait, QueryFilter, Set};
+use sea_orm_migration::MigratorTrait;
 use std::time::{Duration, SystemTime};
 
 fn files(user: &str) -> String {
@@ -372,6 +376,53 @@ fn stale_chunk_directories_are_swept() {
 }
 
 #[test]
+fn a_resumed_upload_outlives_the_sweep() {
+    runtime().block_on(async {
+        // Its own database: another suite's sweep must not see the aged
+        // directory before this MKCOL does.
+        let (_scratch, scratch) = scratch_db_with(test_db().await, 2).await;
+        Migrator::up(&scratch, None).await.expect("migrate scratch");
+        let db = &scratch;
+        let app = full_app(db);
+        let user = make_user(db, "ncresume", "pw-12345678").await;
+        let (stor, root) = make_storage(db, &user).await;
+        let auth = app_password_basic(db, &user).await;
+        let dir = chunk_dir::dir_in(&stor, user.id, "resume1");
+        std::fs::create_dir(&dir).unwrap();
+        std::fs::write(dir.join("000001"), b"chunk").unwrap();
+        let old = SystemTime::now() - Duration::from_secs(25 * 3600);
+        std::fs::File::open(&dir)
+            .unwrap()
+            .set_modified(old)
+            .unwrap();
+
+        // The app resumes: MKCOL finds the directory (405) and makes it
+        // fresh, so the sweep that MKCOL may start keeps it.
+        let dest = format!(
+            "http://localhost:3000{}/{}/v.mp4",
+            files(&user.username),
+            encode_segment(&stor.name)
+        );
+        let uri = format!("/remote.php/dav/uploads/{}/resume1", user.username);
+        let mk = nc_request(
+            "MKCOL",
+            &uri,
+            Some(&auth),
+            &[("destination", &dest)],
+            Body::empty(),
+        );
+        assert_eq!(
+            send(app.clone(), mk).await.0,
+            StatusCode::METHOD_NOT_ALLOWED
+        );
+        chunk_dir::sweep_stale(db, SystemTime::now()).await.unwrap();
+        assert!(dir.join("000001").exists(), "the resumed upload is kept");
+        std::fs::remove_dir_all(root).ok();
+        scratch.close().await.expect("close scratch database");
+    });
+}
+
+#[test]
 fn a_writable_share_inside_a_read_only_one_is_writable() {
     runtime().block_on(async {
         let db = test_db().await;
@@ -532,7 +583,28 @@ fn a_chunk_without_destination_needs_write_access_still() {
         assert_eq!(status, StatusCode::FORBIDDEN, "{text}");
         let dir = chunk_dir::dir_in(&stor, recipient.id, "revoked1");
         assert!(!dir.join("000002").exists());
+
+        // Nor does a Destination in another, writable storage reopen it:
+        // the upload's own storage is checked.
+        let (own, own_root) = make_storage(db, &recipient).await;
+        let elsewhere = format!(
+            "http://localhost:3000{}/{}/v.mp4",
+            files(&recipient.username),
+            encode_segment(&own.name)
+        );
+        let put = nc_request(
+            "PUT",
+            &format!("{uploads}/000003"),
+            Some(&auth),
+            &[("destination", &elsewhere)],
+            Body::from("abc"),
+        );
+        let (status, _, text) = send(app.clone(), put).await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{text}");
+        assert!(!dir.join("000003").exists());
+        assert!(!chunk_dir::dir_in(&own, recipient.id, "revoked1").exists());
         std::fs::remove_dir_all(root).ok();
+        std::fs::remove_dir_all(own_root).ok();
     });
 }
 

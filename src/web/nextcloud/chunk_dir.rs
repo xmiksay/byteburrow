@@ -5,7 +5,8 @@
 //! RAM-backed `/tmp` — and assembly reads them from the same disk. The name
 //! starts with the write path's temp prefix, so the reconcilers (inotify,
 //! scan) skip it and listings hide it; a directory untouched for 24 h is
-//! stale and swept ([`sweep_stale`], also the scan's temp sweep).
+//! stale and swept ([`sweep_stale`]: at `serve` startup, at most hourly on
+//! `MKCOL`, and by the scan's temp sweep).
 
 use axum::body::{Body, Bytes};
 use futures_util::{Stream, StreamExt, TryStreamExt};
@@ -144,14 +145,33 @@ pub async fn chunks(dir: &Path) -> io::Result<Vec<Chunk>> {
 /// file renamed into place, so a broken upload never looks complete; the
 /// part is removed when the write fails or its future is dropped (the phone
 /// lost its connection mid-chunk). Memory use is one body frame. Over
-/// `limit` bytes it fails with [`io::ErrorKind::FileTooLarge`]. Returns the
-/// bytes written.
+/// `limit` bytes it fails with [`io::ErrorKind::FileTooLarge`]. A chunk of
+/// the same number under another spelling (`1` for `000001`) is replaced,
+/// so a re-sent chunk is never assembled twice. Returns the bytes written.
 pub async fn write_chunk(dir: &Path, name: &str, body: Body, limit: u64) -> io::Result<u64> {
     let mut part = TempGuard::new(dir.join(format!(".{name}.part-{}", Uuid::new_v4())));
     let written = write_part(part.path(), body, limit).await?;
     fs::rename(part.path(), dir.join(name)).await?;
     part.disarm();
+    let number = name.parse::<u64>().map_err(io::Error::other)?;
+    for c in chunks(dir).await? {
+        if c.number == number && c.name != name {
+            match fs::remove_file(&c.path).await {
+                Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e),
+                _ => {}
+            }
+        }
+    }
     Ok(written)
+}
+
+/// Mark the upload directory as in use now, so a sweep running meanwhile
+/// does not take it for stale (an upload resumed after 24 h).
+pub async fn touch(dir: &Path) -> io::Result<()> {
+    let dir = dir.to_path_buf();
+    tokio::task::spawn_blocking(move || std::fs::File::open(dir)?.set_modified(SystemTime::now()))
+        .await
+        .map_err(io::Error::other)?
 }
 
 async fn write_part(part: &Path, body: Body, limit: u64) -> io::Result<u64> {
@@ -237,6 +257,18 @@ pub fn concat(
             Some((item, (bytes, seen, done)))
         },
     ))
+}
+
+/// Run [`sweep_stale`] in the background (at `serve` startup and, at most
+/// hourly, on `MKCOL`), logging a failure.
+pub fn spawn_sweep(db: DatabaseConnection) {
+    tokio::spawn(async move {
+        match sweep_stale(&db, SystemTime::now()).await {
+            Ok(0) => {}
+            Ok(n) => tracing::info!(removed = n, "Swept stale chunked uploads"),
+            Err(e) => tracing::warn!(error = %e, "Sweeping stale uploads failed"),
+        }
+    });
 }
 
 /// Remove the upload directories in every storage root that were not
