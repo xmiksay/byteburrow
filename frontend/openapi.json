@@ -1369,7 +1369,7 @@
           {
             "name": "keyword",
             "in": "query",
-            "description": "Only photos whose keywords match this text: English full-text search\n(stemmed, every word must match; stopwords and symbols ignored).",
+            "description": "Only photos whose keywords match every word of this text, each as a\nprefix of a stemmed English word (`sun` finds `sunset`, `beaches`\nfinds `beach`); stopwords and symbols are ignored, and a text of\nnothing else is no filter.",
             "required": false,
             "schema": {
               "type": "string"
@@ -1438,7 +1438,7 @@
           {
             "name": "keyword",
             "in": "query",
-            "description": "Only photos whose keywords match this text: English full-text search\n(stemmed, every word must match; stopwords and symbols ignored).",
+            "description": "Only photos whose keywords match every word of this text, each as a\nprefix of a stemmed English word (`sun` finds `sunset`, `beaches`\nfinds `beach`); stopwords and symbols are ignored, and a text of\nnothing else is no filter.",
             "required": false,
             "schema": {
               "type": "string"
@@ -1518,7 +1518,7 @@
           {
             "name": "keyword",
             "in": "query",
-            "description": "Only photos whose keywords match this text: English full-text search\n(stemmed, every word must match; stopwords and symbols ignored).",
+            "description": "Only photos whose keywords match every word of this text, each as a\nprefix of a stemmed English word (`sun` finds `sunset`, `beaches`\nfinds `beach`); stopwords and symbols are ignored, and a text of\nnothing else is no filter.",
             "required": false,
             "schema": {
               "type": "string"
@@ -1609,7 +1609,7 @@
           {
             "name": "keyword",
             "in": "query",
-            "description": "Only photos whose keywords match this text: English full-text search\n(stemmed, every word must match; stopwords and symbols ignored).",
+            "description": "Only photos whose keywords match every word of this text, each as a\nprefix of a stemmed English word (`sun` finds `sunset`, `beaches`\nfinds `beach`); stopwords and symbols are ignored, and a text of\nnothing else is no filter.",
             "required": false,
             "schema": {
               "type": "string"
@@ -1668,7 +1668,7 @@
           {
             "name": "keyword",
             "in": "query",
-            "description": "Only photos whose keywords match this text: English full-text search\n(stemmed, every word must match; stopwords and symbols ignored).",
+            "description": "Only photos whose keywords match every word of this text, each as a\nprefix of a stemmed English word (`sun` finds `sunset`, `beaches`\nfinds `beach`); stopwords and symbols are ignored, and a text of\nnothing else is no filter.",
             "required": false,
             "schema": {
               "type": "string"
@@ -1712,7 +1712,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Page_PhotoResponse"
+                  "$ref": "#/components/schemas/PhotoSearchResponse"
                 }
               }
             }
@@ -5736,121 +5736,6 @@
           }
         }
       },
-      "Page_PhotoResponse": {
-        "type": "object",
-        "description": "A single page of results plus the metadata a client needs to walk the rest.\nThe uniform envelope returned by every paginated list endpoint.",
-        "required": [
-          "items",
-          "page",
-          "per_page",
-          "total",
-          "total_pages"
-        ],
-        "properties": {
-          "items": {
-            "type": "array",
-            "items": {
-              "type": "object",
-              "required": [
-                "hash",
-                "keywords",
-                "colors",
-                "has_thumbnail"
-              ],
-              "properties": {
-                "colors": {
-                  "type": "array",
-                  "items": {
-                    "$ref": "#/components/schemas/PhotoColor"
-                  },
-                  "description": "Up to three dominant colours, most frequent first (#121,\n`meta.custom.colors`)."
-                },
-                "date": {
-                  "type": [
-                    "string",
-                    "null"
-                  ],
-                  "format": "date-time",
-                  "description": "When the photo was taken (EXIF `DateTimeOriginal`), RFC 3339 in UTC\nlike every other API timestamp. Without an EXIF offset the civil time\nis stored as UTC, so the UTC wall clock is the camera's; the year /\nmonth / day listings bucket by UTC too."
-                },
-                "has_thumbnail": {
-                  "type": "boolean",
-                  "description": "Stored thumbnails exist (`/thumbnail/{hash}/{size}`, every size)."
-                },
-                "hash": {
-                  "type": "string"
-                },
-                "keywords": {
-                  "type": "array",
-                  "items": {
-                    "type": "string"
-                  },
-                  "description": "Keywords from the `analyze` op's LLM (#121, `meta.keywords`)."
-                },
-                "latitude": {
-                  "type": [
-                    "number",
-                    "null"
-                  ],
-                  "format": "double"
-                },
-                "longitude": {
-                  "type": [
-                    "number",
-                    "null"
-                  ],
-                  "format": "double"
-                },
-                "path": {
-                  "type": [
-                    "string",
-                    "null"
-                  ]
-                },
-                "place": {
-                  "type": [
-                    "string",
-                    "null"
-                  ],
-                  "description": "Human-readable location resolved from the EXIF coordinates by the\nreverse-geocoding provider seam (`crate::geo`, #2); `null` until a\nprovider is configured / resolves it."
-                },
-                "storage_id": {
-                  "type": [
-                    "string",
-                    "null"
-                  ],
-                  "format": "uuid"
-                }
-              }
-            },
-            "description": "Items in this page."
-          },
-          "page": {
-            "type": "integer",
-            "format": "int64",
-            "description": "1-based page number this response represents.",
-            "minimum": 0
-          },
-          "per_page": {
-            "type": "integer",
-            "format": "int64",
-            "description": "Page size used to build this response.",
-            "minimum": 0
-          },
-          "total": {
-            "type": "integer",
-            "format": "int64",
-            "description": "Total number of items across all pages.",
-            "minimum": 0
-          },
-          "total_pages": {
-            "type": "integer",
-            "format": "int64",
-            "description": "Total number of pages at this `per_page` (at least 1).",
-            "minimum": 0
-          }
-        }
-      },
       "Page_StorageResponse": {
         "type": "object",
         "description": "A single page of results plus the metadata a client needs to walk the rest.\nThe uniform envelope returned by every paginated list endpoint.",
@@ -6247,6 +6132,55 @@
               "null"
             ],
             "format": "uuid"
+          }
+        }
+      },
+      "PhotoSearchResponse": {
+        "type": "object",
+        "description": "One page of a library search: the [`Page`] envelope plus `filtered`.",
+        "required": [
+          "items",
+          "page",
+          "per_page",
+          "total",
+          "total_pages",
+          "filtered"
+        ],
+        "properties": {
+          "filtered": {
+            "type": "boolean",
+            "description": "Whether a filter applied. `false` when neither a colour nor a\nkeyword with a searchable word was given (e.g. only stopwords):\n`items` is then the whole library, and a client shows its unfiltered\nview instead."
+          },
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/PhotoResponse"
+            },
+            "description": "Photos on this page, newest first, undated last."
+          },
+          "page": {
+            "type": "integer",
+            "format": "int64",
+            "description": "1-based page number.",
+            "minimum": 0
+          },
+          "per_page": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Page size used.",
+            "minimum": 0
+          },
+          "total": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Matching photos across all pages (by SQL: a page may hold fewer —\na photo reached only through a share is left out when it lies\noutside the share's root).",
+            "minimum": 0
+          },
+          "total_pages": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Pages at this `per_page` (at least 1).",
+            "minimum": 0
           }
         }
       },

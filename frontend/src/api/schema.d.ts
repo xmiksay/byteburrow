@@ -1542,66 +1542,6 @@ export interface components {
          * @description A single page of results plus the metadata a client needs to walk the rest.
          *     The uniform envelope returned by every paginated list endpoint.
          */
-        Page_PhotoResponse: {
-            /** @description Items in this page. */
-            items: {
-                /**
-                 * @description Up to three dominant colours, most frequent first (#121,
-                 *     `meta.custom.colors`).
-                 */
-                colors: components["schemas"]["PhotoColor"][];
-                /**
-                 * Format: date-time
-                 * @description When the photo was taken (EXIF `DateTimeOriginal`), RFC 3339 in UTC
-                 *     like every other API timestamp. Without an EXIF offset the civil time
-                 *     is stored as UTC, so the UTC wall clock is the camera's; the year /
-                 *     month / day listings bucket by UTC too.
-                 */
-                date?: string | null;
-                /** @description Stored thumbnails exist (`/thumbnail/{hash}/{size}`, every size). */
-                has_thumbnail: boolean;
-                hash: string;
-                /** @description Keywords from the `analyze` op's LLM (#121, `meta.keywords`). */
-                keywords: string[];
-                /** Format: double */
-                latitude?: number | null;
-                /** Format: double */
-                longitude?: number | null;
-                path?: string | null;
-                /**
-                 * @description Human-readable location resolved from the EXIF coordinates by the
-                 *     reverse-geocoding provider seam (`crate::geo`, #2); `null` until a
-                 *     provider is configured / resolves it.
-                 */
-                place?: string | null;
-                /** Format: uuid */
-                storage_id?: string | null;
-            }[];
-            /**
-             * Format: int64
-             * @description 1-based page number this response represents.
-             */
-            page: number;
-            /**
-             * Format: int64
-             * @description Page size used to build this response.
-             */
-            per_page: number;
-            /**
-             * Format: int64
-             * @description Total number of items across all pages.
-             */
-            total: number;
-            /**
-             * Format: int64
-             * @description Total number of pages at this `per_page` (at least 1).
-             */
-            total_pages: number;
-        };
-        /**
-         * @description A single page of results plus the metadata a client needs to walk the rest.
-         *     The uniform envelope returned by every paginated list endpoint.
-         */
         Page_StorageResponse: {
             /** @description Items in this page. */
             items: {
@@ -1792,6 +1732,40 @@ export interface components {
             place?: string | null;
             /** Format: uuid */
             storage_id?: string | null;
+        };
+        /** @description One page of a library search: the [`Page`] envelope plus `filtered`. */
+        PhotoSearchResponse: {
+            /**
+             * @description Whether a filter applied. `false` when neither a colour nor a
+             *     keyword with a searchable word was given (e.g. only stopwords):
+             *     `items` is then the whole library, and a client shows its unfiltered
+             *     view instead.
+             */
+            filtered: boolean;
+            /** @description Photos on this page, newest first, undated last. */
+            items: components["schemas"]["PhotoResponse"][];
+            /**
+             * Format: int64
+             * @description 1-based page number.
+             */
+            page: number;
+            /**
+             * Format: int64
+             * @description Page size used.
+             */
+            per_page: number;
+            /**
+             * Format: int64
+             * @description Matching photos across all pages (by SQL: a page may hold fewer —
+             *     a photo reached only through a share is left out when it lies
+             *     outside the share's root).
+             */
+            total: number;
+            /**
+             * Format: int64
+             * @description Pages at this `per_page` (at least 1).
+             */
+            total_pages: number;
         };
         /** @description Rename (move) entry request: the new path. */
         RenameEntryRequest: {
@@ -2904,8 +2878,10 @@ export interface operations {
         parameters: {
             query?: {
                 /**
-                 * @description Only photos whose keywords match this text: English full-text search
-                 *     (stemmed, every word must match; stopwords and symbols ignored).
+                 * @description Only photos whose keywords match every word of this text, each as a
+                 *     prefix of a stemmed English word (`sun` finds `sunset`, `beaches`
+                 *     finds `beach`); stopwords and symbols are ignored, and a text of
+                 *     nothing else is no filter.
                  */
                 keyword?: string;
                 /** @description Only photos with this dominant colour (a palette name, e.g. `blue`). */
@@ -2941,8 +2917,10 @@ export interface operations {
         parameters: {
             query?: {
                 /**
-                 * @description Only photos whose keywords match this text: English full-text search
-                 *     (stemmed, every word must match; stopwords and symbols ignored).
+                 * @description Only photos whose keywords match every word of this text, each as a
+                 *     prefix of a stemmed English word (`sun` finds `sunset`, `beaches`
+                 *     finds `beach`); stopwords and symbols are ignored, and a text of
+                 *     nothing else is no filter.
                  */
                 keyword?: string;
                 /** @description Only photos with this dominant colour (a palette name, e.g. `blue`). */
@@ -2981,8 +2959,10 @@ export interface operations {
         parameters: {
             query?: {
                 /**
-                 * @description Only photos whose keywords match this text: English full-text search
-                 *     (stemmed, every word must match; stopwords and symbols ignored).
+                 * @description Only photos whose keywords match every word of this text, each as a
+                 *     prefix of a stemmed English word (`sun` finds `sunset`, `beaches`
+                 *     finds `beach`); stopwords and symbols are ignored, and a text of
+                 *     nothing else is no filter.
                  */
                 keyword?: string;
                 /** @description Only photos with this dominant colour (a palette name, e.g. `blue`). */
@@ -3023,8 +3003,10 @@ export interface operations {
         parameters: {
             query?: {
                 /**
-                 * @description Only photos whose keywords match this text: English full-text search
-                 *     (stemmed, every word must match; stopwords and symbols ignored).
+                 * @description Only photos whose keywords match every word of this text, each as a
+                 *     prefix of a stemmed English word (`sun` finds `sunset`, `beaches`
+                 *     finds `beach`); stopwords and symbols are ignored, and a text of
+                 *     nothing else is no filter.
                  */
                 keyword?: string;
                 /** @description Only photos with this dominant colour (a palette name, e.g. `blue`). */
@@ -3067,8 +3049,10 @@ export interface operations {
         parameters: {
             query?: {
                 /**
-                 * @description Only photos whose keywords match this text: English full-text search
-                 *     (stemmed, every word must match; stopwords and symbols ignored).
+                 * @description Only photos whose keywords match every word of this text, each as a
+                 *     prefix of a stemmed English word (`sun` finds `sunset`, `beaches`
+                 *     finds `beach`); stopwords and symbols are ignored, and a text of
+                 *     nothing else is no filter.
                  */
                 keyword?: string;
                 /** @description Only photos with this dominant colour (a palette name, e.g. `blue`). */
@@ -3090,7 +3074,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["Page_PhotoResponse"];
+                    "application/json": components["schemas"]["PhotoSearchResponse"];
                 };
             };
             /** @description Unknown colour or keyword too long */

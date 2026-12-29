@@ -6,6 +6,7 @@ mod filter;
 mod search;
 
 pub use filter::{PhotoColor, PhotoFilter};
+pub use search::PhotoSearchResponse;
 pub(crate) use search::{__path_search_photos, search_photos};
 
 use crate::auth::Auth;
@@ -65,7 +66,7 @@ async fn visible_photos(
     date: Condition,
     filter: &PhotoFilter,
 ) -> Result<Vec<PhotoResponse>, ApiError> {
-    let wanted = filter.condition()?;
+    let wanted = filter.condition(db).await?.unwrap_or_else(Condition::all);
     let mut access = ContentAccess::load(auth, db).await?;
     photos_where(&mut access, db, date, wanted).await
 }

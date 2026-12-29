@@ -143,7 +143,7 @@ use utoipa::{
             face::AssignFaceRequest,
             face::ConfirmFaceRequest,
             Page<face::FaceResponse>,
-            Page<photo::PhotoResponse>,
+            photo::PhotoSearchResponse,
         )
     ),
     nest(

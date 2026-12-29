@@ -7,7 +7,9 @@ use byteburrow_worker::api::{
     COLORS_CUSTOM_KEY, ColorShare, MAX_KEYWORD_CHARS, is_palette_color, normalize_keyword,
 };
 use sea_orm::sea_query::{Condition, Expr};
-use sea_orm::{ColumnTrait, ConnectionTrait, DbErr, EntityTrait, QueryFilter};
+use sea_orm::{
+    ColumnTrait, ConnectionTrait, DbBackend, DbErr, EntityTrait, QueryFilter, Statement,
+};
 use serde::{Deserialize, Serialize};
 
 use crate::entity::meta;
@@ -17,49 +19,91 @@ use crate::web::{ApiError, bad_request};
 #[derive(Debug, Default, Deserialize, utoipa::IntoParams)]
 #[into_params(parameter_in = Query)]
 pub struct PhotoFilter {
-    /// Only photos whose keywords match this text: English full-text search
-    /// (stemmed, every word must match; stopwords and symbols ignored).
+    /// Only photos whose keywords match every word of this text, each as a
+    /// prefix of a stemmed English word (`sun` finds `sunset`, `beaches`
+    /// finds `beach`); stopwords and symbols are ignored, and a text of
+    /// nothing else is no filter.
     pub keyword: Option<String>,
     /// Only photos with this dominant colour (a palette name, e.g. `blue`).
     pub color: Option<String>,
 }
 
+/// Photos whose keywords match the bound tsquery (`$1`), over the GIN
+/// expression index `idx_meta_keywords_tsv` (migration 000008).
+const KEYWORD_MATCH: &str = r#""photo"."hash" IN (SELECT m.hash FROM meta m
+    WHERE meta_keywords_tsv(m.keywords) @@ $1::tsquery)"#;
+
+/// The search lexemes of a text: the stemmed English words
+/// `meta_keywords_tsv` indexes, stopwords dropped.
+const QUERY_LEXEMES: &str =
+    "SELECT lexeme FROM unnest(pg_catalog.to_tsvector('pg_catalog.english'::regconfig, $1))";
+
 impl PhotoFilter {
-    /// The SQL condition on `photo.hash`; 400 for an unknown colour or a
-    /// keyword longer than any stored one can be.
-    pub(super) fn condition(&self) -> Result<Condition, ApiError> {
+    /// The SQL condition on `photo.hash`, `None` when nothing filters (no
+    /// colour, no keyword with a searchable word); 400 for an unknown colour
+    /// or a keyword longer than any stored one can be. A keyword's lexemes
+    /// are computed first (one small query), so the listing itself carries
+    /// only the plain `IN` match the index serves.
+    pub async fn condition<C: ConnectionTrait>(
+        &self,
+        db: &C,
+    ) -> Result<Option<Condition>, ApiError> {
+        let (keyword, color) = self.checked()?;
         let mut cond = Condition::all();
-        let keyword = self.keyword.as_deref().unwrap_or_default().trim();
-        if keyword.chars().count() > MAX_KEYWORD_CHARS {
-            return Err(bad_request(format!(
-                "Keyword longer than {MAX_KEYWORD_CHARS} characters"
-            )));
-        }
-        // Normalised like the stored keywords (blank or symbols only is no
-        // filter), then full-text matched with the `english` configuration
-        // over the indexed `meta_keywords_tsv` (migration 000008): `beaches`
-        // finds `beach`, every word must match. A query of stopwords only
-        // parses to an empty tsquery, which filters nothing.
-        if let Some(keyword) = normalize_keyword(keyword) {
-            cond = cond.add(Expr::cust_with_values(
-                r#"(numnode(websearch_to_tsquery('english', $1)) = 0
-                   OR "photo"."hash" IN (SELECT m.hash FROM meta m
-                     WHERE meta_keywords_tsv(m.keywords) @@ websearch_to_tsquery('english', $1)))"#,
-                [keyword],
-            ));
-        }
-        if let Some(color) = self.color.as_deref().filter(|c| !c.is_empty()) {
-            if !is_palette_color(color) {
-                return Err(bad_request(format!("Unknown colour: {color}")));
+        if let Some(keyword) = keyword {
+            let rows = db
+                .query_all_raw(Statement::from_sql_and_values(
+                    DbBackend::Postgres,
+                    QUERY_LEXEMES,
+                    [keyword.into()],
+                ))
+                .await?;
+            let lexemes = rows
+                .iter()
+                .map(|r| r.try_get::<String>("", "lexeme"))
+                .collect::<Result<Vec<_>, _>>()?;
+            if let Some(query) = prefix_query(&lexemes) {
+                cond = cond.add(Expr::cust_with_values(KEYWORD_MATCH, [query]));
             }
+        }
+        if let Some(color) = color {
             let wanted = serde_json::json!({ COLORS_CUSTOM_KEY: [{ "name": color }] });
             cond = cond.add(Expr::cust_with_values(
                 r#""photo"."hash" IN (SELECT m.hash FROM meta m WHERE m.custom @> $1)"#,
                 [wanted],
             ));
         }
-        Ok(cond)
+        Ok((!cond.is_empty()).then_some(cond))
     }
+
+    /// The keyword normalised like the stored keywords (`None`: blank or
+    /// symbols only) and the colour (`None`: blank), validated.
+    fn checked(&self) -> Result<(Option<String>, Option<&str>), ApiError> {
+        let keyword = self.keyword.as_deref().unwrap_or_default().trim();
+        if keyword.chars().count() > MAX_KEYWORD_CHARS {
+            return Err(bad_request(format!(
+                "Keyword longer than {MAX_KEYWORD_CHARS} characters"
+            )));
+        }
+        let color = self.color.as_deref().filter(|c| !c.is_empty());
+        if let Some(color) = color
+            && !is_palette_color(color)
+        {
+            return Err(bad_request(format!("Unknown colour: {color}")));
+        }
+        Ok((normalize_keyword(keyword), color))
+    }
+}
+
+/// A tsquery text matching every lexeme as a prefix (`'sun':* & 'sea':*`),
+/// each quoted with its quotes and backslashes doubled; `None` for none.
+/// It is bound as a value and cast (`$1::tsquery`), never spliced into SQL.
+fn prefix_query(lexemes: &[String]) -> Option<String> {
+    let terms: Vec<String> = lexemes
+        .iter()
+        .map(|l| format!("'{}':*", l.replace('\\', "\\\\").replace('\'', "''")))
+        .collect();
+    (!terms.is_empty()).then(|| terms.join(" & "))
 }
 
 /// A dominant colour of a photo.
@@ -161,25 +205,33 @@ mod tests {
 
     #[test]
     fn an_unknown_colour_is_refused_and_blank_filters_are_ignored() {
-        let unknown = PhotoFilter {
-            keyword: None,
-            color: Some("chartreuse".into()),
+        let filter = |keyword: Option<&str>, color: Option<&str>| PhotoFilter {
+            keyword: keyword.map(String::from),
+            color: color.map(String::from),
         };
-        assert!(unknown.condition().is_err());
-        let blank = PhotoFilter {
-            keyword: Some("  ".into()),
-            color: Some(String::new()),
-        };
-        assert!(blank.condition().unwrap().is_empty());
-        let symbols = PhotoFilter {
-            keyword: Some("!?".into()),
-            color: None,
-        };
-        assert!(symbols.condition().unwrap().is_empty());
-        let both = PhotoFilter {
-            keyword: Some("Beach".into()),
-            color: Some("sky blue".into()),
-        };
-        assert_eq!(both.condition().unwrap().len(), 2);
+        assert!(filter(None, Some("chartreuse")).checked().is_err());
+        let long = "x".repeat(MAX_KEYWORD_CHARS + 1);
+        assert!(filter(Some(&long), None).checked().is_err());
+        assert_eq!(
+            filter(Some("  "), Some("")).checked().unwrap(),
+            (None, None)
+        );
+        assert_eq!(filter(Some("!?"), None).checked().unwrap(), (None, None));
+        assert_eq!(
+            filter(Some(" Sandy  Beach! "), Some("sky blue"))
+                .checked()
+                .unwrap(),
+            (Some("sandy beach".into()), Some("sky blue"))
+        );
+    }
+
+    #[test]
+    fn the_prefix_query_quotes_every_lexeme() {
+        assert_eq!(prefix_query(&[]), None);
+        assert_eq!(prefix_query(&["sun".into()]).unwrap(), "'sun':*");
+        assert_eq!(
+            prefix_query(&["sun".into(), "o'b\\x".into()]).unwrap(),
+            "'sun':* & 'o''b\\\\x':*"
+        );
     }
 }
