@@ -32,6 +32,8 @@ export type FaceCluster = Schemas['ClusterResponse']
 export type NameClusterResponse = Schemas['NameClusterResponse']
 export type AppPassword = Schemas['AppPasswordResponse']
 export type CreatedAppPassword = Schemas['CreatedAppPasswordResponse']
+export type FtpDrop = Schemas['FtpDropResponse']
+export type CreatedFtpDrop = Schemas['CreatedFtpDropResponse']
 export type Worker = Schemas['WorkerResponse']
 export type CreatedWorker = Schemas['CreatedWorkerResponse']
 
@@ -54,6 +56,7 @@ export type RenameContactRequest = Schemas['UpdateContactRequest']
 export type AssignFaceRequest = Schemas['AssignFaceRequest']
 export type ConfirmFaceRequest = Schemas['ConfirmFaceRequest']
 export type CreateAppPasswordRequest = Schemas['CreateAppPasswordRequest']
+export type CreateFtpDropRequest = Schemas['CreateFtpDropRequest']
 export type CreateWorkerRequest = Schemas['CreateWorkerRequest']
 
 // The API's `DirectoryEntry` DTO does not carry per-entry `tags` — they live in

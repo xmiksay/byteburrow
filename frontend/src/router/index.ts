@@ -15,6 +15,7 @@ const PhotoLibrary = () => import('../components/PhotoLibrary.vue')
 const FaceManagement = () => import('../components/FaceManagement.vue')
 const WhoIsThis = () => import('../components/WhoIsThis.vue')
 const AppPasswords = () => import('../components/AppPasswords.vue')
+const FtpDrops = () => import('../components/FtpDrops.vue')
 const WorkerManagement = () => import('../components/WorkerManagement.vue')
 
 const routes: RouteRecordRaw[] = [
@@ -93,6 +94,12 @@ const routes: RouteRecordRaw[] = [
         name: 'app-passwords',
         component: AppPasswords,
         meta: { title: 'App Passwords' }
+    },
+    {
+        path: '/ftp-drops',
+        name: 'ftp-drops',
+        component: FtpDrops,
+        meta: { title: 'FTP Drops' }
     },
     {
         path: '/workers',

@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { ref, type Directive } from 'vue'
 import { useRouter } from 'vue-router'
-import { LogOut, UserCircle, Key, KeyRound } from '@lucide/vue'
+import { LogOut, UserCircle, Key, KeyRound, Printer } from '@lucide/vue'
 import { useAuth } from '../../composables/useAuth'
 
 const emit = defineEmits<{ changePassword: []; logout: [] }>()
@@ -53,6 +53,10 @@ const choose = (action: () => void) => {
         <button class="dropdown-item" @click="choose(() => router.push('/app-passwords'))">
           <KeyRound :size="16" />
           <span>App Passwords</span>
+        </button>
+        <button class="dropdown-item" @click="choose(() => router.push('/ftp-drops'))">
+          <Printer :size="16" />
+          <span>FTP Drops</span>
         </button>
         <div class="dropdown-divider"></div>
         <button class="dropdown-item danger" @click="choose(() => emit('logout'))">

@@ -80,8 +80,10 @@ Do **not** add a port forward from `wan`.
 
 ## Create a drop
 
-- **Web UI:** open Settings, then FTP drops. Enter a name, pick a storage
-  and a folder, and copy the password. It is shown only once.
+- **Web UI:** open the user menu (bottom of the sidebar), then *FTP Drops*.
+  Enter a name, pick a storage, type the folder, and copy the password. It
+  is shown only once. The list shows each drop's storage, folder, creation
+  time and last use; the bin icon revokes a drop after you confirm.
 - **API:** send `POST /api/user/me/ftp-drops` with
   `{"name": "office-printer", "storage_id": "<uuid>", "folder": "scans/office"}`.
   The response carries `password`. Use `GET` to list your drops (no

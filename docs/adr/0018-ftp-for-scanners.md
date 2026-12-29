@@ -114,6 +114,10 @@ How the code realizes each decision:
      a backslash or any symlink component is refused, and symlinks are not
      listed.
    - Management:
+     - SPA: *FTP Drops* in the user menu (`/ftp-drops`, `FtpDrops.vue` +
+       `useFtpDrops`): create (name, storage, folder; the password shown
+       once with copy), list (storage, folder, created, last used) and
+       revoke after a confirm.
      - REST: `GET`/`POST /api/user/me/ftp-drops` and
        `DELETE /api/user/me/ftp-drops/{id}`. These need a session, are
        owner-scoped (admins included) and return the password only in the

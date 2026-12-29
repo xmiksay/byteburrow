@@ -133,7 +133,7 @@ Phase 2 is complete.
    `BYTEBURROW__FTP_ADDR`, passive only, plain FTP for the LAN) serving
    *FTP drops*: upload-only credentials bound to one folder, writing
    through the single write path (`Storage::put_new`, never overwriting),
-   managed in the settings, at `/api/user/me/ftp-drops` and with
+   managed in the SPA (*FTP Drops* in the user menu), at `/api/user/me/ftp-drops` and with
    `byteburrow ftp`. ADR 0018 stays Proposed until the printer test of
    `docs/ftp-scan.md` passes; FTPS is #128.
 4. #97 **S3 storage backend** (new ADR; credentials encrypted per ADR 0009).
