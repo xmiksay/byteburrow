@@ -21,7 +21,7 @@ use sea_orm::{
     QueryOrder, QuerySelect, Set, Statement, TransactionTrait,
 };
 use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::sync::Arc;
 use uuid::Uuid;
 
@@ -234,22 +234,21 @@ pub(super) async fn delete_contact_handler(
         .await?
         .ok_or_else(|| not_found("Contact", contact_id))?;
 
-    let hashes: Vec<Vec<u8>> = face::Entity::find()
-        .select_only()
-        .column(face::Column::Hash)
-        .distinct()
-        .filter(face::Column::ContactId.eq(contact_id))
-        .into_tuple()
-        .all(&state.db)
-        .await?;
+    // The files to resync are the ones this update clears, read in the same
+    // statement so a face labelled meanwhile is not missed.
     let txn = state.db.begin().await?;
-    txn.execute_raw(Statement::from_sql_and_values(
-        DbBackend::Postgres,
-        "UPDATE face SET contact_id = NULL, confirmed = false, pinned = false \
-         WHERE contact_id = $1",
-        [contact_id.into()],
-    ))
-    .await?;
+    let cleared = txn
+        .query_all_raw(Statement::from_sql_and_values(
+            DbBackend::Postgres,
+            "UPDATE face SET contact_id = NULL, confirmed = false, pinned = false \
+             WHERE contact_id = $1 RETURNING hash",
+            [contact_id.into()],
+        ))
+        .await?;
+    let hashes: BTreeSet<Vec<u8>> = cleared
+        .iter()
+        .map(|r| r.try_get::<Vec<u8>>("", "hash"))
+        .collect::<Result<_, _>>()?;
     contact::Entity::delete_by_id(contact_id).exec(&txn).await?;
     for hash in &hashes {
         sync_face_meta(&txn, hash, false).await?;

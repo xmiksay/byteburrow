@@ -218,26 +218,35 @@ pub(super) async fn name_cluster_handler(
             },
         );
     }
-    // The revision check and this update are not one snapshot; the window
-    // is milliseconds, against the minutes between listing and naming.
+    // The revision check and this update are not one snapshot: a
+    // clustering run in between may move every face out, then nothing was
+    // named and the caller reloads.
     let ids: Vec<Uuid> = writable.iter().map(|f| f.id).collect();
-    let res = state
+    let named = state
         .db
-        .execute_raw(Statement::from_sql_and_values(
+        .query_all_raw(Statement::from_sql_and_values(
             DbBackend::Postgres,
             "UPDATE face SET contact_id = $2, confirmed = true, pinned = true, cluster_id = NULL \
-             WHERE id = ANY($1) AND cluster_id = $3",
+             WHERE id = ANY($1) AND cluster_id = $3 RETURNING hash",
             [ids.into(), contact_id.into(), id.into()],
         ))
         .await?;
-    let hashes: BTreeSet<&[u8]> = writable.iter().map(|f| f.hash.as_slice()).collect();
-    for hash in hashes {
+    if named.is_empty() {
+        return Err(conflict(
+            "The cluster changed since it was listed; reload it",
+        ));
+    }
+    let hashes: BTreeSet<Vec<u8>> = named
+        .iter()
+        .map(|r| r.try_get::<Vec<u8>>("", "hash"))
+        .collect::<Result<_, _>>()?;
+    for hash in &hashes {
         sync_face_meta(&state.db, hash, false).await?;
     }
     queue_followups(&state, true).await?;
     Ok(Json(NameClusterResponse {
         contact_id,
-        named: usize::try_from(res.rows_affected()).unwrap_or(usize::MAX),
+        named: named.len(),
     }))
 }
 

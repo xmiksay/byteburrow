@@ -30,7 +30,8 @@ pub struct Model {
     pub contact_id: Option<Uuid>,
     pub confirmed: bool,
     pub pinned: bool,
-    /// The unknown-face cluster (its oldest face's id), set by `face_cluster`.
+    /// The unknown-face cluster: an opaque id derived from the cluster's
+    /// oldest face (`face::cluster::cluster_key`), set by `face_cluster`.
     pub cluster_id: Option<Uuid>,
     pub created_at: DateTimeUtc,
 }
