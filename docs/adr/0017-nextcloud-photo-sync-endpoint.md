@@ -63,6 +63,91 @@ apps) is unnecessary for photo sync.
 - Peak RSS on the router stays flat during a chunked upload.
 - A revoked app password stops the app on the next request.
 
+## Implementation (#95)
+
+Status stays **Proposed**: the code and its integration tests are in, but
+validation awaits the manual phone test of [docs/nextcloud-app.md](../nextcloud-app.md)
+(the "To validate" list above). Android only for now — the iOS app
+(different `User-Agent`, possibly other PROPFIND properties and chunk
+sizes) is checked once Android is validated.
+
+- **Module** `src/web/nextcloud/`, merged at the server root: `ocs.rs`
+  (`/status.php`, `/ocs/{v1,v2}.php/cloud/{capabilities,user}` — JSON for
+  `format=json` or `Accept: application/json`, OCS XML otherwise; reports
+  version 30.0.0 with `files.bigfilechunking`; `POST /index.php/core/wipe/check`
+  answers 404), `auth.rs`, `login_flow.rs` + `login_page.rs`, `vroot.rs` +
+  `files.rs`, `chunked.rs` + `chunk_dir.rs`.
+- **No forked DAV code.** The WebDAV handlers now run on a `DavMount`
+  (`src/web/dav/mount.rs`): a storage, or a subtree of it, mounted at a URL
+  path. The `/dav/storage/{id}` gateway is one mount; each top-level folder
+  of the virtual root is another (`dav::dispatch_mount`). The mount renders
+  hrefs and resolves `Destination` (a destination at the top level → 403,
+  in another top-level folder → 400). On the Nextcloud mount PROPFIND also
+  answers `oc:fileid`, `oc:id`, `oc:permissions`, `oc:size`, `oc:favorite`,
+  `oc:share-types`, `nc:has-preview`, `nc:is-encrypted` and the quota
+  properties when asked by name (`dav/nc_props.rs`), uploads return
+  `OC-ETag` / `OC-FileId`, and every explicitly requested property the
+  resource lacks gets a `404` propstat (both mounts, RFC 4918 §9.1).
+  `oc:fileid` is a 53-bit number derived from (storage id, path) — the app
+  parses it as an integer and a file may have no row yet; a rename changes
+  it. CalDAV/CardDAV (`REPORT`, `MKCALENDAR`) stay gateway-only.
+- **Auth** (`auth.rs`): Basic with the username + an app password only; an
+  account password is refused with 401 and counted in the ADR 0013
+  failure buckets, a full bucket gives 429. App passwords are looked up per
+  request, so a revoked one fails on the next request. `{user}` in a URL
+  must be the authenticated user (403).
+- **Virtual root** (`vroot.rs`): storages reached whole (owner, default
+  group; admin: all) are folders named after the storage; a storage reached
+  only through shares contributes one folder per outermost received share
+  root (named after the storage, `Storage (folder)` when it has several).
+  Names are made path-safe (`/`, `\`, control characters → `_`) and unique
+  (` (2)`, …) in the stable order storage name, id, root path. `PUT`,
+  `MKCOL`, `MOVE`, `DELETE`, `LOCK`, `PROPPATCH` at the top level — and a
+  write into a top-level folder that does not exist, like the app's default
+  `/InstantUpload` — are 403 with a message saying to pick a folder inside
+  a storage.
+- **Login Flow v2**: pending logins live in memory (`LoginFlows`: 20-minute
+  TTL, at most 256, starts limited to 10 per IP and minute); the poll
+  token is kept as its SHA-256 and compared in constant time; the poll
+  that sees the grant removes the flow and **creates the app password
+  then**, named after the init request's `User-Agent` (control characters
+  dropped, whitespace collapsed, 100 characters), so no credential sits in
+  memory. The browser page (`templates/login_flow.html`, `/base.css`, no
+  cookie, no script) posts back to itself with a per-flow nonce that
+  rotates at each step: sign-in → confirm "Grant access to <device>" →
+  grant / cancel; only the browser that signed in sees the grant nonce,
+  and `GET` of the URL never continues an authenticated flow. The sign-in
+  is a `LoginStep` (today `AccountPassword`, verified by ADR 0013's
+  `basic::authenticate` with its failure limits) — the seam where an
+  external IdP (OIDC) will be added as another step.
+- **Chunked upload v2** (`chunked.rs`, `chunk_dir.rs`): the app sends the
+  final `Destination` with `MKCOL`, every chunk `PUT` and the `MOVE`, so
+  the upload directory is created **in the root of the target storage**
+  (`.byteburrow-upload-nc-{user id}-{upload id}`, a temp name the
+  reconcilers skip and listings hide) and chunks never touch memory or a
+  RAM-backed `/tmp`; an `MKCOL` without `Destination` is a 400. Chunks
+  (numeric names, upload ids `[A-Za-z0-9_-]{1,100}`) stream to a dot-named
+  part file renamed into place, so `PROPFIND` (the app's resume check) only
+  lists complete chunks. `OC-Total-Length` over `MAX_UPLOAD_BYTES` is a
+  413 at once, and so is a chunk that would push the stored total over it;
+  `MOVE .file` compares the chunks' total with `OC-Total-Length` (from the
+  `MOVE` or recorded from the chunks) — 400 on a mismatch — and streams the
+  concatenated chunks (64 KiB reads) into `Storage::put`, hashed while
+  writing, then removes the directory. One copy of the bytes (chunks →
+  file), no buffering. `X-OC-MTime` is ignored: the file keeps its upload
+  time (photo dates come from EXIF).
+- **Stale chunks**: an upload directory untouched for 24 h is removed by
+  `chunk_dir::sweep_stale` (run in the background at most hourly, triggered
+  by `MKCOL`) and by the storage scan's temp sweep.
+
+Validated by (once the phone test passes):
+`tests/integration/nextcloud_integration.rs` (the app's request sequence),
+`tests/integration/nextcloud_access_integration.rs` (read-only root,
+account / revoked / foreign app passwords, `{user}` mismatch, share
+recipients, total-length checks, stale sweep), unit tests in
+`src/web/nextcloud/` and `src/web/dav/mount_tests.rs` (incl. the bounded
+assembly stream).
+
 ## Consequences
 
 - ByteBurrow speaks a second, Nextcloud-flavoured DAV dialect; it reuses the
