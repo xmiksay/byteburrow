@@ -464,3 +464,20 @@ is listed and PROPFIND-ed with the hint `image/jpeg` but stored as
 `application/octet-stream` with no task once hashed; rename and copy retype and requeue; a re-hash types
 a file changed outside; a "no thumbnails" result completes the task with no
 row).
+
+## Amendment (2026-12-29, #120): faces on the worker
+
+The `faces` op follows the thumbnails pattern: a worker-only kind (in
+`WORKER_KINDS`, never in `CORE_KINDS`), queued with `thumbnails` for the
+same detected image types, deduplicated per `(hash, kind, params key)` with
+the embedding model identity as the key (ADR 0020 decision 3). The hello's
+`models` field announces the face models a worker serves (`{"faces":
+["sface/2021dec", …]}`); core claims a `faces` task for a connection only
+when its model is among them, so a worker without the optional model never
+sees its tasks. The assignment's `params` carry the model and — when the
+image already has faces — those faces, so the op runs no detection (decision
+9: still no path, storage or hash). The result is one JSON `TaskResult::Faces`
+stored by `face::store` in one transaction fenced like every result. Model
+files are fetched by the worker itself from pinned, SHA-256-checked URLs into
+its cache; a worker whose models fail to load does not announce `faces` and
+keeps serving its other ops. Details: ADR 0020 "Implementation (#120)".

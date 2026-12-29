@@ -1,7 +1,20 @@
 # 0020. Face recognition cycle: worker extracts, core decides, pgvector searches
 
-Status: Proposed
-Validated by: —
+Status: Validated
+Validated by: `tests/integration/face_matching_integration.rs`
+(`the_sql_decision_equals_the_reference_rule` — the SQL decision equals
+`face_match::match_embedding` on the same data: threshold, margin, another
+model's exemplar ignored; `rematch_walks_batches_never_touches_pinned_and_drops_revoked_exemplars`
+— keyset batches smaller than the candidate set, a pinned face never
+re-suggested, a revoked confirmation no longer an exemplar;
+`clustering_links_unknown_neighbours_in_batches` — clustering in keyset
+batches, only face ids held in core),
+`tests/integration/face_worker_integration.rs` (worker result validated,
+stored, matched; one HNSW index per model identity; a second model's task
+carries the stored faces; GC; core never runs `faces`),
+`tests/integration/face_cluster_scope_integration.rs` (ContentAccess on the
+cluster API), `worker/src/ops/faces/` unit tests (alignment, YuNet decoding,
+model cache digests)
 Date: 2026-12-27
 
 ## Context
@@ -78,6 +91,44 @@ lives — must be fixed so the worker stays context-free.
   all embeddings into core memory.
 - A pinned face is never re-suggested; a revoked confirmation stops being an
   exemplar.
+
+## Implementation (#120)
+
+- **Models**: detection YuNet (`yunet/2023mar`, OpenCV Zoo, MIT); active
+  embedder SFace (`sface/2021dec`, 128-dim, Apache-2.0) on a 112×112 crop
+  aligned by a 5-point similarity transform; optional FaceONNX ResNet-27
+  (`faceonnx-recognition-resnet27/1`, 512-dim, local file only — unverified
+  provenance). All on tract (pure Rust, CPU) in the worker; YuNet and SFace
+  are downloaded from pinned Hugging Face revisions and SHA-256-checked
+  (`worker/README.md`). `services/face-embed` is gone.
+- **Task**: worker-only `faces`, one per (image, model) — params key
+  `model_id/model_version`, queued for the thumbnail image types, for the
+  active model and `FACE_MODELS`; a model queued for the first time gets
+  `face_backfill`, which queues it for every stored image. Core assigns a
+  task only to a worker that announced the model (`hello.models`); when the
+  image has `face` rows the assignment carries them (decision 7), and a
+  result with a different face count is refused (409) so the retry embeds
+  the stored ones. Results are validated (`FacesResult::validate`: model and
+  dimension, finite, unit norm, coordinates 0..1, ≤ 100 faces).
+- **Schema**: `face` (normalised bbox, 5 landmarks, score, detector
+  identity, decision columns, `cluster_id`) and `face_embedding` as in
+  decision 3; the index is `idx_face_embedding_hnsw_<hash of the identity>`,
+  created on first store with literals from the known-model table only.
+  The detector-change carry-over of decision 7 (IoU ≥ 0.5) is not built:
+  there is one detector so far.
+- **Matching**: per candidate, Postgres groups the active model's confirmed
+  exemplars by contact (exact cosine — exemplars are few) and returns the
+  best two; `face_match::decide` applies the rule. Thresholds default per
+  model (SFace 0.363 — OpenCV's —, FaceONNX 0.8; margin 0.05);
+  `FACE_MATCH_THRESHOLD`/`_MARGIN` override them for the active model. New
+  faces are matched in the transaction that stores them.
+- **Clustering**: the `face_cluster` core task (debounced by re-arming one
+  pending task) links each unknown face to its 10 nearest unknown
+  neighbours above the threshold through the HNSW index
+  (`hnsw.iterative_scan`), union-find over ids, clusters ≥ 2 stored as
+  `face.cluster_id` (the oldest face's id). API: list clusters, name one
+  (confirms every face the caller may write), remove a face (pinned with no
+  contact).
 
 ## Consequences
 

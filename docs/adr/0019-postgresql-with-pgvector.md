@@ -49,7 +49,8 @@ cannot afford. `pgvector` does it in SQL with an HNSW index.
 EXISTS vector` first and fails the migration (and so `serve`, which migrates
 on start) with "could not create the pgvector extension (ADR 0019)" when it
 is not installed or the role may not create it; its `down` keeps the extension. CI runs on
-`pgvector/pgvector:pg18`. No table uses a vector column yet — the face and
-embedding tables come with #94. Validated by
+`pgvector/pgvector:pg18`. The first vector column came with #120:
+`face_embedding.embedding halfvec` (migration `m20261228_000005_face`, ADR
+0020), with a partial HNSW index per model identity. Validated by
 `tests/integration/schema_baseline_integration.rs` (the extension exists
 after `up` on an empty database).

@@ -27,9 +27,9 @@ A modern, high-performance personal cloud storage and file management system bui
 New and changed photos are processed in the background:
 - **EXIF extraction**: GPS, capture date, camera info — on the processing worker (`byteburrow-worker`), or in core while no worker is connected.
 - **Reverse geocoding**: EXIF coordinates resolved into a place name.
-- **Face contacts**: label and confirm stored faces; confirmations re-match the rest.
+- **Face recognition**: the worker detects and embeds faces (YuNet + SFace); core suggests known people (pgvector), groups unknown faces into clusters to name at once ("Who is this?") and re-matches after every confirmation.
 
-Thumbnails (WebP, rendered by the worker, served publicly by content hash; a type icon until one exists) come from the stateless processing worker; face detection and keyword and colour classification return as further ops of it ([ADR 0010](docs/adr/0010-stateless-processing-worker.md), [`worker/README.md`](worker/README.md)).
+Thumbnails (WebP, rendered by the worker, served publicly by content hash; a type icon until one exists) and faces come from the stateless processing worker; keyword and colour classification return as further ops of it ([ADR 0010](docs/adr/0010-stateless-processing-worker.md), [`worker/README.md`](worker/README.md)).
 
 ## 🛠️ Tech Stack
 
@@ -150,13 +150,14 @@ when run on a terminal.
 
 ### Processing worker (optional)
 `byteburrow-worker` (`worker/`) runs on another machine (or the same one),
-connects to core over a WebSocket and does the content analysis — EXIF and
-thumbnails today, faces, colours and keywords next. Create its token as an admin
+connects to core over a WebSocket and does the content analysis — EXIF,
+thumbnails and faces today, colours and keywords next (it downloads its face
+models on first start). Create its token as an admin
 (`byteburrow worker add <name>`, printed once), then run it with
 `BYTEBURROW_WORKER__CORE_URL=https://core.example` and
 `BYTEBURROW_WORKER__TOKEN=bbwrk_…` — see [`worker/README.md`](worker/README.md).
-Without a worker, core extracts EXIF itself; thumbnails wait for a worker
-(the clients show type icons meanwhile).
+Without a worker, core extracts EXIF itself; thumbnails and faces wait for a
+worker (the clients show type icons meanwhile).
 
 ### Frontend Setup
 1. Navigate to the `frontend` directory:
@@ -207,9 +208,9 @@ The system is designed with a clear separation of concerns:
 - **`src/web/`**: Axum routers and handlers for users, groups, and storage.
 - **`src/storage/`**: Core logic for filesystem interaction, including `StorageWrapper` for atomic operations.
 - **`src/entity/`**: Database models and shared types.
-- **`src/job/`**: durable task queue and core's background runner — hashing, reverse geocoding, face re-match, and EXIF extraction while no worker is connected.
-- **`worker/`**: the processing worker crate (`byteburrow-worker`); its `api` feature (worker contract + EXIF extraction) is shared with core.
-- **`services/face-embed/`**: standalone face-embedding service for the future processing worker (not part of the workspace).
+- **`src/job/`**: durable task queue and core's background runner — hashing, reverse geocoding, face re-match and clustering, and EXIF extraction while no worker is connected.
+- **`src/face/`**: faces on pgvector — storing worker results, SQL matching, re-match, unknown-face clustering (ADR 0020).
+- **`worker/`**: the processing worker crate (`byteburrow-worker`: EXIF, thumbnails, faces with YuNet + SFace on tract); its `api` feature (worker contract + EXIF extraction) is shared with core.
 - **`frontend/src/components/`**: Vue components (FileExplorer, FileViewer, UserSelect, etc.), with the pieces of larger views in `explorer/`, `viewer/`, `share/`, `photos/` and `layout/`; logic shared between views lives in `frontend/src/composables/`.
 
 Full module map, request flow, and key patterns: [`docs/architecture.md`](docs/architecture.md). Engineering rules and dev commands: [`CLAUDE.md`](CLAUDE.md). Architecture decisions: [`docs/adr/`](docs/adr/).
