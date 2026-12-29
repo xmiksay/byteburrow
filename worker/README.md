@@ -80,16 +80,19 @@ core and the worker.
 
 - **Control — WebSocket** `GET /api/worker/ws` with `Authorization: Bearer
   <token>`. JSON text frames, each `{"v": 1, "type": …}`:
-  - worker → core: `hello {ops, capacity, worker_version, models?}` (first
-    message), `heartbeat {task_id}` (extends the lease; sent every
-    `heartbeat_secs` for each running task), `fail {task_id, error,
-    retryable}`;
+  - worker → core: `hello {ops, capacity, worker_version, models?,
+    waits?}` (first message; `waits` — how many tasks may wait on the LLM
+    outside `capacity`, 0 when omitted), `heartbeat {task_id}` (extends the
+    lease; sent every `heartbeat_secs` for each running task), `waiting
+    {task_id}` (the task's CPU work is done, it waits on the LLM), `fail
+    {task_id, error, retryable}`;
   - core → worker: `welcome {heartbeat_secs}`, `assign {task_id, kind,
     params, content_type, size, name?}` — only the inputs the op needs,
     never a path, a storage or the content hash — and `cancel {task_id}`
     (the lease is gone; the result would be refused).
-  Core pushes at most `capacity` tasks at a time and refills as tasks
-  finish. WebSocket pings keep the connection alive; core drops a
+  Core pushes at most `capacity` tasks at a time — not counting up to
+  `waits` tasks reported `waiting`, and then at most `waits` `analyze`
+  tasks at once — and refills as tasks finish. WebSocket pings keep the connection alive; core drops a
   connection silent for 90 s.
 - **Data — plain HTTP(S)**, same Bearer token, valid only for a task leased
   to this worker (404 otherwise — the worker drops the task without a
@@ -177,15 +180,21 @@ limit) and names its three dominant colours from a fixed 29-colour palette
 (`black`, `white`, `gray`, …, `sky blue`, `navy`, `lavender`) with their
 pixel shares — core stores them in `meta.custom.colors`. With
 `LLM_URL` set it also sends the image, downscaled to 512 px as a JPEG, to a
-vision LLM and stores the 5–20 keywords it answers in `meta.keywords`.
+vision LLM and stores the keywords it answers in `meta.keywords` (the prompt
+asks for 5–20; up to 20 are kept, lowercased, trimmed of quotes and
+punctuation, deduplicated, at most 40 characters each).
 
 The LLM is optional and never fails a task: without one, on a timeout, an
 HTTP error or an answer without a JSON keyword list, the colours are stored
 and the task is done without keywords; force the file's processing again
 (`POST /api/storage/{id}/hash?path=…&mode=force`) once the LLM works. LLM
-requests run one at a time and without holding a `CAPACITY` slot's CPU
-permit, but the task still counts against `CAPACITY` in core until its
-result is in.
+requests run one at a time and without holding a `CAPACITY` slot: once
+the colours are done the task is reported `waiting` and, like in core, no
+longer counts against `CAPACITY` (it is still heartbeated), so a slow LLM
+never holds up thumbnails, metadata or faces. A worker with an LLM takes
+one `analyze` task at a time (`waits: 1` in its hello). Images stored
+before the op existed get their `analyze` task from core's one-off
+`analyze_backfill`.
 
 A llama.cpp server with a vision model, e.g. Qwen2.5-VL:
 

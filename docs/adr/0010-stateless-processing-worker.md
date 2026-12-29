@@ -500,12 +500,17 @@ a worker whose models fail to load never announces it. Details: ADR 0020 "Implem
 3. **Keywords** (`worker/src/llm.rs`): llama.cpp's OpenAI-compatible
    `POST {LLM_URL}/chat/completions` — the image downscaled to 512 px on
    its long side as a JPEG data URL in an `image_url` part, a prompt asking
-   for a JSON array of 5–20 short lowercase English keywords,
+   for a JSON array of 5–20 short lowercase English keywords (up to 20
+   are kept; fewer are accepted as they come),
    `temperature` 0.2, `max_tokens` 300, `chat_template_kwargs:
    {enable_thinking: false}`. The first JSON array of strings in the
    answer counts (code fences and prose around it are skipped); keywords
-   are trimmed, whitespace-collapsed, lowercased, at most 40 characters
-   (longer ones dropped), deduplicated, at most 20 (`api::normalize_keywords`).
+   are lowercased, stripped of every character but letters, digits and
+   `` -'&./`` (symbols, emoji, zero-width and bidi format characters),
+   whitespace-collapsed, trimmed of anything but letters and digits at both
+   ends (none left: dropped), at most 40 characters (longer ones dropped),
+   deduplicated, at most 20 (`api::normalize_keywords`); a `?keyword=`
+   longer than 40 characters is refused with 400.
    Configuration: `BYTEBURROW_WORKER__LLM_URL` (unset = no LLM),
    `__LLM_MODEL` (the request's `model`, omitted when unset),
    `__LLM_API_KEY` (a `SecretString`, sent as Bearer, never logged, no
@@ -518,12 +523,21 @@ a worker whose models fail to load never announces it. Details: ADR 0020 "Implem
    and returns colours only. Content that does not decode completes with an
    empty result (the thumbnails rule); an image over the pixel limit fails
    permanently.
-5. **The LLM call never holds a CPU permit**: `Op::run_staged` returns the
+5. **The LLM call never holds a CPU slot**: `Op::run_staged` returns the
    call as a `Staged::Wait`, which the client runs after the op's
    `capacity` permit is released, on a blocking thread under its own bound
    (one LLM request at a time per worker), then posts the result; the task
-   stays in the running set and is heartbeated throughout. Core still
-   counts the task against the worker's capacity until its result lands.
+   stays in the running set and is heartbeated throughout. A worker whose
+   ops wait (an LLM configured) declares `waits: 1` in its hello and sends
+   `waiting {task_id}` when a task enters its wait. Up to `waits` such
+   tasks no longer count against `capacity`, on both sides: the client's
+   `admit` and core's `fill` (`web/worker/ws/room.rs`, over the worker's
+   leases and the session's waiting set, pruned to them) both subtract
+   them, so thumbnails, metadata and faces keep flowing while the LLM is
+   slow. To keep `analyze` tasks from queueing for the LLM inside the
+   capacity, core gives such a worker at most `waits` `analyze` tasks at
+   once (claimed apart from the other kinds). A worker without an LLM
+   declares no `waits` and runs `analyze` as a plain CPU op.
 6. **Result and storage**: one JSON `TaskResult::Analyze` (`colors`
    `[{name, share}]`, optional `keywords`), validated by core
    (`AnalyzeResult::validate`: at most three distinct palette names,
@@ -538,6 +552,13 @@ a worker whose models fail to load never announces it. Details: ADR 0020 "Implem
    listings by `?keyword=` (substring of any keyword, case-insensitive) and
    `?color=` (a palette name, 400 otherwise), scoped by `ContentAccess` as
    before.
+7. **Backfill**: images stored before `analyze` existed get it from the
+   core task `analyze_backfill` (`job::analyze::backfill`), queued once at
+   `serve` start like the face backfill (a done one stays done): it queues
+   `analyze` for every referenced image hash that has no `analyze` task.
+   The `?color=` filter is served by the GIN index `idx_meta_custom`
+   (`jsonb_path_ops`, migration `m20261229_000007_meta_custom_index`); the
+   `?keyword=` substring filter scans `meta` on purpose.
 
 Validated by (#121): `worker/src/api/analyze/tests.rs` (palette, result
 validation, keyword normalisation), `worker/src/ops/analyze/tests.rs`
@@ -553,7 +574,15 @@ core), `src/web/photo/filter.rs` (colour reading, filter validation),
 never run by core; invalid or foreign results store nothing; a stored
 result keeps tags and other custom keys; a result without keywords keeps
 the stored ones; an empty result completes with nothing stored; the photo
-listings carry and filter by keywords and colours, scoped) and
+listings carry and filter by keywords and colours, alone and combined,
+scoped; the colour filter's index exists) and
 `tests/integration/analyze_worker_integration.rs` (the real worker client
 with a mock LLM: a failing LLM still stores the colours and completes the
-task; a forced re-run fills the keywords in).
+task; a forced re-run fills the keywords in; with capacity 1 and an LLM
+that does not answer, other images' metadata and thumbnails still run,
+the waiting `analyze` keeps its lease, no second one is assigned, and both
+end done; the backfill queues `analyze` for an image without one, once),
+`worker/src/client/tests.rs` and `src/web/worker/ws/room.rs` (waiting
+tasks leave the capacity up to the wait budget, at most `waits` `analyze`
+leases) and `src/web/photo/filter.rs` (the SPA's palette equals
+`api::PALETTE`).
