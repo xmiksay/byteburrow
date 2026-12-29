@@ -37,6 +37,9 @@ lives — must be fixed so the worker stays context-free.
    keywords for the same task). It never sees contacts, confirmations or
    other faces. Assigning a face to a person needs that context and therefore
    happens only in core.
+   *Note (2026-12-29, #121):* colours and keywords are not part of the
+   `faces` task; they come from the separate worker-only `analyze` task
+   (ADR 0010 amendment, #121).
 2. **Typed results, no plugin blob.** Core validates the result and stores it
    in typed tables in one transaction: faces in `face` (unique
    `(hash, face_index)`, upsert) and `face_embedding` (decision 3), keywords and colours in `meta`. A worker
