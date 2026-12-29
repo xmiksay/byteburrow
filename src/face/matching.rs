@@ -8,6 +8,13 @@
 //! suggestion sets `contact_id` with `confirmed = false` and takes the face
 //! out of its cluster.
 //!
+//! The walk is approximate: it may end (recall, `hnsw.max_scan_tuples`)
+//! before it reaches an exemplar. A missed best contact only loses a match,
+//! but a missed runner-up would skip the margin guard and add an ambiguous
+//! one, so the margin fails closed: a face whose runner-up lookup found
+//! nothing while the model's exemplars name more than one contact stays
+//! undecided ([`Decision::decided`] `None`).
+//!
 //! The re-match runs over the candidates in keyset pages of `batch` faces,
 //! so memory stays bounded by the batch whatever the library size.
 
@@ -22,6 +29,9 @@ use uuid::Uuid;
 use super::index::indexed_expr;
 use super::{FaceModel, model_literals, sync_face_meta};
 use crate::face_match::{FaceMatch, MatchParams, decide};
+
+/// The HNSW candidate list of the matching lookups (`hnsw.ef_search`).
+pub const EF_SEARCH: u32 = 100;
 
 /// Which candidates to decide.
 #[derive(Debug, Clone, Copy)]
@@ -42,11 +52,12 @@ pub struct Decision {
     pub decided: Option<FaceMatch>,
 }
 
-/// The candidates with their nearest exemplar and the nearest of another
-/// contact. The model identity is literal (see [`model_literals`]) and the
-/// distance is over the indexed expression, so the partial index serves
-/// both lookups.
-fn candidates_sql(model: &FaceModel) -> anyhow::Result<String> {
+/// The candidates with their nearest exemplar, the nearest of another
+/// contact and whether the exemplars name more than one contact. The model
+/// identity is literal (see [`model_literals`]) and the distance is over the
+/// indexed expression, so the partial index serves both lookups. Public for
+/// the tests' `EXPLAIN`.
+pub fn candidates_sql(model: &FaceModel) -> anyhow::Result<String> {
     let (id, version) = model_literals(model)?;
     let nearest = |other: &str| {
         format!(
@@ -71,11 +82,20 @@ fn candidates_sql(model: &FaceModel) -> anyhow::Result<String> {
                AND ($2::uuid IS NULL OR f.id > $2)
              ORDER BY f.id
              LIMIT $3
+         ),
+         pool AS (
+             SELECT count(*) > 1 AS multi FROM (
+                 SELECT DISTINCT x.contact_id
+                 FROM face_embedding xe JOIN face x ON x.id = xe.face_id
+                 WHERE xe.model_id = {id} AND xe.model_version = {version}
+                   AND x.confirmed AND x.contact_id IS NOT NULL
+                 LIMIT 2
+             ) d
          )
          SELECT q.id AS face_id, q.hash, q.contact_id AS current,
                 b1.contact_id AS best, b1.sim AS best_sim,
-                b2.contact_id AS second, b2.sim AS second_sim
-         FROM q
+                b2.contact_id AS second, b2.sim AS second_sim, pool.multi
+         FROM q CROSS JOIN pool
          LEFT JOIN LATERAL ({b1}) b1 ON true
          LEFT JOIN LATERAL ({b2}) b2 ON true
          ORDER BY q.id",
@@ -100,6 +120,7 @@ pub async fn decisions<C: ConnectionTrait + TransactionTrait>(
         best_sim: Option<f32>,
         second: Option<Uuid>,
         second_sim: Option<f32>,
+        multi: bool,
     }
     let (ids, after, limit) = match selection {
         Selection::Ids(ids) => (Some(ids.to_vec()), None, i64::MAX),
@@ -109,8 +130,12 @@ pub async fn decisions<C: ConnectionTrait + TransactionTrait>(
     // A savepoint when `db` is a transaction already; SET LOCAL needs one.
     let txn = db.begin().await?;
     // Strict order: the first row of each lookup must be the nearest one.
-    txn.execute_unprepared("SET LOCAL hnsw.iterative_scan = strict_order")
-        .await?;
+    // A wider candidate list than the default 40 keeps the walk from
+    // settling on a farther exemplar when unconfirmed faces crowd it.
+    txn.execute_unprepared(&format!(
+        "SET LOCAL hnsw.iterative_scan = strict_order; SET LOCAL hnsw.ef_search = {EF_SEARCH}"
+    ))
+    .await?;
     let rows = Row::find_by_statement(Statement::from_sql_and_values(
         DbBackend::Postgres,
         &sql,
@@ -123,6 +148,8 @@ pub async fn decisions<C: ConnectionTrait + TransactionTrait>(
     Ok(rows
         .into_iter()
         .map(|row| {
+            // The runner-up walk missed every other contact's exemplar.
+            let missed = row.best.is_some() && row.second.is_none() && row.multi;
             let ranked: Vec<(Uuid, f32)> = [(row.best, row.best_sim), (row.second, row.second_sim)]
                 .into_iter()
                 .filter_map(|(c, s)| Some((c?, s?)))
@@ -131,7 +158,11 @@ pub async fn decisions<C: ConnectionTrait + TransactionTrait>(
                 face_id: row.face_id,
                 hash: row.hash,
                 current: row.current,
-                decided: decide(&ranked, params),
+                decided: if missed {
+                    None
+                } else {
+                    decide(&ranked, params)
+                },
             }
         })
         .collect())

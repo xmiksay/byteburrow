@@ -71,8 +71,14 @@ pub fn vector(dim: usize, axis: usize, tilt: f32) -> Vec<f32> {
 /// A migrated scratch database (the re-match and clustering passes run over
 /// every face of the model, so they must not share the suite DB).
 pub async fn scratch() -> (super::scratch::ScratchDb, DatabaseConnection) {
+    scratch_with(4).await
+}
+
+/// [`scratch`] with a pool of `max_connections` (1 keeps session settings).
+pub async fn scratch_with(max_connections: u32) -> (super::scratch::ScratchDb, DatabaseConnection) {
     use sea_orm_migration::MigratorTrait;
-    let (guard, db) = super::scratch::scratch_db_with(super::test_db().await, 4).await;
+    let (guard, db) =
+        super::scratch::scratch_db_with(super::test_db().await, max_connections).await;
     byteburrow::migration::Migrator::up(&db, None)
         .await
         .expect("migrate scratch db");

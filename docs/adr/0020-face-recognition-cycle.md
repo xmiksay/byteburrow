@@ -2,9 +2,12 @@
 
 Status: Validated
 Validated by: `tests/integration/face_matching_integration.rs`
-(`the_sql_decision_equals_the_reference_rule` — the SQL decision equals
-`face_match::match_embedding` on the same data: threshold, margin, another
-model's exemplar ignored; `rematch_walks_batches_never_touches_pinned_and_drops_revoked_exemplars`
+(`the_sql_decision_equals_the_reference_rule` — the SQL decision, run
+through the model's HNSW index (asserted with `EXPLAIN`) past more nearer
+unconfirmed faces than exemplars, equals `face_match::match_embedding` on
+the same data: threshold, margin, another model's exemplar ignored;
+`a_runner_up_the_walk_misses_leaves_the_face_undecided` — the margin fails
+closed; `rematch_walks_batches_never_touches_pinned_and_drops_revoked_exemplars`
 — keyset batches smaller than the candidate set, a pinned face never
 re-suggested, a revoked confirmation no longer an exemplar;
 `clustering_links_unknown_neighbours_in_batches` — clustering in keyset
@@ -126,7 +129,11 @@ lives — must be fixed so the worker stays context-free.
   `face_match::decide` needs, at O(log exemplars) per candidate instead of
   a scan of every exemplar (naming a cluster confirms many at once).
   Approximate like any HNSW search: an exemplar the graph walk misses (or
-  beyond `hnsw.max_scan_tuples`) does not count. Thresholds default per
+  beyond `hnsw.max_scan_tuples`) does not count. A missed best contact only
+  loses a match, but a missed runner-up would skip the margin guard, so the
+  margin fails closed: when the second lookup finds nothing while the
+  model's exemplars name more than one contact, the face stays undecided
+  (no suggestion) rather than suggested unguarded. Thresholds default per
   model (SFace 0.363 — OpenCV's —, FaceONNX 0.8; margin 0.05);
   `FACE_MATCH_THRESHOLD`/`_MARGIN` override them for the active model. New
   faces are matched in the transaction that stores them.
@@ -141,8 +148,16 @@ lives — must be fixed so the worker stays context-free.
   a digest of the member ids the caller sees), name one (confirms every
   face the caller may write; 409 unless the `revision` still matches, so a
   cluster that grew or merged since it was shown is never confirmed
-  unseen), remove a face (pinned with no contact). `hnsw.iterative_scan`
-  needs pgvector ≥ 0.8 (ADR 0019).
+  unseen; a clustering run that moved every face out in between is a 409
+  too), remove a face (pinned with no contact). `hnsw.iterative_scan`
+  needs pgvector ≥ 0.8 (ADR 0019). Trade-off accepted: linkage is single
+  over the 10-NN pairs at the *match* threshold, so a chain of borderline
+  pairs can join two people into one cluster, and naming it confirms every
+  face (as pinned exemplars) although the screen shows at most 12 samples.
+  The user removes faces that do not belong before naming; a wrongly
+  confirmed face is undone by unconfirming it (it stops being an exemplar
+  and the re-match withdraws what it caused). A stricter cluster threshold
+  or mutual-kNN linkage is the lever if mixed clusters show up in practice.
 
 ## Consequences
 

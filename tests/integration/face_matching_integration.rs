@@ -2,15 +2,19 @@
 //! nearest-exemplar decision equals `face_match`'s rule on the same data
 //! (threshold, margin, other models ignored); the re-match and the
 //! clustering walk the faces in keyset batches; a pinned face is never
-//! re-suggested and a revoked confirmation stops being an exemplar.
+//! re-suggested and a revoked confirmation stops being an exemplar. Every
+//! suite builds the model's partial HNSW index first, as storing a result
+//! does, and the matching suites make the planner use it (asserted with
+//! `EXPLAIN`), so the approximate path production takes is the one tested.
 
 use crate::common;
 
 use byteburrow::face::cluster::{cluster, cluster_key};
-use byteburrow::face::matching::{Selection, decisions, rematch};
+use byteburrow::face::index::{ensure, index_name};
+use byteburrow::face::matching::{Selection, candidates_sql, decisions, rematch};
 use byteburrow::face::{FACEONNX, SFACE};
 use byteburrow::face_match::{Exemplar, MatchParams, match_embedding};
-use common::face::{State, contact, embed, insert, reload, scratch, vector};
+use common::face::{State, contact, embed, insert, reload, scratch, scratch_with, vector};
 use common::runtime;
 use sea_orm::{ConnectionTrait, DatabaseConnection, DbBackend, FromQueryResult, Statement};
 use uuid::Uuid;
@@ -86,10 +90,45 @@ async fn stored(db: &DatabaseConnection, face_id: Uuid) -> Vec<f32> {
         .collect()
 }
 
+/// Make the planner take the model's HNSW index for the candidate lookups
+/// of `ids` and assert it does. With few exemplars it would rather sort
+/// them exactly; production libraries are large enough for the index, so
+/// the session (`db` must be a one-connection pool) rules out sorting.
+async fn force_index(db: &DatabaseConnection, ids: &[Uuid]) {
+    db.execute_unprepared("SET enable_sort = off")
+        .await
+        .expect("no sorting");
+    let sql = format!("EXPLAIN {}", candidates_sql(&SFACE).expect("sql"));
+    let rows = db
+        .query_all_raw(Statement::from_sql_and_values(
+            DbBackend::Postgres,
+            &sql,
+            [
+                Some(ids.to_vec()).into(),
+                Option::<Uuid>::None.into(),
+                i64::MAX.into(),
+            ],
+        ))
+        .await
+        .expect("explain");
+    let plan: Vec<String> = rows
+        .iter()
+        .map(|r| r.try_get_by_index(0).expect("plan line"))
+        .collect();
+    let index = index_name(&SFACE);
+    assert_eq!(
+        plan.iter().filter(|l| l.contains(&index)).count(),
+        2,
+        "both lookups use {index}:\n{}",
+        plan.join("\n")
+    );
+}
+
 #[test]
 fn the_sql_decision_equals_the_reference_rule() {
     runtime().block_on(async {
-        let (_scratch, db) = scratch().await;
+        let (_scratch, db) = scratch_with(1).await;
+        ensure(&db, &SFACE).await.expect("index");
         let mut rng = Lcg(42);
         let dim = SFACE.dim;
         // Four people, three exemplars each, around their own centre; two of
@@ -137,6 +176,15 @@ fn the_sql_decision_equals_the_reference_rule() {
         .await;
         embed(&db, o.id, &FACEONNX, &vector(FACEONNX.dim, 0, 0.0)).await;
 
+        // Unconfirmed faces outnumber the exemplars and sit nearer every
+        // person's centre: the index walk has to pass them all.
+        for (i, centre) in centres.iter().enumerate() {
+            for j in 0..100 {
+                let f = insert(&db, &hash(10_000 + i * 1000 + j), 0, State::default()).await;
+                embed(&db, f.id, &SFACE, &rng.around(centre, 0.1)).await;
+            }
+        }
+
         // Candidates: near each person, between people, and nowhere.
         let mut ids = Vec::new();
         for n in 0..60 {
@@ -162,20 +210,28 @@ fn the_sql_decision_equals_the_reference_rule() {
             .collect();
         let mut compared = 0;
         let mut matched = 0;
-        for params in [
-            MatchParams {
-                threshold: 0.363,
-                margin: 0.05,
-            },
-            MatchParams {
-                threshold: 0.6,
-                margin: 0.0,
-            },
-            MatchParams {
-                threshold: 0.2,
-                margin: 0.2,
-            },
-        ] {
+        // The planner's own choice (an exact sort of these few exemplars),
+        // then the HNSW walk past the unconfirmed faces.
+        for (indexed, params) in [false, true].into_iter().flat_map(|i| {
+            [
+                MatchParams {
+                    threshold: 0.363,
+                    margin: 0.05,
+                },
+                MatchParams {
+                    threshold: 0.6,
+                    margin: 0.0,
+                },
+                MatchParams {
+                    threshold: 0.2,
+                    margin: 0.2,
+                },
+            ]
+            .map(|p| (i, p))
+        }) {
+            if indexed && params.threshold == 0.363 {
+                force_index(&db, &ids).await;
+            }
             let sql = decisions(&db, &SFACE, params, Selection::Ids(&ids))
                 .await
                 .expect("sql");
@@ -196,29 +252,82 @@ fn the_sql_decision_equals_the_reference_rule() {
                 assert_eq!(
                     d.decided.map(|m| m.contact_id),
                     want.map(|m| m.contact_id),
-                    "face {} under {params:?}",
+                    "face {} under {params:?}, indexed {indexed}",
                     d.face_id
                 );
                 if let (Some(a), Some(b)) = (d.decided, want) {
-                    assert!((a.similarity - b.similarity).abs() < 1e-3);
+                    assert!(
+                        (a.similarity - b.similarity).abs() < 1e-3,
+                        "{a:?} {b:?} indexed {indexed} {params:?}"
+                    );
                     assert_ne!(a.contact_id, other.id, "another model's exemplar");
                     matched += 1;
                 }
                 compared += 1;
             }
         }
-        assert!(compared > 150, "few comparable cases: {compared}");
+        assert!(compared > 300, "few comparable cases: {compared}");
         assert!(
-            matched > 10 && matched < compared,
+            matched > 20 && matched < compared,
             "the data exercises both outcomes: {matched}/{compared}"
         );
     });
 }
 
 #[test]
+fn a_runner_up_the_walk_misses_leaves_the_face_undecided() {
+    runtime().block_on(async {
+        // One connection, so the session's HNSW limits reach `decisions`.
+        let (_scratch, db) = scratch_with(1).await;
+        ensure(&db, &SFACE).await.expect("index");
+        let (alice, bob) = (contact(&db, "alice").await, contact(&db, "bob").await);
+        let exemplar = |c: Uuid| State {
+            contact_id: Some(c),
+            confirmed: true,
+            pinned: true,
+            ..Default::default()
+        };
+        // Alice's exemplars crowd the query beyond the walk's candidate
+        // list; Bob's one is far but present.
+        let crowd = 3 * byteburrow::face::matching::EF_SEARCH as usize;
+        for n in 0..crowd {
+            let f = insert(&db, &hash(n), 0, exemplar(alice.id)).await;
+            embed(&db, f.id, &SFACE, &vector(128, 0, 0.001 * n as f32)).await;
+        }
+        let b = insert(&db, &hash(10_000), 0, exemplar(bob.id)).await;
+        embed(&db, b.id, &SFACE, &vector(128, 0, 1.5)).await;
+        let q = insert(&db, &hash(20_000), 0, State::default()).await;
+        embed(&db, q.id, &SFACE, &vector(128, 0, 0.0)).await;
+        force_index(&db, &[q.id]).await;
+        let params = byteburrow::face::default_params(&SFACE);
+        let decide = || async {
+            decisions(&db, &SFACE, params, Selection::Ids(&[q.id]))
+                .await
+                .expect("decisions")
+                .pop()
+                .expect("candidate")
+                .decided
+        };
+
+        let full = decide().await.expect("Alice, well clear of Bob");
+        assert_eq!(full.contact_id, alice.id);
+        assert!(full.runner_up.is_some(), "Bob found");
+
+        // A walk cut short finds Alice but never reaches Bob: the margin
+        // cannot be checked, so no suggestion rather than an unguarded one.
+        db.execute_unprepared("SET hnsw.max_scan_tuples = 1")
+            .await
+            .expect("limit the walk");
+        assert_eq!(decide().await, None);
+    });
+}
+
+#[test]
 fn rematch_walks_batches_never_touches_pinned_and_drops_revoked_exemplars() {
     runtime().block_on(async {
-        let (_scratch, db) = scratch().await;
+        let (_scratch, db) = scratch_with(1).await;
+        ensure(&db, &SFACE).await.expect("index");
+        force_index(&db, &[]).await;
         let alice = contact(&db, "alice").await;
         let exemplar = insert(
             &db,
@@ -316,9 +425,7 @@ async fn group(db: &DatabaseConnection, axis: usize, n: usize) -> Vec<Uuid> {
 fn clustering_links_unknown_neighbours_in_batches() {
     runtime().block_on(async {
         let (_scratch, db) = scratch().await;
-        byteburrow::face::index::ensure(&db, &SFACE)
-            .await
-            .expect("index");
+        ensure(&db, &SFACE).await.expect("index");
         let a = group(&db, 0, 4).await;
         let b = group(&db, 10, 4).await;
         let lone = group(&db, 20, 1).await;
