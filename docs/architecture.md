@@ -65,11 +65,16 @@ Deep reference for ByteBurrow's module layout, request flow, and key patterns. S
   - **Nextcloud-compatible surface** (`nextcloud/`, ADR 0017, #95) for the
     Nextcloud Android app's auto-upload, merged at the server root:
     `ocs.rs` (`GET /status.php`, `GET /ocs/{v1,v2}.php/cloud/{capabilities,user}`
-    in JSON or OCS XML, `POST /index.php/core/wipe/check` → 404);
+    in JSON or OCS XML, `POST /index.php/core/wipe/check` → 404,
+    `GET /index.php/204` → empty 204 (the app's connectivity check); any
+    other `/ocs/…` an OCS 998/404, other `/remote.php/…` and `/index.php/…`
+    a JSON 404, never the SPA);
     `login_flow.rs` + `login_page.rs` (Login Flow v2: `POST /index.php/login/v2`,
     the server-rendered page `GET`/`POST /login/v2/flow/{token}` (also under
     `/index.php`, `templates/login_flow.html`), `POST /index.php/login/v2/poll`;
-    pending logins in memory — 20 min TTL, ≤ 256, poll token hashed and
+    pending logins in memory — 20 min TTL, ≤ 256, ≤ 3 at the sign-in step
+    per client network (IPv6 /64), the oldest such flow evicted when full,
+    poll token hashed and
     compared in constant time, single use, per-step rotating nonce; the
     sign-in is a pluggable `LoginStep`, today the account password via
     `auth::basic`; the poll that sees the grant creates a new app password

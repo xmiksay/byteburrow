@@ -75,8 +75,14 @@ sizes) is checked once Android is validated.
   (`/status.php`, `/ocs/{v1,v2}.php/cloud/{capabilities,user}` — JSON for
   `format=json` or `Accept: application/json`, OCS XML otherwise; reports
   version 30.0.0 with `files.bigfilechunking`; `POST /index.php/core/wipe/check`
-  answers 404), `auth.rs`, `login_flow.rs` + `login_page.rs`, `vroot.rs` +
-  `files.rs`, `chunked.rs` + `chunk_dir.rs`.
+  answers 404; `GET`/`HEAD /index.php/204`, the app's connectivity check,
+  answers an empty 204 without auth — anything else reads as a captive
+  portal and holds the uploads back), `auth.rs`, `login_flow.rs` + `login_page.rs`, `vroot.rs` +
+  `files.rs`, `chunked.rs` + `chunk_dir.rs`. Any other path under
+  `/ocs/` the app probes (notifications, user status, `cloud/users/…`) is
+  an OCS "not found" (status code 998, HTTP 404) in the requested format,
+  and any other path under `/remote.php/` or `/index.php/` a JSON 404 —
+  never the SPA's HTML.
 - **No forked DAV code.** The WebDAV handlers now run on a `DavMount`
   (`src/web/dav/mount.rs`): a storage, or a subtree of it, mounted at a URL
   path. The `/dav/storage/{id}` gateway is one mount; each top-level folder
@@ -95,7 +101,10 @@ sizes) is checked once Android is validated.
   but reported missing — so a property is either served or 404, never both.
   `oc:permissions` of a listed child directory is computed for that
   directory when its parent is not writable (a writable share nested in a
-  read-only one, both collapsed into one top-level folder).
+  read-only one, both collapsed into one top-level folder): such a child is
+  itself a writable share root, so the caller's writable share roots in
+  the storage are loaded once per listing (`authz::write_roots`) and
+  matched in memory.
   `oc:fileid` is a 53-bit number derived from (storage id, path) — the app
   parses it as an integer and a file may have no row yet; a rename changes
   it. CalDAV/CardDAV (`REPORT`, `MKCALENDAR`) stay gateway-only.
@@ -121,7 +130,12 @@ sizes) is checked once Android is validated.
   to pick a folder inside a storage; `MKCOL` of a top-level folder that
   exists is 405 ("already exists", like any collection).
 - **Login Flow v2**: pending logins live in memory (`LoginFlows`: 20-minute
-  TTL, at most 256, starts limited to 10 per IP and minute); the poll
+  TTL, at most 256, starts limited to 10 per client network and minute — an
+  IPv4 address, an IPv6 /64 —, at most 3 flows still at the sign-in step
+  per network, a new one evicting that network's oldest; a full store
+  evicts the oldest flow still at the sign-in step and refuses (503) only
+  when every flow is past it, so a few clients cannot lock everyone out);
+  the poll
   token is kept as its SHA-256 and compared in constant time; the poll
   that sees the grant removes the flow and **creates the app password
   then**, named after the init request's `User-Agent` (control characters
@@ -141,7 +155,10 @@ sizes) is checked once Android is validated.
   `basic::authenticate` with its failure limits) — the seam where an
   external IdP (OIDC) will be added as another step.
 - **Chunked upload v2** (`chunked.rs`, `chunk_dir.rs`): the app sends the
-  final `Destination` with `MKCOL`, every chunk `PUT` and the `MOVE`, so
+  final `Destination` with `MKCOL`, every chunk `PUT` and the `MOVE` (a
+  chunk `PUT` without one still needs write access somewhere in the
+  storage holding the upload, so a revoked writable share stops filling
+  the disk at once — 403), so
   the upload directory is created **in the root of the target storage**
   (`.byteburrow-upload-nc-{user id}-{upload id}`, a temp name the
   reconcilers skip and listings hide) and chunks never touch memory or a
