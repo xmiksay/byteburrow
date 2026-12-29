@@ -64,6 +64,9 @@ impl Op for Analyze {
         let Some(image) = decode(&data, self.max_pixels)? else {
             return done(AnalyzeResult::default());
         };
+        // One resample of the full-resolution image: the colours reduce
+        // this one further, the LLM sees it as it is.
+        let image = reduced(image, LLM_EDGE);
         let colors = colors::dominant(&image);
         let Some(llm) = self.llm.clone() else {
             return done(AnalyzeResult {
@@ -71,7 +74,7 @@ impl Op for Analyze {
                 keywords: None,
             });
         };
-        let jpeg = match llm_image(&image) {
+        let jpeg = match jpeg(&image) {
             Ok(jpeg) => jpeg,
             Err(e) => {
                 tracing::warn!(error = %e, "encoding the LLM image failed; no keywords");
@@ -91,17 +94,20 @@ impl Op for Analyze {
     }
 }
 
-/// `image` reduced to [`LLM_EDGE`] on its long side (never enlarged), as
-/// an RGB JPEG.
-fn llm_image(image: &DynamicImage) -> Result<Vec<u8>, image::ImageError> {
-    let (w, h) = fit((image.width(), image.height()), LLM_EDGE);
-    let rgb = if (w, h) == (image.width(), image.height()) {
-        image.to_rgb8()
+/// `image` reduced to `edge` on its long side (never enlarged).
+fn reduced(image: DynamicImage, edge: u32) -> DynamicImage {
+    let (w, h) = fit((image.width(), image.height()), edge);
+    if (w, h) == (image.width(), image.height()) {
+        image
     } else {
-        image.thumbnail_exact(w, h).to_rgb8()
-    };
+        image.thumbnail_exact(w, h)
+    }
+}
+
+/// `image` as an RGB JPEG for the LLM.
+fn jpeg(image: &DynamicImage) -> Result<Vec<u8>, image::ImageError> {
     let mut jpeg = Cursor::new(Vec::new());
-    JpegEncoder::new_with_quality(&mut jpeg, LLM_JPEG_QUALITY).encode_image(&rgb)?;
+    JpegEncoder::new_with_quality(&mut jpeg, LLM_JPEG_QUALITY).encode_image(&image.to_rgb8())?;
     Ok(jpeg.into_inner())
 }
 

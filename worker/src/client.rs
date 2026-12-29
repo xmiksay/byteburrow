@@ -308,13 +308,15 @@ fn spawn(
             Err(_) => Err(OpError::retryable("the op panicked")),
             Ok(Err(e)) => Err(e),
             Ok(Ok(None)) => Ok(()),
-            Ok(Ok(Some(wait))) => {
-                let _ = done.send(Event::Waiting(task_id));
-                match permits.wait.acquire_owned().await {
-                    Ok(permit) => finish(wait, task_id, http, permit).await,
-                    Err(_) => Err(closed()),
+            Ok(Ok(Some(wait))) => match permits.wait.acquire_owned().await {
+                // Reported waiting only once its call can run: a task
+                // queued behind another wait still counts as busy.
+                Ok(permit) => {
+                    let _ = done.send(Event::Waiting(task_id));
+                    finish(wait, task_id, http, permit).await
                 }
-            }
+                Err(_) => Err(closed()),
+            },
         };
         let _ = done.send(Event::Done(task_id, outcome));
     });

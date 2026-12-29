@@ -93,6 +93,16 @@ fn dominant_colours_are_ranked_shares_of_opaque_pixels() {
 }
 
 #[test]
+fn reduced_fits_the_long_edge_and_never_enlarges() {
+    let wide = DynamicImage::ImageRgba8(RgbaImage::new(1600, 800));
+    let r = reduced(wide, LLM_EDGE);
+    assert_eq!((r.width(), r.height()), (512, 256));
+    let small = DynamicImage::ImageRgba8(RgbaImage::new(20, 10));
+    let r = reduced(small, LLM_EDGE);
+    assert_eq!((r.width(), r.height()), (20, 10));
+}
+
+#[test]
 fn without_an_llm_only_colours_are_returned() {
     let data = png(20, 10, 10);
     let op = Analyze {
@@ -124,7 +134,8 @@ fn the_llm_sees_a_small_jpeg_and_its_keywords_join_the_colours() {
     };
     let result = analyzed(wait());
     assert_eq!(result.keywords, Some(vec!["sky".into(), "sea".into()]));
-    assert_eq!(result.colors.len(), 2);
+    // The colours come from the same 512 px image the LLM sees.
+    assert_eq!(result.colors, [share("blue", 0.5), share("white", 0.5)]);
     let (_, body) = rx.recv().unwrap();
     let url = body["messages"][0]["content"][1]["image_url"]["url"]
         .as_str()
