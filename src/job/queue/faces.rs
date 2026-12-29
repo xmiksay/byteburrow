@@ -76,7 +76,9 @@ pub async fn enqueue_face_cluster<C: ConnectionTrait>(
 }
 
 /// Queue the backfill of `model`'s `faces` tasks — once per model: a done
-/// backfill stays done (new images are queued as they arrive).
+/// backfill stays done while the model stays queued (new images are queued
+/// as they arrive). [`forget_face_backfills`] drops it when the model leaves
+/// the queued set, so a model coming back is backfilled again.
 pub async fn enqueue_face_backfill<C: ConnectionTrait>(
     db: &C,
     model: &FaceModel,
@@ -90,4 +92,24 @@ pub async fn enqueue_face_backfill<C: ConnectionTrait>(
         OnExisting::RearmFailed,
     )
     .await
+}
+
+/// Delete the `face_backfill` tasks of every model not in `queued` (call at
+/// start, before queueing theirs): images stored while a model is not
+/// queued get no task of it, so a model that comes back needs a new
+/// backfill, and the missing row is what makes [`enqueue_face_backfill`]
+/// queue one.
+pub async fn forget_face_backfills<C: ConnectionTrait>(
+    db: &C,
+    queued: &[FaceModel],
+) -> Result<u64, DbErr> {
+    let keys: Vec<String> = queued.iter().map(FaceModel::key).collect();
+    let res = db
+        .execute_raw(Statement::from_sql_and_values(
+            DbBackend::Postgres,
+            "DELETE FROM task WHERE kind = $1 AND params_key <> ALL($2)",
+            [KIND_FACE_BACKFILL.into(), keys.into()],
+        ))
+        .await?;
+    Ok(res.rows_affected())
 }

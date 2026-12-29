@@ -373,3 +373,113 @@ fn a_backfill_skips_images_known_to_have_no_faces() {
         assert_eq!(got, want);
     });
 }
+
+async fn count_tasks(db: &DatabaseConnection, kind: &str, status: Option<&str>) -> i64 {
+    db.query_one_raw(Statement::from_sql_and_values(
+        DbBackend::Postgres,
+        "SELECT count(*) AS n FROM task WHERE kind = $1 AND ($2::text IS NULL OR status = $2)",
+        [kind.into(), status.map(str::to_string).into()],
+    ))
+    .await
+    .expect("q")
+    .expect("row")
+    .try_get("", "n")
+    .expect("n")
+}
+
+/// A model that leaves the queued set loses its done backfill at the next
+/// start, so coming back queues a fresh one for the images stored meanwhile.
+#[test]
+fn a_model_coming_back_is_backfilled_again() {
+    runtime().block_on(async {
+        let (_scratch, db) = common::face::scratch().await;
+        for model in [&SFACE, &FACEONNX] {
+            queue::enqueue_face_backfill(&db, model)
+                .await
+                .expect("enqueue");
+        }
+        db.execute_raw(Statement::from_string(
+            DbBackend::Postgres,
+            "UPDATE task SET status = 'done' WHERE kind = 'face_backfill'",
+        ))
+        .await
+        .expect("done");
+
+        // A start with SFace only forgets FaceONNX's backfill.
+        let dropped = queue::forget_face_backfills(&db, &[SFACE])
+            .await
+            .expect("forget");
+        assert_eq!(dropped, 1);
+        assert_eq!(
+            count_tasks(&db, queue::KIND_FACE_BACKFILL, Some("done")).await,
+            1
+        );
+
+        // A start with both queues FaceONNX's again; SFace's stays done.
+        queue::forget_face_backfills(&db, &[SFACE, FACEONNX])
+            .await
+            .expect("forget");
+        for model in [&SFACE, &FACEONNX] {
+            queue::enqueue_face_backfill(&db, model)
+                .await
+                .expect("enqueue");
+        }
+        assert_eq!(
+            count_tasks(&db, queue::KIND_FACE_BACKFILL, Some("done")).await,
+            1
+        );
+        assert_eq!(
+            count_tasks(&db, queue::KIND_FACE_BACKFILL, Some("pending")).await,
+            1
+        );
+    });
+}
+
+/// GC of an image whose face was a confirmed exemplar queues the re-match;
+/// one whose face was clustered queues the clustering. Plain faces queue
+/// neither.
+#[test]
+fn gc_of_exemplars_and_cluster_members_queues_rematch_and_clustering() {
+    runtime().block_on(async {
+        let (_scratch, db) = common::face::scratch().await;
+        let owner = make_user(&db, "fw_gc", "pw").await;
+        let (stor, root) = make_storage(&db, &owner).await;
+        let storage = Storage::new(stor);
+        let alice = contact(&db, "alice-gc").await;
+        let put = async |name: &str, state: State| {
+            let bytes = common::image::bmp(8, 8, format!("{name}{}", uniq()).as_bytes());
+            storage.put_bytes(&db, name, &bytes).await.expect("put");
+            insert(&db, &Sha256::digest(&bytes), 0, state).await;
+        };
+        put("plain.bmp", State::default()).await;
+        put(
+            "exemplar.bmp",
+            State {
+                contact_id: Some(alice.id),
+                confirmed: true,
+                ..Default::default()
+            },
+        )
+        .await;
+        put(
+            "member.bmp",
+            State {
+                cluster_id: Some(uuid::Uuid::new_v4()),
+                ..Default::default()
+            },
+        )
+        .await;
+
+        storage.remove(&db, "plain.bmp").await.expect("remove");
+        assert_eq!(count_tasks(&db, queue::KIND_FACE_REMATCH, None).await, 0);
+        assert_eq!(count_tasks(&db, queue::KIND_FACE_CLUSTER, None).await, 0);
+
+        storage.remove(&db, "exemplar.bmp").await.expect("remove");
+        assert_eq!(count_tasks(&db, queue::KIND_FACE_REMATCH, None).await, 1);
+        assert_eq!(count_tasks(&db, queue::KIND_FACE_CLUSTER, None).await, 0);
+
+        storage.remove(&db, "member.bmp").await.expect("remove");
+        assert_eq!(count_tasks(&db, queue::KIND_FACE_CLUSTER, None).await, 1);
+        let _ = std::fs::remove_dir_all(root);
+    });
+}

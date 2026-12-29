@@ -35,8 +35,12 @@ pub async fn run(config: crate::config::Config) -> anyhow::Result<()> {
         .context("failed to run migrations")?;
 
     // New images get `faces` tasks for every queued model; a model queued
-    // for the first time also gets them for the images already stored.
+    // for the first time (or again, after a run without it) also gets them
+    // for the images already stored.
     crate::face::set_queued_models(config.face.queued.clone());
+    crate::job::queue::forget_face_backfills(&db, &config.face.queued)
+        .await
+        .context("dropping the backfills of unqueued face models")?;
     for model in &config.face.queued {
         crate::job::queue::enqueue_face_backfill(&db, model)
             .await

@@ -7,7 +7,7 @@ use crate::face::{BATCH, FaceSettings};
 use crate::face_match::MatchParams;
 use anyhow::{Context, anyhow};
 use clap::Subcommand;
-use sea_orm::{DatabaseConnection, EntityTrait, QueryOrder};
+use sea_orm::{ColumnTrait, DatabaseConnection, EntityTrait, QueryFilter, QueryOrder, QuerySelect};
 use std::collections::HashMap;
 use uuid::Uuid;
 
@@ -92,47 +92,62 @@ fn contact_name(names: &HashMap<Uuid, String>, id: Option<Uuid>) -> &str {
         .unwrap_or("-")
 }
 
+/// Print every face, paged by id (keyset, [`BATCH`] rows at a time) so
+/// memory stays bounded however many faces there are.
 async fn list(db: &DatabaseConnection) -> anyhow::Result<()> {
-    let faces = face::Entity::find()
-        .order_by_asc(face::Column::Id)
-        .all(db)
-        .await
-        .context("listing faces")?;
-    if faces.is_empty() {
-        println!("No faces found.");
-        return Ok(());
-    }
     let names = contact_names(db).await?;
-    println!(
-        "\n{:<36} {:<66} {:<6} {:<10} {:<7} {:<20} Bbox (x,y w×h)",
-        "ID", "Hash", "Face#", "State", "Score", "Contact"
-    );
-    println!("{}", "-".repeat(170));
-    for f in &faces {
-        let state = match (f.confirmed, f.pinned, f.contact_id, f.cluster_id) {
-            (true, ..) => "confirmed",
-            (false, true, Some(_), _) => "pinned",
-            (false, true, None, _) => "dismissed",
-            (false, false, Some(_), _) => "suggested",
-            (false, false, None, Some(_)) => "clustered",
-            (false, false, None, None) => "unknown",
-        };
-        println!(
-            "{:<36} {:<66} {:<6} {:<10} {:<7.3} {:<20} {:.3},{:.3} {:.3}×{:.3}",
-            f.id.to_string(),
-            hex::encode(&f.hash),
-            f.face_index,
-            state,
-            f.score,
-            contact_name(&names, f.contact_id),
-            f.bbox_x,
-            f.bbox_y,
-            f.bbox_w,
-            f.bbox_h,
-        );
+    let mut after: Option<Uuid> = None;
+    let mut total = 0usize;
+    loop {
+        let mut find = face::Entity::find().order_by_asc(face::Column::Id);
+        if let Some(after) = after {
+            find = find.filter(face::Column::Id.gt(after));
+        }
+        let page = find.limit(BATCH).all(db).await.context("listing faces")?;
+        let Some(last) = page.last() else { break };
+        after = Some(last.id);
+        if total == 0 {
+            println!(
+                "\n{:<36} {:<66} {:<6} {:<10} {:<7} {:<20} Bbox (x,y w×h)",
+                "ID", "Hash", "Face#", "State", "Score", "Contact"
+            );
+            println!("{}", "-".repeat(170));
+        }
+        total += page.len();
+        for f in &page {
+            print_face(f, &names);
+        }
     }
-    println!("\nTotal: {} faces", faces.len());
+    if total == 0 {
+        println!("No faces found.");
+    } else {
+        println!("\nTotal: {total} faces");
+    }
     Ok(())
+}
+
+fn print_face(f: &face::Model, names: &HashMap<Uuid, String>) {
+    let state = match (f.confirmed, f.pinned, f.contact_id, f.cluster_id) {
+        (true, ..) => "confirmed",
+        (false, true, Some(_), _) => "pinned",
+        (false, true, None, _) => "dismissed",
+        (false, false, Some(_), _) => "suggested",
+        (false, false, None, Some(_)) => "clustered",
+        (false, false, None, None) => "unknown",
+    };
+    println!(
+        "{:<36} {:<66} {:<6} {:<10} {:<7.3} {:<20} {:.3},{:.3} {:.3}×{:.3}",
+        f.id.to_string(),
+        hex::encode(&f.hash),
+        f.face_index,
+        state,
+        f.score,
+        contact_name(names, f.contact_id),
+        f.bbox_x,
+        f.bbox_y,
+        f.bbox_w,
+        f.bbox_h,
+    );
 }
 
 async fn match_contact(

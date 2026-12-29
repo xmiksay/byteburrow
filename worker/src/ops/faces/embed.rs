@@ -37,7 +37,9 @@ pub fn input_of(model: &FaceModel) -> Option<(u32, Preprocess)> {
 /// A loaded embedder.
 pub struct Embedder {
     pub model: FaceModel,
-    plan: std::sync::Mutex<Plan>,
+    /// `run` takes `&self` and builds a fresh state per call: tasks run
+    /// inference concurrently, up to the worker's capacity.
+    plan: Plan,
     size: u32,
     pre: Preprocess,
 }
@@ -48,7 +50,7 @@ impl Embedder {
         let plan = super::load_plan(path, size, size)?;
         let embedder = Self {
             model,
-            plan: std::sync::Mutex::new(plan),
+            plan,
             size,
             pre,
         };
@@ -74,8 +76,8 @@ impl Embedder {
 
     fn raw(&self, crop: &RgbImage) -> anyhow::Result<Vec<f32>> {
         let input = to_tensor(crop, self.pre)?;
-        let plan = self.plan.lock().unwrap_or_else(|e| e.into_inner());
-        let out = plan
+        let out = self
+            .plan
             .run(tvec![input.into()])
             .context("embedding inference")?;
         Ok(out[0].to_array_view::<f32>()?.iter().copied().collect())

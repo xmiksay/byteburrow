@@ -38,7 +38,9 @@ pub struct StrideOutput {
 
 /// The loaded detector and the position of each named output.
 pub struct Detector {
-    plan: std::sync::Mutex<Plan>,
+    /// `run` takes `&self` and builds a fresh state per call: tasks run
+    /// inference concurrently, up to the worker's capacity.
+    plan: Plan,
     /// For each stride: the output index of cls, obj, bbox, kps.
     outputs: [[usize; 4]; 3],
 }
@@ -67,10 +69,7 @@ impl Detector {
                     .with_context(|| format!("YuNet output {name} missing (outputs: {names:?})"))?;
             }
         }
-        Ok(Self {
-            plan: std::sync::Mutex::new(plan),
-            outputs,
-        })
+        Ok(Self { plan, outputs })
     }
 
     /// The faces of `image`, in `image`'s pixels, best first.
@@ -93,10 +92,10 @@ impl Detector {
         let input: Tensor =
             tract_ndarray::Array4::from_shape_vec((1, 3, INPUT as usize, INPUT as usize), data)?
                 .into();
-        let result = {
-            let plan = self.plan.lock().unwrap_or_else(|e| e.into_inner());
-            plan.run(tvec![input.into()]).context("YuNet inference")?
-        };
+        let result = self
+            .plan
+            .run(tvec![input.into()])
+            .context("YuNet inference")?;
         let flat = |i: usize| -> anyhow::Result<Vec<f32>> {
             Ok(result[i].to_array_view::<f32>()?.iter().copied().collect())
         };

@@ -9,7 +9,7 @@ use sea_orm::{
 };
 use uuid::Uuid;
 
-use crate::entity::{entry, face, meta, photo, storage, thumbnail};
+use crate::entity::{entry, meta, photo, storage, thumbnail};
 
 /// Of `hashes`, delete the per-content data (meta, photo, faces with their
 /// embeddings,
@@ -41,11 +41,7 @@ pub(crate) async fn gc_hashes<C: ConnectionTrait>(
         .filter(photo::Column::Hash.is_in(orphans.clone()))
         .exec(db)
         .await?;
-    // `face_embedding` rows go with their face (FK cascade).
-    face::Entity::delete_many()
-        .filter(face::Column::Hash.is_in(orphans.clone()))
-        .exec(db)
-        .await?;
+    delete_faces(db, &orphans).await?;
     #[derive(FromQueryResult)]
     struct Claimed {
         hash: Vec<u8>,
@@ -59,6 +55,34 @@ pub(crate) async fn gc_hashes<C: ConnectionTrait>(
     .await?;
     crate::job::queue::delete_for_hashes(db, &orphans).await?;
     Ok(thumbnailed.into_iter().map(|row| row.hash).collect())
+}
+
+/// Delete the faces of `hashes` (their `face_embedding` rows go by FK
+/// cascade). A confirmed face was an exemplar suggestions may rest on, a
+/// clustered one a cluster member: queue the re-match / re-clustering so
+/// neither outlives it.
+async fn delete_faces<C: ConnectionTrait>(db: &C, hashes: &[Vec<u8>]) -> Result<(), DbErr> {
+    #[derive(FromQueryResult)]
+    struct Gone {
+        confirmed: bool,
+        clustered: bool,
+    }
+    let gone = Gone::find_by_statement(Statement::from_sql_and_values(
+        DbBackend::Postgres,
+        "DELETE FROM face WHERE hash = ANY($1) \
+         RETURNING confirmed, cluster_id IS NOT NULL AS clustered",
+        [hashes.to_vec().into()],
+    ))
+    .all(db)
+    .await?;
+    if gone.iter().any(|f| f.confirmed) {
+        crate::job::queue::enqueue_face_rematch(db).await?;
+    }
+    if gone.iter().any(|f| f.clustered) {
+        crate::job::queue::enqueue_face_cluster(db, crate::job::queue::CLUSTER_DEBOUNCE_SECS)
+            .await?;
+    }
+    Ok(())
 }
 
 /// Take `hash`'s advisory lock ([`crate::job::queue::lock_hash`]) and tell
