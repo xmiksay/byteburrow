@@ -165,6 +165,20 @@ fn a_failing_llm_keeps_the_colours_and_drops_the_keywords() {
 }
 
 #[test]
+fn an_llm_unsure_of_everything_stores_no_keywords() {
+    let data = png(20, 10, 10);
+    let (url, _rx) = serve(200, answer("[]"), Duration::ZERO);
+    let op = Analyze {
+        max_pixels: 1_000_000,
+        llm: Some(Arc::new(llm(url, Duration::from_secs(5)))),
+    };
+    let result = analyzed(op.run(&task(data.len()), &Bytes(data)).unwrap());
+    // `Some` of none: stored as no keywords (replacing any), not skipped.
+    assert_eq!(result.keywords, Some(vec![]));
+    assert_eq!(result.colors.len(), 2);
+}
+
+#[test]
 fn undecodable_content_is_an_empty_result_and_huge_content_fails() {
     let op = Analyze {
         max_pixels: 1_000_000,

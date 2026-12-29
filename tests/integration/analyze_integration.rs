@@ -214,6 +214,27 @@ fn a_result_is_validated_and_stored_beside_the_other_meta() {
         let row = meta_of(db, &hash).await.expect("meta");
         assert_eq!(row.keywords, ["beach", "blue sky"]);
         assert_eq!(row.custom["colors"], json!([{"name": "red", "share": 1.0}]));
+
+        // An LLM sure of nothing answers `[]`: no keywords is stored (the
+        // old ones replaced) and the task is done.
+        queue::enqueue(
+            db,
+            &hash,
+            queue::KIND_ANALYZE,
+            json!({}),
+            "",
+            queue::OnExisting::Rearm,
+        )
+        .await
+        .expect("rearm");
+        let (task, token) = lease(db, &hash, queue::KIND_ANALYZE).await;
+        let unsure = AnalyzeResult {
+            colors: vec![color("red", 1.0)],
+            keywords: Some(vec![]),
+        };
+        assert_eq!(post(db, &task, &token, wire(unsure)).await, StatusCode::OK);
+        assert_eq!(status(db, task.id).await, "done");
+        assert!(meta_of(db, &hash).await.expect("meta").keywords.is_empty());
         std::fs::remove_dir_all(root).ok();
     });
 }

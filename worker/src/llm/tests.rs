@@ -98,6 +98,19 @@ fn http_errors_timeouts_and_unusable_answers_are_errors() {
 }
 
 #[test]
+fn an_empty_answer_is_no_keywords_not_an_error() {
+    let (url, _rx) = serve(200, answer("[]"), Duration::ZERO);
+    assert_eq!(llm(url, Duration::from_secs(5)).keywords(b"x"), Ok(vec![]));
+}
+
+#[test]
+fn the_prompt_asks_for_precision_over_recall() {
+    assert!(PROMPT.contains("return [] when unsure"));
+    assert!(PROMPT.contains("Do not guess"));
+    assert!(PROMPT.contains("at most 20"));
+}
+
+#[test]
 fn without_a_model_the_field_is_omitted() {
     let settings = LlmSettings {
         url: "http://h/v1".into(),
@@ -121,7 +134,10 @@ fn keyword_lists_are_found_amid_prose_and_fences() {
         parse_keywords(r#"{"keywords": ["tree"]} trailing"#).unwrap(),
         ["tree"]
     );
-    for none in ["", "no list", "[]", "[1, 2]", "[\"\"]", "[\"unterminated"] {
+    // An empty array is a valid "nothing sure": no keywords, not a failure.
+    assert_eq!(parse_keywords("[]"), Some(vec![]));
+    assert_eq!(parse_keywords("Not sure.\n```json\n[ ]\n```"), Some(vec![]));
+    for none in ["", "no list", "[1, 2]", "[\"\"]", "[\"unterminated"] {
         assert_eq!(parse_keywords(none), None, "{none}");
     }
 }

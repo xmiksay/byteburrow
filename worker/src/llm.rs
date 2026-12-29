@@ -15,11 +15,16 @@ use serde_json::{Value, json};
 
 use crate::api::normalize_keywords;
 
-/// The instruction sent with every image.
+/// The instruction sent with every image. Precision over recall (#121): no
+/// keyword is better than a wrong one, so 5 is only a suggestion, 0 is a
+/// valid answer and nothing is to be guessed.
 const PROMPT: &str = "List keywords that describe this photo, for searching a photo library. \
-Return ONLY a JSON array of 5 to 20 short lowercase English keywords (1-3 words each), \
-nothing else: objects, scene, setting (indoor/outdoor), activities, weather or lighting, \
-mood and notable details. Example: [\"beach\",\"sunset\",\"waves\",\"person\",\"outdoor\"]";
+Only include keywords you are confident are clearly visible in the image: objects, scene, \
+setting (indoor/outdoor), activities, weather or lighting. About 5 is typical, but return \
+fewer or none rather than a doubtful one (at most 20). Do not guess and do not invent context \
+you cannot see, such as places, names, dates or events. Return ONLY a JSON array of short \
+lowercase English keywords (1-3 words each), nothing else; return [] when unsure. \
+Example: [\"beach\",\"sunset\",\"waves\",\"person\",\"outdoor\"]";
 /// Low temperature: stable keywords for the same image.
 const TEMPERATURE: f32 = 0.2;
 /// Room for 20 short keywords in JSON, not for an essay.
@@ -119,8 +124,9 @@ impl Llm {
 }
 
 /// The normalised keywords of the first JSON array of strings in `text` —
-/// alone, in a code fence or amid prose; `None` when there is none or it
-/// holds no usable keyword.
+/// alone, in a code fence or amid prose. An empty array is the model's
+/// "nothing it is sure of": `Some` of no keywords, stored as such. `None`
+/// when there is no array or a non-empty one holds no usable keyword.
 pub(crate) fn parse_keywords(text: &str) -> Option<Vec<String>> {
     text.char_indices()
         .filter(|(_, c)| *c == '[')
@@ -129,6 +135,9 @@ pub(crate) fn parse_keywords(text: &str) -> Option<Vec<String>> {
                 .into_iter::<Vec<Value>>()
                 .next()?
                 .ok()?;
+            if items.is_empty() {
+                return Some(Vec::new());
+            }
             let words: Vec<&str> = items.iter().filter_map(Value::as_str).collect();
             let keywords = normalize_keywords(&words);
             (!keywords.is_empty()).then_some(keywords)
