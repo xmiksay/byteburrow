@@ -87,6 +87,18 @@ pub struct BBox {
     pub h: f32,
 }
 
+impl BBox {
+    /// Intersection over union with `other` (0 for degenerate boxes).
+    pub fn iou(&self, other: &BBox) -> f32 {
+        let (x1, y1) = (self.x.max(other.x), self.y.max(other.y));
+        let x2 = (self.x + self.w).min(other.x + other.w);
+        let y2 = (self.y + self.h).min(other.y + other.h);
+        let inter = (x2 - x1).max(0.0) * (y2 - y1).max(0.0);
+        let union = self.w * self.h + other.w * other.h - inter;
+        if union > 0.0 { inter / union } else { 0.0 }
+    }
+}
+
 /// The five YuNet landmarks (right eye, left eye, nose tip, right and left
 /// mouth corner), normalised like [`BBox`].
 pub type Landmarks = [[f32; 2]; 5];

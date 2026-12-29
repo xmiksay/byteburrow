@@ -3,10 +3,10 @@
 //! `face_embedding`, and — for the active model — the new faces matched at
 //! once, all in one transaction fenced on the worker still holding the task.
 
-use byteburrow_worker::api::FacesResult;
+use byteburrow_worker::api::{BBox, FacesResult};
 use sea_orm::{
     ActiveModelTrait, ColumnTrait, ConnectionTrait, DatabaseConnection, DbBackend, EntityTrait,
-    QueryFilter, QueryOrder, QuerySelect, Set, Statement, TransactionTrait,
+    QueryFilter, QueryOrder, Set, Statement, TransactionTrait,
 };
 use uuid::Uuid;
 
@@ -22,10 +22,44 @@ pub enum Stored {
     Done,
     /// The worker no longer holds the task: nothing stored.
     LeaseLost,
-    /// The image already has a different number of faces (another model's
-    /// detection stored meanwhile): nothing stored, the retry is assigned
-    /// the stored faces.
+    /// The image already has faces (another model's detection stored
+    /// meanwhile) that the result's faces do not pair with one-to-one:
+    /// nothing stored, the retry is assigned the stored faces.
     Mismatch,
+}
+
+/// Least bbox overlap for a returned face to be a stored one (ADR 0020
+/// decision 7).
+const PAIR_IOU: f32 = 0.5;
+
+/// For each returned face, the index of the stored face it is: by position
+/// when the result echoes the stored boxes (the worker embedded the faces
+/// it was assigned), otherwise by bbox IoU ≥ [`PAIR_IOU`] — a result of the
+/// worker's own detection (the stored faces landed after the assignment)
+/// may list them in another order. `None` unless every face pairs with
+/// exactly one stored face and no stored face is taken twice.
+fn pair(stored: &[BBox], returned: &[BBox]) -> Option<Vec<usize>> {
+    if stored.len() != returned.len() {
+        return None;
+    }
+    if stored == returned {
+        return Some((0..stored.len()).collect());
+    }
+    let mut taken = vec![false; stored.len()];
+    returned
+        .iter()
+        .map(|r| {
+            let mut hits = stored
+                .iter()
+                .enumerate()
+                .filter(|(_, s)| s.iou(r) >= PAIR_IOU);
+            let (i, _) = hits.next()?;
+            if hits.next().is_some() || std::mem::replace(&mut taken[i], true) {
+                return None;
+            }
+            Some(i)
+        })
+        .collect()
 }
 
 /// Store `result` — already validated for `model` — for `hash`, completing
@@ -47,20 +81,20 @@ pub async fn store(
     }
     let mut cluster = false;
     if referenced {
-        let existing: Vec<Uuid> = face::Entity::find()
-            .select_only()
-            .column(face::Column::Id)
+        let existing = face::Entity::find()
             .filter(face::Column::Hash.eq(hash.to_vec()))
             .order_by_asc(face::Column::FaceIndex)
-            .into_tuple()
             .all(&txn)
             .await?;
         let ids = if existing.is_empty() {
             insert_faces(&txn, hash, result).await?
-        } else if existing.len() == result.faces.len() {
-            existing
         } else {
-            return Ok(Stored::Mismatch);
+            let stored: Vec<BBox> = existing.iter().map(bbox).collect();
+            let returned: Vec<BBox> = result.faces.iter().map(|f| f.bbox).collect();
+            let Some(pairs) = pair(&stored, &returned) else {
+                return Ok(Stored::Mismatch);
+            };
+            pairs.into_iter().map(|i| existing[i].id).collect()
         };
         for (id, f) in ids.iter().zip(&result.faces) {
             txn.execute_raw(Statement::from_sql_and_values(
@@ -98,6 +132,15 @@ pub async fn store(
     Ok(Stored::Done)
 }
 
+fn bbox(f: &face::Model) -> BBox {
+    BBox {
+        x: f.bbox_x,
+        y: f.bbox_y,
+        w: f.bbox_w,
+        h: f.bbox_h,
+    }
+}
+
 async fn insert_faces<C: ConnectionTrait>(
     db: &C,
     hash: &[u8],
@@ -128,3 +171,6 @@ async fn insert_faces<C: ConnectionTrait>(
     }
     Ok(ids)
 }
+
+#[cfg(test)]
+mod tests;

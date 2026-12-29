@@ -127,3 +127,17 @@ fn params_round_trip_with_and_without_stored_faces() {
     let back: FacesParams = serde_json::from_value(serde_json::to_value(&stored).unwrap()).unwrap();
     assert_eq!(back, stored);
 }
+
+#[test]
+fn iou_of_boxes() {
+    let b = |x: f32, w: f32| BBox {
+        x,
+        y: 0.0,
+        w,
+        h: 1.0,
+    };
+    assert_eq!(b(0.0, 1.0).iou(&b(0.0, 1.0)), 1.0);
+    assert_eq!(b(0.0, 1.0).iou(&b(2.0, 1.0)), 0.0);
+    assert!((b(0.0, 2.0).iou(&b(1.0, 2.0)) - 1.0 / 3.0).abs() < 1e-6);
+    assert_eq!(b(0.0, 0.0).iou(&b(0.0, 0.0)), 0.0, "degenerate");
+}

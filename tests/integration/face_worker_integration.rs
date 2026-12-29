@@ -3,7 +3,8 @@
 //! result is validated, stored (faces + embeddings), matched against the
 //! confirmed exemplars and creates the model's HNSW index once; a second
 //! model's task is assigned only to a worker serving it and carries the
-//! stored faces; a result that disagrees on the face count is a conflict;
+//! stored faces; a result whose faces do not pair with the stored ones (count,
+//! bbox overlap) is a conflict, a reordered one pairs by overlap;
 //! garbage collection removes the faces with the image.
 
 use crate::common;
@@ -283,9 +284,37 @@ fn a_faces_result_is_stored_matched_indexed_and_reused_by_a_second_model() {
         );
         let (s, text) = post_result(&db, assigned.task_id, &token_b, wire(three)).await;
         assert_eq!(s, StatusCode::CONFLICT, "{text}");
-        let two = result(&FACEONNX, &[vector(512, 0, 0.0), vector(512, 1, 0.0)]);
+        // So is a face that pairs with no stored one (the worker's own
+        // detection, raced by the stored faces).
+        let mut moved = result(&FACEONNX, &[vector(512, 0, 0.0), vector(512, 1, 0.0)]);
+        moved.faces[1].bbox.y = 0.55;
+        let (s, text) = post_result(&db, assigned.task_id, &token_b, wire(moved)).await;
+        assert_eq!(s, StatusCode::CONFLICT, "{text}");
+        // The same faces in another order pair by overlap, not by position.
+        let mut two = result(&FACEONNX, &[vector(512, 0, 0.0), vector(512, 1, 0.0)]);
+        two.faces.reverse();
         let (s, text) = post_result(&db, assigned.task_id, &token_b, wire(two)).await;
         assert_eq!(s, StatusCode::OK, "{text}");
+        let paired = db
+            .query_all_raw(Statement::from_sql_and_values(
+                DbBackend::Postgres,
+                "SELECT f.face_index AS i, (e.embedding::vector::real[])[f.face_index + 1] AS v \
+                 FROM face_embedding e JOIN face f ON f.id = e.face_id \
+                 WHERE f.hash = $1 AND e.model_id = $2 ORDER BY f.face_index",
+                [hash.clone().into(), FACEONNX.id.into()],
+            ))
+            .await
+            .expect("q");
+        let paired: Vec<(i16, f32)> = paired
+            .iter()
+            .map(|r| {
+                (
+                    r.try_get("", "i").expect("i"),
+                    r.try_get("", "v").expect("v"),
+                )
+            })
+            .collect();
+        assert_eq!(paired, [(0, 1.0), (1, 1.0)], "face i embedded along axis i");
         let embeddings = db
             .query_one_raw(Statement::from_sql_and_values(
                 DbBackend::Postgres,

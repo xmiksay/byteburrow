@@ -9,6 +9,7 @@ use image::{RgbImage, imageops};
 use tract_onnx::prelude::*;
 
 use super::Plan;
+use crate::api::BBox;
 
 /// The square input the detector runs at.
 pub const INPUT: u32 = 640;
@@ -173,14 +174,13 @@ pub fn nms(mut faces: Vec<RawFace>, iou: f32) -> Vec<RawFace> {
 }
 
 fn overlap(a: &[f32; 4], b: &[f32; 4]) -> f32 {
-    let (x1, y1) = (a[0].max(b[0]), a[1].max(b[1]));
-    let (x2, y2) = (
-        (a[0] + a[2]).min(b[0] + b[2]),
-        (a[1] + a[3]).min(b[1] + b[3]),
-    );
-    let inter = (x2 - x1).max(0.0) * (y2 - y1).max(0.0);
-    let union = a[2] * a[3] + b[2] * b[3] - inter;
-    if union > 0.0 { inter / union } else { 0.0 }
+    let bbox = |v: &[f32; 4]| BBox {
+        x: v[0],
+        y: v[1],
+        w: v[2],
+        h: v[3],
+    };
+    bbox(a).iou(&bbox(b))
 }
 
 #[cfg(test)]
