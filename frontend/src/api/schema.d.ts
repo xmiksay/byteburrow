@@ -1670,7 +1670,22 @@ export interface components {
              */
             total_pages: number;
         };
+        /** @description A dominant colour of a photo. */
+        PhotoColor: {
+            /** @description A palette name (`blue`, `sky blue`, …). */
+            name: string;
+            /**
+             * Format: double
+             * @description Its share of the image's pixels, 0..1.
+             */
+            share: number;
+        };
         PhotoResponse: {
+            /**
+             * @description Up to three dominant colours, most frequent first (#121,
+             *     `meta.custom.colors`).
+             */
+            colors: components["schemas"]["PhotoColor"][];
             /**
              * Format: date-time
              * @description When the photo was taken (EXIF `DateTimeOriginal`), RFC 3339 in UTC
@@ -1682,6 +1697,7 @@ export interface components {
             /** @description Stored thumbnails exist (`/thumbnail/{hash}/{size}`, every size). */
             has_thumbnail: boolean;
             hash: string;
+            /** @description Keywords from the `analyze` op's LLM (#121, `meta.keywords`). */
             keywords: string[];
             /** Format: double */
             latitude?: number | null;
@@ -2806,7 +2822,12 @@ export interface operations {
     };
     list_photos: {
         parameters: {
-            query?: never;
+            query?: {
+                /** @description Only photos with a keyword containing this text (case-insensitive). */
+                keyword?: string;
+                /** @description Only photos with this dominant colour (a palette name, e.g. `blue`). */
+                color?: string;
+            };
             header?: never;
             path?: never;
             cookie?: never;
@@ -2822,11 +2843,25 @@ export interface operations {
                     "application/json": components["schemas"]["PhotoResponse"][];
                 };
             };
+            /** @description Unknown colour */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
         };
     };
     list_by_year: {
         parameters: {
-            query?: never;
+            query?: {
+                /** @description Only photos with a keyword containing this text (case-insensitive). */
+                keyword?: string;
+                /** @description Only photos with this dominant colour (a palette name, e.g. `blue`). */
+                color?: string;
+            };
             header?: never;
             path: {
                 /** @description Year */
@@ -2845,7 +2880,7 @@ export interface operations {
                     "application/json": components["schemas"]["PhotoResponse"][];
                 };
             };
-            /** @description Invalid year */
+            /** @description Invalid year or colour */
             400: {
                 headers: {
                     [name: string]: unknown;
@@ -2858,7 +2893,12 @@ export interface operations {
     };
     list_by_year_month: {
         parameters: {
-            query?: never;
+            query?: {
+                /** @description Only photos with a keyword containing this text (case-insensitive). */
+                keyword?: string;
+                /** @description Only photos with this dominant colour (a palette name, e.g. `blue`). */
+                color?: string;
+            };
             header?: never;
             path: {
                 /** @description Year */
@@ -2879,7 +2919,7 @@ export interface operations {
                     "application/json": components["schemas"]["PhotoResponse"][];
                 };
             };
-            /** @description Invalid year/month */
+            /** @description Invalid year/month or colour */
             400: {
                 headers: {
                     [name: string]: unknown;
@@ -2892,7 +2932,12 @@ export interface operations {
     };
     list_by_year_month_day: {
         parameters: {
-            query?: never;
+            query?: {
+                /** @description Only photos with a keyword containing this text (case-insensitive). */
+                keyword?: string;
+                /** @description Only photos with this dominant colour (a palette name, e.g. `blue`). */
+                color?: string;
+            };
             header?: never;
             path: {
                 /** @description Year */
@@ -2915,7 +2960,7 @@ export interface operations {
                     "application/json": components["schemas"]["PhotoResponse"][];
                 };
             };
-            /** @description Invalid date */
+            /** @description Invalid date or colour */
             400: {
                 headers: {
                     [name: string]: unknown;

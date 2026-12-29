@@ -16,7 +16,9 @@ use uuid::Uuid;
 
 use crate::exif::ExifMetadata;
 
+mod analyze;
 mod faces;
+pub use analyze::*;
 pub use faces::*;
 
 /// The protocol version every message carries in `v`.
@@ -132,7 +134,7 @@ pub enum WorkerMessage {
         capacity: u32,
         worker_version: String,
         /// Model identities: `{"faces": ["sface/2021dec", …]}`
-        /// ([`announce_face_models`]); keywords follow in #121.
+        /// ([`announce_face_models`]).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         models: Option<serde_json::Value>,
     },
@@ -193,6 +195,8 @@ pub enum TaskResult {
     },
     /// Every face of the image with its embedding (#120).
     Faces(FacesResult),
+    /// The image's dominant colours and keywords (#121).
+    Analyze(AnalyzeResult),
 }
 
 #[cfg(test)]

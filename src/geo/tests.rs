@@ -116,7 +116,6 @@ mod db {
             latitude: Set(lat),
             longitude: Set(lon),
             date: Set(None),
-            keywords: Set(vec![]),
             place: Set(place),
         }
         .insert(db)

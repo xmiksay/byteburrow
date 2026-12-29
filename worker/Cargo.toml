@@ -25,6 +25,7 @@ api = ["dep:serde", "dep:serde_json", "dep:uuid", "dep:kamadak-exif", "dep:chron
 client = [
     "api",
     "dep:anyhow",
+    "dep:base64",
     "dep:dotenvy",
     "dep:futures-util",
     "dep:image",
@@ -48,6 +49,8 @@ chrono = { workspace = true, optional = true }
 tracing = { workspace = true, optional = true }
 
 anyhow = { version = "1", optional = true }
+# The `analyze` op's image for the LLM (#121): a base64 data URL.
+base64 = { version = "0.23", optional = true }
 dotenvy = { workspace = true, optional = true }
 futures-util = { version = "0.3", optional = true }
 # Thumbnails (#119): pure-Rust decoders for the common formats only…

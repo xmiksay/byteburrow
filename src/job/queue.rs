@@ -48,6 +48,10 @@ pub const KIND_THUMBNAILS: &str = byteburrow_worker::api::KIND_THUMBNAILS;
 /// announced the model.
 pub const KIND_FACES: &str = byteburrow_worker::api::KIND_FACES;
 
+/// Dominant colours + LLM keywords of an image (#121). Worker-only, queued
+/// with `thumbnails` (the same image types).
+pub const KIND_ANALYZE: &str = byteburrow_worker::api::KIND_ANALYZE;
+
 /// The kinds core executes itself. `metadata` is also a worker kind: the
 /// runner leaves it to workers while one serving it is alive
 /// ([`claimable_core_kinds`]).
@@ -61,11 +65,12 @@ pub const CORE_KINDS: [&str; 6] = [
 ];
 
 /// The kinds a worker may be assigned (intersected with its `hello.ops`).
-pub const WORKER_KINDS: [&str; 3] = [KIND_METADATA, KIND_THUMBNAILS, KIND_FACES];
+pub const WORKER_KINDS: [&str; 4] = [KIND_METADATA, KIND_THUMBNAILS, KIND_FACES, KIND_ANALYZE];
 
 /// The kinds core's runner claims: all of [`CORE_KINDS`], minus the worker
 /// kinds a live worker serves (`served` — [`served_kinds`]). A worker kind
-/// outside [`CORE_KINDS`] (`thumbnails`, `faces`) is never among them.
+/// outside [`CORE_KINDS`] (`thumbnails`, `faces`, `analyze`) is never among
+/// them.
 pub fn claimable_core_kinds(served: &[String]) -> Vec<&'static str> {
     CORE_KINDS
         .into_iter()
@@ -225,8 +230,8 @@ pub async fn enqueue_content<C: ConnectionTrait>(
     Ok(())
 }
 
-/// Queue `thumbnails` — and `faces` for every queued embedding model
-/// (`face::queued_models`) — for `hash` when its detected `content_type` is
+/// Queue `thumbnails`, `analyze` and `faces` for every queued embedding
+/// model (`face::queued_models`) for `hash` when its detected `content_type` is
 /// one the worker decodes ([`is_thumbnailable`]); `true` when it is. Like
 /// [`enqueue_content`], call it in the transaction that references `hash`
 /// — also when a rename re-detects the type of existing content.
@@ -243,6 +248,7 @@ pub async fn enqueue_thumbnails<C: ConnectionTrait>(
     }
     lock_hash(db, hash).await?;
     enqueue(db, hash, KIND_THUMBNAILS, json!({}), "", on_existing).await?;
+    enqueue(db, hash, KIND_ANALYZE, json!({}), "", on_existing).await?;
     for model in crate::face::queued_models() {
         enqueue_faces(db, hash, model, on_existing).await?;
     }

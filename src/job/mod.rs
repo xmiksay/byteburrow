@@ -1,4 +1,5 @@
 use uuid::Uuid;
+pub(crate) mod analyze;
 pub(crate) mod metadata;
 pub mod queue;
 mod runner;

@@ -65,6 +65,11 @@ fn core_defers_only_the_worker_kinds_a_live_worker_serves() {
         assert!(!claimable_core_kinds(served).contains(&KIND_FACES));
     }
     assert!(!CORE_KINDS.contains(&KIND_FACES));
+    // And analyze (#121): colours and keywords are a worker's only.
+    assert!(WORKER_KINDS.contains(&KIND_ANALYZE));
+    for served in [&[][..], &all[..]] {
+        assert!(!claimable_core_kinds(served).contains(&KIND_ANALYZE));
+    }
 }
 
 #[test]

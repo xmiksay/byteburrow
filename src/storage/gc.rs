@@ -104,7 +104,7 @@ pub(crate) async fn lock_referenced<C: ConnectionTrait>(
 
 /// Re-run the per-content processing of `hash` of the detected
 /// `content_type` (force mode of the per-file hash endpoint): `metadata`,
-/// and `thumbnails` + `faces` for a thumbnailable type. Re-armed under
+/// and `thumbnails` + `analyze` + `faces` for a thumbnailable type. Re-armed under
 /// [`lock_referenced`], so a GC
 /// that dropped the last reference meanwhile does not leave a task for gone
 /// content.

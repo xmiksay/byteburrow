@@ -5,6 +5,8 @@
 
 mod common;
 
+mod analyze_integration;
+mod analyze_worker_integration;
 mod app_password_integration;
 mod app_password_scope_integration;
 mod auth_integration;

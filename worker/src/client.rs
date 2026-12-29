@@ -8,7 +8,10 @@
 //! `capacity` bounds the ops actually running in the process, not only the
 //! tasks of one connection: an op that outlives its task (cancelled, or its
 //! connection dropped) keeps its permit until it returns, and newly
-//! assigned tasks wait for one — heartbeated meanwhile.
+//! assigned tasks wait for one — heartbeated meanwhile. An op's wait on
+//! another service ([`Staged::Wait`], the LLM call) gives its permit back
+//! and runs under its own bound, [`WAITS`] at a time; the task stays
+//! running — heartbeated — until its result is posted.
 //!
 //! The ops may change while the worker runs (the face models finish
 //! loading after it connected): the session then ends and the next one
@@ -32,13 +35,17 @@ use crate::api::{
 };
 use crate::config::WorkerConfig;
 use crate::http::CoreHttp;
-use crate::ops::{Op, OpError};
+use crate::ops::{Op, OpError, Staged, Wait};
 
 /// How long core gets to answer the hello.
 const WELCOME_TIMEOUT: Duration = Duration::from_secs(10);
 /// Core pings every 30 s; this long without any frame means the connection
 /// is dead (a crashed host, a NAT that dropped the flow).
 const SILENT_LIMIT: Duration = Duration::from_secs(90);
+/// Ops' waits on other services run at once: one LLM request at a time —
+/// a single-slot `llama-server` would only queue more, against the
+/// requests' timeout.
+const WAITS: usize = 1;
 
 /// The ops a worker serves; a new value reconnects with a new hello.
 pub type Ops = watch::Receiver<Vec<Arc<dyn Op>>>;
@@ -52,7 +59,10 @@ pub async fn run(config: WorkerConfig, ops: Vec<Arc<dyn Op>>) {
 /// re-announcing whenever `ops` changes.
 pub async fn run_watched(config: WorkerConfig, mut ops: Ops) {
     let http = Arc::new(CoreHttp::new(&config.http_base, &config.token));
-    let permits = Arc::new(Semaphore::new(config.capacity as usize));
+    let permits = Permits {
+        cpu: Arc::new(Semaphore::new(config.capacity as usize)),
+        wait: Arc::new(Semaphore::new(WAITS)),
+    };
     let mut backoff = config.reconnect_min;
     loop {
         let mut welcomed = false;
@@ -93,7 +103,7 @@ async fn session(
     ops: &[Arc<dyn Op>],
     changes: &mut Ops,
     http: &Arc<CoreHttp>,
-    permits: &Arc<Semaphore>,
+    permits: &Permits,
     welcomed: &mut bool,
 ) -> anyhow::Result<()> {
     let mut request = config
@@ -217,31 +227,68 @@ fn admit(running: &HashSet<Uuid>, capacity: u32, task_id: Uuid, supported: bool)
     }
 }
 
-/// Once a permit is free, run `op` on a blocking thread and post its
-/// result; the permit is held until the op returns.
+/// The process-wide bounds: `cpu` for running ops (`capacity`), `wait`
+/// for their waits on other services ([`WAITS`]).
+#[derive(Clone)]
+struct Permits {
+    cpu: Arc<Semaphore>,
+    wait: Arc<Semaphore>,
+}
+
+/// Once a CPU permit is free, run `op` on a blocking thread and post its
+/// result; the permit is held until the op returns. An op's wait runs after
+/// it, under a wait permit, and posts the result.
 fn spawn(
     op: Arc<dyn Op>,
     task: Assignment,
     http: Arc<CoreHttp>,
-    permits: Arc<Semaphore>,
+    permits: Permits,
     done: mpsc::UnboundedSender<(Uuid, Result<(), OpError>)>,
 ) {
     tokio::spawn(async move {
         let task_id = task.task_id;
-        // The semaphore is never closed; should it be, report a retry.
-        let Ok(permit) = permits.acquire_owned().await else {
-            let _ = done.send((task_id, Err(OpError::retryable("worker shutting down"))));
+        // The semaphores are never closed; should one be, report a retry.
+        let closed = || OpError::retryable("worker shutting down");
+        let Ok(permit) = permits.cpu.acquire_owned().await else {
+            let _ = done.send((task_id, Err(closed())));
             return;
         };
-        let joined = tokio::task::spawn_blocking(move || {
+        let core = http.clone();
+        let staged = tokio::task::spawn_blocking(move || {
             let _permit = permit;
-            op.run(&task, http.as_ref())
-                .and_then(|result| http.post_result(task.task_id, &result))
+            match op.run_staged(&task, core.as_ref())? {
+                Staged::Done(result) => core.post_result(task_id, &result).map(|()| None),
+                Staged::Wait(wait) => Ok(Some(wait)),
+            }
         })
         .await;
-        let outcome = joined.unwrap_or_else(|_| Err(OpError::retryable("the op panicked")));
+        let outcome = match staged {
+            Err(_) => Err(OpError::retryable("the op panicked")),
+            Ok(Err(e)) => Err(e),
+            Ok(Ok(None)) => Ok(()),
+            Ok(Ok(Some(wait))) => match permits.wait.acquire_owned().await {
+                Ok(permit) => finish(wait, task_id, http, permit).await,
+                Err(_) => Err(closed()),
+            },
+        };
         let _ = done.send((task_id, outcome));
     });
+}
+
+/// Run an op's `wait` on a blocking thread, holding `permit`, and post the
+/// output.
+async fn finish(
+    wait: Wait,
+    task_id: Uuid,
+    http: Arc<CoreHttp>,
+    permit: tokio::sync::OwnedSemaphorePermit,
+) -> Result<(), OpError> {
+    tokio::task::spawn_blocking(move || {
+        let _permit = permit;
+        http.post_result(task_id, &wait())
+    })
+    .await
+    .unwrap_or_else(|_| Err(OpError::retryable("the op panicked")))
 }
 
 fn fail(task_id: Uuid, e: &OpError) -> WorkerMessage {

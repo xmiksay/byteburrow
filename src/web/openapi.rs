@@ -126,6 +126,7 @@ use utoipa::{
             crate::entity::entry::EntryType,
             crate::storage::DirectoryEntry,
             photo::PhotoResponse,
+            photo::PhotoColor,
             storage::MetaResponse,
             entries::DirectoryListingResponse,
             share_token::ShareInfoResponse,
