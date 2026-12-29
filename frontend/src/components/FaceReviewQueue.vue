@@ -172,7 +172,7 @@ onMounted(fetchFaces)
             <th>Face</th>
             <th>File hash</th>
             <th>BBox</th>
-            <th>Model</th>
+            <th>Score</th>
             <th>Label</th>
             <th>State</th>
             <th v-if="isAdmin">Actions</th>

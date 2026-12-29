@@ -29,6 +29,7 @@ use tokio::sync::OnceCell;
 use tower::ServiceExt;
 
 pub mod content;
+pub mod face;
 pub mod image;
 pub mod scratch;
 

@@ -24,16 +24,19 @@ pub async fn claim<C: ConnectionTrait>(
     ids: Option<&[Uuid]>,
     max: u64,
 ) -> Result<Vec<task::Model>, DbErr> {
-    claim_as(db, kinds, ids, max, None).await
+    claim_as(db, kinds, ids, max, None, &[]).await
 }
 
-/// [`claim`] for `worker` (`task.worker_id`; `None` = core's runner).
+/// [`claim`] for `worker` (`task.worker_id`; `None` = core's runner). A
+/// `faces` task is claimed only when its model (params key) is among
+/// `face_models` — the ones the worker announced.
 pub(super) async fn claim_as<C: ConnectionTrait>(
     db: &C,
     kinds: &[&str],
     ids: Option<&[Uuid]>,
     max: u64,
     worker: Option<Uuid>,
+    face_models: &[String],
 ) -> Result<Vec<task::Model>, DbErr> {
     let ids = || Value::from(ids.map(<[Uuid]>::to_vec));
     db.execute_raw(Statement::from_sql_and_values(
@@ -53,6 +56,7 @@ pub(super) async fn claim_as<C: ConnectionTrait>(
              lease_until = now() + make_interval(secs => $3::double precision) \
          FROM (SELECT id FROM task \
                WHERE kind = ANY($1) AND ($4::uuid[] IS NULL OR id = ANY($4)) \
+                 AND (kind <> $6 OR params_key = ANY($7)) \
                  AND ((status = 'pending' AND next_attempt_at <= now()) \
                       OR (status = 'leased' AND lease_until < now())) \
                ORDER BY next_attempt_at, id \
@@ -66,6 +70,8 @@ pub(super) async fn claim_as<C: ConnectionTrait>(
             LEASE_SECS.into(),
             ids(),
             worker.into(),
+            super::KIND_FACES.into(),
+            Value::from(face_models.to_vec()),
         ],
     ))
     .all(db)
@@ -85,7 +91,7 @@ pub async fn complete<C: ConnectionTrait>(db: &C, task: &task::Model) -> Result<
             "UPDATE task SET \
              status = CASE WHEN attempts = $3 AND attempts > 0 THEN 'done' ELSE 'pending' END, \
              next_attempt_at = CASE WHEN attempts = $3 AND attempts > 0 \
-                 THEN next_attempt_at ELSE now() END, \
+                 THEN next_attempt_at ELSE GREATEST(next_attempt_at, now()) END, \
              lease_until = NULL, last_error = NULL \
          WHERE id = $1 AND status = 'leased' AND lease_until = $2",
             [
@@ -113,7 +119,8 @@ pub async fn fail<C: ConnectionTrait>(
         "UPDATE task SET \
              status = CASE WHEN attempts <> $7 OR attempts = 0 OR ($3 AND attempts < $4) \
                  THEN 'pending' ELSE 'failed' END, \
-             next_attempt_at = CASE WHEN attempts <> $7 OR attempts = 0 THEN now() \
+             next_attempt_at = CASE WHEN attempts <> $7 OR attempts = 0 \
+                 THEN GREATEST(next_attempt_at, now()) \
                  ELSE now() + make_interval(secs => $5::double precision) END, \
              lease_until = NULL, last_error = $2 \
          WHERE id = $1 AND status = 'leased' AND lease_until = $6",

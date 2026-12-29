@@ -95,7 +95,7 @@ pub(crate) fn render(
 /// before their pixels are allocated; `None` when it does not decode. A
 /// limit refusal is a permanent failure: the same bytes will not fit on a
 /// retry.
-fn decode(data: &[u8], max_pixels: u64) -> Result<Option<DynamicImage>, OpError> {
+pub(crate) fn decode(data: &[u8], max_pixels: u64) -> Result<Option<DynamicImage>, OpError> {
     match decode_image(data, max_pixels) {
         Ok(image) => Ok(Some(image)),
         Err(None) => Ok(None),

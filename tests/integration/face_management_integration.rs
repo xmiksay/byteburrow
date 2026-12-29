@@ -2,10 +2,11 @@
 //! contact CRUD, detected-face listing with per-user visibility, the human
 //! assignment + confirm step, and the queued backfill re-match endpoint.
 //!
-//! Re-matches (scoped ones queued by the confirm endpoints and the explicit
-//! `POST /rematch`) are durable `face_rematch` tasks (ADR 0010 decision 6);
-//! nothing runs them unless a test drains the queue, and the queued and
-//! explicit passes compute the same deterministic decision.
+//! Re-matches (queued by the confirm endpoints and the explicit `POST
+//! /rematch`) are durable `face_rematch` tasks (ADR 0010 decision 6); here
+//! nothing runs them — the re-match itself runs over every face of the
+//! active model, so its suites use scratch databases
+//! (`face_matching_integration.rs`).
 
 use crate::common;
 use common::{runtime, test_db};
@@ -15,8 +16,8 @@ use axum::body::Body;
 use axum::http::{Request, StatusCode};
 use byteburrow::auth::Auth;
 use byteburrow::config::Config;
-use byteburrow::entity::{contact, face_reference, group, meta, user};
-use byteburrow::face_match::floats_to_bytes;
+use byteburrow::entity::{contact, face, group, meta, user};
+use byteburrow::face::SFACE;
 use byteburrow::web::{AppState, face as face_web};
 use minijinja::Environment;
 use sea_orm::{ActiveModelTrait, DatabaseConnection, EntityTrait, Set};
@@ -77,33 +78,16 @@ async fn make_contact_direct(db: &DatabaseConnection, name: &str) -> contact::Mo
     .expect("insert contact")
 }
 
-/// Insert an unconfirmed, unpinned face reference (a fresh machine suggestion).
+/// Insert an unconfirmed, unpinned face with an SFace embedding.
 async fn make_face(
     db: &DatabaseConnection,
     hash: &[u8],
     face_index: i16,
     embedding: &[f32],
-    model_id: &str,
-) -> face_reference::Model {
-    face_reference::ActiveModel {
-        hash: Set(hash.to_vec()),
-        face_index: Set(face_index),
-        contact_id: Set(None),
-        bbox_x: Set(0),
-        bbox_y: Set(0),
-        bbox_w: Set(10),
-        bbox_h: Set(10),
-        embedding: Set(floats_to_bytes(embedding)),
-        model_id: Set(model_id.to_string()),
-        model_version: Set("1".to_string()),
-        dim: Set(embedding.len() as i32),
-        confirmed: Set(false),
-        pinned: Set(false),
-        ..Default::default()
-    }
-    .insert(db)
-    .await
-    .expect("insert face_reference")
+) -> face::Model {
+    let f = common::face::insert(db, hash, face_index, Default::default()).await;
+    common::face::embed(db, f.id, &SFACE, embedding).await;
+    f
 }
 
 async fn make_meta(db: &DatabaseConnection, hash: &[u8]) -> meta::Model {
@@ -118,8 +102,8 @@ async fn make_meta(db: &DatabaseConnection, hash: &[u8]) -> meta::Model {
     .expect("insert meta")
 }
 
-async fn face_row(db: &DatabaseConnection, id: Uuid) -> face_reference::Model {
-    face_reference::Entity::find_by_id(id)
+async fn face_row(db: &DatabaseConnection, id: Uuid) -> face::Model {
+    face::Entity::find_by_id(id)
         .one(db)
         .await
         .expect("query face")
@@ -366,11 +350,9 @@ fn face_refs_listing_respects_storage_access() {
         let hash_hidden = uuid::Uuid::new_v4().as_bytes().to_vec();
         common::file_entry(db, &stor, owner.id, grp.id, Some(hash_visible.clone())).await;
 
-        let model = format!("fm-vis-{}", uniq());
-        let mut e = vec![0.0f32; 64];
-        e[0] = 1.0;
-        let f_visible = make_face(db, &hash_visible, 0, &e, &model).await;
-        let f_hidden = make_face(db, &hash_hidden, 0, &e, &model).await;
+        let e = common::face::vector(128, 0, 0.0);
+        let f_visible = make_face(db, &hash_visible, 0, &e).await;
+        let f_hidden = make_face(db, &hash_hidden, 0, &e).await;
 
         let owner_token = bearer_token(db, owner).await;
         let outsider_token = bearer_token(db, outsider).await;
@@ -412,69 +394,6 @@ fn face_refs_listing_respects_storage_access() {
     });
 }
 
-/// The #26 + #27 end-to-end loop: confirm one face as an exemplar through the
-/// API, then re-match — an already-processed face of the same model gets
-/// retroactively assigned and the file's `meta.custom.face_embeddings` array
-/// is rewritten.
-#[test]
-fn confirm_then_rematch_backfills_assignments() {
-    runtime().block_on(async {
-        let db = test_db().await;
-        let admin = make_user(db, "cadmin", true).await;
-        let token = bearer_token(db, admin).await;
-        let app = face_web::router().with_state(make_app_state(db.clone()));
-
-        let contact = make_contact_direct(db, &format!("fm-alice-{}", uniq())).await;
-        let model = format!("fm-confirm-{}", uniq());
-        let hash = uuid::Uuid::new_v4().as_bytes().to_vec();
-        make_meta(db, &hash).await;
-
-        // Face 0 will become the exemplar; face 1 is an already-processed
-        // face that used to have no comparable exemplar (unassigned).
-        let mut e0 = vec![0.0f32; 64];
-        e0[0] = 1.0;
-        let mut e1 = e0.clone();
-        e1[0] = 0.99;
-        e1[1] = 0.01;
-        let face0 = make_face(db, &hash, 0, &e0, &model).await;
-        let face1 = make_face(db, &hash, 1, &e1, &model).await;
-
-        // Confirm face 0 for the contact (queues a scoped re-match job).
-        let (st, body) = call(
-            &app,
-            "POST",
-            &format!("/refs/{}/confirm", face0.id),
-            &token,
-            Some(json!({ "contact_id": contact.id })),
-        )
-        .await;
-        assert_eq!(st, StatusCode::OK, "body: {body}");
-
-        let f0 = face_row(db, face0.id).await;
-        assert!(f0.confirmed && f0.pinned);
-        assert_eq!(f0.contact_id, Some(contact.id));
-
-        // Explicit re-match: queued (202), then run by the task queue.
-        let (st, body) = call(&app, "POST", "/rematch", &token, None).await;
-        assert_eq!(st, StatusCode::ACCEPTED, "body: {body}");
-        let task = common::run_task(db, &[], "face_rematch", "*").await;
-        assert_eq!(task.status, "done", "re-match task: {task:?}");
-
-        // The already-processed face is retroactively Alice's — as a
-        // suggestion, not an exemplar.
-        let f1 = face_row(db, face1.id).await;
-        assert_eq!(f1.contact_id, Some(contact.id), "backfill must assign");
-        assert!(!f1.confirmed);
-        assert!(!f1.pinned);
-
-        // And the file's meta array reflects both faces.
-        assert_eq!(
-            meta_face_embeddings(db, &hash).await,
-            json!([contact.id, contact.id])
-        );
-    });
-}
-
 #[test]
 fn confirm_withdrawal_and_assignment_clear_semantics() {
     runtime().block_on(async {
@@ -486,16 +405,11 @@ fn confirm_withdrawal_and_assignment_clear_semantics() {
         let app = face_web::router().with_state(make_app_state(db.clone()));
 
         let contact = make_contact_direct(db, &format!("fm-bob-{}", uniq())).await;
-        let model = format!("fm-withdraw-{}", uniq());
         let hash = uuid::Uuid::new_v4().as_bytes().to_vec();
         make_meta(db, &hash).await;
 
-        let mut e0 = vec![0.0f32; 64];
-        e0[0] = 1.0;
-        let mut e1 = e0.clone();
-        e1[2] = 1.0; // orthogonal — never matches e0
-        let face0 = make_face(db, &hash, 0, &e0, &model).await;
-        let face1 = make_face(db, &hash, 1, &e1, &model).await;
+        let face0 = make_face(db, &hash, 0, &common::face::vector(128, 0, 0.0)).await;
+        let face1 = make_face(db, &hash, 1, &common::face::vector(128, 2, 0.0)).await;
 
         // Confirming requires a contact one way or another.
         let (st, _) = call(
@@ -603,5 +517,44 @@ fn confirm_withdrawal_and_assignment_clear_semantics() {
         assert_eq!(st, StatusCode::NOT_FOUND);
         let (st, _) = call(&app, "POST", "/rematch", &pleb_token, None).await;
         assert_eq!(st, StatusCode::FORBIDDEN);
+    });
+}
+
+/// Deleting a contact keeps its faces: they go back to the machine's pool
+/// (no label, neither confirmed nor pinned) and the file meta forgets it.
+#[test]
+fn deleting_a_contact_returns_its_faces_to_the_pool() {
+    runtime().block_on(async {
+        let db = test_db().await;
+        let admin = make_user(db, "deladmin", true).await;
+        let token = bearer_token(db, admin).await;
+        let app = face_web::router().with_state(make_app_state(db.clone()));
+        let contact = make_contact_direct(db, &format!("fm-del-{}", uniq())).await;
+        let hash = uuid::Uuid::new_v4().as_bytes().to_vec();
+        make_meta(db, &hash).await;
+        let f = make_face(db, &hash, 0, &common::face::vector(128, 3, 0.0)).await;
+        let (st, _) = call(
+            &app,
+            "POST",
+            &format!("/refs/{}/confirm", f.id),
+            &token,
+            Some(json!({ "contact_id": contact.id })),
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK);
+        assert_eq!(meta_face_embeddings(db, &hash).await, json!([contact.id]));
+
+        let (st, _) = call(
+            &app,
+            "DELETE",
+            &format!("/contacts/{}", contact.id),
+            &token,
+            None,
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK);
+        let f = face_row(db, f.id).await;
+        assert_eq!((f.contact_id, f.confirmed, f.pinned), (None, false, false));
+        assert_eq!(meta_face_embeddings(db, &hash).await, json!([null]));
     });
 }

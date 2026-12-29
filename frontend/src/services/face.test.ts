@@ -77,3 +77,34 @@ describe('faceService', () => {
     })
   })
 })
+
+describe('faceService clusters', () => {
+  afterEach(() => {
+    vi.restoreAllMocks()
+  })
+
+  it('lists clusters with paging and sample size', async () => {
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValue(jsonResponse({ items: [], page: 2, per_page: 10, total: 0, total_pages: 1 }))
+    vi.stubGlobal('fetch', fetchMock)
+
+    await faceService.getClusters(2, 10, 8)
+
+    expect((await fetchCall(fetchMock.mock.calls[0])).url).toBe(
+      '/api/face/clusters?page=2&per_page=10&sample=8',
+    )
+  })
+
+  it('names a cluster with the contact and its revision, and removes a face from it', async () => {
+    const fetchMock = vi.fn().mockImplementation(() => Promise.resolve(jsonResponse({})))
+    vi.stubGlobal('fetch', fetchMock)
+
+    await faceService.nameCluster(F3, C7, 'rev1')
+    await faceService.removeFromCluster(F3, F12)
+
+    const [named, removed] = await Promise.all(fetchMock.mock.calls.map(fetchCall))
+    expect(named).toEqual({ url: `/api/face/clusters/${F3}/name`, method: 'POST', body: { contact_id: C7, revision: 'rev1' } })
+    expect(removed).toMatchObject({ url: `/api/face/clusters/${F3}/faces/${F12}`, method: 'DELETE' })
+  })
+})

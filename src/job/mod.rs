@@ -1,16 +1,9 @@
 use uuid::Uuid;
-mod face;
 pub(crate) mod metadata;
 pub mod queue;
 mod runner;
 
 pub use runner::{RunnerHandle, TaskRunner};
-
-// Re-exported for the face-management API (`src/web/face.rs`) and the CLI
-// (`src/cli/face.rs`): the confirm/assign endpoints sync per-file
-// meta after every label change, and the CLI `face match`/`face rematch`
-// commands share the exact same code paths as the queued re-match task.
-pub use face::{RematchOutcome, RematchScope, rematch_unconfirmed_faces, sync_face_meta};
 
 use std::time::Duration;
 
@@ -162,17 +155,28 @@ async fn execute(db: &DatabaseConnection, task: &task::Model) -> anyhow::Result<
             }
         }
         queue::KIND_FACE_REMATCH => {
-            let config = Config::get();
-            let outcome = face::rematch_unconfirmed_faces(
+            let faces = &Config::get().face;
+            let outcome =
+                crate::face::matching::rematch(db, &faces.active, faces.params, crate::face::BATCH)
+                    .await?;
+            info!(%outcome, "Face re-match task complete");
+        }
+        queue::KIND_FACE_CLUSTER => {
+            let faces = &Config::get().face;
+            let outcome = crate::face::cluster::cluster(
                 db,
-                crate::face_match::MatchParams {
-                    threshold: config.face_match_threshold,
-                    margin: config.face_match_margin,
-                },
-                queue::rematch_scope(&task.params),
+                &faces.active,
+                faces.params.threshold,
+                crate::face::BATCH,
             )
             .await?;
-            info!(%outcome, "Face re-match task complete");
+            info!(%outcome, "Face clustering task complete");
+        }
+        queue::KIND_FACE_BACKFILL => {
+            let model = queue::faces_model(&task.params_key)
+                .ok_or_else(|| anyhow::anyhow!("face backfill of an unknown model"))?;
+            let visited = crate::face::backfill::enqueue_all(db, &model).await?;
+            info!(model = %model.key(), visited, "Face task backfill complete");
         }
         other => anyhow::bail!("unknown task kind {other}"),
     }

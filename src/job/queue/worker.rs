@@ -11,14 +11,16 @@ use uuid::Uuid;
 use super::{MAX_ATTEMPTS, lease};
 use crate::entity::task;
 
-/// Claim up to `max` due tasks of `kinds` for `worker_id`.
+/// Claim up to `max` due tasks of `kinds` for `worker_id` — `faces` tasks
+/// only of the `face_models` (keys) it serves.
 pub async fn claim_for_worker<C: ConnectionTrait>(
     db: &C,
     kinds: &[&str],
     worker_id: Uuid,
     max: u64,
+    face_models: &[String],
 ) -> Result<Vec<task::Model>, DbErr> {
-    lease::claim_as(db, kinds, None, max, Some(worker_id)).await
+    lease::claim_as(db, kinds, None, max, Some(worker_id), face_models).await
 }
 
 /// The task `task_id` if `worker_id` holds its unexpired lease.

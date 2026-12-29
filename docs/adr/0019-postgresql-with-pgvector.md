@@ -19,8 +19,10 @@ cannot afford. `pgvector` does it in SQL with an HNSW index.
 
 ## Decision
 
-1. **`pgvector` is required.** A migration runs `CREATE EXTENSION IF NOT
-   EXISTS vector`; startup fails with a clear error if it is missing.
+1. **`pgvector` ≥ 0.8 is required.** A migration runs `CREATE EXTENSION IF
+   NOT EXISTS vector`; startup fails with a clear error if it is missing.
+   0.8 brings `hnsw.iterative_scan`, which the face matching and clustering
+   (#120) rely on to search an index past filtered-out rows.
 2. **One code path**: vector search is always SQL; no in-core brute-force
    fallback, no runtime detection.
 3. **The database is a network service.** The core reaches it only through
@@ -49,7 +51,8 @@ cannot afford. `pgvector` does it in SQL with an HNSW index.
 EXISTS vector` first and fails the migration (and so `serve`, which migrates
 on start) with "could not create the pgvector extension (ADR 0019)" when it
 is not installed or the role may not create it; its `down` keeps the extension. CI runs on
-`pgvector/pgvector:pg18`. No table uses a vector column yet — the face and
-embedding tables come with #94. Validated by
+`pgvector/pgvector:pg18`. The first vector column came with #120:
+`face_embedding.embedding halfvec` (migration `m20261228_000005_face`, ADR
+0020), with a partial HNSW index per model identity. Validated by
 `tests/integration/schema_baseline_integration.rs` (the extension exists
 after `up` on an empty database).

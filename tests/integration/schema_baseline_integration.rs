@@ -7,7 +7,7 @@ use crate::common;
 use common::scratch::scratch_db;
 use common::{make_storage, make_user, runtime, test_db, uniq};
 
-use byteburrow::entity::{contact, face_reference, group_user, storage, tag};
+use byteburrow::entity::{contact, group_user, storage, tag};
 use byteburrow::job::queue;
 use byteburrow::migration::Migrator;
 use byteburrow::storage::Storage;
@@ -15,12 +15,13 @@ use byteburrow::web::dav::lock::persist_lock;
 use sea_orm::{ActiveModelTrait, ConnectionTrait, EntityTrait, FromQueryResult, Set, Statement};
 use sea_orm_migration::MigratorTrait;
 
-const TABLES: [&str; 17] = [
+const TABLES: [&str; 18] = [
     "app_password",
     "contact",
     "dav_lock",
     "entry",
-    "face_reference",
+    "face",
+    "face_embedding",
     "group",
     "group_user",
     "meta",
@@ -110,8 +111,8 @@ fn baseline_applies_on_an_empty_database_and_down_reverts_it() {
 }
 
 /// Every `id` is a `uuid` without a database default, every FK and id array
-/// is `uuid`/`uuid[]` (`face_reference.model_id` names an embedding model,
-/// it is no row id), and every row of every table with an `id` is a UUIDv7:
+/// is `uuid`/`uuid[]` (`face_embedding.model_id` and `face.detector_id`
+/// name a model, they are no row ids), and every row of every table with an `id` is a UUIDv7:
 /// one row per table is written through its real insert path (ActiveModel
 /// `before_save`, the entry upsert SQL of the scan, the queue SQL,
 /// `app_password::create`, `persist_lock`). The suite DB is shared, so the
@@ -126,7 +127,7 @@ fn every_id_is_a_rust_generated_uuid_v7() {
                  coalesce(' default ' || column_default, '') AS v \
              FROM information_schema.columns \
              WHERE table_schema = current_schema() AND table_name <> 'seaql_migrations' \
-               AND column_name <> 'model_id' \
+               AND column_name NOT IN ('model_id', 'detector_id') \
                AND (column_name = 'id' OR column_name LIKE '%\\_id' \
                     OR column_name IN ('default_user', 'default_group') \
                     OR column_name IN ('user_ids', 'group_ids', 'tags')) \
@@ -176,25 +177,14 @@ fn every_id_is_a_rust_generated_uuid_v7() {
         .insert(db)
         .await
         .expect("insert contact");
-        face_reference::ActiveModel {
-            contact_id: Set(None),
-            hash: Set(format!("v7-face-{}", uniq()).into_bytes()),
-            face_index: Set(0),
-            bbox_x: Set(0),
-            bbox_y: Set(0),
-            bbox_w: Set(1),
-            bbox_h: Set(1),
-            embedding: Set(vec![0; 4]),
-            model_id: Set(format!("v7-{}", uniq())),
-            model_version: Set("1".into()),
-            dim: Set(1),
-            confirmed: Set(false),
-            pinned: Set(false),
-            ..Default::default()
-        }
-        .insert(db)
-        .await
-        .expect("insert face");
+        let face = common::face::insert(
+            db,
+            format!("v7-face-{}", uniq()).as_bytes(),
+            0,
+            Default::default(),
+        )
+        .await;
+        common::face::embed(db, face.id, &byteburrow::face::SFACE, &[1.0; 128]).await;
         let expires = std::time::SystemTime::now() + std::time::Duration::from_secs(60);
         let lock_token = format!("opaquelocktoken:v7-{}", uniq());
         persist_lock(
@@ -215,7 +205,7 @@ fn every_id_is_a_rust_generated_uuid_v7() {
              WHERE table_schema = current_schema() AND column_name = 'id' ORDER BY 1",
         )
         .await;
-        let keyless = ["meta", "photo", "thumbnail", "token"];
+        let keyless = ["face_embedding", "meta", "photo", "thumbnail", "token"];
         assert_eq!(tables.len() + keyless.len(), TABLES.len(), "{tables:?}");
         for table in tables {
             let counts = strings(

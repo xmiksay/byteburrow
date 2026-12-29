@@ -13,6 +13,7 @@ const ShareManagement = () => import('../components/ShareManagement.vue')
 const Monitoring = () => import('../components/Monitoring.vue')
 const PhotoLibrary = () => import('../components/PhotoLibrary.vue')
 const FaceManagement = () => import('../components/FaceManagement.vue')
+const WhoIsThis = () => import('../components/WhoIsThis.vue')
 const AppPasswords = () => import('../components/AppPasswords.vue')
 const WorkerManagement = () => import('../components/WorkerManagement.vue')
 
@@ -74,6 +75,12 @@ const routes: RouteRecordRaw[] = [
         name: 'faces',
         component: FaceManagement,
         meta: { title: 'Face Management' }
+    },
+    {
+        path: '/who',
+        name: 'who',
+        component: WhoIsThis,
+        meta: { title: 'Who is this?' }
     },
     {
         path: '/shares',

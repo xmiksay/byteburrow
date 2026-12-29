@@ -8,7 +8,9 @@ use anyhow::{Context, bail};
 use secrecy::{ExposeSecret, SecretString};
 
 use crate::api::{TOKEN_PREFIX, WS_PATH};
-use crate::ops::ThumbnailSettings;
+use std::path::PathBuf;
+
+use crate::ops::{FaceSettings, ThumbnailSettings};
 
 const PREFIX: &str = "BYTEBURROW_WORKER__";
 
@@ -35,6 +37,11 @@ pub struct WorkerConfig {
     /// (`THUMBNAIL_MAX_PIXELS`, default 100 000 000; `THUMBNAIL_QUALITY`,
     /// 1–100, default 80).
     pub thumbnails: ThumbnailSettings,
+    /// The `faces` op's model files (`MODEL_DIR`, default
+    /// `$XDG_CACHE_HOME/byteburrow-worker/models`, else
+    /// `~/.cache/byteburrow-worker/models`; `FACE_DETECT_MODEL`,
+    /// `FACE_EMBED_MODEL`, `FACEONNX_MODEL` override single files).
+    pub faces: FaceSettings,
 }
 
 impl std::fmt::Debug for WorkerConfig {
@@ -47,6 +54,7 @@ impl std::fmt::Debug for WorkerConfig {
             .field("reconnect_min", &self.reconnect_min)
             .field("reconnect_max", &self.reconnect_max)
             .field("thumbnails", &self.thumbnails)
+            .field("faces", &self.faces)
             .finish()
     }
 }
@@ -67,7 +75,14 @@ impl WorkerConfig {
         let mut max = DEFAULT_RECONNECT_MAX_SECS;
         let mut thumbnails = ThumbnailSettings::default();
         let mut quality = thumbnails.quality as u32;
+        let (mut model_dir, mut xdg_cache, mut home) = (None, None, None);
+        let (mut detect_model, mut embed_model, mut faceonnx_model) = (None, None, None);
         for (key, value) in vars {
+            match key.as_str() {
+                "XDG_CACHE_HOME" => xdg_cache = Some(PathBuf::from(&value)),
+                "HOME" => home = Some(PathBuf::from(&value)),
+                _ => {}
+            }
             let Some(name) = key.strip_prefix(PREFIX) else {
                 continue;
             };
@@ -79,6 +94,10 @@ impl WorkerConfig {
                 "RECONNECT_MAX_SECS" => max = number(name, &value)?,
                 "THUMBNAIL_MAX_PIXELS" => thumbnails.max_pixels = number(name, &value)?,
                 "THUMBNAIL_QUALITY" => quality = number(name, &value)?,
+                "MODEL_DIR" => model_dir = path(&value),
+                "FACE_DETECT_MODEL" => detect_model = path(&value),
+                "FACE_EMBED_MODEL" => embed_model = path(&value),
+                "FACEONNX_MODEL" => faceonnx_model = path(&value),
                 // The value is not echoed: it could be a misplaced secret.
                 _ => bail!("unknown setting {PREFIX}{name}"),
             }
@@ -102,6 +121,21 @@ impl WorkerConfig {
         }
         thumbnails.quality = quality as f32;
         let (ws_url, http_base) = urls(&core_url)?;
+        // No directory at all only costs the `faces` op (it reports why).
+        let model_dir = model_dir
+            .or_else(|| {
+                xdg_cache
+                    .filter(|p| p.is_absolute())
+                    .map(|p| p.join(CACHE_SUBDIR))
+            })
+            .or_else(|| home.map(|h| h.join(".cache").join(CACHE_SUBDIR)));
+        let faces = FaceSettings {
+            model_dir,
+            detect_model,
+            embed_model,
+            faceonnx_model,
+            max_pixels: thumbnails.max_pixels,
+        };
         Ok(Self {
             ws_url,
             http_base,
@@ -110,8 +144,18 @@ impl WorkerConfig {
             reconnect_min: Duration::from_secs(min),
             reconnect_max: Duration::from_secs(max),
             thumbnails,
+            faces,
         })
     }
+}
+
+/// The model cache below the XDG cache directory.
+const CACHE_SUBDIR: &str = "byteburrow-worker/models";
+
+/// A path setting; empty = unset.
+fn path(value: &str) -> Option<PathBuf> {
+    let value = value.trim();
+    (!value.is_empty()).then(|| PathBuf::from(value))
 }
 
 fn number<T: std::str::FromStr>(name: &str, value: &str) -> anyhow::Result<T> {
@@ -160,6 +204,7 @@ mod tests {
             (format!("{PREFIX}CORE_URL"), "https://core.lan:3000/".into()),
             (format!("{PREFIX}TOKEN"), "bbwrk_supersecret".into()),
             ("UNRELATED".into(), "x".into()),
+            ("HOME".into(), "/home/w".into()),
         ];
         v.extend(
             extra
@@ -185,6 +230,37 @@ mod tests {
         .unwrap();
         assert_eq!(tuned.thumbnails.max_pixels, 4_000_000);
         assert_eq!(tuned.thumbnails.quality, 65.0);
+    }
+
+    #[test]
+    fn face_models_default_to_the_cache_and_take_overrides() {
+        let c = WorkerConfig::from_vars(vars(&[])).unwrap();
+        let cache = PathBuf::from("/home/w/.cache/byteburrow-worker/models");
+        assert_eq!(c.faces.model_dir, Some(cache));
+        assert_eq!(c.faces.faceonnx_model, None);
+        let mut xdg = vars(&[("FACEONNX_MODEL", "/m/resnet27.onnx")]);
+        xdg.push(("XDG_CACHE_HOME".into(), "/var/cache".into()));
+        let c = WorkerConfig::from_vars(xdg).unwrap();
+        assert_eq!(
+            c.faces.model_dir,
+            Some(PathBuf::from("/var/cache/byteburrow-worker/models"))
+        );
+        assert_eq!(
+            c.faces.faceonnx_model,
+            Some(PathBuf::from("/m/resnet27.onnx"))
+        );
+        let c = WorkerConfig::from_vars(vars(&[
+            ("MODEL_DIR", "/models"),
+            ("FACE_DETECT_MODEL", "/own/yunet.onnx"),
+            ("FACE_EMBED_MODEL", ""),
+        ]))
+        .unwrap();
+        assert_eq!(c.faces.model_dir, Some(PathBuf::from("/models")));
+        assert_eq!(c.faces.detect_model, Some(PathBuf::from("/own/yunet.onnx")));
+        assert_eq!(c.faces.embed_model, None, "empty is unset");
+        let homeless: Vec<_> = vars(&[]).into_iter().filter(|(k, _)| k != "HOME").collect();
+        let c = WorkerConfig::from_vars(homeless).unwrap();
+        assert_eq!(c.faces.model_dir, None, "only the faces op needs it");
     }
 
     #[test]

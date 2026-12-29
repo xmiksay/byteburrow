@@ -7,6 +7,7 @@ pub mod cli;
 pub mod config;
 pub mod crypto;
 pub mod entity;
+pub mod face;
 pub mod face_match;
 pub mod geo;
 pub mod ignore;

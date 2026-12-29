@@ -34,7 +34,8 @@ implements it lands with the tests it names.
    classification. EXIF and geocoding stay. Thumbnails/classification return
    with the worker (phase 3). ADR 0010 decision 5.~~ Done — thumbnail
    generation (and the `image` crate) left core too; stored thumbnails are
-   still served. The face-embed service moved to `services/face-embed/`.
+   still served. The face-embed service moved to `services/face-embed/`
+   (merged into the worker and removed in #120).
    The `entry.skip_plugins` column was dropped in #89.
 3. ~~#89 **Single transactional write path + durable task queue** (ADR 0011,
    ADR 0010 decisions 1–2): unique `(storage_id, path)`, `Storage` write
@@ -103,9 +104,14 @@ Phase 2 is complete.
       one multipart result, public `/thumbnail/{hash}/{size}`, Lucide type
       icons at `/icons/`, `has_thumbnail` in the listings (ADR 0010
       amendment, #119).
-   3. #120 **face recognition on pgvector** (ADR 0019/0020): `halfvec`
+   3. ~~#120 **face recognition on pgvector** (ADR 0019/0020): `halfvec`
       embeddings, SQL kNN matching, rematch and unknown-face clustering;
-      `services/face-embed` merged into the worker.
+      `services/face-embed` merged into the worker.~~ Done — worker-only
+      `faces` kind (YuNet + SFace on tract, pinned SHA-256-checked model
+      downloads, optional FaceONNX), `face` + `face_embedding` with a
+      partial HNSW index per model, SQL matching, batched re-match,
+      clustering and the "Who is this?" cluster API and SPA screen (`/who`)
+      (ADR 0020 Validated).
    4. #121 colours and keywords (llama.cpp).
 2. #95 **Nextcloud-compatible photo-sync endpoint** (ADR 0017).
 3. #96 **FTP for scanners** (ADR 0018).

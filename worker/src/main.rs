@@ -2,6 +2,7 @@
 //! Configuration: `BYTEBURROW_WORKER__*` (see `worker/README.md`).
 
 use std::process::ExitCode;
+use std::sync::Arc;
 
 use byteburrow_worker::{client, config::WorkerConfig, ops};
 use tracing_subscriber::{EnvFilter, layer::SubscriberExt, util::SubscriberInitExt};
@@ -32,7 +33,23 @@ fn main() -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
-    let ops = ops::all(config.thumbnails);
-    runtime.block_on(client::run(config, ops));
+    // The face models load (downloading them on first start) off the
+    // runtime, while the worker already serves its other ops; `faces` is
+    // announced once they are ready. A worker without them keeps the rest.
+    let base = ops::all(config.thumbnails, None);
+    let (ops_tx, ops_rx) = tokio::sync::watch::channel(base.clone());
+    let face_settings = config.faces.clone();
+    std::thread::spawn(move || match ops::Faces::load(&face_settings) {
+        Ok(faces) => {
+            let mut ops = base;
+            ops.push(Arc::new(faces));
+            tracing::info!("Face models loaded; serving faces");
+            let _ = ops_tx.send(ops);
+        }
+        Err(e) => {
+            tracing::error!(error = %format!("{e:#}"), "Face models unavailable; not serving faces");
+        }
+    });
+    runtime.block_on(client::run_watched(config, ops_rx));
     ExitCode::SUCCESS
 }

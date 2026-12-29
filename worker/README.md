@@ -5,9 +5,11 @@ It has no database, no storage access and no state: it connects to core,
 receives tasks, reads their content over HTTP and posts typed results back.
 Core decides what to process and stores every result.
 
-It runs two ops: `metadata` (EXIF: GPS, capture date, camera info) and
+It runs three ops: `metadata` (EXIF: GPS, capture date, camera info),
 `thumbnails` (#119: WebP renditions of JPEG, PNG, WebP, GIF, TIFF and BMP
-images). Faces (#120) and colours/keywords (#121) follow as further ops.
+images) and `faces` (#120: YuNet detection + SFace embeddings on
+[tract](https://github.com/sonos/tract), pure Rust on the CPU — see
+[Faces](#faces)). Colours/keywords (#121) follow as a further op.
 Core never renders thumbnails itself: without a worker they stay queued and
 the clients show type icons.
 
@@ -49,6 +51,10 @@ Environment variables (a `.env` file in the working directory is read too):
 | `BYTEBURROW_WORKER__RECONNECT_MAX_SECS` | No | `60` | Longest reconnect delay |
 | `BYTEBURROW_WORKER__THUMBNAIL_MAX_PIXELS` | No | `100000000` | Largest image (width × height) the `thumbnails` op decodes; a larger one fails permanently before its pixels are allocated. Decoding takes up to 8 bytes per pixel of memory per running task |
 | `BYTEBURROW_WORKER__THUMBNAIL_QUALITY` | No | `80` | Lossy WebP quality of the thumbnails, 1–100 |
+| `BYTEBURROW_WORKER__MODEL_DIR` | No | `$XDG_CACHE_HOME/byteburrow-worker/models`, else `~/.cache/byteburrow-worker/models` | Cache of the downloaded face models (YuNet, SFace) |
+| `BYTEBURROW_WORKER__FACE_DETECT_MODEL` | No | — | A local YuNet `.onnx` used as is instead of the pinned download (offline hosts; no digest check) |
+| `BYTEBURROW_WORKER__FACE_EMBED_MODEL` | No | — | A local SFace `.onnx` used as is instead of the pinned download |
+| `BYTEBURROW_WORKER__FACEONNX_MODEL` | No | — | The optional FaceONNX `recognition_resnet27.onnx`; set = the worker also serves model `faceonnx-recognition-resnet27/1` (512-dim). Never downloaded; a file that fails to load is logged and skipped, SFace is still served |
 
 Memory: a running `thumbnails` task holds the whole original (up to the
 256 MiB read limit), its decoded pixels (3–8 bytes per pixel, so up to
@@ -95,6 +101,15 @@ core and the worker.
     `mini`, `small` and `large` (`api::thumbnail_multipart`). Core requires
     all three, each at most 2 MiB and starting with the WebP signature, and
     writes nothing otherwise (400/413).
+  For `faces`: `application/json` `{"v": 1, "kind": "faces", "faces":
+  [{"bbox": {"x","y","w","h"}, "landmarks": [[x,y]×5], "score",
+  "embedding": [f32; dim]}], "detector": {"id","version"}, "model":
+  {"id","version","dim"}}` — box and landmarks normalised (0..1) to the
+  EXIF-oriented image; core checks the model is the task's, the dimension,
+  finite values, unit norm, coordinates in range and at most 100 faces
+  (400 otherwise; 409 when the image already has a different number of
+  faces — the retry is assigned the stored ones). No faces is an empty
+  list.
 - **Liveness and leases**: the connection is the worker's liveness. When it
   ends, core returns the worker's leased tasks to the queue at once; after a
   reconnect the worker simply gets new assignments. The claim's attempt
@@ -127,6 +142,10 @@ src/
   ops.rs      `Op` trait, `Output` (JSON or thumbnails), `all()` and the `metadata` op
   ops/thumbnails.rs  the `thumbnails` op: decode (pixel limit), EXIF orientation,
               resize (long edge 128/384/1280, never upscaled), lossy WebP
+  ops/faces.rs       the `faces` op; ops/faces/: models.rs (pinned downloads,
+              SHA-256), detect.rs (YuNet), align.rs (5-point similarity
+              transform), embed.rs (SFace, FaceONNX)
+  api/faces.rs       the faces contract: known models, params, result validation
   main.rs     the binary
 ```
 
@@ -139,3 +158,60 @@ the `image` and `webp` crates) never reach the core binary built for the
 router. libwebp is compiled from the sources bundled with `libwebp-sys` and
 linked statically — no system library, also in the musl release build. TLS (`wss://`, `https://`)
 uses rustls with the aws-lc-rs provider only.
+
+## Faces
+
+The `faces` op (#120, [ADR 0020](../docs/adr/0020-face-recognition-cycle.md))
+decodes the image (EXIF-oriented, the `THUMBNAIL_MAX_PIXELS` limit), runs
+**YuNet** on a 640×640 canvas (the image scaled down to fit, never up;
+score ≥ 0.9, NMS IoU 0.3), aligns every face by its five landmarks onto the
+standard ArcFace/SFace reference points (least-squares similarity
+transform, bilinear warp to 112×112) and embeds it with the task's model,
+L2-normalised. When core already stored faces for the image (another
+model detected them), the assignment carries them and detection is
+skipped. The worker announces the models it serves in its hello (`models:
+{"faces": ["sface/2021dec", …]}`); core assigns a `faces` task only to a
+worker serving its model.
+
+| Model | Identity | Dim | Input | Source | License |
+|---|---|---|---|---|---|
+| YuNet (detection) | `yunet/2023mar` | — | 640×640 BGR 0–255 | [`opencv/face_detection_yunet`](https://huggingface.co/opencv/face_detection_yunet) at commit `3cc26e7f1014a5ee5d74a42acee58bafc9d0a310`, `face_detection_yunet_2023mar.onnx`, SHA-256 `8f2383e4dd3cfbb4553ea8718107fc0423210dc964f9f4280604804ed2552fa4` | MIT (© 2020 Shiqi Yu) |
+| SFace (embedding, active) | `sface/2021dec` | 128 | 112×112 RGB 0–255 | [`opencv/face_recognition_sface`](https://huggingface.co/opencv/face_recognition_sface) at commit `3d7082438a6e4551e840c9b2bb60b71e8da4b524`, `face_recognition_sface_2021dec.onnx`, SHA-256 `0ba9fbfa01b5270c96627c4ef784da859931e02f04419c829e83484087c34e79` | Apache-2.0 |
+| FaceONNX ResNet-27 (optional) | `faceonnx-recognition-resnet27/1` | 512 | 128×128 BGR `(p − 127.5) / 128` | local file only (`FACEONNX_MODEL`) | see below |
+
+**Downloads.** On start the worker connects and serves its other ops at
+once while a background thread resolves YuNet and SFace; when they are
+loaded it reconnects to announce `faces` (and its models) in a new hello.
+A download that stalls fails after 10 minutes. A file in
+`MODEL_DIR` is used when its SHA-256 matches the pinned digest; a missing
+one is downloaded from the pinned URL (the revision is a fixed commit, never
+`main`), checked and written atomically (temp file + rename). A digest
+mismatch — downloaded or cached — refuses the `faces` op: the worker logs
+why, does not announce `faces` and keeps running its other ops (delete a
+corrupt cached file to download it again). `FACE_DETECT_MODEL` /
+`FACE_EMBED_MODEL` point at local files used as is (offline hosts). The
+model files are never committed (`*.onnx` is gitignored). Tests never
+download them: the end-to-end test is `#[ignore]`d and runs with local files:
+
+```bash
+BYTEBURROW_WORKER_TEST_MODEL_DIR=/path/to/models \
+BYTEBURROW_WORKER_TEST_FACE_IMAGE=/path/to/photo-with-a-face.jpg \
+  cargo test -p byteburrow-worker real_models -- --ignored
+```
+
+**FaceONNX provenance — read this first.** The optional
+`recognition_resnet27.onnx` (FaceONNX, <https://github.com/FaceONNX/FaceONNX>,
+`1×3×128×128` input, 512-dim output; formerly served by
+`services/face-embed`) has **no verified download source**: no hash, author
+or original file name of the blob is recorded, so its provenance and license
+terms are unknown and it is never downloaded. It exists to compare a second
+model on your own photos (ADR 0020 decision 3): point `FACEONNX_MODEL` at a
+copy you obtained yourself, and add it to core's `BYTEBURROW__FACE_MODELS`
+so its tasks are queued for every image. Do not substitute a differently
+trained checkpoint under the same identity — its embeddings would not be
+comparable with the stored ones. Its crops are aligned to the same reference
+points scaled to 128×128.
+
+**Runtime.** tract (pure Rust, CPU, no GPU, no system ML libraries): it adds
+no C dependency, so the x86_64 musl release job is unchanged. Memory: an image decoded like for
+thumbnails plus one 640×640 canvas and a 112² crop per face.

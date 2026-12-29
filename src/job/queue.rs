@@ -24,9 +24,14 @@ use tokio::sync::watch;
 pub const KIND_HASH: &str = "hash";
 /// EXIF + reverse geocoding for one piece of content.
 pub const KIND_METADATA: &str = "metadata";
-/// Face re-match backfill (ADR 0010 decision 6); `hash` empty, params carry
-/// the optional embedding-model scope.
+/// Face re-match of the active model's suggestions (ADR 0010 decision 6,
+/// ADR 0020 decision 5); `hash` empty.
 pub const KIND_FACE_REMATCH: &str = "face_rematch";
+/// Unknown-face clustering (ADR 0020 decision 6); `hash` empty.
+pub const KIND_FACE_CLUSTER: &str = "face_cluster";
+/// Queue a model's `faces` tasks for every stored image; `hash` empty,
+/// keyed by the model.
+pub const KIND_FACE_BACKFILL: &str = "face_backfill";
 
 /// Reverse-geocode one photo's EXIF coordinates (per content hash). Queued
 /// whenever metadata with coordinates is stored; always core's (the API key
@@ -38,17 +43,29 @@ pub const KIND_GEOCODE: &str = "geocode";
 /// clients show a type icon.
 pub const KIND_THUMBNAILS: &str = byteburrow_worker::api::KIND_THUMBNAILS;
 
+/// Faces + embeddings of an image for one embedding model (#120, params key
+/// `model_id/model_version`). Worker-only, assigned only to a worker that
+/// announced the model.
+pub const KIND_FACES: &str = byteburrow_worker::api::KIND_FACES;
+
 /// The kinds core executes itself. `metadata` is also a worker kind: the
 /// runner leaves it to workers while one serving it is alive
 /// ([`claimable_core_kinds`]).
-pub const CORE_KINDS: [&str; 4] = [KIND_HASH, KIND_METADATA, KIND_FACE_REMATCH, KIND_GEOCODE];
+pub const CORE_KINDS: [&str; 6] = [
+    KIND_HASH,
+    KIND_METADATA,
+    KIND_FACE_REMATCH,
+    KIND_FACE_CLUSTER,
+    KIND_FACE_BACKFILL,
+    KIND_GEOCODE,
+];
 
 /// The kinds a worker may be assigned (intersected with its `hello.ops`).
-pub const WORKER_KINDS: [&str; 2] = [KIND_METADATA, KIND_THUMBNAILS];
+pub const WORKER_KINDS: [&str; 3] = [KIND_METADATA, KIND_THUMBNAILS, KIND_FACES];
 
 /// The kinds core's runner claims: all of [`CORE_KINDS`], minus the worker
 /// kinds a live worker serves (`served` — [`served_kinds`]). A worker kind
-/// outside [`CORE_KINDS`] (`thumbnails`) is never among them.
+/// outside [`CORE_KINDS`] (`thumbnails`, `faces`) is never among them.
 pub fn claimable_core_kinds(served: &[String]) -> Vec<&'static str> {
     CORE_KINDS
         .into_iter()
@@ -208,8 +225,9 @@ pub async fn enqueue_content<C: ConnectionTrait>(
     Ok(())
 }
 
-/// Queue `thumbnails` for `hash` when its detected `content_type` is one
-/// the worker renders ([`is_thumbnailable`]); `true` when it is. Like
+/// Queue `thumbnails` — and `faces` for every queued embedding model
+/// (`face::queued_models`) — for `hash` when its detected `content_type` is
+/// one the worker decodes ([`is_thumbnailable`]); `true` when it is. Like
 /// [`enqueue_content`], call it in the transaction that references `hash`
 /// — also when a rename re-detects the type of existing content.
 ///
@@ -225,6 +243,9 @@ pub async fn enqueue_thumbnails<C: ConnectionTrait>(
     }
     lock_hash(db, hash).await?;
     enqueue(db, hash, KIND_THUMBNAILS, json!({}), "", on_existing).await?;
+    for model in crate::face::queued_models() {
+        enqueue_faces(db, hash, model, on_existing).await?;
+    }
     Ok(true)
 }
 
@@ -254,31 +275,6 @@ pub async fn lock_hash<C: ConnectionTrait>(db: &C, hash: &[u8]) -> Result<(), Db
     ))
     .await?;
     Ok(())
-}
-
-/// Queue a face re-match, optionally scoped to one embedding model.
-pub async fn enqueue_face_rematch<C: ConnectionTrait>(
-    db: &C,
-    scope: Option<(String, String)>,
-) -> Result<(), DbErr> {
-    let (params, key) = match scope {
-        Some((model_id, model_version)) => {
-            let key = format!("{model_id}/{model_version}");
-            (
-                json!({ "model_id": model_id, "model_version": model_version }),
-                key,
-            )
-        }
-        None => (json!({}), "*".to_string()),
-    };
-    enqueue(db, &[], KIND_FACE_REMATCH, params, &key, OnExisting::Rearm).await
-}
-
-/// The embedding-model scope stored by [`enqueue_face_rematch`].
-pub fn rematch_scope(params: &serde_json::Value) -> Option<(String, String)> {
-    let model_id = params.get("model_id")?.as_str()?;
-    let model_version = params.get("model_version")?.as_str()?;
-    Some((model_id.to_string(), model_version.to_string()))
 }
 
 /// Delete every task of the given content hashes (GC, ADR 0011 decision 6).
@@ -326,8 +322,13 @@ pub async fn enqueue_geocode<C: ConnectionTrait>(db: &C, hash: &[u8]) -> Result<
     enqueue(db, hash, KIND_GEOCODE, json!({}), "", OnExisting::Rearm).await
 }
 
+mod faces;
 mod lease;
 mod worker;
+pub use faces::{
+    CLUSTER_DEBOUNCE_SECS, enqueue_face_backfill, enqueue_face_cluster, enqueue_face_rematch,
+    enqueue_faces, faces_model, forget_face_backfills,
+};
 pub use lease::{claim, complete, fail, renew};
 pub use worker::{
     claim_for_worker, complete_for_worker, count_leased, leased_to, release_worker,

@@ -166,7 +166,8 @@ barely changes RSS, only the thread count. PostgreSQL is not included.
 
 ## PostgreSQL
 
-The database must have `pgvector` (ADR 0019): the baseline migration runs
+The database must have `pgvector` 0.8 or newer (ADR 0019 — the face
+matching uses its `hnsw.iterative_scan`): the baseline migration runs
 `CREATE EXTENSION IF NOT EXISTS vector` and `migrate up` / `serve` fail with
 "could not create the pgvector extension" when it is not installed. The
 role running the migration needs the right to create it — `vector` is not a

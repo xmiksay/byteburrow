@@ -148,7 +148,9 @@ only through a share must also resolve inside the share root, so a symlink
 leaving the share does not make its target's photo or faces visible. The
 face list counts its `total` by the SQL rule and drops such an item from its
 page: a page may be short (even empty), and `total` may include faces
-reachable only through a symlink leaving the share. That check needs the
+reachable only through a symlink leaving the share; likewise the cluster
+list (#120) counts a cluster's `size` and `revision` by the SQL rule, so such a
+cluster may be listed with its size but no sample faces. That check needs the
 filesystem, so it cannot move into SQL. Contact face counts are computed in
 SQL by the same rule; the contact list itself stays global. A non-admin gets
 404 for a face they do not see, the same as for a missing id. Each share root

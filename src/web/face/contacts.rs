@@ -2,9 +2,10 @@
 //! and open to every logged-in user; its face counts cover only faces the
 //! caller sees (#109). Creating, renaming and deleting are admin-only.
 
-use super::{FACE_HASH, queue_rematch};
+use super::{FACE_HASH, queue_followups};
 use crate::auth::Auth;
-use crate::entity::{contact, face_reference};
+use crate::entity::{contact, face};
+use crate::face::sync_face_meta;
 use crate::web::access::ContentAccess;
 use crate::web::{
     ApiError, AppState, ErrorResponse, MessageResponse, bad_request, conflict, message, not_found,
@@ -16,10 +17,11 @@ use axum::{
 };
 use sea_orm::sea_query::Expr;
 use sea_orm::{
-    ActiveModelTrait, ColumnTrait, EntityTrait, QueryFilter, QueryOrder, QuerySelect, Set,
+    ActiveModelTrait, ColumnTrait, ConnectionTrait, DbBackend, EntityTrait, QueryFilter,
+    QueryOrder, QuerySelect, Set, Statement, TransactionTrait,
 };
 use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::sync::Arc;
 use uuid::Uuid;
 
@@ -69,16 +71,16 @@ pub(super) async fn list_contacts_handler(
         .await?;
     // (confirmed, total) labeled faces per contact, counted in SQL over the
     // faces the caller sees (by the SQL rule, like the face list's `total`).
-    let mut counts = face_reference::Entity::find()
+    let mut counts = face::Entity::find()
         .select_only()
-        .column(face_reference::Column::ContactId)
+        .column(face::Column::ContactId)
         .column_as(
-            Expr::cust(r#"COUNT(*) FILTER (WHERE "face_reference"."confirmed")"#),
+            Expr::cust(r#"COUNT(*) FILTER (WHERE "face"."confirmed")"#),
             "confirmed",
         )
         .column_as(Expr::cust("COUNT(*)"), "total")
-        .filter(face_reference::Column::ContactId.is_not_null())
-        .group_by(face_reference::Column::ContactId);
+        .filter(face::Column::ContactId.is_not_null())
+        .group_by(face::Column::ContactId);
     let access = ContentAccess::load(&auth, &state.db).await?;
     if let Some(f) = access.hash_filter(FACE_HASH, false) {
         counts = counts.filter(f);
@@ -204,9 +206,9 @@ pub(super) async fn update_contact_handler(
     }))
 }
 
-/// Delete a contact. Its face rows cascade away (FK), shrinking the exemplar
-/// pool, so a full re-match pass is queued afterwards — remaining suggestions
-/// that only matched this person get withdrawn.
+/// Delete a contact. Its faces go back to the machine's pool (no label,
+/// neither confirmed nor pinned): the exemplar pool shrank, so suggestions
+/// are re-matched and the unknown faces re-clustered.
 /// DELETE /api/face/contacts/{id}
 #[utoipa::path(
     delete,
@@ -232,12 +234,27 @@ pub(super) async fn delete_contact_handler(
         .await?
         .ok_or_else(|| not_found("Contact", contact_id))?;
 
-    contact::Entity::delete_by_id(contact_id)
-        .exec(&state.db)
+    // The files to resync are the ones this update clears, read in the same
+    // statement so a face labelled meanwhile is not missed.
+    let txn = state.db.begin().await?;
+    let cleared = txn
+        .query_all_raw(Statement::from_sql_and_values(
+            DbBackend::Postgres,
+            "UPDATE face SET contact_id = NULL, confirmed = false, pinned = false \
+             WHERE contact_id = $1 RETURNING hash",
+            [contact_id.into()],
+        ))
         .await?;
-
-    // The exemplar pool changed (rows cascaded away) — re-decide suggestions.
-    queue_rematch(&state, None).await?;
+    let hashes: BTreeSet<Vec<u8>> = cleared
+        .iter()
+        .map(|r| r.try_get::<Vec<u8>>("", "hash"))
+        .collect::<Result<_, _>>()?;
+    contact::Entity::delete_by_id(contact_id).exec(&txn).await?;
+    for hash in &hashes {
+        sync_face_meta(&txn, hash, false).await?;
+    }
+    txn.commit().await?;
+    queue_followups(&state, true).await?;
 
     Ok(message(format!(
         "Contact '{}' deleted; face re-match queued",

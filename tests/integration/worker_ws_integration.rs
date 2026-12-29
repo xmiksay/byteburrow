@@ -29,7 +29,7 @@ use secrecy::ExposeSecret;
 use sha2::{Digest, Sha256};
 use tokio_tungstenite::tungstenite::{self, client::IntoClientRequest};
 
-type Socket =
+pub(crate) type Socket =
     tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>;
 
 /// A migrated scratch DB served on a loopback port.
@@ -120,7 +120,7 @@ async fn connect(addr: SocketAddr, token: &str, capacity: u32) -> Socket {
     socket
 }
 
-async fn send_msg(socket: &mut Socket, msg: WorkerMessage) {
+pub(crate) async fn send_msg(socket: &mut Socket, msg: WorkerMessage) {
     let text = serde_json::to_string(&Envelope::new(msg)).expect("encode");
     socket
         .send(tungstenite::Message::Text(text.into()))
@@ -129,7 +129,7 @@ async fn send_msg(socket: &mut Socket, msg: WorkerMessage) {
 }
 
 /// The next core message within 10 s; `None` when the connection ended.
-async fn next(socket: &mut Socket) -> Option<CoreMessage> {
+pub(crate) async fn next(socket: &mut Socket) -> Option<CoreMessage> {
     let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
     loop {
         let frame = tokio::time::timeout_at(deadline, socket.next())
@@ -146,7 +146,7 @@ async fn next(socket: &mut Socket) -> Option<CoreMessage> {
     }
 }
 
-async fn next_assign(socket: &mut Socket) -> Assignment {
+pub(crate) async fn next_assign(socket: &mut Socket) -> Assignment {
     match next(socket).await {
         Some(CoreMessage::Assign(a)) => a,
         other => panic!("expected an assignment, got {other:?}"),
@@ -183,7 +183,7 @@ fn a_real_worker_processes_a_metadata_task_end_to_end() {
         .expect("worker config");
         let client = tokio::spawn(byteburrow_worker::client::run(
             config,
-            byteburrow_worker::ops::all(Default::default()),
+            byteburrow_worker::ops::all(Default::default(), None),
         ));
 
         eventually("the worker to finish the task", || async {
@@ -373,6 +373,73 @@ fn an_expired_lease_frees_its_slot_on_a_live_connection() {
 
         drop(socket);
         std::fs::remove_dir_all(root).ok();
+        db.close().await.expect("close scratch db");
+    });
+}
+
+/// Stands in for the `faces` op whose models finished loading late.
+struct LateFaces;
+
+impl byteburrow_worker::ops::Op for LateFaces {
+    fn kind(&self) -> &'static str {
+        queue::KIND_FACES
+    }
+
+    fn run(
+        &self,
+        _task: &Assignment,
+        _core: &dyn byteburrow_worker::ops::CoreData,
+    ) -> Result<byteburrow_worker::ops::Output, byteburrow_worker::ops::OpError> {
+        Err(byteburrow_worker::ops::OpError::retryable(
+            "not in this test",
+        ))
+    }
+
+    fn models(&self) -> Vec<byteburrow_worker::api::FaceModel> {
+        vec![byteburrow::face::SFACE]
+    }
+}
+
+#[test]
+fn ops_added_while_connected_are_announced_by_reconnecting() {
+    runtime().block_on(async {
+        let (_scratch, db, addr, state) = server().await;
+        let (w, token) = new_worker(&db, "late-faces").await;
+        let config = byteburrow_worker::config::WorkerConfig::from_vars([
+            (
+                "BYTEBURROW_WORKER__CORE_URL".to_string(),
+                format!("http://{addr}"),
+            ),
+            ("BYTEBURROW_WORKER__TOKEN".to_string(), token),
+        ])
+        .expect("worker config");
+        let base = byteburrow_worker::ops::all(Default::default(), None);
+        let (tx, rx) = tokio::sync::watch::channel(base.clone());
+        let client = tokio::spawn(byteburrow_worker::client::run_watched(config, rx));
+        eventually("the worker to connect", || async {
+            state.workers.connected().contains(&w.id)
+        })
+        .await;
+        let served = || async {
+            let mut kinds = queue::served_kinds(&db, Duration::from_secs(120))
+                .await
+                .expect("served");
+            kinds.sort();
+            kinds
+        };
+        assert_eq!(
+            served().await,
+            [queue::KIND_METADATA, queue::KIND_THUMBNAILS]
+        );
+
+        let mut ops = base;
+        ops.push(Arc::new(LateFaces));
+        tx.send(ops).expect("send");
+        eventually("the new hello to announce faces", || async {
+            served().await.contains(&queue::KIND_FACES.to_string())
+        })
+        .await;
+        client.abort();
         db.close().await.expect("close scratch db");
     });
 }

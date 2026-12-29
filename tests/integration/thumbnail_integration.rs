@@ -382,7 +382,7 @@ fn a_real_worker_renders_thumbnails_that_the_listings_then_show() {
         .expect("worker config");
         let client = tokio::spawn(byteburrow_worker::client::run(
             config,
-            byteburrow_worker::ops::all(Default::default()),
+            byteburrow_worker::ops::all(Default::default(), None),
         ));
         eventually("the worker to render the thumbnails", || async {
             let mut done = true;

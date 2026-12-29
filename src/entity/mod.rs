@@ -2,7 +2,7 @@ pub mod app_password;
 pub mod contact;
 pub mod dav_lock;
 pub mod entry;
-pub mod face_reference;
+pub mod face;
 pub mod group;
 pub mod group_user;
 pub mod meta;

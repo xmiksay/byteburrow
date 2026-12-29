@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed } from 'vue'
 import { BadgeCheck, Undo2 } from '@lucide/vue'
+import FaceCrop from './FaceCrop.vue'
 import type { Contact, FaceRef } from '../api'
 
 const props = defineProps<{
@@ -22,6 +23,13 @@ const contactName = computed(() => {
   return props.contacts.find((c) => c.id === id)?.name ?? `#${id}`
 })
 
+// The box is normalised to the image (0..1); shown as percentages.
+const box = computed(() => {
+  const { x, y, w, h } = props.face.bbox
+  const pct = (v: number) => Math.round(v * 100)
+  return `${pct(x)},${pct(y)} ${pct(w)}×${pct(h)}%`
+})
+
 // The select's value mirrors the stored label; “Unassigned” clears it.
 const onAssign = (event: Event) => {
   const raw = (event.target as HTMLSelectElement).value
@@ -31,15 +39,18 @@ const onAssign = (event: Event) => {
 
 <template>
   <tr>
-    <td><span class="mono">#{{ face.id }} · idx {{ face.face_index }}</span></td>
+    <td>
+      <div class="face-cell" :title="face.id">
+        <FaceCrop :face="face" :size="48" />
+        <span class="mono">idx {{ face.face_index }}</span>
+      </div>
+    </td>
     <td><span class="hash" :title="face.hash">{{ face.hash.slice(0, 12) }}…</span></td>
     <td>
-      <span class="hash">{{ face.bbox_x }},{{ face.bbox_y }} {{ face.bbox_w }}×{{ face.bbox_h }}</span>
+      <span class="hash">{{ box }}</span>
     </td>
     <td>
-      <span class="hash" :title="`${face.model_id}@${face.model_version}, dim ${face.dim}`">
-        {{ face.model_id }}@{{ face.model_version }}
-      </span>
+      <span class="hash" :title="`detection score ${face.score}`">{{ face.score.toFixed(2) }}</span>
     </td>
     <td>
       <select
@@ -99,6 +110,12 @@ const onAssign = (event: Event) => {
   font-family: monospace;
   font-size: 0.8125rem;
   color: var(--text-secondary);
+}
+
+.face-cell {
+  display: flex;
+  align-items: center;
+  gap: 8px;
 }
 
 .assign-select {
