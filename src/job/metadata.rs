@@ -191,8 +191,8 @@ async fn persist_meta<C: ConnectionTrait>(
     Ok(())
 }
 
-/// Upsert the `photo` row (geo + date) for `hash`; keywords and the resolved
-/// place of an existing row are kept.
+/// Upsert the `photo` row (geo + date) for `hash`; the resolved place of an
+/// existing row is kept.
 async fn persist_photo<C: ConnectionTrait>(
     db: &C,
     hash: &[u8],
@@ -208,8 +208,8 @@ async fn persist_photo<C: ConnectionTrait>(
 
     db.execute_raw(Statement::from_sql_and_values(
         DbBackend::Postgres,
-        "INSERT INTO photo (hash, latitude, longitude, date, keywords, place) \
-         VALUES ($1, $2, $3, $4, '{}', NULL) \
+        "INSERT INTO photo (hash, latitude, longitude, date, place) \
+         VALUES ($1, $2, $3, $4, NULL) \
          ON CONFLICT (hash) DO UPDATE SET latitude = EXCLUDED.latitude, \
              longitude = EXCLUDED.longitude, date = EXCLUDED.date",
         [

@@ -5,11 +5,12 @@ It has no database, no storage access and no state: it connects to core,
 receives tasks, reads their content over HTTP and posts typed results back.
 Core decides what to process and stores every result.
 
-It runs three ops: `metadata` (EXIF: GPS, capture date, camera info),
+It runs four ops: `metadata` (EXIF: GPS, capture date, camera info),
 `thumbnails` (#119: WebP renditions of JPEG, PNG, WebP, GIF, TIFF and BMP
-images) and `faces` (#120: YuNet detection + SFace embeddings on
+images), `faces` (#120: YuNet detection + SFace embeddings on
 [tract](https://github.com/sonos/tract), pure Rust on the CPU — see
-[Faces](#faces)). Colours/keywords (#121) follow as a further op.
+[Faces](#faces)) and `analyze` (#121: dominant colours and, with an LLM
+configured, keywords — see [Colours and keywords](#colours-and-keywords)).
 Core never renders thumbnails itself: without a worker they stay queued and
 the clients show type icons.
 
@@ -55,6 +56,10 @@ Environment variables (a `.env` file in the working directory is read too):
 | `BYTEBURROW_WORKER__FACE_DETECT_MODEL` | No | — | A local YuNet `.onnx` used as is instead of the pinned download (offline hosts; no digest check) |
 | `BYTEBURROW_WORKER__FACE_EMBED_MODEL` | No | — | A local SFace `.onnx` used as is instead of the pinned download |
 | `BYTEBURROW_WORKER__FACEONNX_MODEL` | No | — | The optional FaceONNX `recognition_resnet27.onnx`; set = the worker also serves model `faceonnx-recognition-resnet27/1` (512-dim). Never downloaded; a file that fails to load is logged and skipped, SFace is still served |
+| `BYTEBURROW_WORKER__LLM_URL` | No | — | Base URL of an OpenAI-compatible API with vision, e.g. llama.cpp's `http://127.0.0.1:8080/v1` (`POST <url>/chat/completions`). Unset = `analyze` returns colours only |
+| `BYTEBURROW_WORKER__LLM_MODEL` | No | — | The request's `model` field; omitted when unset (`llama-server` serves the model it loaded) |
+| `BYTEBURROW_WORKER__LLM_API_KEY` | No | — | Sent as `Authorization: Bearer …`. Never logged; no `_FILE` variant |
+| `BYTEBURROW_WORKER__LLM_TIMEOUT_SECS` | No | `60` | Timeout of one LLM request (≥ 1); on expiry the task completes with colours only |
 
 Memory: a running `thumbnails` task holds the whole original (up to the
 256 MiB read limit), its decoded pixels (3–8 bytes per pixel, so up to
@@ -75,16 +80,19 @@ core and the worker.
 
 - **Control — WebSocket** `GET /api/worker/ws` with `Authorization: Bearer
   <token>`. JSON text frames, each `{"v": 1, "type": …}`:
-  - worker → core: `hello {ops, capacity, worker_version, models?}` (first
-    message), `heartbeat {task_id}` (extends the lease; sent every
-    `heartbeat_secs` for each running task), `fail {task_id, error,
-    retryable}`;
+  - worker → core: `hello {ops, capacity, worker_version, models?,
+    waits?}` (first message; `waits` — how many tasks may wait on the LLM
+    outside `capacity`, 0 when omitted), `heartbeat {task_id}` (extends the
+    lease; sent every `heartbeat_secs` for each running task), `waiting
+    {task_id}` (the task's CPU work is done, it waits on the LLM), `fail
+    {task_id, error, retryable}`;
   - core → worker: `welcome {heartbeat_secs}`, `assign {task_id, kind,
     params, content_type, size, name?}` — only the inputs the op needs,
     never a path, a storage or the content hash — and `cancel {task_id}`
     (the lease is gone; the result would be refused).
-  Core pushes at most `capacity` tasks at a time and refills as tasks
-  finish. WebSocket pings keep the connection alive; core drops a
+  Core pushes at most `capacity` tasks at a time — not counting up to
+  `waits` tasks reported `waiting`, and then at most `waits` `analyze`
+  tasks at once — and refills as tasks finish. WebSocket pings keep the connection alive; core drops a
   connection silent for 90 s.
 - **Data — plain HTTP(S)**, same Bearer token, valid only for a task leased
   to this worker (404 otherwise — the worker drops the task without a
@@ -142,6 +150,11 @@ src/
   ops.rs      `Op` trait, `Output` (JSON or thumbnails), `all()` and the `metadata` op
   ops/thumbnails.rs  the `thumbnails` op: decode (pixel limit), EXIF orientation,
               resize (long edge 128/384/1280, never upscaled), lossy WebP
+  ops/analyze.rs     the `analyze` op: colours on the CPU, the LLM call as its
+              wait step; ops/analyze/colors.rs: palette naming (CIELAB ΔE)
+  llm.rs      the chat-completions client and the keyword-list parser
+  api/analyze.rs     the analyze contract: palette, result validation, keyword
+              normalisation
   ops/faces.rs       the `faces` op; ops/faces/: models.rs (pinned downloads,
               SHA-256), detect.rs (YuNet), align.rs (5-point similarity
               transform), embed.rs (SFace, FaceONNX)
@@ -158,6 +171,52 @@ the `image` and `webp` crates) never reach the core binary built for the
 router. libwebp is compiled from the sources bundled with `libwebp-sys` and
 linked statically — no system library, also in the musl release build. TLS (`wss://`, `https://`)
 uses rustls with the aws-lc-rs provider only.
+
+## Colours and keywords
+
+The `analyze` op (#121, [ADR 0010](../docs/adr/0010-stateless-processing-worker.md)
+amendment) decodes the image (EXIF-oriented, the `THUMBNAIL_MAX_PIXELS`
+limit) and names its three dominant colours from a fixed 29-colour palette
+(`black`, `white`, `gray`, …, `sky blue`, `navy`, `lavender`) with their
+pixel shares — core stores them in `meta.custom.colors`. With
+`LLM_URL` set it also sends the image, downscaled to 512 px as a JPEG, to a
+vision LLM and stores the keywords it answers in `meta.keywords` (up to 20
+are kept, lowercased, trimmed of quotes and punctuation, deduplicated, at
+most 40 characters each). Precision over recall: no keyword is better than
+a wrong one, so the prompt asks only for keywords the model is confident
+are clearly visible, suggests about 5 (a recommendation, not a target;
+0–20 are fine), and tells it to answer `[]` when unsure and never to guess
+places, names, dates or events it cannot see. An empty array is stored as
+no keywords.
+
+The LLM is optional and never fails a task: without one, on a timeout, an
+HTTP error or an answer without a JSON keyword list, the colours are stored
+and the task is done without keywords; force the file's processing again
+(`POST /api/storage/{id}/hash?path=…&mode=force`) once the LLM works. LLM
+requests run one at a time and without holding a `CAPACITY` slot: once
+the colours are done the task is reported `waiting` and, like in core, no
+longer counts against `CAPACITY` (it is still heartbeated), so a slow LLM
+never holds up thumbnails, metadata or faces. A worker with an LLM takes
+one `analyze` task at a time (`waits: 1` in its hello). A task cancelled
+by core, or orphaned by a dropped connection, skips its LLM call if it has
+not started; a call already in flight runs out (at most `LLM_TIMEOUT_SECS`)
+and its result is not posted; a late event of a cancelled run never
+touches the same task assigned again. Images stored
+before the op existed get their `analyze` task from core's one-off
+`analyze_backfill`.
+
+A llama.cpp server with a vision model, e.g. Qwen2.5-VL:
+
+```bash
+llama-server -m Qwen2.5-VL-7B-Instruct-Q4_K_M.gguf \
+  --mmproj mmproj-Qwen2.5-VL-7B-Instruct-f16.gguf \
+  --host 127.0.0.1 --port 8080 --jinja
+BYTEBURROW_WORKER__LLM_URL=http://127.0.0.1:8080/v1 byteburrow-worker
+```
+
+Each request carries `chat_template_kwargs: {"enable_thinking": false}`
+(reasoning models answer at once), a low temperature and a bounded
+`max_tokens`.
 
 ## Faces
 

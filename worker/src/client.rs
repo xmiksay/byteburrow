@@ -8,13 +8,20 @@
 //! `capacity` bounds the ops actually running in the process, not only the
 //! tasks of one connection: an op that outlives its task (cancelled, or its
 //! connection dropped) keeps its permit until it returns, and newly
-//! assigned tasks wait for one — heartbeated meanwhile.
+//! assigned tasks wait for one — heartbeated meanwhile. An op's wait on
+//! another service ([`Staged::Wait`], the LLM call) gives its permit back
+//! and runs under its own bound, [`WAITS`] at a time; the task stays
+//! running — heartbeated — until its result is posted, but is reported as
+//! `waiting` and, up to the hello's `waits`, no longer counts against
+//! `capacity` on either side: a slow LLM never holds up the other ops.
+//! A task cancelled or orphaned by its session's end skips a wait it has
+//! not started ([`spawn`]).
 //!
 //! The ops may change while the worker runs (the face models finish
 //! loading after it connected): the session then ends and the next one
 //! announces the new set in its hello.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -27,18 +34,24 @@ use tokio_tungstenite::tungstenite::{Message, client::IntoClientRequest, http::H
 use tracing::{info, warn};
 use uuid::Uuid;
 
-use crate::api::{
-    Assignment, CoreMessage, Envelope, PROTOCOL_VERSION, WorkerMessage, announce_face_models,
-};
+use crate::api::{CoreMessage, Envelope, PROTOCOL_VERSION, WorkerMessage, announce_face_models};
 use crate::config::WorkerConfig;
 use crate::http::CoreHttp;
 use crate::ops::{Op, OpError};
+
+mod spawn;
+
+use spawn::{Event, Permits, Running, spawn};
 
 /// How long core gets to answer the hello.
 const WELCOME_TIMEOUT: Duration = Duration::from_secs(10);
 /// Core pings every 30 s; this long without any frame means the connection
 /// is dead (a crashed host, a NAT that dropped the flow).
 const SILENT_LIMIT: Duration = Duration::from_secs(90);
+/// Ops' waits on other services run at once: one LLM request at a time —
+/// a single-slot `llama-server` would only queue more, against the
+/// requests' timeout.
+const WAITS: usize = 1;
 
 /// The ops a worker serves; a new value reconnects with a new hello.
 pub type Ops = watch::Receiver<Vec<Arc<dyn Op>>>;
@@ -52,7 +65,10 @@ pub async fn run(config: WorkerConfig, ops: Vec<Arc<dyn Op>>) {
 /// re-announcing whenever `ops` changes.
 pub async fn run_watched(config: WorkerConfig, mut ops: Ops) {
     let http = Arc::new(CoreHttp::new(&config.http_base, &config.token));
-    let permits = Arc::new(Semaphore::new(config.capacity as usize));
+    let permits = Permits {
+        cpu: Arc::new(Semaphore::new(config.capacity as usize)),
+        wait: Arc::new(Semaphore::new(WAITS)),
+    };
     let mut backoff = config.reconnect_min;
     loop {
         let mut welcomed = false;
@@ -93,7 +109,7 @@ async fn session(
     ops: &[Arc<dyn Op>],
     changes: &mut Ops,
     http: &Arc<CoreHttp>,
-    permits: &Arc<Semaphore>,
+    permits: &Permits,
     welcomed: &mut bool,
 ) -> anyhow::Result<()> {
     let mut request = config
@@ -109,6 +125,11 @@ async fn session(
         .await
         .with_context(|| format!("connecting to {}", config.ws_url))?;
 
+    let waits = if ops.iter().any(|op| op.waits()) {
+        WAITS
+    } else {
+        0
+    };
     send(
         &mut socket,
         WorkerMessage::Hello {
@@ -116,6 +137,7 @@ async fn session(
             capacity: config.capacity,
             worker_version: env!("CARGO_PKG_VERSION").to_string(),
             models: announced(ops),
+            waits: waits as u32,
         },
     )
     .await?;
@@ -125,9 +147,15 @@ async fn session(
     *welcomed = true;
     info!(url = %config.ws_url, capacity = config.capacity, "Connected to core");
 
-    let (done_tx, mut done_rx) = mpsc::unbounded_channel::<(Uuid, Result<(), OpError>)>();
-    // Running tasks; a cancelled one is removed and its outcome ignored.
-    let mut running: HashSet<Uuid> = HashSet::new();
+    let (done_tx, mut done_rx) = mpsc::unbounded_channel::<Event>();
+    // Running tasks; a cancelled one is removed (dropping its `Live`, so it
+    // skips a wait not yet started) and its outcome ignored. Each spawn gets
+    // a new run number: a cancelled task assigned again is a new run, which
+    // the old run's late events must not touch.
+    let mut running: HashMap<Uuid, Running> = HashMap::new();
+    let mut runs: u64 = 0;
+    // The running tasks past their CPU work, waiting on another service.
+    let mut waiting: HashSet<Uuid> = HashSet::new();
     let mut beat = tokio::time::interval(heartbeat);
     beat.tick().await;
     let mut heard = Instant::now();
@@ -157,10 +185,13 @@ async fn session(
                     CoreMessage::Assign(task) => {
                         let task_id = task.task_id;
                         let op = ops.iter().find(|op| op.kind() == task.kind);
-                        match (admit(&running, config.capacity, task_id, op.is_some()), op) {
+                        let busy = busy(running.len(), waiting.len(), waits);
+                        let already = running.contains_key(&task_id);
+                        match (admit(already, busy, config.capacity, op.is_some()), op) {
                             (Admit::Run, Some(op)) => {
-                                running.insert(task_id);
-                                spawn(op.clone(), task, http.clone(), permits.clone(), done_tx.clone());
+                                runs += 1;
+                                let live = spawn(op.clone(), task, runs, http.clone(), permits.clone(), done_tx.clone());
+                                running.insert(task_id, Running { run: runs, _live: live });
                             }
                             (Admit::Refuse(error), _) => {
                                 send(&mut socket, fail(task_id, &OpError::retryable(error))).await?;
@@ -170,14 +201,29 @@ async fn session(
                     }
                     CoreMessage::Cancel { task_id } => {
                         running.remove(&task_id);
+                        waiting.remove(&task_id);
                     }
                     CoreMessage::Welcome { .. } => {}
                 }
             }
-            Some((task_id, outcome)) = done_rx.recv() => {
-                if running.remove(&task_id)
-                    && let Err(e) = outcome
-                {
+            Some(event) = done_rx.recv() => {
+                let (task_id, outcome) = match event {
+                    Event::Waiting(task_id, run) => {
+                        if current(&running, task_id, run) && waiting.insert(task_id) {
+                            send(&mut socket, WorkerMessage::Waiting { task_id }).await?;
+                        }
+                        continue;
+                    }
+                    Event::Done(task_id, run, outcome) => {
+                        if !current(&running, task_id, run) {
+                            continue;
+                        }
+                        (task_id, outcome)
+                    }
+                };
+                waiting.remove(&task_id);
+                running.remove(&task_id);
+                if let Err(e) = outcome {
                     if e.lease_lost {
                         info!(%task_id, error = %e, "Task no longer leased to this worker, dropped");
                     } else {
@@ -187,7 +233,7 @@ async fn session(
                 }
             }
             _ = beat.tick() => {
-                for task_id in running.iter().copied().collect::<Vec<_>>() {
+                for task_id in running.keys().copied().collect::<Vec<_>>() {
                     send(&mut socket, WorkerMessage::Heartbeat { task_id }).await?;
                 }
             }
@@ -205,43 +251,27 @@ enum Admit {
     Refuse(&'static str),
 }
 
-fn admit(running: &HashSet<Uuid>, capacity: u32, task_id: Uuid, supported: bool) -> Admit {
-    if running.contains(&task_id) {
+/// Whether `run` is the current run of `task_id` (not one cancelled since).
+fn current(running: &HashMap<Uuid, Running>, task_id: Uuid, run: u64) -> bool {
+    running.get(&task_id).is_some_and(|r| r.run == run)
+}
+
+/// The running tasks that count against `capacity`: all but the waiting
+/// ones, of which at most `waits` are let off (core counts the same way).
+fn busy(running: usize, waiting: usize, waits: usize) -> usize {
+    running.saturating_sub(waiting.min(waits))
+}
+
+fn admit(already_running: bool, busy: usize, capacity: u32, supported: bool) -> Admit {
+    if already_running {
         Admit::Duplicate
     } else if !supported {
         Admit::Refuse("unsupported kind")
-    } else if running.len() >= capacity as usize {
+    } else if busy >= capacity as usize {
         Admit::Refuse("over capacity")
     } else {
         Admit::Run
     }
-}
-
-/// Once a permit is free, run `op` on a blocking thread and post its
-/// result; the permit is held until the op returns.
-fn spawn(
-    op: Arc<dyn Op>,
-    task: Assignment,
-    http: Arc<CoreHttp>,
-    permits: Arc<Semaphore>,
-    done: mpsc::UnboundedSender<(Uuid, Result<(), OpError>)>,
-) {
-    tokio::spawn(async move {
-        let task_id = task.task_id;
-        // The semaphore is never closed; should it be, report a retry.
-        let Ok(permit) = permits.acquire_owned().await else {
-            let _ = done.send((task_id, Err(OpError::retryable("worker shutting down"))));
-            return;
-        };
-        let joined = tokio::task::spawn_blocking(move || {
-            let _permit = permit;
-            op.run(&task, http.as_ref())
-                .and_then(|result| http.post_result(task.task_id, &result))
-        })
-        .await;
-        let outcome = joined.unwrap_or_else(|_| Err(OpError::retryable("the op panicked")));
-        let _ = done.send((task_id, outcome));
-    });
 }
 
 fn fail(task_id: Uuid, e: &OpError) -> WorkerMessage {
@@ -290,42 +320,4 @@ async fn send(socket: &mut Socket, msg: WorkerMessage) -> anyhow::Result<()> {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn backoff_doubles_up_to_the_cap() {
-        let max = Duration::from_secs(60);
-        assert_eq!(
-            next_backoff(Duration::from_secs(1), max),
-            Duration::from_secs(2)
-        );
-        assert_eq!(next_backoff(Duration::from_secs(40), max), max);
-    }
-
-    #[test]
-    fn a_reassigned_running_task_is_ignored_not_refused() {
-        let running_id = Uuid::from_u128(1);
-        let running = HashSet::from([running_id]);
-        // Capacity 1 is full, yet the duplicate must not fail the new lease.
-        assert_eq!(admit(&running, 1, running_id, true), Admit::Duplicate);
-        assert_eq!(
-            admit(&running, 1, Uuid::from_u128(2), true),
-            Admit::Refuse("over capacity")
-        );
-        assert_eq!(
-            admit(&running, 2, Uuid::from_u128(2), false),
-            Admit::Refuse("unsupported kind")
-        );
-        assert_eq!(admit(&running, 2, Uuid::from_u128(2), true), Admit::Run);
-    }
-
-    #[test]
-    fn messages_of_another_version_are_refused() {
-        assert!(parse(r#"{"v":2,"type":"welcome","heartbeat_secs":5}"#).is_err());
-        assert_eq!(
-            parse(r#"{"v":1,"type":"welcome","heartbeat_secs":5}"#).unwrap(),
-            CoreMessage::Welcome { heartbeat_secs: 5 }
-        );
-    }
-}
+mod tests;

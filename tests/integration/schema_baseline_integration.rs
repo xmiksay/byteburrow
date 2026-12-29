@@ -79,6 +79,36 @@ async fn has_vector(db: &impl ConnectionTrait) -> bool {
     .is_empty()
 }
 
+/// The schema's own functions (not those of an extension such as `vector`).
+async fn app_functions(db: &impl ConnectionTrait) -> Vec<String> {
+    strings(
+        db,
+        "SELECT p.proname::text AS v FROM pg_proc p \
+         JOIN pg_namespace n ON n.oid = p.pronamespace \
+         WHERE n.nspname = current_schema() AND NOT EXISTS \
+           (SELECT 1 FROM pg_depend d WHERE d.objid = p.oid AND d.deptype = 'e') \
+         ORDER BY 1",
+    )
+    .await
+}
+
+/// `Migrator::fresh` (fixtures, `migrate fresh`) drops tables and types but
+/// keeps functions and extensions: running it twice on the same database
+/// must still work, and leaves the same schema.
+#[test]
+fn fresh_runs_twice() {
+    runtime().block_on(async {
+        let admin = test_db().await;
+        let (_scratch, db) = scratch_db(admin).await;
+        Migrator::fresh(&db).await.expect("first fresh");
+        Migrator::fresh(&db).await.expect("second fresh");
+        assert_eq!(app_tables(&db).await, TABLES);
+        assert_eq!(enum_types(&db).await, ["entry_type_enum"]);
+        assert_eq!(app_functions(&db).await, ["meta_keywords_tsv"]);
+        db.close().await.expect("close scratch database");
+    });
+}
+
 /// `up` on an empty database creates the whole schema (tables, the entry
 /// type enum, the `vector` extension); `down` drops every table and type it
 /// created. The extension stays (see the migration's module docs).
@@ -100,6 +130,10 @@ fn baseline_applies_on_an_empty_database_and_down_reverts_it() {
         Migrator::down(&db, None).await.expect("down");
         assert!(app_tables(&db).await.is_empty(), "down leaves no table");
         assert!(enum_types(&db).await.is_empty(), "down leaves no type");
+        assert!(
+            app_functions(&db).await.is_empty(),
+            "down leaves no function"
+        );
         assert!(has_vector(&db).await, "down keeps the extension");
 
         // Re-applying after a full revert works (`migrate refresh`).

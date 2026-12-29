@@ -112,7 +112,15 @@ Phase 2 is complete.
       partial HNSW index per model, SQL matching, batched re-match,
       clustering and the "Who is this?" cluster API and SPA screen (`/who`)
       (ADR 0020 Validated).
-   4. #121 colours and keywords (llama.cpp).
+   4. ~~#121 colours and keywords (llama.cpp).~~ Done — one worker-only
+      `analyze` kind: the three dominant palette colours (CIELAB ΔE) in
+      `meta.custom.colors` and LLM keywords (llama.cpp chat completions;
+      a failing LLM only drops the keywords) in `meta.keywords`; photo
+      listings filter by `?keyword=`/`?color=`, which the Photos page's
+      keyword search and colour swatches set; the lightbox shows keywords
+      and colour dots (ADR 0010 amendment, #121).
+
+   Step 1 (the worker) is complete.
 2. #95 **Nextcloud-compatible photo-sync endpoint** (ADR 0017).
 3. #96 **FTP for scanners** (ADR 0018).
 4. #97 **S3 storage backend** (new ADR; credentials encrypted per ADR 0009).

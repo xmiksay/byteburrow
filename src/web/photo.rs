@@ -1,15 +1,26 @@
+//! The photo library: photos by the date they were taken, filtered by
+//! keyword and dominant colour (#121) — per date bucket or, paginated,
+//! across the whole library (`/search`) — scoped by [`ContentAccess`].
+
+mod filter;
+mod search;
+
+pub use filter::{PhotoColor, PhotoFilter};
+pub use search::PhotoSearchResponse;
+pub(crate) use search::{__path_search_photos, search_photos};
+
 use crate::auth::Auth;
 use crate::entity::{entry, photo};
 use crate::web::access::ContentAccess;
 use crate::web::{ApiError, AppState, ErrorResponse, bad_request};
 use axum::{
     Json, Router,
-    extract::{Path, State},
+    extract::{Path, Query, State},
     routing::get,
 };
 use chrono::{NaiveDate, NaiveDateTime};
-use sea_orm::sea_query::Condition;
-use sea_orm::{ColumnTrait, EntityTrait, JoinType, QueryFilter, QueryOrder, QuerySelect};
+use sea_orm::sea_query::{Condition, NullOrdering, Order};
+use sea_orm::{ColumnTrait, EntityTrait, JoinType, QueryFilter, QueryOrder, QuerySelect, Select};
 use serde::Serialize;
 use std::sync::Arc;
 use uuid::Uuid;
@@ -30,7 +41,11 @@ pub struct PhotoResponse {
     /// is stored as UTC, so the UTC wall clock is the camera's; the year /
     /// month / day listings bucket by UTC too.
     pub date: Option<chrono::DateTime<chrono::Utc>>,
+    /// Keywords from the `analyze` op's LLM (#121, `meta.keywords`).
     pub keywords: Vec<String>,
+    /// Up to three dominant colours, most frequent first (#121,
+    /// `meta.custom.colors`).
+    pub colors: Vec<PhotoColor>,
     /// Stored thumbnails exist (`/thumbnail/{hash}/{size}`, every size).
     pub has_thumbnail: bool,
 }
@@ -38,34 +53,54 @@ pub struct PhotoResponse {
 pub fn router() -> Router<Arc<AppState>> {
     Router::new()
         .route("/", get(list_photos))
+        .route("/search", get(search_photos))
         .route("/list/{year}", get(list_by_year))
         .route("/list/{year}/{month}", get(list_by_year_month))
         .route("/list/{year}/{month}/{day}", get(list_by_year_month_day))
 }
 
-/// The photos matching `date` the caller reaches (#109), newest first, each
-/// with one entry the caller reaches (an admin also sees photos no entry
-/// references). One query joins photos to the entries the caller may read
-/// ([`ContentAccess::entry_filter`]); share-only entries must also resolve
-/// inside their share root (each root resolved once for the whole list).
+/// The photos matching `date` and `filter` the caller reaches (#109).
 async fn visible_photos(
     auth: &Auth,
     db: &sea_orm::DatabaseConnection,
     date: Condition,
+    filter: &PhotoFilter,
 ) -> Result<Vec<PhotoResponse>, ApiError> {
+    let wanted = filter.condition(db).await?.unwrap_or_else(Condition::all);
     let mut access = ContentAccess::load(auth, db).await?;
+    photos_where(&mut access, db, date, wanted).await
+}
+
+/// Newest first, undated last; ties by hash.
+fn newest_first(find: Select<photo::Entity>) -> Select<photo::Entity> {
+    find.order_by_with_nulls(photo::Column::Date, Order::Desc, NullOrdering::Last)
+        .order_by_asc(photo::Column::Hash)
+}
+
+/// The photos matching `which` and `wanted` that `access` reaches, newest
+/// first, each with one entry the caller reaches (an admin also sees
+/// photos no entry references). One query joins photos to the entries the caller may read
+/// ([`ContentAccess::entry_filter`]); share-only entries must also resolve
+/// inside their share root (each root resolved once for the whole list).
+async fn photos_where(
+    access: &mut ContentAccess,
+    db: &sea_orm::DatabaseConnection,
+    which: Condition,
+    wanted: Condition,
+) -> Result<Vec<PhotoResponse>, ApiError> {
     let admin = matches!(access, ContentAccess::All);
     let on_hash = photo::Entity::belongs_to(entry::Entity)
         .from(photo::Column::Hash)
         .to(entry::Column::Hash)
         .into();
-    let mut find = photo::Entity::find()
-        .join(JoinType::LeftJoin, on_hash)
-        .filter(date)
-        .order_by_desc(photo::Column::Date)
-        .order_by_asc(photo::Column::Hash)
-        .order_by_asc(entry::Column::StorageId)
-        .order_by_asc(entry::Column::Path);
+    let mut find = newest_first(
+        photo::Entity::find()
+            .join(JoinType::LeftJoin, on_hash)
+            .filter(which)
+            .filter(wanted),
+    )
+    .order_by_asc(entry::Column::StorageId)
+    .order_by_asc(entry::Column::Path);
     if let Some(f) = access.entry_filter(false) {
         find = find.filter(f);
     }
@@ -80,17 +115,16 @@ async fn visible_photos(
         }
     }
 
-    let with_thumbs = crate::storage::thumbnail::present(
-        db,
-        grouped.iter().map(|(p, _)| p.hash.clone()).collect(),
-    )
-    .await?;
+    let hashes: Vec<Vec<u8>> = grouped.iter().map(|(p, _)| p.hash.clone()).collect();
+    let with_thumbs = crate::storage::thumbnail::present(db, hashes.clone()).await?;
+    let mut analyses = filter::analyses(db, hashes).await?;
     let mut out = Vec::with_capacity(grouped.len());
     for (p, entries) in grouped {
         let reached = access.first_reachable(&entries, false, db).await?;
         if reached.is_none() && !(entries.is_empty() && admin) {
             continue;
         }
+        let analysis = analyses.remove(&p.hash).unwrap_or_default();
         out.push(PhotoResponse {
             has_thumbnail: with_thumbs.contains(&p.hash),
             hash: hex::encode(&p.hash),
@@ -100,7 +134,8 @@ async fn visible_photos(
             longitude: p.longitude,
             place: p.place,
             date: p.date,
-            keywords: p.keywords,
+            keywords: analysis.keywords,
+            colors: analysis.colors,
         });
     }
     Ok(out)
@@ -158,17 +193,22 @@ fn date_range(
     get,
     path = "/api/photo",
     tag = "photo",
+    params(PhotoFilter),
     responses(
         (status = 200, description = "List of photos", body = Vec<PhotoResponse>),
+        (status = 400, description = "Unknown colour", body = ErrorResponse),
     ),
     security(("bearer" = []))
 )]
 pub(crate) async fn list_photos(
     auth: Auth,
+    Query(filter): Query<PhotoFilter>,
     State(state): State<Arc<AppState>>,
 ) -> Result<Json<Vec<PhotoResponse>>, ApiError> {
     let undated = Condition::all().add(photo::Column::Date.is_null());
-    Ok(Json(visible_photos(&auth, &state.db, undated).await?))
+    Ok(Json(
+        visible_photos(&auth, &state.db, undated, &filter).await?,
+    ))
 }
 
 /// List photos by year
@@ -177,21 +217,22 @@ pub(crate) async fn list_photos(
     get,
     path = "/api/photo/list/{year}",
     tag = "photo",
-    params(("year" = i32, Path, description = "Year")),
+    params(("year" = i32, Path, description = "Year"), PhotoFilter),
     responses(
         (status = 200, description = "List of photos", body = Vec<PhotoResponse>),
-        (status = 400, description = "Invalid year", body = ErrorResponse),
+        (status = 400, description = "Invalid year or colour", body = ErrorResponse),
     ),
     security(("bearer" = []))
 )]
 pub(crate) async fn list_by_year(
     auth: Auth,
     Path(year): Path<i32>,
+    Query(filter): Query<PhotoFilter>,
     State(state): State<Arc<AppState>>,
 ) -> Result<Json<Vec<PhotoResponse>>, ApiError> {
     let (start, end) = date_range(year, None, None)?;
 
-    let photos = visible_photos(&auth, &state.db, taken_between(start, end)).await?;
+    let photos = visible_photos(&auth, &state.db, taken_between(start, end), &filter).await?;
     Ok(Json(photos))
 }
 
@@ -204,21 +245,23 @@ pub(crate) async fn list_by_year(
     params(
         ("year" = i32, Path, description = "Year"),
         ("month" = u32, Path, description = "Month"),
+        PhotoFilter,
     ),
     responses(
         (status = 200, description = "List of photos", body = Vec<PhotoResponse>),
-        (status = 400, description = "Invalid year/month", body = ErrorResponse),
+        (status = 400, description = "Invalid year/month or colour", body = ErrorResponse),
     ),
     security(("bearer" = []))
 )]
 pub(crate) async fn list_by_year_month(
     auth: Auth,
     Path((year, month)): Path<(i32, u32)>,
+    Query(filter): Query<PhotoFilter>,
     State(state): State<Arc<AppState>>,
 ) -> Result<Json<Vec<PhotoResponse>>, ApiError> {
     let (start, end) = date_range(year, Some(month), None)?;
 
-    let photos = visible_photos(&auth, &state.db, taken_between(start, end)).await?;
+    let photos = visible_photos(&auth, &state.db, taken_between(start, end), &filter).await?;
     Ok(Json(photos))
 }
 
@@ -232,20 +275,22 @@ pub(crate) async fn list_by_year_month(
         ("year" = i32, Path, description = "Year"),
         ("month" = u32, Path, description = "Month"),
         ("day" = u32, Path, description = "Day"),
+        PhotoFilter,
     ),
     responses(
         (status = 200, description = "List of photos", body = Vec<PhotoResponse>),
-        (status = 400, description = "Invalid date", body = ErrorResponse),
+        (status = 400, description = "Invalid date or colour", body = ErrorResponse),
     ),
     security(("bearer" = []))
 )]
 pub(crate) async fn list_by_year_month_day(
     auth: Auth,
     Path((year, month, day)): Path<(i32, u32, u32)>,
+    Query(filter): Query<PhotoFilter>,
     State(state): State<Arc<AppState>>,
 ) -> Result<Json<Vec<PhotoResponse>>, ApiError> {
     let (start, end) = date_range(year, Some(month), Some(day))?;
 
-    let photos = visible_photos(&auth, &state.db, taken_between(start, end)).await?;
+    let photos = visible_photos(&auth, &state.db, taken_between(start, end), &filter).await?;
     Ok(Json(photos))
 }

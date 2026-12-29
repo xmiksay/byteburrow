@@ -149,6 +149,13 @@ pub(super) async fn result_handler(
                     }
                 }
             }
+            TaskResult::Analyze(analysis) => {
+                expect_kind(&task, queue::KIND_ANALYZE)?;
+                analysis.validate().map_err(bad_request)?;
+                crate::job::analyze::store(&state.db, &task.hash, &analysis, (id, worker.id))
+                    .await
+                    .map_err(|e| internal(format!("storing a worker analysis: {e:#}")))?
+            }
             TaskResult::Thumbnails { none } => {
                 expect_kind(&task, queue::KIND_THUMBNAILS)?;
                 if !none {

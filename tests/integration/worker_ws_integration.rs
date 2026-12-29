@@ -111,6 +111,7 @@ async fn connect(addr: SocketAddr, token: &str, capacity: u32) -> Socket {
         capacity,
         worker_version: "test".into(),
         models: None,
+        waits: 0,
     };
     send_msg(&mut socket, hello).await;
     assert!(matches!(
@@ -183,7 +184,7 @@ fn a_real_worker_processes_a_metadata_task_end_to_end() {
         .expect("worker config");
         let client = tokio::spawn(byteburrow_worker::client::run(
             config,
-            byteburrow_worker::ops::all(Default::default(), None),
+            byteburrow_worker::ops::all(Default::default(), None, None),
         ));
 
         eventually("the worker to finish the task", || async {
@@ -211,7 +212,11 @@ fn a_real_worker_processes_a_metadata_task_end_to_end() {
         served.sort();
         assert_eq!(
             served,
-            [queue::KIND_METADATA, queue::KIND_THUMBNAILS],
+            [
+                queue::KIND_ANALYZE,
+                queue::KIND_METADATA,
+                queue::KIND_THUMBNAILS
+            ],
             "the hello's ops are recorded"
         );
 
@@ -413,7 +418,7 @@ fn ops_added_while_connected_are_announced_by_reconnecting() {
             ("BYTEBURROW_WORKER__TOKEN".to_string(), token),
         ])
         .expect("worker config");
-        let base = byteburrow_worker::ops::all(Default::default(), None);
+        let base = byteburrow_worker::ops::all(Default::default(), None, None);
         let (tx, rx) = tokio::sync::watch::channel(base.clone());
         let client = tokio::spawn(byteburrow_worker::client::run_watched(config, rx));
         eventually("the worker to connect", || async {
@@ -429,7 +434,11 @@ fn ops_added_while_connected_are_announced_by_reconnecting() {
         };
         assert_eq!(
             served().await,
-            [queue::KIND_METADATA, queue::KIND_THUMBNAILS]
+            [
+                queue::KIND_ANALYZE,
+                queue::KIND_METADATA,
+                queue::KIND_THUMBNAILS
+            ]
         );
 
         let mut ops = base;

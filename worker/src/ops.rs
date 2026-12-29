@@ -1,7 +1,8 @@
 //! The worker's ops: one per task kind it runs. An op is a type
 //! implementing [`Op`], listed in [`all`] — metadata, thumbnails (#119),
-//! faces (#120); colours/keywords (#121) slot in the same way. Ops run on
-//! a blocking thread and reach core's data only through [`CoreData`].
+//! faces (#120), analyze (#121: colours + keywords). Ops run on a blocking
+//! thread and reach core's data only through [`CoreData`]; an op that then
+//! waits on another service (the LLM) returns that wait as [`Staged::Wait`].
 
 use std::io::Cursor;
 use std::ops::Range;
@@ -11,9 +12,12 @@ use uuid::Uuid;
 
 use crate::api::{Assignment, FaceModel, KIND_METADATA, TaskResult};
 use crate::exif;
+use crate::llm::Llm;
 
+mod analyze;
 pub mod faces;
 mod thumbnails;
+pub use analyze::Analyze;
 pub use faces::{FaceSettings, Faces};
 pub use thumbnails::{ThumbnailSettings, Thumbnails};
 
@@ -80,12 +84,36 @@ pub enum Output {
     Thumbnails(Vec<(&'static str, Vec<u8>)>),
 }
 
+/// The rest of a task once its CPU work is done: a wait on another service
+/// (the `analyze` op's LLM call) that yields the output. Infallible — a
+/// failing service only makes the output smaller.
+pub type Wait = Box<dyn FnOnce() -> Output + Send>;
+
+/// What [`Op::run_staged`] returns.
+pub enum Staged {
+    /// The output.
+    Done(Output),
+    /// The output after a wait, which the client runs without the task's
+    /// CPU permit, under its own bound.
+    Wait(Wait),
+}
+
 /// One task kind the worker runs.
 pub trait Op: Send + Sync {
     /// The task kind (`task.kind` in core).
     fn kind(&self) -> &'static str;
     /// Run `task` (on a blocking thread) and return its result.
     fn run(&self, task: &Assignment, core: &dyn CoreData) -> Result<Output, OpError>;
+    /// [`Op::run`] split at a wait on another service; the client calls
+    /// this one.
+    fn run_staged(&self, task: &Assignment, core: &dyn CoreData) -> Result<Staged, OpError> {
+        self.run(task, core).map(Staged::Done)
+    }
+    /// Whether [`Op::run_staged`] may return [`Staged::Wait`] (the hello
+    /// then declares `waits`).
+    fn waits(&self) -> bool {
+        false
+    }
     /// The face embedding models it serves (announced in the hello).
     fn models(&self) -> Vec<FaceModel> {
         Vec::new()
@@ -93,8 +121,20 @@ pub trait Op: Send + Sync {
 }
 
 /// Every op this build runs; `faces` only when its models loaded.
-pub fn all(thumbnails: ThumbnailSettings, faces: Option<Faces>) -> Vec<Arc<dyn Op>> {
-    let mut ops: Vec<Arc<dyn Op>> = vec![Arc::new(Metadata), Arc::new(Thumbnails(thumbnails))];
+/// `analyze` always — with keywords only when `llm` is given.
+pub fn all(
+    thumbnails: ThumbnailSettings,
+    llm: Option<Arc<Llm>>,
+    faces: Option<Faces>,
+) -> Vec<Arc<dyn Op>> {
+    let mut ops: Vec<Arc<dyn Op>> = vec![
+        Arc::new(Metadata),
+        Arc::new(Thumbnails(thumbnails)),
+        Arc::new(Analyze {
+            max_pixels: thumbnails.max_pixels,
+            llm,
+        }),
+    ];
     if let Some(faces) = faces {
         ops.push(Arc::new(faces));
     }
@@ -270,10 +310,17 @@ mod tests {
 
     #[test]
     fn every_op_has_a_distinct_kind() {
-        let kinds: Vec<_> = all(ThumbnailSettings::default(), None)
+        let kinds: Vec<_> = all(ThumbnailSettings::default(), None, None)
             .iter()
             .map(|op| op.kind())
             .collect();
-        assert_eq!(kinds, [KIND_METADATA, crate::api::KIND_THUMBNAILS]);
+        assert_eq!(
+            kinds,
+            [
+                KIND_METADATA,
+                crate::api::KIND_THUMBNAILS,
+                crate::api::KIND_ANALYZE
+            ]
+        );
     }
 }

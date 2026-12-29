@@ -6,6 +6,9 @@ mod m20261228_000002_worker;
 mod m20261228_000003_thumbnail;
 mod m20261228_000004_entry_content_type;
 mod m20261228_000005_face;
+mod m20261229_000006_drop_photo_keywords;
+mod m20261229_000007_meta_custom_index;
+mod m20261229_000008_meta_keywords_fts;
 
 pub struct Migrator;
 
@@ -18,6 +21,9 @@ impl MigratorTrait for Migrator {
             Box::new(m20261228_000003_thumbnail::Migration),
             Box::new(m20261228_000004_entry_content_type::Migration),
             Box::new(m20261228_000005_face::Migration),
+            Box::new(m20261229_000006_drop_photo_keywords::Migration),
+            Box::new(m20261229_000007_meta_custom_index::Migration),
+            Box::new(m20261229_000008_meta_keywords_fts::Migration),
         ]
     }
 }

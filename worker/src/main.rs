@@ -36,7 +36,14 @@ fn main() -> ExitCode {
     // The face models load (downloading them on first start) off the
     // runtime, while the worker already serves its other ops; `faces` is
     // announced once they are ready. A worker without them keeps the rest.
-    let base = ops::all(config.thumbnails, None);
+    let llm = config.llm.as_ref().map(|settings| {
+        tracing::info!("Keywords from the configured LLM");
+        Arc::new(byteburrow_worker::llm::Llm::new(settings))
+    });
+    if llm.is_none() {
+        tracing::info!("No LLM configured; analyze returns colours only");
+    }
+    let base = ops::all(config.thumbnails, llm, None);
     let (ops_tx, ops_rx) = tokio::sync::watch::channel(base.clone());
     let face_settings = config.faces.clone();
     std::thread::spawn(move || match ops::Faces::load(&face_settings) {

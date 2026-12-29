@@ -7,7 +7,7 @@
 // Do not hand-write model interfaces; add the missing field to the Rust DTO
 // and regenerate instead.
 
-import type { components } from './schema'
+import type { components, operations } from './schema'
 
 type Schemas = components['schemas']
 
@@ -18,6 +18,11 @@ export type Tag = Schemas['TagResponse']
 export type Storage = Schemas['StorageResponse']
 export type Shared = Schemas['ShareResponse']
 export type Photo = Schemas['PhotoResponse']
+export type PhotoColor = Schemas['PhotoColor']
+/** One page of a library search (`/api/photo/search`), with whether a filter applied. */
+export type PhotoSearchPage = Schemas['PhotoSearchResponse']
+/** The photo listings' `?keyword=` / `?color=` filter. */
+export type PhotoFilter = NonNullable<operations['list_photos']['parameters']['query']>
 export type MetaResponse = Schemas['MetaResponse']
 export type ShareInfoResponse = Schemas['ShareInfoResponse']
 export type EntryType = Schemas['EntryType']

@@ -76,6 +76,7 @@ use utoipa::{
         photo::list_by_year,
         photo::list_by_year_month,
         photo::list_by_year_month_day,
+        photo::search_photos,
         // Face endpoints (contacts/faces management, #26/#27)
         face::contacts::list_contacts_handler,
         face::contacts::create_contact_handler,
@@ -126,6 +127,7 @@ use utoipa::{
             crate::entity::entry::EntryType,
             crate::storage::DirectoryEntry,
             photo::PhotoResponse,
+            photo::PhotoColor,
             storage::MetaResponse,
             entries::DirectoryListingResponse,
             share_token::ShareInfoResponse,
@@ -141,6 +143,7 @@ use utoipa::{
             face::AssignFaceRequest,
             face::ConfirmFaceRequest,
             Page<face::FaceResponse>,
+            photo::PhotoSearchResponse,
         )
     ),
     nest(

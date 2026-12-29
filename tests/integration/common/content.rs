@@ -86,7 +86,6 @@ pub async fn content() -> Content {
             latitude: Set(Some(50.0)),
             longitude: Set(Some(14.0)),
             date: Set(None),
-            keywords: Set(vec![]),
             place: Set(Some("Prague".into())),
         }
         .insert(&db)

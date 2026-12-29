@@ -314,7 +314,6 @@ fn gc_removes_per_hash_data_only_with_the_last_reference() {
             latitude: Set(None),
             longitude: Set(None),
             date: Set(None),
-            keywords: Set(vec![]),
             place: Set(None),
         }
         .insert(db)

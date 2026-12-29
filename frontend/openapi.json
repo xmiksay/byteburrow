@@ -1365,6 +1365,26 @@
         ],
         "summary": "List all photos without a date\nGET /api/photo",
         "operationId": "list_photos",
+        "parameters": [
+          {
+            "name": "keyword",
+            "in": "query",
+            "description": "Only photos whose keywords match every word of this text, each as a\nprefix of a stemmed English word (`sun` finds `sunset`, `beaches`\nfinds `beach`); stopwords and symbols are ignored, and a text of\nnothing else is no filter.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "color",
+            "in": "query",
+            "description": "Only photos with this dominant colour (a palette name, e.g. `blue`).",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
         "responses": {
           "200": {
             "description": "List of photos",
@@ -1375,6 +1395,16 @@
                   "items": {
                     "$ref": "#/components/schemas/PhotoResponse"
                   }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Unknown colour",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
                 }
               }
             }
@@ -1404,6 +1434,24 @@
               "type": "integer",
               "format": "int32"
             }
+          },
+          {
+            "name": "keyword",
+            "in": "query",
+            "description": "Only photos whose keywords match every word of this text, each as a\nprefix of a stemmed English word (`sun` finds `sunset`, `beaches`\nfinds `beach`); stopwords and symbols are ignored, and a text of\nnothing else is no filter.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "color",
+            "in": "query",
+            "description": "Only photos with this dominant colour (a palette name, e.g. `blue`).",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
           }
         ],
         "responses": {
@@ -1421,7 +1469,7 @@
             }
           },
           "400": {
-            "description": "Invalid year",
+            "description": "Invalid year or colour",
             "content": {
               "application/json": {
                 "schema": {
@@ -1466,6 +1514,24 @@
               "format": "int32",
               "minimum": 0
             }
+          },
+          {
+            "name": "keyword",
+            "in": "query",
+            "description": "Only photos whose keywords match every word of this text, each as a\nprefix of a stemmed English word (`sun` finds `sunset`, `beaches`\nfinds `beach`); stopwords and symbols are ignored, and a text of\nnothing else is no filter.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "color",
+            "in": "query",
+            "description": "Only photos with this dominant colour (a palette name, e.g. `blue`).",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
           }
         ],
         "responses": {
@@ -1483,7 +1549,7 @@
             }
           },
           "400": {
-            "description": "Invalid year/month",
+            "description": "Invalid year/month or colour",
             "content": {
               "application/json": {
                 "schema": {
@@ -1539,6 +1605,24 @@
               "format": "int32",
               "minimum": 0
             }
+          },
+          {
+            "name": "keyword",
+            "in": "query",
+            "description": "Only photos whose keywords match every word of this text, each as a\nprefix of a stemmed English word (`sun` finds `sunset`, `beaches`\nfinds `beach`); stopwords and symbols are ignored, and a text of\nnothing else is no filter.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "color",
+            "in": "query",
+            "description": "Only photos with this dominant colour (a palette name, e.g. `blue`).",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
           }
         ],
         "responses": {
@@ -1556,7 +1640,85 @@
             }
           },
           "400": {
-            "description": "Invalid date",
+            "description": "Invalid date or colour",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ]
+      }
+    },
+    "/api/photo/search": {
+      "get": {
+        "tags": [
+          "photo"
+        ],
+        "summary": "Search the photo library\nGET /api/photo/search",
+        "operationId": "search_photos",
+        "parameters": [
+          {
+            "name": "keyword",
+            "in": "query",
+            "description": "Only photos whose keywords match every word of this text, each as a\nprefix of a stemmed English word (`sun` finds `sunset`, `beaches`\nfinds `beach`); stopwords and symbols are ignored, and a text of\nnothing else is no filter.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "color",
+            "in": "query",
+            "description": "Only photos with this dominant colour (a palette name, e.g. `blue`).",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "page",
+            "in": "query",
+            "description": "1-based page number (default 1).",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int64",
+              "minimum": 0
+            }
+          },
+          {
+            "name": "per_page",
+            "in": "query",
+            "description": "Items per page (default 50, capped at 200).",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int64",
+              "minimum": 0
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Matching photos of every date, newest first, undated last",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PhotoSearchResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Unknown colour or keyword too long",
             "content": {
               "application/json": {
                 "schema": {
@@ -5880,14 +6042,41 @@
           }
         }
       },
+      "PhotoColor": {
+        "type": "object",
+        "description": "A dominant colour of a photo.",
+        "required": [
+          "name",
+          "share"
+        ],
+        "properties": {
+          "name": {
+            "type": "string",
+            "description": "A palette name (`blue`, `sky blue`, …)."
+          },
+          "share": {
+            "type": "number",
+            "format": "double",
+            "description": "Its share of the image's pixels, 0..1."
+          }
+        }
+      },
       "PhotoResponse": {
         "type": "object",
         "required": [
           "hash",
           "keywords",
+          "colors",
           "has_thumbnail"
         ],
         "properties": {
+          "colors": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/PhotoColor"
+            },
+            "description": "Up to three dominant colours, most frequent first (#121,\n`meta.custom.colors`)."
+          },
           "date": {
             "type": [
               "string",
@@ -5907,7 +6096,8 @@
             "type": "array",
             "items": {
               "type": "string"
-            }
+            },
+            "description": "Keywords from the `analyze` op's LLM (#121, `meta.keywords`)."
           },
           "latitude": {
             "type": [
@@ -5942,6 +6132,55 @@
               "null"
             ],
             "format": "uuid"
+          }
+        }
+      },
+      "PhotoSearchResponse": {
+        "type": "object",
+        "description": "One page of a library search: the [`Page`] envelope plus `filtered`.",
+        "required": [
+          "items",
+          "page",
+          "per_page",
+          "total",
+          "total_pages",
+          "filtered"
+        ],
+        "properties": {
+          "filtered": {
+            "type": "boolean",
+            "description": "Whether a filter applied. `false` when neither a colour nor a\nkeyword with a searchable word was given (e.g. only stopwords):\n`items` is then the whole library, and a client shows its unfiltered\nview instead."
+          },
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/PhotoResponse"
+            },
+            "description": "Photos on this page, newest first, undated last."
+          },
+          "page": {
+            "type": "integer",
+            "format": "int64",
+            "description": "1-based page number.",
+            "minimum": 0
+          },
+          "per_page": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Page size used.",
+            "minimum": 0
+          },
+          "total": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Matching photos across all pages (by SQL: a page may hold fewer —\na photo reached only through a share is left out when it lies\noutside the share's root).",
+            "minimum": 0
+          },
+          "total_pages": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Pages at this `per_page` (at least 1).",
+            "minimum": 0
           }
         }
       },

@@ -32,6 +32,9 @@ pub const KIND_FACE_CLUSTER: &str = "face_cluster";
 /// Queue a model's `faces` tasks for every stored image; `hash` empty,
 /// keyed by the model.
 pub const KIND_FACE_BACKFILL: &str = "face_backfill";
+/// Queue `analyze` for every stored image that has none (#121: a library
+/// stored before the op existed); `hash` empty, queued once.
+pub const KIND_ANALYZE_BACKFILL: &str = "analyze_backfill";
 
 /// Reverse-geocode one photo's EXIF coordinates (per content hash). Queued
 /// whenever metadata with coordinates is stored; always core's (the API key
@@ -48,24 +51,30 @@ pub const KIND_THUMBNAILS: &str = byteburrow_worker::api::KIND_THUMBNAILS;
 /// announced the model.
 pub const KIND_FACES: &str = byteburrow_worker::api::KIND_FACES;
 
+/// Dominant colours + LLM keywords of an image (#121). Worker-only, queued
+/// with `thumbnails` (the same image types).
+pub const KIND_ANALYZE: &str = byteburrow_worker::api::KIND_ANALYZE;
+
 /// The kinds core executes itself. `metadata` is also a worker kind: the
 /// runner leaves it to workers while one serving it is alive
 /// ([`claimable_core_kinds`]).
-pub const CORE_KINDS: [&str; 6] = [
+pub const CORE_KINDS: [&str; 7] = [
     KIND_HASH,
     KIND_METADATA,
     KIND_FACE_REMATCH,
     KIND_FACE_CLUSTER,
     KIND_FACE_BACKFILL,
+    KIND_ANALYZE_BACKFILL,
     KIND_GEOCODE,
 ];
 
 /// The kinds a worker may be assigned (intersected with its `hello.ops`).
-pub const WORKER_KINDS: [&str; 3] = [KIND_METADATA, KIND_THUMBNAILS, KIND_FACES];
+pub const WORKER_KINDS: [&str; 4] = [KIND_METADATA, KIND_THUMBNAILS, KIND_FACES, KIND_ANALYZE];
 
 /// The kinds core's runner claims: all of [`CORE_KINDS`], minus the worker
 /// kinds a live worker serves (`served` — [`served_kinds`]). A worker kind
-/// outside [`CORE_KINDS`] (`thumbnails`, `faces`) is never among them.
+/// outside [`CORE_KINDS`] (`thumbnails`, `faces`, `analyze`) is never among
+/// them.
 pub fn claimable_core_kinds(served: &[String]) -> Vec<&'static str> {
     CORE_KINDS
         .into_iter()
@@ -225,8 +234,8 @@ pub async fn enqueue_content<C: ConnectionTrait>(
     Ok(())
 }
 
-/// Queue `thumbnails` — and `faces` for every queued embedding model
-/// (`face::queued_models`) — for `hash` when its detected `content_type` is
+/// Queue `thumbnails`, `analyze` and `faces` for every queued embedding
+/// model (`face::queued_models`) for `hash` when its detected `content_type` is
 /// one the worker decodes ([`is_thumbnailable`]); `true` when it is. Like
 /// [`enqueue_content`], call it in the transaction that references `hash`
 /// — also when a rename re-detects the type of existing content.
@@ -243,10 +252,25 @@ pub async fn enqueue_thumbnails<C: ConnectionTrait>(
     }
     lock_hash(db, hash).await?;
     enqueue(db, hash, KIND_THUMBNAILS, json!({}), "", on_existing).await?;
+    enqueue(db, hash, KIND_ANALYZE, json!({}), "", on_existing).await?;
     for model in crate::face::queued_models() {
         enqueue_faces(db, hash, model, on_existing).await?;
     }
     Ok(true)
+}
+
+/// Queue the `analyze` backfill — once: a done backfill stays done (new
+/// images are queued as they arrive), a failed one starts over.
+pub async fn enqueue_analyze_backfill<C: ConnectionTrait>(db: &C) -> Result<(), DbErr> {
+    enqueue(
+        db,
+        &[],
+        KIND_ANALYZE_BACKFILL,
+        json!({}),
+        "",
+        OnExisting::RearmFailed,
+    )
+    .await
 }
 
 /// [`lock_hash`] every hash a transaction is about to touch, once each and in
@@ -331,7 +355,7 @@ pub use faces::{
 };
 pub use lease::{claim, complete, fail, renew};
 pub use worker::{
-    claim_for_worker, complete_for_worker, count_leased, leased_to, release_worker,
+    Lease, claim_for_worker, complete_for_worker, leased_by, leased_to, release_worker,
     renew_for_worker, served_kinds,
 };
 

@@ -16,4 +16,6 @@ pub mod config;
 #[cfg(feature = "client")]
 pub mod http;
 #[cfg(feature = "client")]
+pub mod llm;
+#[cfg(feature = "client")]
 pub mod ops;

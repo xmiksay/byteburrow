@@ -1,42 +1,33 @@
 <script setup lang="ts">
 import { ref, computed, onMounted, watch } from 'vue'
 import { Camera, Calendar, MapPin } from '@lucide/vue'
-import { photoService } from '../services/photo'
 import type { Photo } from '../types'
 import { getBasename, thumbSrc } from '../utils/file'
 import { groupPhotosByDate, photoYears, photoMonths } from '../utils/photo'
 import { usePhotoDate } from '../composables/usePhotoDate'
+import { usePhotoFilter } from '../composables/usePhotoFilter'
+import { usePhotoListing } from '../composables/usePhotoListing'
 import Thumb from './Thumb.vue'
 import FileIcon from './FileIcon.vue'
 import PhotoDateNav from './photos/PhotoDateNav.vue'
 import PhotoLightbox from './photos/PhotoLightbox.vue'
+import PhotoFilterBar from './photos/PhotoFilterBar.vue'
 
-const photos = ref<Photo[]>([])
-const loading = ref(false)
-const error = ref<string | null>(null)
 const lightboxPhoto = ref<Photo | null>(null)
 
 const { year, month, day, select, label: dateLabel } = usePhotoDate()
-
-const fetchPhotos = async () => {
-  try {
-    loading.value = true
-    error.value = null
-    if (year.value === null) {
-      photos.value = await photoService.listAll()
-    } else if (day.value !== null && month.value !== null) {
-      photos.value = await photoService.listByDay(year.value, month.value, day.value)
-    } else if (month.value !== null) {
-      photos.value = await photoService.listByMonth(year.value, month.value)
-    } else {
-      photos.value = await photoService.listByYear(year.value)
-    }
-  } catch (err: any) {
-    error.value = 'Failed to load photos: ' + err.message
-  } finally {
-    loading.value = false
-  }
-}
+const { keyword, color, filter, active: filterActive, apply, toggleColor, clear } = usePhotoFilter()
+const {
+  photos,
+  loading,
+  loadingMore,
+  error,
+  searching,
+  total: matches,
+  hasMore,
+  fetch: fetchPhotos,
+  loadMore,
+} = usePhotoListing({ year, month, day }, filter)
 
 const photosByDate = computed(() => groupPhotosByDate(photos.value))
 // Flat list in display order, for the lightbox's prev/next
@@ -48,7 +39,12 @@ const formatDate = (dateStr: string) => {
   return d.toLocaleDateString('en-US', { weekday: 'short', month: 'short', day: 'numeric' })
 }
 
+// The filter's values, not the object: it is rebuilt on every navigation, date-only ones too.
+// Search results do not depend on the date, so a date change refetches only the date view.
 watch([year, month, day], () => {
+  if (!searching.value) fetchPhotos()
+})
+watch([() => filter.value.keyword, () => filter.value.color], () => {
   fetchPhotos()
 })
 
@@ -61,12 +57,21 @@ onMounted(() => {
   <div class="photo-library">
     <div class="library-header">
       <PhotoDateNav
+        v-if="!searching"
         :year="year"
         :month="month"
         :day="day"
         :years="photoYears(photos)"
         :months="photoMonths(photos)"
         @select="select"
+      />
+      <PhotoFilterBar
+        v-model:keyword="keyword"
+        :color="color"
+        :active="filterActive"
+        @apply="apply"
+        @toggle-color="toggleColor"
+        @clear="clear"
       />
     </div>
 
@@ -81,10 +86,13 @@ onMounted(() => {
 
     <div v-else-if="photos.length === 0" class="empty-state glass-panel fade-in">
       <Camera :size="48" style="opacity: 0.2" />
-      <p>No photos for {{ dateLabel }}</p>
+      <p>{{ searching ? 'No photos match the filter' : `No photos for ${dateLabel}` }}</p>
     </div>
 
     <div v-else class="photo-content fade-in">
+      <p v-if="searching" class="search-summary">
+        {{ matches }} photo{{ matches === 1 ? '' : 's' }} match across the library
+      </p>
       <div v-for="group in photosByDate" :key="group.date" class="date-group">
         <div class="date-group-header">
           <Calendar :size="14" />
@@ -113,6 +121,14 @@ onMounted(() => {
           </div>
         </div>
       </div>
+      <button
+        v-if="hasMore"
+        class="btn-secondary load-more"
+        :disabled="loadingMore"
+        @click="loadMore"
+      >
+        {{ loadingMore ? 'Loading…' : 'Load more' }}
+      </button>
     </div>
 
     <PhotoLightbox v-model="lightboxPhoto" :photos="displayOrder" />
@@ -175,6 +191,16 @@ onMounted(() => {
 
 .photo-content::-webkit-scrollbar {
   display: none;
+}
+
+.search-summary {
+  margin: 0;
+  font-size: 0.85rem;
+  color: var(--text-secondary);
+}
+
+.load-more {
+  align-self: center;
 }
 
 .date-group-header {

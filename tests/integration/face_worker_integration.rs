@@ -126,6 +126,7 @@ async fn connect_serving(addr: std::net::SocketAddr, token: &str, models: &[Face
             capacity: 1,
             worker_version: "test".into(),
             models: Some(announce_face_models(models)),
+            waits: 0,
         },
     )
     .await;

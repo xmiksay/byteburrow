@@ -1,4 +1,5 @@
 use uuid::Uuid;
+pub(crate) mod analyze;
 pub(crate) mod metadata;
 pub mod queue;
 mod runner;
@@ -171,6 +172,10 @@ async fn execute(db: &DatabaseConnection, task: &task::Model) -> anyhow::Result<
             )
             .await?;
             info!(%outcome, "Face clustering task complete");
+        }
+        queue::KIND_ANALYZE_BACKFILL => {
+            let visited = analyze::backfill(db).await?;
+            info!(visited, "Analyze task backfill complete");
         }
         queue::KIND_FACE_BACKFILL => {
             let model = queue::faces_model(&task.params_key)

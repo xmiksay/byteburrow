@@ -8,6 +8,7 @@ use anyhow::{Context, bail};
 use secrecy::{ExposeSecret, SecretString};
 
 use crate::api::{TOKEN_PREFIX, WS_PATH};
+use crate::llm::LlmSettings;
 use std::path::PathBuf;
 
 use crate::ops::{FaceSettings, ThumbnailSettings};
@@ -19,6 +20,7 @@ const DEFAULT_CAPACITY: u32 = 2;
 const MAX_CAPACITY: u32 = 64;
 const DEFAULT_RECONNECT_MIN_SECS: u64 = 1;
 const DEFAULT_RECONNECT_MAX_SECS: u64 = 60;
+const DEFAULT_LLM_TIMEOUT_SECS: u64 = 60;
 
 /// Parsed worker configuration. The token is a [`SecretString`]: `Debug`
 /// redacts it and nothing logs it.
@@ -42,6 +44,9 @@ pub struct WorkerConfig {
     /// `~/.cache/byteburrow-worker/models`; `FACE_DETECT_MODEL`,
     /// `FACE_EMBED_MODEL`, `FACEONNX_MODEL` override single files).
     pub faces: FaceSettings,
+    /// The `analyze` op's keyword LLM (`LLM_URL` — unset: colours only —,
+    /// `LLM_MODEL`, `LLM_API_KEY`, `LLM_TIMEOUT_SECS`, default 60).
+    pub llm: Option<LlmSettings>,
 }
 
 impl std::fmt::Debug for WorkerConfig {
@@ -55,6 +60,7 @@ impl std::fmt::Debug for WorkerConfig {
             .field("reconnect_max", &self.reconnect_max)
             .field("thumbnails", &self.thumbnails)
             .field("faces", &self.faces)
+            .field("llm", &self.llm)
             .finish()
     }
 }
@@ -77,6 +83,8 @@ impl WorkerConfig {
         let mut quality = thumbnails.quality as u32;
         let (mut model_dir, mut xdg_cache, mut home) = (None, None, None);
         let (mut detect_model, mut embed_model, mut faceonnx_model) = (None, None, None);
+        let (mut llm_url, mut llm_model, mut llm_key) = (None, None, None);
+        let mut llm_timeout = DEFAULT_LLM_TIMEOUT_SECS;
         for (key, value) in vars {
             match key.as_str() {
                 "XDG_CACHE_HOME" => xdg_cache = Some(PathBuf::from(&value)),
@@ -98,6 +106,12 @@ impl WorkerConfig {
                 "FACE_DETECT_MODEL" => detect_model = path(&value),
                 "FACE_EMBED_MODEL" => embed_model = path(&value),
                 "FACEONNX_MODEL" => faceonnx_model = path(&value),
+                "LLM_URL" => llm_url = non_empty(&value),
+                "LLM_MODEL" => llm_model = non_empty(&value),
+                "LLM_API_KEY" => {
+                    llm_key = non_empty(&value).map(SecretString::from);
+                }
+                "LLM_TIMEOUT_SECS" => llm_timeout = number(name, &value)?,
                 // The value is not echoed: it could be a misplaced secret.
                 _ => bail!("unknown setting {PREFIX}{name}"),
             }
@@ -119,7 +133,23 @@ impl WorkerConfig {
         if !(1..=100).contains(&quality) {
             bail!("{PREFIX}THUMBNAIL_QUALITY must be 1–100");
         }
+        if llm_timeout == 0 {
+            bail!("{PREFIX}LLM_TIMEOUT_SECS must be ≥ 1");
+        }
         thumbnails.quality = quality as f32;
+        let llm = llm_url
+            .map(|url| {
+                if !url.starts_with("http://") && !url.starts_with("https://") {
+                    bail!("{PREFIX}LLM_URL must start with http:// or https://");
+                }
+                Ok(LlmSettings {
+                    url,
+                    model: llm_model,
+                    api_key: llm_key,
+                    timeout: Duration::from_secs(llm_timeout),
+                })
+            })
+            .transpose()?;
         let (ws_url, http_base) = urls(&core_url)?;
         // No directory at all only costs the `faces` op (it reports why).
         let model_dir = model_dir
@@ -145,12 +175,19 @@ impl WorkerConfig {
             reconnect_max: Duration::from_secs(max),
             thumbnails,
             faces,
+            llm,
         })
     }
 }
 
 /// The model cache below the XDG cache directory.
 const CACHE_SUBDIR: &str = "byteburrow-worker/models";
+
+/// A text setting; empty = unset.
+fn non_empty(value: &str) -> Option<String> {
+    let value = value.trim();
+    (!value.is_empty()).then(|| value.to_string())
+}
 
 /// A path setting; empty = unset.
 fn path(value: &str) -> Option<PathBuf> {
@@ -261,6 +298,50 @@ mod tests {
         let homeless: Vec<_> = vars(&[]).into_iter().filter(|(k, _)| k != "HOME").collect();
         let c = WorkerConfig::from_vars(homeless).unwrap();
         assert_eq!(c.faces.model_dir, None, "only the faces op needs it");
+    }
+
+    #[test]
+    fn the_llm_is_optional_and_its_key_never_shows() {
+        assert!(WorkerConfig::from_vars(vars(&[])).unwrap().llm.is_none());
+        let c = WorkerConfig::from_vars(vars(&[
+            ("LLM_URL", "http://127.0.0.1:8080/v1"),
+            ("LLM_API_KEY", "sk-llm-secret"),
+        ]))
+        .unwrap();
+        let llm = c.llm.as_ref().expect("configured");
+        assert_eq!(llm.url, "http://127.0.0.1:8080/v1");
+        assert_eq!(llm.model, None);
+        assert_eq!(llm.timeout, Duration::from_secs(60));
+        assert_eq!(
+            llm.api_key.as_ref().unwrap().expose_secret(),
+            "sk-llm-secret"
+        );
+        assert!(!format!("{c:?}").contains("sk-llm-secret"));
+        let c = WorkerConfig::from_vars(vars(&[
+            ("LLM_URL", "https://llm.lan/v1"),
+            ("LLM_MODEL", "qwen2.5-vl"),
+            ("LLM_TIMEOUT_SECS", "15"),
+            ("LLM_API_KEY", ""),
+        ]))
+        .unwrap();
+        let llm = c.llm.expect("configured");
+        assert_eq!(llm.model.as_deref(), Some("qwen2.5-vl"));
+        assert_eq!(llm.timeout, Duration::from_secs(15));
+        assert!(llm.api_key.is_none(), "empty is unset");
+        assert!(
+            WorkerConfig::from_vars(vars(&[("LLM_URL", "")]))
+                .unwrap()
+                .llm
+                .is_none()
+        );
+        for bad in [
+            vars(&[("LLM_URL", "llm.lan:8080")]),
+            vars(&[("LLM_URL", "http://h/v1"), ("LLM_TIMEOUT_SECS", "0")]),
+            vars(&[("LLM_TIMEOUT_SECS", "soon")]),
+            vars(&[("LLM_API_KEY_FILE", "/run/secrets/k")]),
+        ] {
+            assert!(WorkerConfig::from_vars(bad).is_err());
+        }
     }
 
     #[test]

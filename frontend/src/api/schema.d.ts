@@ -408,6 +408,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/photo/search": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Search the photo library
+         *     GET /api/photo/search
+         */
+        get: operations["search_photos"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/share": {
         parameters: {
             query?: never;
@@ -1670,7 +1690,22 @@ export interface components {
              */
             total_pages: number;
         };
+        /** @description A dominant colour of a photo. */
+        PhotoColor: {
+            /** @description A palette name (`blue`, `sky blue`, …). */
+            name: string;
+            /**
+             * Format: double
+             * @description Its share of the image's pixels, 0..1.
+             */
+            share: number;
+        };
         PhotoResponse: {
+            /**
+             * @description Up to three dominant colours, most frequent first (#121,
+             *     `meta.custom.colors`).
+             */
+            colors: components["schemas"]["PhotoColor"][];
             /**
              * Format: date-time
              * @description When the photo was taken (EXIF `DateTimeOriginal`), RFC 3339 in UTC
@@ -1682,6 +1717,7 @@ export interface components {
             /** @description Stored thumbnails exist (`/thumbnail/{hash}/{size}`, every size). */
             has_thumbnail: boolean;
             hash: string;
+            /** @description Keywords from the `analyze` op's LLM (#121, `meta.keywords`). */
             keywords: string[];
             /** Format: double */
             latitude?: number | null;
@@ -1696,6 +1732,40 @@ export interface components {
             place?: string | null;
             /** Format: uuid */
             storage_id?: string | null;
+        };
+        /** @description One page of a library search: the [`Page`] envelope plus `filtered`. */
+        PhotoSearchResponse: {
+            /**
+             * @description Whether a filter applied. `false` when neither a colour nor a
+             *     keyword with a searchable word was given (e.g. only stopwords):
+             *     `items` is then the whole library, and a client shows its unfiltered
+             *     view instead.
+             */
+            filtered: boolean;
+            /** @description Photos on this page, newest first, undated last. */
+            items: components["schemas"]["PhotoResponse"][];
+            /**
+             * Format: int64
+             * @description 1-based page number.
+             */
+            page: number;
+            /**
+             * Format: int64
+             * @description Page size used.
+             */
+            per_page: number;
+            /**
+             * Format: int64
+             * @description Matching photos across all pages (by SQL: a page may hold fewer —
+             *     a photo reached only through a share is left out when it lies
+             *     outside the share's root).
+             */
+            total: number;
+            /**
+             * Format: int64
+             * @description Pages at this `per_page` (at least 1).
+             */
+            total_pages: number;
         };
         /** @description Rename (move) entry request: the new path. */
         RenameEntryRequest: {
@@ -2806,7 +2876,17 @@ export interface operations {
     };
     list_photos: {
         parameters: {
-            query?: never;
+            query?: {
+                /**
+                 * @description Only photos whose keywords match every word of this text, each as a
+                 *     prefix of a stemmed English word (`sun` finds `sunset`, `beaches`
+                 *     finds `beach`); stopwords and symbols are ignored, and a text of
+                 *     nothing else is no filter.
+                 */
+                keyword?: string;
+                /** @description Only photos with this dominant colour (a palette name, e.g. `blue`). */
+                color?: string;
+            };
             header?: never;
             path?: never;
             cookie?: never;
@@ -2822,11 +2902,30 @@ export interface operations {
                     "application/json": components["schemas"]["PhotoResponse"][];
                 };
             };
+            /** @description Unknown colour */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
         };
     };
     list_by_year: {
         parameters: {
-            query?: never;
+            query?: {
+                /**
+                 * @description Only photos whose keywords match every word of this text, each as a
+                 *     prefix of a stemmed English word (`sun` finds `sunset`, `beaches`
+                 *     finds `beach`); stopwords and symbols are ignored, and a text of
+                 *     nothing else is no filter.
+                 */
+                keyword?: string;
+                /** @description Only photos with this dominant colour (a palette name, e.g. `blue`). */
+                color?: string;
+            };
             header?: never;
             path: {
                 /** @description Year */
@@ -2845,7 +2944,7 @@ export interface operations {
                     "application/json": components["schemas"]["PhotoResponse"][];
                 };
             };
-            /** @description Invalid year */
+            /** @description Invalid year or colour */
             400: {
                 headers: {
                     [name: string]: unknown;
@@ -2858,7 +2957,17 @@ export interface operations {
     };
     list_by_year_month: {
         parameters: {
-            query?: never;
+            query?: {
+                /**
+                 * @description Only photos whose keywords match every word of this text, each as a
+                 *     prefix of a stemmed English word (`sun` finds `sunset`, `beaches`
+                 *     finds `beach`); stopwords and symbols are ignored, and a text of
+                 *     nothing else is no filter.
+                 */
+                keyword?: string;
+                /** @description Only photos with this dominant colour (a palette name, e.g. `blue`). */
+                color?: string;
+            };
             header?: never;
             path: {
                 /** @description Year */
@@ -2879,7 +2988,7 @@ export interface operations {
                     "application/json": components["schemas"]["PhotoResponse"][];
                 };
             };
-            /** @description Invalid year/month */
+            /** @description Invalid year/month or colour */
             400: {
                 headers: {
                     [name: string]: unknown;
@@ -2892,7 +3001,17 @@ export interface operations {
     };
     list_by_year_month_day: {
         parameters: {
-            query?: never;
+            query?: {
+                /**
+                 * @description Only photos whose keywords match every word of this text, each as a
+                 *     prefix of a stemmed English word (`sun` finds `sunset`, `beaches`
+                 *     finds `beach`); stopwords and symbols are ignored, and a text of
+                 *     nothing else is no filter.
+                 */
+                keyword?: string;
+                /** @description Only photos with this dominant colour (a palette name, e.g. `blue`). */
+                color?: string;
+            };
             header?: never;
             path: {
                 /** @description Year */
@@ -2915,7 +3034,50 @@ export interface operations {
                     "application/json": components["schemas"]["PhotoResponse"][];
                 };
             };
-            /** @description Invalid date */
+            /** @description Invalid date or colour */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
+    search_photos: {
+        parameters: {
+            query?: {
+                /**
+                 * @description Only photos whose keywords match every word of this text, each as a
+                 *     prefix of a stemmed English word (`sun` finds `sunset`, `beaches`
+                 *     finds `beach`); stopwords and symbols are ignored, and a text of
+                 *     nothing else is no filter.
+                 */
+                keyword?: string;
+                /** @description Only photos with this dominant colour (a palette name, e.g. `blue`). */
+                color?: string;
+                /** @description 1-based page number (default 1). */
+                page?: number;
+                /** @description Items per page (default 50, capped at 200). */
+                per_page?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Matching photos of every date, newest first, undated last */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PhotoSearchResponse"];
+                };
+            };
+            /** @description Unknown colour or keyword too long */
             400: {
                 headers: {
                     [name: string]: unknown;
