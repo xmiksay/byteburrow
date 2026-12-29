@@ -11,6 +11,21 @@ import type { Contact, FaceCluster } from '../api'
 export const CLUSTERS_PER_PAGE = 24
 export const SAMPLE_FACES = 8
 
+/** Naming a cluster as a new contact failed after the contact was created. */
+export class ContactKeptError extends Error {
+  readonly contact: Contact
+
+  constructor(contact: Contact, cause: unknown) {
+    super(
+      `Created the contact "${contact.name}", but the group could not be named — it changed ` +
+        `since it was shown, or you may not change its faces (${errorMessage(cause)}). ` +
+        `Pick "${contact.name}" for it in the reloaded list.`,
+    )
+    this.name = 'ContactKeptError'
+    this.contact = contact
+  }
+}
+
 export function useFaceClusters() {
   const clusters = ref<FaceCluster[]>([])
   const page = ref(1)
@@ -76,11 +91,19 @@ export function useFaceClusters() {
   const name = (cluster: FaceCluster, contactId: string) =>
     busy(cluster.id, () => confirmAs(cluster, contactId))
 
-  /** Create a contact called `contactName` and name the cluster after it. */
+  /**
+   * Create a contact called `contactName` and name the cluster after it. The
+   * contact stays when naming then fails (the cluster changed, or no face of it
+   * may be changed): a {@link ContactKeptError} says so.
+   */
   const nameAsNew = (cluster: FaceCluster, contactName: string) =>
     busy(cluster.id, async (): Promise<Contact> => {
       const contact = await faceService.createContact({ name: contactName.trim() })
-      await confirmAs(cluster, contact.id)
+      try {
+        await confirmAs(cluster, contact.id)
+      } catch (err: unknown) {
+        throw new ContactKeptError(contact, err)
+      }
       return contact
     })
 

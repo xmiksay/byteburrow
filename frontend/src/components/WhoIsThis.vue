@@ -5,7 +5,7 @@ import { computed, onMounted, ref } from 'vue'
 import { UserRoundSearch, RefreshCw, ChevronLeft, ChevronRight } from '@lucide/vue'
 import { faceService } from '../services/face'
 import { useAuth } from '../composables/useAuth'
-import { useFaceClusters } from '../composables/useFaceClusters'
+import { ContactKeptError, useFaceClusters } from '../composables/useFaceClusters'
 import { errorMessage } from '../utils/errors'
 import FaceClusterCard from './FaceClusterCard.vue'
 import type { Contact, FaceCluster } from '../api'
@@ -44,7 +44,7 @@ const onNameNew = async (cluster: FaceCluster, newName: string) => {
     const contact = await nameAsNew(cluster, newName)
     notice.value = `Faces named ${contact.name}.`
   } catch (err: unknown) {
-    alert('Failed to name the group: ' + errorMessage(err))
+    alert(err instanceof ContactKeptError ? err.message : 'Failed to name the group: ' + errorMessage(err))
   } finally {
     // The contact may exist even when naming failed after creating it.
     await fetchContacts()

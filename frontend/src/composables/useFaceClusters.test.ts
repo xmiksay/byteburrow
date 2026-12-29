@@ -1,5 +1,5 @@
 import { describe, it, expect, afterEach, vi } from 'vitest'
-import { useFaceClusters, CLUSTERS_PER_PAGE, SAMPLE_FACES } from './useFaceClusters'
+import { useFaceClusters, ContactKeptError, CLUSTERS_PER_PAGE, SAMPLE_FACES } from './useFaceClusters'
 import { faceService } from '../services/face'
 import type { FaceCluster, FaceRef, Page } from '../api'
 
@@ -87,6 +87,40 @@ describe('useFaceClusters', () => {
     expect(create).toHaveBeenCalledWith({ name: 'Alice' })
     expect(nameMock).toHaveBeenCalledWith(a.id, CONTACT, a.revision)
     expect(c.clusters.value).toEqual([])
+  })
+
+  it('keeps a created contact and says so when naming the cluster then fails', async () => {
+    const a = cluster(1, 2)
+    const { c, list } = await loaded([a])
+    const created = { id: CONTACT, name: 'Alice', confirmed_faces: 0, total_faces: 0 }
+    vi.spyOn(faceService, 'createContact').mockResolvedValue(created)
+    vi.spyOn(faceService, 'nameCluster').mockRejectedValue(new Error('The cluster changed'))
+    const grown = cluster(1, 3)
+    list.mockResolvedValue(page([grown]))
+
+    const err = await c.nameAsNew(a, 'Alice').catch((e: unknown) => e)
+    expect(err).toBeInstanceOf(ContactKeptError)
+    expect((err as ContactKeptError).contact).toEqual(created)
+    expect((err as Error).message).toContain('Created the contact "Alice"')
+    expect((err as Error).message).toContain('The cluster changed')
+    expect((err as Error).message).toContain('Pick "Alice"')
+    // Reloaded for the new revision, nothing dropped, not busy.
+    expect(list).toHaveBeenCalledTimes(2)
+    expect(c.clusters.value[0]!.revision).toBe(grown.revision)
+    expect(c.busyId.value).toBeNull()
+  })
+
+  it('reports a failed contact creation as such, without naming', async () => {
+    const a = cluster(1, 2)
+    const { c } = await loaded([a])
+    vi.spyOn(faceService, 'createContact').mockRejectedValue(new Error('taken'))
+    const nameMock = vi.spyOn(faceService, 'nameCluster')
+
+    const err = await c.nameAsNew(a, 'Alice').catch((e: unknown) => e)
+    expect(err).not.toBeInstanceOf(ContactKeptError)
+    expect((err as Error).message).toBe('taken')
+    expect(nameMock).not.toHaveBeenCalled()
+    expect(c.clusters.value).toHaveLength(1)
   })
 
   it('keeps the cluster, reloads and clears busy when naming fails', async () => {
