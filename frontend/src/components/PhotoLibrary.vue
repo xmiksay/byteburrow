@@ -1,63 +1,33 @@
 <script setup lang="ts">
 import { ref, computed, onMounted, watch } from 'vue'
 import { Camera, Calendar, MapPin } from '@lucide/vue'
-import { photoService } from '../services/photo'
 import type { Photo } from '../types'
 import { getBasename, thumbSrc } from '../utils/file'
-import { errorMessage } from '../utils/errors'
 import { groupPhotosByDate, photoYears, photoMonths } from '../utils/photo'
 import { usePhotoDate } from '../composables/usePhotoDate'
 import { usePhotoFilter } from '../composables/usePhotoFilter'
-import { usePhotoSearch } from '../composables/usePhotoSearch'
+import { usePhotoListing } from '../composables/usePhotoListing'
 import Thumb from './Thumb.vue'
 import FileIcon from './FileIcon.vue'
 import PhotoDateNav from './photos/PhotoDateNav.vue'
 import PhotoLightbox from './photos/PhotoLightbox.vue'
 import PhotoFilterBar from './photos/PhotoFilterBar.vue'
 
-const photos = ref<Photo[]>([])
-const loading = ref(false)
-const error = ref<string | null>(null)
 const lightboxPhoto = ref<Photo | null>(null)
 
 const { year, month, day, select, label: dateLabel } = usePhotoDate()
 const { keyword, color, filter, active: filterActive, apply, toggleColor, clear } = usePhotoFilter()
-const { total: matches, hasMore, first: searchFirst, next: searchNext } = usePhotoSearch()
-const loadingMore = ref(false)
-
-// An active filter searches the whole library; without one, the selected date is listed
-const fetchPhotos = async () => {
-  try {
-    loading.value = true
-    error.value = null
-    if (filterActive.value) {
-      photos.value = await searchFirst(filter.value)
-    } else if (year.value === null) {
-      photos.value = await photoService.listAll(filter.value)
-    } else if (day.value !== null && month.value !== null) {
-      photos.value = await photoService.listByDay(year.value, month.value, day.value, filter.value)
-    } else if (month.value !== null) {
-      photos.value = await photoService.listByMonth(year.value, month.value, filter.value)
-    } else {
-      photos.value = await photoService.listByYear(year.value, filter.value)
-    }
-  } catch (err) {
-    error.value = 'Failed to load photos: ' + errorMessage(err)
-  } finally {
-    loading.value = false
-  }
-}
-
-const loadMore = async () => {
-  try {
-    loadingMore.value = true
-    photos.value = [...photos.value, ...(await searchNext(filter.value))]
-  } catch (err) {
-    error.value = 'Failed to load photos: ' + errorMessage(err)
-  } finally {
-    loadingMore.value = false
-  }
-}
+const {
+  photos,
+  loading,
+  loadingMore,
+  error,
+  searching,
+  total: matches,
+  hasMore,
+  fetch: fetchPhotos,
+  loadMore,
+} = usePhotoListing({ year, month, day }, filter)
 
 const photosByDate = computed(() => groupPhotosByDate(photos.value))
 // Flat list in display order, for the lightbox's prev/next
@@ -70,9 +40,9 @@ const formatDate = (dateStr: string) => {
 }
 
 // The filter's values, not the object: it is rebuilt on every navigation, date-only ones too.
-// While searching the date is not used, so only leaving the search refetches the date view.
+// Search results do not depend on the date, so a date change refetches only the date view.
 watch([year, month, day], () => {
-  if (!filterActive.value) fetchPhotos()
+  if (!searching.value) fetchPhotos()
 })
 watch([() => filter.value.keyword, () => filter.value.color], () => {
   fetchPhotos()
@@ -87,7 +57,7 @@ onMounted(() => {
   <div class="photo-library">
     <div class="library-header">
       <PhotoDateNav
-        v-if="!filterActive"
+        v-if="!searching"
         :year="year"
         :month="month"
         :day="day"
@@ -116,11 +86,11 @@ onMounted(() => {
 
     <div v-else-if="photos.length === 0" class="empty-state glass-panel fade-in">
       <Camera :size="48" style="opacity: 0.2" />
-      <p>{{ filterActive ? 'No photos match the filter' : `No photos for ${dateLabel}` }}</p>
+      <p>{{ searching ? 'No photos match the filter' : `No photos for ${dateLabel}` }}</p>
     </div>
 
     <div v-else class="photo-content fade-in">
-      <p v-if="filterActive" class="search-summary">
+      <p v-if="searching" class="search-summary">
         {{ matches }} photo{{ matches === 1 ? '' : 's' }} match across the library
       </p>
       <div v-for="group in photosByDate" :key="group.date" class="date-group">
@@ -152,7 +122,7 @@ onMounted(() => {
         </div>
       </div>
       <button
-        v-if="filterActive && hasMore"
+        v-if="hasMore"
         class="btn-secondary load-more"
         :disabled="loadingMore"
         @click="loadMore"

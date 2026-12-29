@@ -33,7 +33,7 @@ describe('photoService', () => {
     const fetchMock = vi
       .fn()
       .mockImplementation(() =>
-        Promise.resolve(jsonResponse({ items: [], page: 2, per_page: 50, total: 0, total_pages: 1 })),
+        Promise.resolve(jsonResponse({ items: [], page: 2, per_page: 50, total: 0, total_pages: 1, filtered: true })),
       )
     vi.stubGlobal('fetch', fetchMock)
 

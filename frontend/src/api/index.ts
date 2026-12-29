@@ -19,6 +19,8 @@ export type Storage = Schemas['StorageResponse']
 export type Shared = Schemas['ShareResponse']
 export type Photo = Schemas['PhotoResponse']
 export type PhotoColor = Schemas['PhotoColor']
+/** One page of a library search (`/api/photo/search`), with whether a filter applied. */
+export type PhotoSearchPage = Schemas['PhotoSearchResponse']
 /** The photo listings' `?keyword=` / `?color=` filter. */
 export type PhotoFilter = NonNullable<operations['list_photos']['parameters']['query']>
 export type MetaResponse = Schemas['MetaResponse']
