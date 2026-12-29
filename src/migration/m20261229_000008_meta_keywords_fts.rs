@@ -6,8 +6,9 @@
 //! `meta_keywords_tsv(keywords)` is an IMMUTABLE SQL wrapper —
 //! `array_to_string` is only STABLE in general, but over `text[]` with the
 //! fixed `'english'` configuration its result depends on nothing but the
-//! input. The filter (`src/web/photo/filter.rs`) calls the same function,
-//! so the planner matches the index.
+//! input; its body is schema-qualified (`pg_catalog.…`), so no
+//! `search_path` changes it. The filter (`src/web/photo/filter.rs`) calls
+//! the same function, so the planner matches the index.
 
 use sea_orm_migration::prelude::*;
 
@@ -18,10 +19,13 @@ pub struct Migration;
 impl MigrationTrait for Migration {
     async fn up(&self, m: &SchemaManager) -> Result<(), DbErr> {
         let db = m.get_connection();
+        // OR REPLACE: `Migrator::fresh` drops tables and types but not
+        // functions, so a second fresh run finds this one still there.
         db.execute_unprepared(
-            "CREATE FUNCTION meta_keywords_tsv(text[]) RETURNS tsvector \
+            "CREATE OR REPLACE FUNCTION meta_keywords_tsv(text[]) RETURNS tsvector \
              LANGUAGE sql IMMUTABLE PARALLEL SAFE STRICT \
-             AS 'SELECT to_tsvector(''english''::regconfig, array_to_string($1, '' ''))'",
+             AS 'SELECT pg_catalog.to_tsvector(''pg_catalog.english''::regconfig, \
+                 pg_catalog.array_to_string($1, '' ''))'",
         )
         .await?;
         db.execute_unprepared(
