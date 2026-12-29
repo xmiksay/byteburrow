@@ -20,10 +20,11 @@ use crate::web::{ApiError, AppState, bad_request, conflict, internal, not_found_
 
 use super::lock_methods::{lock_handler, unlock_handler};
 use super::methods::*;
+use super::mount::DavMount;
 
 /// Largest request body buffered in memory — the XML of PROPFIND, REPORT,
 /// LOCK and PROPPATCH. A PUT body is never buffered: it streams to disk.
-const MAX_DAV_XML_BODY: usize = 4 * 1024 * 1024;
+pub const MAX_DAV_XML_BODY: usize = 4 * 1024 * 1024;
 
 // Non-standard header names used by WebDAV (RFC 4918 §10).
 pub(super) const H_DAV: HeaderName = HeaderName::from_static("dav");
@@ -91,7 +92,30 @@ async fn dispatch_inner(
     let storage = Storage::find_by_id(&state.db, storage_id)
         .await
         .map_err(|e| storage_lookup_err(e, storage_id))?;
+    dispatch_mount(
+        &auth,
+        state,
+        &DavMount::gateway(storage),
+        path,
+        method,
+        headers,
+        body,
+    )
+    .await
+}
 
+/// Run one WebDAV request on `path` (a storage path) of `mount`. Shared by
+/// the `/dav` gateway and the Nextcloud virtual root (ADR 0017).
+pub(crate) async fn dispatch_mount(
+    auth: &Auth,
+    state: &Arc<AppState>,
+    mount: &DavMount,
+    path: &str,
+    method: Method,
+    headers: HeaderMap,
+    body: Body,
+) -> Result<Response, ApiError> {
+    let storage = &mount.storage;
     // Normalize: leading slash stripped, trailing slash kept as a "is
     // collection" hint. Empty path = storage root (a collection).
     let path = path.trim_start_matches('/');
@@ -99,7 +123,7 @@ async fn dispatch_inner(
     let path = path.trim_end_matches('/');
 
     if method == Method::PUT {
-        return put_handler(&auth, state, &storage, path, &headers, body).await;
+        return put_handler(auth, state, mount, path, &headers, body).await;
     }
     let body = &axum::body::to_bytes(body, MAX_DAV_XML_BODY)
         .await
@@ -111,31 +135,25 @@ async fn dispatch_inner(
     match method.as_str() {
         "OPTIONS" => Ok(options_response()),
         "GET" | "HEAD" => {
-            get_handler(
-                &auth,
-                state,
-                &storage,
-                path,
-                trailing_slash,
-                &method,
-                &headers,
-            )
-            .await
+            get_handler(auth, state, mount, path, trailing_slash, &method, &headers).await
         }
-        "DELETE" => delete_handler(&auth, state, &storage, path, &headers).await,
-        "MKCOL" => mkcol_handler(&auth, state, &storage, path, &headers).await,
-        "MKCALENDAR" => super::caldav::mkcalendar(&auth, state, &storage, path).await,
-        "COPY" => copy_move_handler(&auth, state, &storage, path, &headers, false).await,
-        "MOVE" => copy_move_handler(&auth, state, &storage, path, &headers, true).await,
+        "DELETE" => delete_handler(auth, state, storage, path, &headers).await,
+        "MKCOL" => mkcol_handler(auth, state, storage, path, &headers).await,
+        "COPY" => copy_move_handler(auth, state, mount, path, &headers, false).await,
+        "MOVE" => copy_move_handler(auth, state, mount, path, &headers, true).await,
         "PROPFIND" => {
-            super::propfind::propfind(&auth, state, &storage, path, trailing_slash, &headers, body)
+            super::propfind::propfind(auth, state, mount, path, trailing_slash, &headers, body)
                 .await
         }
-        "PROPPATCH" => proppatch_handler(&auth, state, &storage, path, body).await,
-        "LOCK" => lock_handler(&auth, state, &storage, path, trailing_slash, &headers, body).await,
-        "UNLOCK" => unlock_handler(&auth, state, storage.model.id, path, &headers).await,
-        "REPORT" => {
-            super::caldav::report_dispatcher(&auth, state, &storage, path, body.as_ref()).await
+        "PROPPATCH" => proppatch_handler(auth, state, mount, path, body).await,
+        "LOCK" => lock_handler(auth, state, mount, path, trailing_slash, &headers, body).await,
+        "UNLOCK" => unlock_handler(auth, state, storage.model.id, path, &headers).await,
+        // CalDAV/CardDAV only on the gateway: their hrefs are gateway URLs.
+        "MKCALENDAR" if !mount.is_nextcloud() => {
+            super::caldav::mkcalendar(auth, state, storage, path).await
+        }
+        "REPORT" if !mount.is_nextcloud() => {
+            super::caldav::report_dispatcher(auth, state, storage, path, body.as_ref()).await
         }
         _ => Err(bad_request(format!("Unsupported DAV method: {method}"))),
     }
@@ -161,7 +179,7 @@ fn options_response() -> Response {
         .into_response()
 }
 
-pub(super) fn parse_depth(headers: &HeaderMap) -> u8 {
+pub fn parse_depth(headers: &HeaderMap) -> u8 {
     headers
         .get(&H_DEPTH)
         .and_then(|v| v.to_str().ok())
@@ -192,7 +210,7 @@ pub(super) fn map_io_to_api(e: std::io::Error, path: &str) -> ApiError {
 }
 
 /// Map a failed write-path call (`Storage::put`/`mkdir`/`rename`/…).
-pub(super) fn map_write_err(e: WriteError, path: &str) -> ApiError {
+pub(crate) fn map_write_err(e: WriteError, path: &str) -> ApiError {
     match e {
         WriteError::Io(e) if e.kind() == std::io::ErrorKind::FileTooLarge => {
             ApiError::TooLarge { msg: e.to_string() }
@@ -210,7 +228,7 @@ pub(super) fn map_write_err(e: WriteError, path: &str) -> ApiError {
 /// break out of the attribute and allow attribute-injection / XSS. Keep this
 /// in sync with [`super::util::push_escaped`] (which also escapes quotes when
 /// `is_attr` is set, though there that flag is always-on for hrefs).
-pub(super) fn escape_html(s: &str) -> String {
+pub fn escape_html(s: &str) -> String {
     s.replace('&', "&amp;")
         .replace('<', "&lt;")
         .replace('>', "&gt;")

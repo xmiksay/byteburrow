@@ -26,6 +26,9 @@ pub struct PropFind {
     /// Specific property names requested via `<prop>`. Local-name only
     /// (namespace-stripped) since DAV properties live in the `DAV:` namespace.
     pub props: Vec<String>,
+    /// The same properties as `(namespace URI, local name)`, so the ones
+    /// not served can be answered with a `404` propstat (RFC 4918 §9.1).
+    pub requested: Vec<(String, String)>,
 }
 
 impl PropFind {
@@ -39,20 +42,20 @@ impl PropFind {
             return Self::allprop();
         }
 
-        use quick_xml::Reader;
+        use quick_xml::NsReader;
         use quick_xml::events::Event;
+        use quick_xml::name::ResolveResult;
 
-        let mut reader = Reader::from_str(body_str);
+        let mut reader = NsReader::from_str(body_str);
         reader.config_mut().trim_text(true);
 
-        let mut buf = Vec::new();
         let mut pf = Self::allprop();
         let mut in_prop = false; // inside `<prop>`
         let mut depth_propname = false;
 
         loop {
-            match reader.read_event_into(&mut buf) {
-                Ok(Event::Empty(e)) | Ok(Event::Start(e)) => {
+            match reader.read_resolved_event() {
+                Ok((ns, Event::Empty(e))) | Ok((ns, Event::Start(e))) => {
                     let local = e.local_name().as_ref().to_string();
                     match local.as_str() {
                         "allprop" => pf.allprop = true,
@@ -67,23 +70,26 @@ impl PropFind {
                                 in_prop = true;
                             }
                         }
-                        other if in_prop => {
-                            pf.props.push(other.to_string());
+                        _ if in_prop => {
+                            let ns = match ns {
+                                ResolveResult::Bound(ns) => ns.as_ref().to_string(),
+                                _ => String::new(),
+                            };
+                            pf.props.push(local.clone());
+                            pf.requested.push((ns, local));
                         }
                         _ => {}
                     }
                 }
-                Ok(Event::End(e)) => {
-                    let local = e.local_name().as_ref().to_string();
-                    if local == "prop" {
+                Ok((_, Event::End(e))) => {
+                    if e.local_name().as_ref() == "prop" {
                         in_prop = false;
                     }
                 }
-                Ok(Event::Eof) => break,
+                Ok((_, Event::Eof)) => break,
                 Err(_) => return Self::allprop(),
                 _ => {}
             }
-            buf.clear();
         }
 
         pf
@@ -94,12 +100,29 @@ impl PropFind {
             allprop: true,
             propname: false,
             props: Vec::new(),
+            requested: Vec::new(),
         }
     }
 
     /// Whether a given property (local name) should be reported.
     pub fn wants(&self, prop: &str) -> bool {
         self.allprop || self.props.iter().any(|p| p == prop)
+    }
+
+    /// Whether the property `ns`:`local` was asked for by name (never
+    /// implied by `allprop`: the `oc:`/`nc:` extensions are reported only
+    /// on request, as Nextcloud does).
+    pub fn wants_ns(&self, ns: &str, local: &str) -> bool {
+        self.requested.iter().any(|(n, l)| n == ns && l == local)
+    }
+
+    /// The explicitly requested properties `props` does not carry.
+    pub fn missing(&self, props: &[DavProp]) -> Vec<(String, String)> {
+        self.requested
+            .iter()
+            .filter(|(ns, local)| !props.iter().any(|p| p.is(ns, local)))
+            .cloned()
+            .collect()
     }
 }
 
@@ -108,7 +131,7 @@ impl PropFind {
 // ---------------------------------------------------------------------------
 
 /// A single `<response>` entry inside a `207 Multi-Status` body.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 pub struct DavResponse {
     pub href: String,
     /// `Ok` carries a vec of (propname, value, escaped?) entries; `Err`
@@ -117,10 +140,18 @@ pub struct DavResponse {
     /// HTTP status for the resource as a whole (when there's no per-prop
     /// breakdown, e.g. COPY/MOVE results).
     pub status: Option<StatusCode>,
+    /// Requested properties this resource does not have: a `404` propstat.
+    pub missing: Vec<(String, String)>,
 }
+
+/// The `oc:` (ownCloud) property namespace the Nextcloud clients use.
+pub const OC_NS: &str = "http://owncloud.org/ns";
+/// The `nc:` (Nextcloud) property namespace.
+pub const NC_NS: &str = "http://nextcloud.org/ns";
 
 #[derive(Debug, Clone)]
 pub struct DavProp {
+    /// Local name in `DAV:`, or `oc:`/`nc:`-prefixed for those namespaces.
     pub name: &'static str,
     pub value: String,
     /// Render the value as raw XML (already-escaped elements) rather than as
@@ -143,13 +174,34 @@ impl DavProp {
             raw: true,
         }
     }
+
+    /// The element name as written: `D:` added for a `DAV:` property.
+    fn qualified(&self) -> String {
+        if self.name.contains(':') {
+            self.name.to_string()
+        } else {
+            format!("D:{}", self.name)
+        }
+    }
+
+    /// Whether this is the property `ns`:`local`.
+    fn is(&self, ns: &str, local: &str) -> bool {
+        let (prefix, name) = self.name.split_once(':').unwrap_or(("D", self.name));
+        let uri = match prefix {
+            "oc" => OC_NS,
+            "nc" => NC_NS,
+            _ => "DAV:",
+        };
+        uri == ns && name == local
+    }
 }
 
 /// Render a list of [`DavResponse`]s as a `text/xml` `207 Multi-Status` body.
 pub fn multistatus(responses: &[DavResponse]) -> (StatusCode, HeaderMap, String) {
     let mut out = String::from(
         "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n\
-         <D:multistatus xmlns:D=\"DAV:\">",
+         <D:multistatus xmlns:D=\"DAV:\" xmlns:oc=\"http://owncloud.org/ns\" \
+         xmlns:nc=\"http://nextcloud.org/ns\">",
     );
     for r in responses {
         out.push_str("<D:response>");
@@ -161,19 +213,38 @@ pub fn multistatus(responses: &[DavResponse]) -> (StatusCode, HeaderMap, String)
         if !r.props.is_empty() {
             out.push_str("<D:propstat><D:prop>");
             for p in &r.props {
-                out.push_str("<D:");
-                out.push_str(p.name);
+                let name = p.qualified();
+                out.push('<');
+                out.push_str(&name);
                 out.push('>');
                 if p.raw {
                     out.push_str(&p.value);
                 } else {
                     push_escaped(&mut out, &p.value, false);
                 }
-                out.push_str("</D:");
-                out.push_str(p.name);
+                out.push_str("</");
+                out.push_str(&name);
                 out.push('>');
             }
             out.push_str("</D:prop><D:status>HTTP/1.1 200 OK</D:status></D:propstat>");
+        }
+        if !r.missing.is_empty() {
+            out.push_str("<D:propstat><D:prop>");
+            for (ns, local) in &r.missing {
+                // Each in its own namespace declaration: any namespace a
+                // client asks for can be echoed back.
+                // (An unprefixed, unbound name gets `xmlns=""`.)
+                out.push_str(if ns.is_empty() { "<" } else { "<x:" });
+                push_escaped(&mut out, local, true);
+                out.push_str(if ns.is_empty() {
+                    " xmlns=\""
+                } else {
+                    " xmlns:x=\""
+                });
+                push_escaped(&mut out, ns, true);
+                out.push_str("\"/>");
+            }
+            out.push_str("</D:prop><D:status>HTTP/1.1 404 Not Found</D:status></D:propstat>");
         }
         if let Some(st) = r.status {
             out.push_str(&format!(
@@ -252,6 +323,7 @@ mod tests {
                 DavProp::raw("resourcetype", ""),
             ],
             status: None,
+            missing: Vec::new(),
         };
         let (_, _, xml) = multistatus(&[r]);
         assert!(xml.contains("<D:href>/dav/storage/1/foo</D:href>"));
@@ -265,6 +337,7 @@ mod tests {
             href: "/dav/storage/1/a&b<c".to_string(),
             props: vec![],
             status: None,
+            missing: Vec::new(),
         };
         let (_, _, xml) = multistatus(&[r]);
         assert!(xml.contains("&amp;b&lt;c"));

@@ -28,6 +28,7 @@ pub(crate) use content_type::{SNIFF_LEN, display_type, same_extension};
 pub use gc::purge_storage;
 pub use read::{ByteStream, ObjectStat, etag};
 pub use reconcile::{Reconciled, ScanSummary};
+pub(crate) use temp::is_stale;
 pub use temp::{TMP_PREFIX, is_temp_name};
 pub use write::WriteError;
 pub(crate) use {gc::lock_referenced, gc::requeue_content, rows::same_stat};

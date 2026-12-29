@@ -17,11 +17,12 @@ use std::time::SystemTime;
 
 use crate::auth::Auth;
 use crate::entity::entry::EntryType;
-use crate::storage::{EntryStat, Storage, etag};
-use crate::web::index::encode_path;
+use crate::storage::{EntryStat, etag};
 use crate::web::{ApiError, AppState, internal, storage_path_access};
 
 use super::lock::LockManager;
+use super::mount::DavMount;
+use super::nc_props::{self, NcResource};
 use super::util::{DavProp, DavResponse, PropFind, multistatus};
 use super::webdav::{escape_html, map_io_to_api, parse_depth};
 
@@ -34,12 +35,13 @@ const FINITE_DEPTH: &str = "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n\
 pub(super) async fn propfind(
     auth: &Auth,
     state: &Arc<AppState>,
-    storage: &Storage,
+    mount: &DavMount,
     path: &str,
     trailing_slash: bool,
     headers: &HeaderMap,
     body: &Bytes,
 ) -> Result<Response, ApiError> {
+    let storage = &mount.storage;
     let access = storage_path_access(auth, &storage.model, path, false, &state.db).await?;
     let depth = parse_depth(headers);
     if depth == 255 {
@@ -62,13 +64,21 @@ pub(super) async fn propfind(
     } else {
         String::new()
     };
+    // Writable here means writable below too: write access comes from the
+    // whole storage or a writable share root on an ancestor. Asked only on
+    // the Nextcloud mount (`oc:permissions`).
+    let writable = mount.is_nextcloud()
+        && storage_path_access(auth, &storage.model, path, true, &state.db)
+            .await
+            .is_ok();
     let mut responses = vec![build_response(
-        storage,
+        mount,
         path,
         &stat,
         trailing_slash || stat.is_dir(),
         &content_type,
         &pf,
+        writable,
     )];
 
     if depth == 1 && stat.is_dir() {
@@ -88,12 +98,13 @@ pub(super) async fn propfind(
             let is_dir = child.entry_type == EntryType::Directory;
             let content_type = child.content_type.as_deref().unwrap_or_default();
             responses.push(build_response(
-                storage,
+                mount,
                 &child.path,
                 &stat,
                 is_dir,
                 content_type,
                 &pf,
+                writable,
             ));
         }
     }
@@ -102,23 +113,21 @@ pub(super) async fn propfind(
     Ok((StatusCode::MULTI_STATUS, hdrs, xml).into_response())
 }
 
-/// Build a single `<response>` element for a resource.
-fn build_response(
-    storage: &Storage,
+/// Build a single `<response>` element for a resource. `writable` feeds
+/// `oc:permissions` on the Nextcloud mount.
+pub(crate) fn build_response(
+    mount: &DavMount,
     path: &str,
     stat: &EntryStat,
     is_collection: bool,
     content_type: &str,
     pf: &PropFind,
+    writable: bool,
 ) -> DavResponse {
+    let storage = &mount.storage;
     // Percent-encoded: a name with `#`, `?`, `%` or a space must survive as
     // one URL path (multistatus then XML-escapes it).
-    let href = format!(
-        "/dav/storage/{}/{}{}",
-        storage.model.id,
-        encode_path(path.trim_matches('/')),
-        if is_collection { "/" } else { "" }
-    );
+    let href = mount.href(path, is_collection);
 
     let mut props = Vec::new();
 
@@ -131,7 +140,11 @@ fn build_response(
         props.push(DavProp::raw("resourcetype", rt));
     }
     if pf.wants("displayname") {
-        let name = path.rsplit('/').next().unwrap_or("").to_string();
+        let name = if mount.is_nextcloud() && path.trim_matches('/') == mount.prefix() {
+            mount.name()
+        } else {
+            path.rsplit('/').next().unwrap_or("")
+        };
         props.push(DavProp::text("displayname", name));
     }
     if pf.wants("getcontentlength") {
@@ -197,8 +210,21 @@ fn build_response(
         }
     }
 
+    if mount.is_nextcloud() {
+        let mount_point = path.trim_matches('/') == mount.prefix();
+        let resource = NcResource {
+            storage_id: storage.model.id,
+            path,
+            stat,
+            is_collection,
+            permissions: nc_props::permissions(is_collection, writable, mount_point),
+        };
+        nc_props::push(&mut props, pf, &resource);
+    }
+
     DavResponse {
         href,
+        missing: pf.missing(&props),
         props,
         status: None,
     }

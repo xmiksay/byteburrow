@@ -1,0 +1,100 @@
+use super::*;
+
+fn scratch(tag: &str) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!("bb_chunk_dir_{tag}_{}", Uuid::new_v4()));
+    std::fs::create_dir_all(&dir).expect("create scratch dir");
+    dir
+}
+
+#[test]
+fn ids_and_chunk_names_are_strict() {
+    assert!(valid_id("d41d8cd98f00b204e9800998ecf8427e"));
+    assert!(valid_id("web-file-upload-12_ab"));
+    for bad in ["", "..", "a/b", "a.b", "a b", &"x".repeat(101)] {
+        assert!(!valid_id(bad), "{bad:?}");
+    }
+    assert!(valid_chunk("000001"));
+    assert!(valid_chunk("7"));
+    for bad in ["", ".file", "1a", "-1", "12345678901"] {
+        assert!(!valid_chunk(bad), "{bad:?}");
+    }
+}
+
+#[test]
+fn upload_dirs_are_temp_named() {
+    let s = storage::Model {
+        id: Uuid::from_u128(1),
+        name: "s".into(),
+        description: None,
+        path: "/srv/s".into(),
+        default_user: Uuid::from_u128(1),
+        default_group: Uuid::from_u128(1),
+        ignore_patterns: String::new(),
+    };
+    let dir = dir_in(&s, Uuid::from_u128(2), "abc");
+    let name = dir
+        .file_name()
+        .expect("name")
+        .to_string_lossy()
+        .into_owned();
+    assert!(crate::storage::is_temp_name(&name), "{name}");
+    assert_eq!(dir.parent(), Some(Path::new("/srv/s")));
+}
+
+#[tokio::test]
+async fn chunks_are_written_listed_in_order_and_concatenated() {
+    let dir = scratch("concat");
+    for (name, data) in [("000002", "world"), ("000001", "hello "), ("000010", "!")] {
+        let n = write_chunk(&dir, name, Body::from(data), 100)
+            .await
+            .expect("write");
+        assert_eq!(n, data.len() as u64);
+    }
+    // A leftover part file and foreign names are not chunks.
+    std::fs::write(dir.join(".000003.part-x"), b"junk").expect("part");
+    std::fs::write(dir.join(TOTAL_LENGTH), b"12").expect("total");
+    let listed = chunks(&dir).await.expect("list");
+    let names: Vec<&str> = listed.iter().map(|c| c.name.as_str()).collect();
+    assert_eq!(names, ["000001", "000002", "000010"]);
+    assert_eq!(total(&dir).await, Some(12));
+
+    let paths = listed.into_iter().map(|c| c.path).collect();
+    let frames: Vec<Bytes> = concat(paths).try_collect().await.expect("read");
+    assert!(frames.iter().all(|f| f.len() <= READ_CHUNK));
+    assert_eq!(frames.concat(), b"hello world!");
+    std::fs::remove_dir_all(&dir).expect("cleanup");
+}
+
+#[tokio::test]
+async fn an_oversized_chunk_is_refused_and_leaves_nothing() {
+    let dir = scratch("limit");
+    let err = write_chunk(&dir, "000001", Body::from("0123456789"), 9)
+        .await
+        .expect_err("over limit");
+    assert_eq!(err.kind(), io::ErrorKind::FileTooLarge);
+    assert_eq!(std::fs::read_dir(&dir).expect("read").count(), 0);
+    std::fs::remove_dir_all(&dir).expect("cleanup");
+}
+
+#[tokio::test]
+async fn assembly_streams_large_chunks_in_bounded_frames() {
+    // 3 × 1 MiB chunks: the stream never yields more than READ_CHUNK at once.
+    let dir = scratch("frames");
+    let chunk = vec![7u8; 1024 * 1024];
+    let mut paths = Vec::new();
+    for i in 1..=3 {
+        let p = dir.join(format!("{i}"));
+        std::fs::write(&p, &chunk).expect("chunk");
+        paths.push(p);
+    }
+    let mut stream = concat(paths);
+    let (mut total, mut largest) = (0usize, 0usize);
+    while let Some(frame) = stream.next().await {
+        let frame = frame.expect("frame");
+        total += frame.len();
+        largest = largest.max(frame.len());
+    }
+    assert_eq!(total, 3 * 1024 * 1024);
+    assert!(largest <= READ_CHUNK, "largest frame {largest}");
+    std::fs::remove_dir_all(&dir).expect("cleanup");
+}

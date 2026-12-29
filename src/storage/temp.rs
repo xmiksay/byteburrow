@@ -68,7 +68,7 @@ fn remove_blocking(path: &Path) {
 
 /// Whether a temp entry last modified at `modified` is a leftover (older
 /// than a day) rather than an upload in progress.
-pub(super) fn is_stale(modified: SystemTime, now: SystemTime) -> bool {
+pub(crate) fn is_stale(modified: SystemTime, now: SystemTime) -> bool {
     now.duration_since(modified)
         .is_ok_and(|age| age > STALE_AFTER)
 }
