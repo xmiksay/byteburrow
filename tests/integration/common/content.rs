@@ -2,8 +2,9 @@
 //! (#109): `share_content_scope_integration.rs` and
 //! `share_content_write_integration.rs`.
 //!
-//! Layout (content key in brackets; each content has a photo row, a meta row
-//! and one face labeled with [`Content::contact`]):
+//! Layout (content key in brackets; each content has a photo row, a meta row,
+//! one face labeled with [`Content::contact`] and one unknown face in
+//! [`Content::cluster`]):
 //!
 //! ```text
 //! docs/a.jpg [a]          photos/b.jpg [b]       photos/sub/c.jpg [c]
@@ -13,7 +14,7 @@
 //! ```
 
 use super::*;
-use byteburrow::entity::{contact, face_reference, group_user, meta, photo};
+use byteburrow::entity::{contact, group_user, meta, photo};
 use std::collections::{BTreeSet, HashMap};
 use uuid::Uuid;
 
@@ -42,6 +43,10 @@ pub struct Content {
     pub hashes: HashMap<&'static str, Vec<u8>>,
     /// Content key → face id.
     pub faces: HashMap<&'static str, Uuid>,
+    /// The one unknown-face cluster every content's second face is in.
+    pub cluster: Uuid,
+    /// Content key → that second (clustered) face.
+    pub clustered: HashMap<&'static str, Uuid>,
 }
 
 pub async fn content() -> Content {
@@ -73,6 +78,8 @@ pub async fn content() -> Content {
         file_entry(&db, &stor, path, hashes[key].clone()).await;
     }
     let mut faces = HashMap::new();
+    let mut clustered = HashMap::new();
+    let cluster = Uuid::now_v7();
     for (key, hash) in &hashes {
         photo::ActiveModel {
             hash: Set(hash.clone()),
@@ -94,25 +101,16 @@ pub async fn content() -> Content {
         .insert(&db)
         .await
         .expect("meta");
-        let face = face_reference::ActiveModel {
-            hash: Set(hash.clone()),
-            face_index: Set(0),
-            contact_id: Set(Some(contact.id)),
-            bbox_x: Set(0),
-            bbox_y: Set(0),
-            bbox_w: Set(10),
-            bbox_h: Set(10),
-            embedding: Set(vec![0; 16]),
-            model_id: Set(format!("cs-{}", uniq())),
-            model_version: Set("1".into()),
-            dim: Set(4),
-            confirmed: Set(false),
-            pinned: Set(false),
+        let labeled = super::face::State {
+            contact_id: Some(contact.id),
             ..Default::default()
-        }
-        .insert(&db)
-        .await
-        .expect("face");
+        };
+        let face = super::face::insert(&db, hash, 0, labeled).await;
+        let unknown = super::face::State {
+            cluster_id: Some(cluster),
+            ..Default::default()
+        };
+        clustered.insert(*key, super::face::insert(&db, hash, 1, unknown).await.id);
         faces.insert(*key, face.id);
     }
     Content {
@@ -123,6 +121,8 @@ pub async fn content() -> Content {
         contact,
         hashes,
         faces,
+        cluster,
+        clustered,
     }
 }
 

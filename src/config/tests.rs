@@ -161,3 +161,44 @@ fn salt_is_no_longer_a_setting() {
     let config = config_with(&[("BYTEBURROW__SALT", "old")]);
     assert!(!format!("{config:?}").contains("salt"));
 }
+
+#[test]
+fn face_settings_default_to_sface_with_its_own_threshold() {
+    let config = config_with(&[]);
+    assert_eq!(config.face, crate::face::FaceSettings::default());
+    assert_eq!(config.face.active, crate::face::SFACE);
+    assert!((config.face.params.threshold - 0.363).abs() < 1e-6);
+    assert_eq!(config.face.queued, vec![crate::face::SFACE]);
+}
+
+#[test]
+fn face_settings_take_a_model_extra_models_and_overrides() {
+    let config = config_with(&[
+        ("BYTEBURROW__FACE_MODEL", "faceonnx-recognition-resnet27"),
+        (
+            "BYTEBURROW__FACE_MODELS",
+            "sface, faceonnx-recognition-resnet27",
+        ),
+        ("BYTEBURROW__FACE_MATCH_MARGIN", "0.1"),
+    ]);
+    assert_eq!(config.face.active, crate::face::FACEONNX);
+    assert_eq!(
+        config.face.queued,
+        vec![crate::face::FACEONNX, crate::face::SFACE]
+    );
+    assert!(
+        (config.face.params.threshold - 0.8).abs() < 1e-6,
+        "model default"
+    );
+    assert!((config.face.params.margin - 0.1).abs() < 1e-6, "override");
+
+    for (key, value) in [
+        ("BYTEBURROW__FACE_MODEL", "arcface"),
+        ("BYTEBURROW__FACE_MODELS", "sface,nope"),
+        ("BYTEBURROW__FACE_MATCH_THRESHOLD", "3"),
+    ] {
+        let mut vars = base_vars();
+        vars.push((key, value));
+        assert!(Config::from_vars(vars).is_err(), "{key}={value}");
+    }
+}

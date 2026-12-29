@@ -53,10 +53,7 @@ fn write_filter_binds_only_writable_roots() {
     assert!(!write.contains("'ro'") && write.contains("'rw'"), "{write}");
     let none = render(scoped(false).entry_filter(true).expect("scoped"));
     assert!(!none.contains("'rw'"), "{none}");
-    let hash = render(
-        a.hash_filter(r#""face_reference"."hash""#, false)
-            .expect("scoped"),
-    );
+    let hash = render(a.hash_filter(r#""face"."hash""#, false).expect("scoped"));
     assert!(
         hash.starts_with(r#"SELECT 1 WHERE EXISTS (SELECT 1 FROM "entry""#),
         "{hash}"

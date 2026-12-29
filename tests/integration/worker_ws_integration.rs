@@ -29,7 +29,7 @@ use secrecy::ExposeSecret;
 use sha2::{Digest, Sha256};
 use tokio_tungstenite::tungstenite::{self, client::IntoClientRequest};
 
-type Socket =
+pub(crate) type Socket =
     tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>;
 
 /// A migrated scratch DB served on a loopback port.
@@ -120,7 +120,7 @@ async fn connect(addr: SocketAddr, token: &str, capacity: u32) -> Socket {
     socket
 }
 
-async fn send_msg(socket: &mut Socket, msg: WorkerMessage) {
+pub(crate) async fn send_msg(socket: &mut Socket, msg: WorkerMessage) {
     let text = serde_json::to_string(&Envelope::new(msg)).expect("encode");
     socket
         .send(tungstenite::Message::Text(text.into()))
@@ -129,7 +129,7 @@ async fn send_msg(socket: &mut Socket, msg: WorkerMessage) {
 }
 
 /// The next core message within 10 s; `None` when the connection ended.
-async fn next(socket: &mut Socket) -> Option<CoreMessage> {
+pub(crate) async fn next(socket: &mut Socket) -> Option<CoreMessage> {
     let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
     loop {
         let frame = tokio::time::timeout_at(deadline, socket.next())
@@ -146,7 +146,7 @@ async fn next(socket: &mut Socket) -> Option<CoreMessage> {
     }
 }
 
-async fn next_assign(socket: &mut Socket) -> Assignment {
+pub(crate) async fn next_assign(socket: &mut Socket) -> Assignment {
     match next(socket).await {
         Some(CoreMessage::Assign(a)) => a,
         other => panic!("expected an assignment, got {other:?}"),
@@ -183,7 +183,7 @@ fn a_real_worker_processes_a_metadata_task_end_to_end() {
         .expect("worker config");
         let client = tokio::spawn(byteburrow_worker::client::run(
             config,
-            byteburrow_worker::ops::all(Default::default()),
+            byteburrow_worker::ops::all(Default::default(), None),
         ));
 
         eventually("the worker to finish the task", || async {

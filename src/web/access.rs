@@ -172,7 +172,7 @@ impl ContentAccess {
             .map(|(sql, values)| Expr::cust_with_values(sql, values))
     }
 
-    /// Filter on a hash column (e.g. `"face_reference"."hash"`): some entry
+    /// Filter on a hash column (e.g. `"face"."hash"`): some entry
     /// the caller may read (`write`: change) carries it. `None` for an admin.
     pub fn hash_filter(&self, hash_column: &str, write: bool) -> Option<SimpleExpr> {
         self.entry_sql(write).map(|(sql, values)| {

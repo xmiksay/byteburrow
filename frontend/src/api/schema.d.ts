@@ -39,6 +39,88 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/face/clusters": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List the clusters of unknown faces, largest first
+         *     GET /api/face/clusters
+         */
+        get: operations["list_clusters_handler"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/face/clusters/refresh": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Queue a re-clustering of the unknown faces (it also runs after new faces
+         *     and every decision)
+         *     POST /api/face/clusters/refresh
+         */
+        post: operations["refresh_clusters_handler"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/face/clusters/{id}/faces/{face_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /**
+         * Remove a face from its cluster: "not this person, not anyone known" —
+         *     pinned without a contact, so it is never suggested or clustered again.
+         *     DELETE /api/face/clusters/{id}/faces/{face_id}
+         */
+        delete: operations["remove_face_handler"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/face/clusters/{id}/name": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Name a cluster: confirm its faces as this contact
+         *     POST /api/face/clusters/{id}/name
+         */
+        post: operations["name_cluster_handler"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/face/contacts": {
         parameters: {
             query?: never;
@@ -78,9 +160,9 @@ export interface paths {
         put: operations["update_contact_handler"];
         post?: never;
         /**
-         * Delete a contact. Its face rows cascade away (FK), shrinking the exemplar
-         *     pool, so a full re-match pass is queued afterwards — remaining suggestions
-         *     that only matched this person get withdrawn.
+         * Delete a contact. Its faces go back to the machine's pool (no label,
+         *     neither confirmed nor pinned): the exemplar pool shrank, so suggestions
+         *     are re-matched and the unknown faces re-clustered.
          *     DELETE /api/face/contacts/{id}
          */
         delete: operations["delete_contact_handler"];
@@ -97,10 +179,10 @@ export interface paths {
             cookie?: never;
         };
         /**
-         * List detected faces (the review queue)
+         * List detected faces
          *     GET /api/face/refs
          */
-        get: operations["list_face_refs_handler"];
+        get: operations["list_faces_handler"];
         put?: never;
         post?: never;
         delete?: never;
@@ -139,17 +221,15 @@ export interface paths {
         get?: never;
         put?: never;
         /**
-         * Confirm a face as an exemplar of a contact and queue a scoped re-match
-         *     (issue #27): other faces of the same embedding model are re-decided
-         *     against the now-larger pool, so naming a person retroactively tags their
-         *     existing photos.
+         * Confirm a face as an exemplar of a contact; the active model's
+         *     suggestions are re-matched against the grown pool, so naming a person
+         *     retroactively tags their other photos.
          *     POST /api/face/refs/{id}/confirm
          */
         post: operations["confirm_face_handler"];
         /**
-         * Withdraw exemplar status. The human label is kept (as a pinned label), but
-         *     the face stops contributing to the matching pool; a scoped re-match is
-         *     queued since assignments may change.
+         * Withdraw exemplar status: the label stays (pinned), but the face no
+         *     longer counts in the matching pool; suggestions are re-matched.
          *     DELETE /api/face/refs/{id}/confirm
          */
         delete: operations["unconfirm_face_handler"];
@@ -168,9 +248,7 @@ export interface paths {
         get?: never;
         put?: never;
         /**
-         * Queue a full backfill re-match (issue #27, ADR 0010 decision 6): the
-         *     queued `face_rematch` task re-decides every machine-suggested face against
-         *     the current exemplar pool and syncs the affected files' meta. Repeated
+         * Queue a re-match of every suggestion (ADR 0020 decision 5); repeated
          *     requests while one is pending collapse into one task.
          *     POST /api/face/rematch
          */
@@ -973,7 +1051,7 @@ export interface components {
             last_used_at?: string | null;
             name: string;
         };
-        /** @description Set/replace/clear a face's human label. `null` clears the assignment. */
+        /** @description A contact to assign; `null` clears the label. */
         AssignFaceRequest: {
             /** Format: uuid */
             contact_id?: string | null;
@@ -982,9 +1060,21 @@ export interface components {
         ChangePasswordRequest: {
             password: string;
         };
+        /** @description A cluster of unknown faces, as far as the caller sees it. */
+        ClusterResponse: {
+            /** @description Some of them, oldest first. */
+            faces: components["schemas"]["FaceResponse"][];
+            /** Format: uuid */
+            id: string;
+            /**
+             * Format: int64
+             * @description Faces in the cluster the caller sees.
+             */
+            size: number;
+        };
         /**
-         * @description Confirm a face as an exemplar, optionally assigning a contact in the same
-         *     call (`contact_id` overrides any existing assignment).
+         * @description Confirm a face (or name a cluster) as this contact; for a single face
+         *     `contact_id` may be omitted to confirm its current label.
          */
         ConfirmFaceRequest: {
             /** Format: uuid */
@@ -1137,38 +1227,53 @@ export interface components {
             error: string;
         };
         /**
-         * @description A detected face. The embedding blob itself is never exposed — only its
-         *     model identity and dimension, which is what callers need to reason about
-         *     comparability.
+         * @description A face box, normalised to the EXIF-oriented image (0..1) — crop the
+         *     image's thumbnail with it.
          */
-        FaceRefResponse: {
-            /** Format: int32 */
-            bbox_h: number;
-            /** Format: int32 */
-            bbox_w: number;
-            /** Format: int32 */
-            bbox_x: number;
-            /** Format: int32 */
-            bbox_y: number;
+        FaceBox: {
+            /** Format: float */
+            h: number;
+            /** Format: float */
+            w: number;
+            /** Format: float */
+            x: number;
+            /** Format: float */
+            y: number;
+        };
+        /** @description A detected face. Embeddings are never exposed. */
+        FaceResponse: {
+            bbox: components["schemas"]["FaceBox"];
+            /**
+             * Format: uuid
+             * @description The unknown-face cluster it is in.
+             */
+            cluster_id?: string | null;
             /** @description Exemplar: part of the matching pool. */
             confirmed: boolean;
             /** Format: uuid */
             contact_id?: string | null;
-            /** Format: int32 */
-            dim: number;
             /**
              * Format: int32
-             * @description 0-based index of this face within the file's detection list.
+             * @description 0-based index of this face within the image's detection list.
              */
             face_index: number;
-            /** @description Hex-encoded content hash of the file the face was detected in. */
+            /**
+             * @description Hex-encoded content hash of the image (its thumbnails:
+             *     `/thumbnail/{hash}/{size}`).
+             */
             hash: string;
             /** Format: uuid */
             id: string;
-            model_id: string;
-            model_version: string;
-            /** @description Human label that the re-match pass must not overwrite. */
+            /**
+             * @description Human decision the matcher never overrides (a label, or "not a
+             *     known person" without one).
+             */
             pinned: boolean;
+            /**
+             * Format: float
+             * @description Detection confidence, 0..1.
+             */
+            score: number;
         };
         /** @description Group response */
         GroupResponse: {
@@ -1228,6 +1333,12 @@ export interface components {
             keywords: string[];
             tags: string[];
         };
+        /** @description How many faces naming a cluster confirmed. */
+        NameClusterResponse: {
+            /** Format: uuid */
+            contact_id: string;
+            named: number;
+        };
         /**
          * @description A single page of results plus the metadata a client needs to walk the rest.
          *     The uniform envelope returned by every paginated list endpoint.
@@ -1268,36 +1379,79 @@ export interface components {
          * @description A single page of results plus the metadata a client needs to walk the rest.
          *     The uniform envelope returned by every paginated list endpoint.
          */
-        Page_FaceRefResponse: {
+        Page_ClusterResponse: {
             /** @description Items in this page. */
             items: {
-                /** Format: int32 */
-                bbox_h: number;
-                /** Format: int32 */
-                bbox_w: number;
-                /** Format: int32 */
-                bbox_x: number;
-                /** Format: int32 */
-                bbox_y: number;
+                /** @description Some of them, oldest first. */
+                faces: components["schemas"]["FaceResponse"][];
+                /** Format: uuid */
+                id: string;
+                /**
+                 * Format: int64
+                 * @description Faces in the cluster the caller sees.
+                 */
+                size: number;
+            }[];
+            /**
+             * Format: int64
+             * @description 1-based page number this response represents.
+             */
+            page: number;
+            /**
+             * Format: int64
+             * @description Page size used to build this response.
+             */
+            per_page: number;
+            /**
+             * Format: int64
+             * @description Total number of items across all pages.
+             */
+            total: number;
+            /**
+             * Format: int64
+             * @description Total number of pages at this `per_page` (at least 1).
+             */
+            total_pages: number;
+        };
+        /**
+         * @description A single page of results plus the metadata a client needs to walk the rest.
+         *     The uniform envelope returned by every paginated list endpoint.
+         */
+        Page_FaceResponse: {
+            /** @description Items in this page. */
+            items: {
+                bbox: components["schemas"]["FaceBox"];
+                /**
+                 * Format: uuid
+                 * @description The unknown-face cluster it is in.
+                 */
+                cluster_id?: string | null;
                 /** @description Exemplar: part of the matching pool. */
                 confirmed: boolean;
                 /** Format: uuid */
                 contact_id?: string | null;
-                /** Format: int32 */
-                dim: number;
                 /**
                  * Format: int32
-                 * @description 0-based index of this face within the file's detection list.
+                 * @description 0-based index of this face within the image's detection list.
                  */
                 face_index: number;
-                /** @description Hex-encoded content hash of the file the face was detected in. */
+                /**
+                 * @description Hex-encoded content hash of the image (its thumbnails:
+                 *     `/thumbnail/{hash}/{size}`).
+                 */
                 hash: string;
                 /** Format: uuid */
                 id: string;
-                model_id: string;
-                model_version: string;
-                /** @description Human label that the re-match pass must not overwrite. */
+                /**
+                 * @description Human decision the matcher never overrides (a label, or "not a
+                 *     known person" without one).
+                 */
                 pinned: boolean;
+                /**
+                 * Format: float
+                 * @description Detection confidence, 0..1.
+                 */
+                score: number;
             }[];
             /**
              * Format: int64
@@ -1870,6 +2024,159 @@ export interface operations {
             };
         };
     };
+    list_clusters_handler: {
+        parameters: {
+            query?: {
+                /** @description 1-based page number (default 1). */
+                page?: number;
+                /** @description Clusters per page (default 50, capped at 200). */
+                per_page?: number;
+                /** @description Sample faces per cluster (default 6, at most 12). */
+                sample?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Paginated clusters with sample faces */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Page_ClusterResponse"];
+                };
+            };
+        };
+    };
+    refresh_clusters_handler: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Clustering queued */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MessageResponse"];
+                };
+            };
+            /** @description Admin access required */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
+    remove_face_handler: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Cluster ID */
+                id: string;
+                /** @description Face ID */
+                face_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Face removed from the cluster */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FaceResponse"];
+                };
+            };
+            /** @description No write access to the face's file */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Face not found in this cluster */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
+    name_cluster_handler: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Cluster ID */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ConfirmFaceRequest"];
+            };
+        };
+        responses: {
+            /** @description Faces confirmed, re-match queued */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["NameClusterResponse"];
+                };
+            };
+            /** @description No or unknown contact */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description No write access to any of its faces */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Cluster not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
     list_contacts_handler: {
         parameters: {
             query?: never;
@@ -2027,7 +2334,7 @@ export interface operations {
             };
         };
     };
-    list_face_refs_handler: {
+    list_faces_handler: {
         parameters: {
             query?: {
                 /** @description 1-based page number (default 1). */
@@ -2036,13 +2343,12 @@ export interface operations {
                 per_page?: number;
                 /** @description Only faces labeled with this contact. */
                 contact_id?: string;
-                /**
-                 * @description Filter by exemplar state: `true` = confirmed exemplars only,
-                 *     `false` = suggestions only.
-                 */
+                /** @description `true` = confirmed exemplars only, `false` = unconfirmed only. */
                 confirmed?: boolean;
-                /** @description Only faces with no contact label at all (the review queue). */
+                /** @description Only faces with no contact label at all. */
                 unassigned?: boolean;
+                /** @description Only the faces of this unknown-face cluster. */
+                cluster_id?: string;
             };
             header?: never;
             path?: never;
@@ -2056,7 +2362,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["Page_FaceRefResponse"];
+                    "application/json": components["schemas"]["Page_FaceResponse"];
                 };
             };
         };
@@ -2066,7 +2372,7 @@ export interface operations {
             query?: never;
             header?: never;
             path: {
-                /** @description Face reference ID */
+                /** @description Face ID */
                 id: string;
             };
             cookie?: never;
@@ -2083,7 +2389,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["FaceRefResponse"];
+                    "application/json": components["schemas"]["FaceResponse"];
                 };
             };
             /** @description Contact does not exist */
@@ -2120,7 +2426,7 @@ export interface operations {
             query?: never;
             header?: never;
             path: {
-                /** @description Face reference ID */
+                /** @description Face ID */
                 id: string;
             };
             cookie?: never;
@@ -2174,7 +2480,7 @@ export interface operations {
             query?: never;
             header?: never;
             path: {
-                /** @description Face reference ID */
+                /** @description Face ID */
                 id: string;
             };
             cookie?: never;

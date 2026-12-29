@@ -13,16 +13,6 @@ fn backoff_doubles_from_thirty_seconds_and_caps_at_an_hour() {
 }
 
 #[test]
-fn rematch_scope_round_trips_params() {
-    let params = json!({ "model_id": "arcface", "model_version": "1" });
-    assert_eq!(
-        rematch_scope(&params),
-        Some(("arcface".to_string(), "1".to_string()))
-    );
-    assert_eq!(rematch_scope(&json!({})), None);
-}
-
-#[test]
 fn rehash_params_change_with_the_file_stat_only() {
     let t = DateTime::from_timestamp(1_700_000_000, 123_456_789).unwrap();
     assert_eq!(
@@ -56,10 +46,30 @@ fn core_defers_only_the_worker_kinds_a_live_worker_serves() {
     assert_eq!(claimable_core_kinds(&other), CORE_KINDS.to_vec());
     let deferred = claimable_core_kinds(&[KIND_METADATA.to_string()]);
     assert!(!deferred.contains(&KIND_METADATA));
-    for kind in [KIND_HASH, KIND_FACE_REMATCH, KIND_GEOCODE] {
+    for kind in [
+        KIND_HASH,
+        KIND_FACE_REMATCH,
+        KIND_FACE_CLUSTER,
+        KIND_FACE_BACKFILL,
+        KIND_GEOCODE,
+    ] {
         assert!(deferred.contains(&kind), "{kind} always stays in core");
     }
     // Thumbnails are a worker's only, worker or not (ADR 0010 decision 4).
     assert!(WORKER_KINDS.contains(&KIND_THUMBNAILS));
     assert!(!claimable_core_kinds(&[]).contains(&KIND_THUMBNAILS));
+    // So are faces (#120): core never runs a model.
+    assert!(WORKER_KINDS.contains(&KIND_FACES));
+    let all: Vec<String> = WORKER_KINDS.iter().map(|k| k.to_string()).collect();
+    for served in [&[][..], &all[..]] {
+        assert!(!claimable_core_kinds(served).contains(&KIND_FACES));
+    }
+    assert!(!CORE_KINDS.contains(&KIND_FACES));
+}
+
+#[test]
+fn a_faces_task_is_keyed_by_its_model() {
+    let key = crate::face::SFACE.key();
+    assert_eq!(faces_model(&key), Some(crate::face::SFACE));
+    assert_eq!(faces_model(""), None);
 }

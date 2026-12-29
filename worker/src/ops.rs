@@ -1,6 +1,6 @@
 //! The worker's ops: one per task kind it runs. An op is a type
-//! implementing [`Op`], listed in [`all`] — metadata, thumbnails (#119);
-//! faces (#120) and colours/keywords (#121) slot in the same way. Ops run on
+//! implementing [`Op`], listed in [`all`] — metadata, thumbnails (#119),
+//! faces (#120); colours/keywords (#121) slot in the same way. Ops run on
 //! a blocking thread and reach core's data only through [`CoreData`].
 
 use std::io::Cursor;
@@ -9,10 +9,12 @@ use std::sync::Arc;
 
 use uuid::Uuid;
 
-use crate::api::{Assignment, KIND_METADATA, TaskResult};
+use crate::api::{Assignment, FaceModel, KIND_METADATA, TaskResult};
 use crate::exif;
 
+pub mod faces;
 mod thumbnails;
+pub use faces::{FaceSettings, Faces};
 pub use thumbnails::{ThumbnailSettings, Thumbnails};
 
 /// Why an op failed; `retryable` is forwarded to core's backoff. With
@@ -84,11 +86,19 @@ pub trait Op: Send + Sync {
     fn kind(&self) -> &'static str;
     /// Run `task` (on a blocking thread) and return its result.
     fn run(&self, task: &Assignment, core: &dyn CoreData) -> Result<Output, OpError>;
+    /// The face embedding models it serves (announced in the hello).
+    fn models(&self) -> Vec<FaceModel> {
+        Vec::new()
+    }
 }
 
-/// Every op this build runs.
-pub fn all(thumbnails: ThumbnailSettings) -> Vec<Arc<dyn Op>> {
-    vec![Arc::new(Metadata), Arc::new(Thumbnails(thumbnails))]
+/// Every op this build runs; `faces` only when its models loaded.
+pub fn all(thumbnails: ThumbnailSettings, faces: Option<Faces>) -> Vec<Arc<dyn Op>> {
+    let mut ops: Vec<Arc<dyn Op>> = vec![Arc::new(Metadata), Arc::new(Thumbnails(thumbnails))];
+    if let Some(faces) = faces {
+        ops.push(Arc::new(faces));
+    }
+    ops
 }
 
 /// EXIF extraction (`metadata`): core sends only images.
@@ -260,7 +270,7 @@ mod tests {
 
     #[test]
     fn every_op_has_a_distinct_kind() {
-        let kinds: Vec<_> = all(ThumbnailSettings::default())
+        let kinds: Vec<_> = all(ThumbnailSettings::default(), None)
             .iter()
             .map(|op| op.kind())
             .collect();

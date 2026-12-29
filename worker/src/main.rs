@@ -32,7 +32,15 @@ fn main() -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
-    let ops = ops::all(config.thumbnails);
+    // A worker without its face models still serves the other ops.
+    let faces = match ops::Faces::load(&config.faces) {
+        Ok(faces) => Some(faces),
+        Err(e) => {
+            tracing::error!(error = %format!("{e:#}"), "Face models unavailable; not serving faces");
+            None
+        }
+    };
+    let ops = ops::all(config.thumbnails, faces);
     runtime.block_on(client::run(config, ops));
     ExitCode::SUCCESS
 }

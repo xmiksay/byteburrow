@@ -52,16 +52,26 @@ pub struct Config {
     /// back to the real TCP peer address.
     #[serde(default)]
     pub trust_forwarded_headers: bool,
-    /// Minimum cosine similarity for a face to be matched to a known contact.
-    /// The single "is this a known person" threshold shared by the job pipeline
-    /// and the CLI `face_match` tool (see `crate::face_match`).
-    #[serde(default = "defaults::face_match_threshold")]
-    pub face_match_threshold: f32,
+    /// The active face embedding model (`FACE_MODEL`, a known model id;
+    /// default `sface`): its embeddings decide (ADR 0020 decision 3).
+    #[serde(default = "defaults::face_model")]
+    pub face_model: String,
+    /// More models to queue `faces` tasks for, comma-separated
+    /// (`FACE_MODELS`, e.g. `faceonnx-recognition-resnet27` to compare):
+    /// stored and indexed, used once made active.
+    #[serde(default)]
+    pub face_models: String,
+    /// Minimum cosine similarity for a match with the active model; unset =
+    /// the model's default ([`crate::face::default_params`]).
+    #[serde(default)]
+    pub face_match_threshold: Option<f32>,
     /// Minimum gap between the best contact's similarity and the best
-    /// *different* contact's similarity. Rejects ambiguous matches where two
-    /// people are almost equally close. Set to `0.0` to disable the guard.
-    #[serde(default = "defaults::face_match_margin")]
-    pub face_match_margin: f32,
+    /// *different* contact's; unset = the model's default. `0` disables.
+    #[serde(default)]
+    pub face_match_margin: Option<f32>,
+    /// Resolved from the four settings above when the config is loaded.
+    #[serde(skip)]
+    pub face: crate::face::FaceSettings,
     /// Reverse-geocoding URL template for photo locations (#2, `src/geo`).
     /// `{lat}`, `{lng}` and `{key}` are substituted before the request. The
     /// default is the Google Maps Geocoding API format; a self-hosted
@@ -120,11 +130,8 @@ mod defaults {
     pub fn token_length() -> usize {
         32
     }
-    pub fn face_match_threshold() -> f32 {
-        0.8
-    }
-    pub fn face_match_margin() -> f32 {
-        0.05
+    pub fn face_model() -> String {
+        "sface".to_string()
     }
     pub fn ignore_patterns() -> Vec<String> {
         vec![
@@ -213,8 +220,15 @@ impl Config {
     }
 
     fn from_source(env: Environment) -> anyhow::Result<Self> {
-        let config: Self = deserialize_source(env)?;
+        let mut config: Self = deserialize_source(env)?;
         config.validate()?;
+        config.face = crate::face::FaceSettings::resolve(
+            &config.face_model,
+            &config.face_models,
+            config.face_match_threshold,
+            config.face_match_margin,
+        )
+        .context("invalid configuration")?;
         Ok(config)
     }
 

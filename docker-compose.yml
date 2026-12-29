@@ -37,28 +37,5 @@ services:
     depends_on:
       - db
 
-  # Standalone face-embedding microservice (services/face-embed). Nothing in
-  # core calls it since #88; the processing worker will (ADR 0010).
-  # The ONNX model is not part of the repo — place it on the host and point
-  # FACE_EMBED_MODEL_PATH at it (defaults to ./models/recognition_resnet27.onnx).
-  face-embedder:
-    build:
-      context: ./services/face-embed
-    restart: unless-stopped
-    environment:
-      LISTEN_ADDR: 0.0.0.0:8090
-      MODEL_PATH: /models/recognition_resnet27.onnx
-    ports:
-      - "8090:8090"
-    volumes:
-      - ${FACE_EMBED_MODEL_PATH:-./models/recognition_resnet27.onnx}:/models/recognition_resnet27.onnx:ro
-    healthcheck:
-      test: ["CMD", "curl", "-fsS", "http://localhost:8090/health"]
-      interval: 30s
-      timeout: 5s
-      retries: 3
-      # Model load + optimization happens before the listener binds.
-      start_period: 60s
-
 volumes:
   postgres_data:

@@ -9,9 +9,10 @@ use sea_orm::{
 };
 use uuid::Uuid;
 
-use crate::entity::{entry, face_reference, meta, photo, storage, thumbnail};
+use crate::entity::{entry, face, meta, photo, storage, thumbnail};
 
-/// Of `hashes`, delete the per-content data (meta, photo, face_reference,
+/// Of `hashes`, delete the per-content data (meta, photo, faces with their
+/// embeddings,
 /// thumbnail, tasks) of those no entry references any more, in the caller's
 /// transaction (ADR 0011 decision 6). Returns the orphaned hashes that had a
 /// `thumbnail` row, so their files can be removed after commit
@@ -40,8 +41,9 @@ pub(crate) async fn gc_hashes<C: ConnectionTrait>(
         .filter(photo::Column::Hash.is_in(orphans.clone()))
         .exec(db)
         .await?;
-    face_reference::Entity::delete_many()
-        .filter(face_reference::Column::Hash.is_in(orphans.clone()))
+    // `face_embedding` rows go with their face (FK cascade).
+    face::Entity::delete_many()
+        .filter(face::Column::Hash.is_in(orphans.clone()))
         .exec(db)
         .await?;
     #[derive(FromQueryResult)]
@@ -78,7 +80,7 @@ pub(crate) async fn lock_referenced<C: ConnectionTrait>(
 
 /// Re-run the per-content processing of `hash` of the detected
 /// `content_type` (force mode of the per-file hash endpoint): `metadata`,
-/// and `thumbnails` for a thumbnailable type. Re-armed under
+/// and `thumbnails` + `faces` for a thumbnailable type. Re-armed under
 /// [`lock_referenced`], so a GC
 /// that dropped the last reference meanwhile does not leave a task for gone
 /// content.

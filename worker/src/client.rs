@@ -23,7 +23,9 @@ use tokio_tungstenite::tungstenite::{Message, client::IntoClientRequest, http::H
 use tracing::{info, warn};
 use uuid::Uuid;
 
-use crate::api::{Assignment, CoreMessage, Envelope, PROTOCOL_VERSION, WorkerMessage};
+use crate::api::{
+    Assignment, CoreMessage, Envelope, PROTOCOL_VERSION, WorkerMessage, announce_face_models,
+};
 use crate::config::WorkerConfig;
 use crate::http::CoreHttp;
 use crate::ops::{Op, OpError};
@@ -53,6 +55,12 @@ pub async fn run(config: WorkerConfig, ops: Vec<Arc<dyn Op>>) {
         tokio::time::sleep(backoff).await;
         backoff = next_backoff(backoff, config.reconnect_max);
     }
+}
+
+/// The hello's `models`: the face models the ops serve, if any.
+fn announced(ops: &[Arc<dyn Op>]) -> Option<serde_json::Value> {
+    let models: Vec<_> = ops.iter().flat_map(|op| op.models()).collect();
+    (!models.is_empty()).then(|| announce_face_models(&models))
 }
 
 fn next_backoff(current: Duration, max: Duration) -> Duration {
@@ -91,7 +99,7 @@ async fn session(
             ops: ops.iter().map(|op| op.kind().to_string()).collect(),
             capacity: config.capacity,
             worker_version: env!("CARGO_PKG_VERSION").to_string(),
-            models: None,
+            models: announced(ops),
         },
     )
     .await?;

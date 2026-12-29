@@ -5,6 +5,7 @@ mod m20261228_000001_baseline;
 mod m20261228_000002_worker;
 mod m20261228_000003_thumbnail;
 mod m20261228_000004_entry_content_type;
+mod m20261228_000005_face;
 
 pub struct Migrator;
 
@@ -16,6 +17,7 @@ impl MigratorTrait for Migrator {
             Box::new(m20261228_000002_worker::Migration),
             Box::new(m20261228_000003_thumbnail::Migration),
             Box::new(m20261228_000004_entry_content_type::Migration),
+            Box::new(m20261228_000005_face::Migration),
         ]
     }
 }

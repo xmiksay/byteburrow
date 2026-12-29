@@ -17,7 +17,9 @@ use anyhow::{Context, bail};
 use axum::extract::State;
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
 use axum::response::Response;
-use byteburrow_worker::api::{CoreMessage, Envelope, PROTOCOL_VERSION, WorkerMessage};
+use byteburrow_worker::api::{
+    CoreMessage, Envelope, PROTOCOL_VERSION, WorkerMessage, announced_face_models,
+};
 use futures_util::FutureExt;
 use sea_orm::DatabaseConnection;
 use tracing::{info, warn};
@@ -65,14 +67,23 @@ pub(super) async fn ws_handler(
     })
 }
 
-/// The kinds both core hands to workers and this worker runs, and its
-/// capacity, from its hello.
-fn accept_hello(msg: WorkerMessage) -> anyhow::Result<(Vec<&'static str>, u32, String)> {
+/// What a worker's hello offers, as core uses it.
+struct Offer {
+    /// The kinds both core hands to workers and this worker runs (`faces`
+    /// only with at least one known model).
+    kinds: Vec<&'static str>,
+    capacity: u32,
+    version: String,
+    /// Keys of the known face models it serves.
+    face_models: Vec<String>,
+}
+
+fn accept_hello(msg: WorkerMessage) -> anyhow::Result<Offer> {
     let WorkerMessage::Hello {
         ops,
         capacity,
         worker_version,
-        ..
+        models,
     } = msg
     else {
         bail!("the first message must be a hello");
@@ -80,11 +91,21 @@ fn accept_hello(msg: WorkerMessage) -> anyhow::Result<(Vec<&'static str>, u32, S
     if !(1..=MAX_CAPACITY).contains(&capacity) {
         bail!("capacity must be 1–{MAX_CAPACITY}");
     }
+    let face_models: Vec<String> = announced_face_models(models.as_ref())
+        .iter()
+        .map(|m| m.key())
+        .collect();
     let kinds = queue::WORKER_KINDS
         .into_iter()
         .filter(|kind| ops.iter().any(|op| op == kind))
+        .filter(|kind| *kind != queue::KIND_FACES || !face_models.is_empty())
         .collect();
-    Ok((kinds, capacity, worker_version))
+    Ok(Offer {
+        kinds,
+        capacity,
+        version: worker_version,
+        face_models,
+    })
 }
 
 async fn session(
@@ -97,7 +118,12 @@ async fn session(
         .await
         .context("no hello in time")??
         .context("closed before the hello")?;
-    let (kinds, capacity, version) = accept_hello(hello)?;
+    let Offer {
+        kinds,
+        capacity,
+        version,
+        face_models,
+    } = accept_hello(hello)?;
     let Some(registration) = state.workers.register(worker.id).await else {
         // An even newer connection of this worker arrived meanwhile.
         let _ = send_frame(&mut socket, Message::Close(None)).await;
@@ -121,13 +147,15 @@ async fn session(
         },
     )
     .await?;
-    info!(worker = %worker.name, %peer, %version, capacity, ?kinds, "Worker connected");
+    info!(worker = %worker.name, %peer, %version, capacity, ?kinds, ?face_models,
+          "Worker connected");
 
     let session = Session {
         db,
         worker: &worker,
         kinds,
         capacity,
+        face_models,
     };
     // Catch a panic so the leases below are released on every exit path,
     // not left until they expire.
@@ -151,6 +179,7 @@ struct Session<'a> {
     worker: &'a worker::Model,
     kinds: Vec<&'static str>,
     capacity: u32,
+    face_models: Vec<String>,
 }
 
 impl Session<'_> {
@@ -240,7 +269,14 @@ impl Session<'_> {
             if free == 0 {
                 return Ok(());
             }
-            let tasks = queue::claim_for_worker(self.db, &self.kinds, self.worker.id, free).await?;
+            let tasks = queue::claim_for_worker(
+                self.db,
+                &self.kinds,
+                self.worker.id,
+                free,
+                &self.face_models,
+            )
+            .await?;
             if tasks.is_empty() {
                 return Ok(());
             }
@@ -302,28 +338,45 @@ async fn send_frame(socket: &mut WebSocket, frame: Message) -> anyhow::Result<()
 mod tests {
     use super::*;
 
-    fn hello(ops: &[&str], capacity: u32) -> WorkerMessage {
+    fn hello(ops: &[&str], capacity: u32, models: Option<serde_json::Value>) -> WorkerMessage {
         WorkerMessage::Hello {
             ops: ops.iter().map(|s| s.to_string()).collect(),
             capacity,
             worker_version: "1".into(),
-            models: None,
+            models,
         }
     }
 
     #[test]
     fn hello_keeps_only_kinds_core_hands_to_workers() {
-        let (kinds, capacity, _) = accept_hello(hello(&["metadata", "hash", "x"], 3)).unwrap();
-        assert_eq!(kinds, [queue::KIND_METADATA]);
-        assert_eq!(capacity, 3);
-        assert!(accept_hello(hello(&["metadata"], 0)).is_err());
-        assert!(accept_hello(hello(&["metadata"], MAX_CAPACITY + 1)).is_err());
+        let offer = accept_hello(hello(&["metadata", "hash", "x"], 3, None)).unwrap();
+        assert_eq!(offer.kinds, [queue::KIND_METADATA]);
+        assert_eq!(offer.capacity, 3);
+        assert!(accept_hello(hello(&["metadata"], 0, None)).is_err());
+        assert!(accept_hello(hello(&["metadata"], MAX_CAPACITY + 1, None)).is_err());
         assert!(
             accept_hello(WorkerMessage::Heartbeat {
                 task_id: uuid::Uuid::nil()
             })
             .is_err()
         );
+    }
+
+    #[test]
+    fn faces_are_offered_only_with_a_known_model() {
+        let none = accept_hello(hello(&["faces"], 1, None)).unwrap();
+        assert!(none.kinds.is_empty() && none.face_models.is_empty());
+        let unknown = serde_json::json!({"faces": ["arcface/9"]});
+        assert!(
+            accept_hello(hello(&["faces"], 1, Some(unknown)))
+                .unwrap()
+                .kinds
+                .is_empty()
+        );
+        let sface = byteburrow_worker::api::announce_face_models(&[crate::face::SFACE]);
+        let offer = accept_hello(hello(&["faces", "metadata"], 1, Some(sface))).unwrap();
+        assert_eq!(offer.kinds, [queue::KIND_METADATA, queue::KIND_FACES]);
+        assert_eq!(offer.face_models, ["sface/2021dec"]);
     }
 
     #[test]

@@ -34,6 +34,17 @@ pub async fn run(config: crate::config::Config) -> anyhow::Result<()> {
         .await
         .context("failed to run migrations")?;
 
+    // New images get `faces` tasks for every queued model; a model queued
+    // for the first time also gets them for the images already stored.
+    crate::face::set_queued_models(config.face.queued.clone());
+    for model in &config.face.queued {
+        crate::job::queue::enqueue_face_backfill(&db, model)
+            .await
+            .context("queueing the face task backfill")?;
+    }
+    tracing::info!(active = %config.face.active.key(), params = ?config.face.params,
+                   "Face recognition model");
+
     // Rehydrate the in-memory WebDAV lock map from the persisted `dav_lock`
     // table so locks survive a restart (C4 Part C).
     if let Err(e) = crate::web::dav::lock::load_active_locks(&db).await {

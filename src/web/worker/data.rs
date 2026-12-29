@@ -17,6 +17,7 @@ use byteburrow_worker::api::{Envelope, PROTOCOL_VERSION, TaskResult};
 use uuid::Uuid;
 
 use super::WorkerAuth;
+use crate::face::{self, store::Stored};
 use crate::job::metadata::{self, Source};
 use crate::job::queue;
 use crate::storage::thumbnail;
@@ -122,6 +123,31 @@ pub(super) async fn result_handler(
                 metadata::store(&state.db, &task.hash, &exif, Some((id, worker.id)))
                     .await
                     .map_err(|e| internal(format!("storing a worker result: {e:#}")))?
+            }
+            TaskResult::Faces(faces) => {
+                expect_kind(&task, queue::KIND_FACES)?;
+                let model = queue::faces_model(&task.params_key)
+                    .ok_or_else(|| internal("faces task of an unknown model"))?;
+                faces.validate(&model).map_err(bad_request)?;
+                match face::store::store(
+                    &state.db,
+                    &task.hash,
+                    &model,
+                    &faces,
+                    &state.config.face,
+                    (id, worker.id),
+                )
+                .await
+                .map_err(|e| internal(format!("storing worker faces: {e:#}")))?
+                {
+                    Stored::Done => true,
+                    Stored::LeaseLost => false,
+                    // Another model's detection landed first: the retry is
+                    // assigned those faces (409 = retryable).
+                    Stored::Mismatch => {
+                        return Err(conflict("The image's faces changed; retry"));
+                    }
+                }
             }
             TaskResult::Thumbnails { none } => {
                 expect_kind(&task, queue::KIND_THUMBNAILS)?;

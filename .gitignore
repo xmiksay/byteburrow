@@ -1,9 +1,9 @@
 /target
-services/*/target
 /data
 *.log
 .env
-recognition_resnet27.onnx
+# Face model files (#120): downloaded into the worker's cache, never committed.
+*.onnx
 /coverage
 coverage-summary.txt
 .entanglement/

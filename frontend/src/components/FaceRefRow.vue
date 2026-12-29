@@ -22,6 +22,13 @@ const contactName = computed(() => {
   return props.contacts.find((c) => c.id === id)?.name ?? `#${id}`
 })
 
+// The box is normalised to the image (0..1); shown as percentages.
+const box = computed(() => {
+  const { x, y, w, h } = props.face.bbox
+  const pct = (v: number) => Math.round(v * 100)
+  return `${pct(x)},${pct(y)} ${pct(w)}×${pct(h)}%`
+})
+
 // The select's value mirrors the stored label; “Unassigned” clears it.
 const onAssign = (event: Event) => {
   const raw = (event.target as HTMLSelectElement).value
@@ -34,12 +41,10 @@ const onAssign = (event: Event) => {
     <td><span class="mono">#{{ face.id }} · idx {{ face.face_index }}</span></td>
     <td><span class="hash" :title="face.hash">{{ face.hash.slice(0, 12) }}…</span></td>
     <td>
-      <span class="hash">{{ face.bbox_x }},{{ face.bbox_y }} {{ face.bbox_w }}×{{ face.bbox_h }}</span>
+      <span class="hash">{{ box }}</span>
     </td>
     <td>
-      <span class="hash" :title="`${face.model_id}@${face.model_version}, dim ${face.dim}`">
-        {{ face.model_id }}@{{ face.model_version }}
-      </span>
+      <span class="hash" :title="`detection score ${face.score}`">{{ face.score.toFixed(2) }}</span>
     </td>
     <td>
       <select
