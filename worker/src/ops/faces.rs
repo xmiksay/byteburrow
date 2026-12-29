@@ -67,8 +67,9 @@ pub struct Faces {
 }
 
 impl Faces {
-    /// Resolve (download and verify) and load every model; any failure
-    /// means the worker does not serve `faces`.
+    /// Resolve (download and verify) and load the models; a failure of
+    /// YuNet or SFace means the worker does not serve `faces`, the optional
+    /// FaceONNX only drops that model ([`optional_embedder`]).
     pub fn load(settings: &FaceSettings) -> anyhow::Result<Self> {
         let dir = settings
             .model_dir
@@ -78,9 +79,7 @@ impl Faces {
         let yunet = models::resolve(&models::YUNET, dir, settings.detect_model.as_deref(), fetch)?;
         let sface = models::resolve(&models::SFACE, dir, settings.embed_model.as_deref(), fetch)?;
         let mut embedders = vec![Embedder::load(SFACE, &sface)?];
-        if let Some(path) = &settings.faceonnx_model {
-            embedders.push(Embedder::load(FACEONNX, path)?);
-        }
+        embedders.extend(optional_embedder(settings.faceonnx_model.as_deref()));
         Ok(Self {
             detector: Detector::load(&yunet)?,
             embedders,
@@ -175,6 +174,21 @@ impl Faces {
             })
             .collect()
     }
+}
+
+/// The optional FaceONNX embedder at `path`: one that fails to load is
+/// logged and left out, so the required SFace is still served.
+pub fn optional_embedder(path: Option<&Path>) -> Option<Embedder> {
+    let path = path?;
+    Embedder::load(FACEONNX, path)
+        .inspect_err(|e| {
+            tracing::warn!(
+                path = %path.display(),
+                "Not serving {}: {e:#}",
+                FACEONNX.id
+            );
+        })
+        .ok()
 }
 
 /// A detection in pixels as a normalised face, clamped into the image.

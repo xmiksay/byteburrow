@@ -15,6 +15,20 @@ fn raw(bbox: [f32; 4]) -> RawFace {
 }
 
 #[test]
+fn a_broken_optional_model_is_left_out() {
+    assert!(optional_embedder(None).is_none(), "unset: not served");
+    // Beside the test binary, not in /tmp.
+    let exe = std::env::current_exe().expect("exe");
+    let missing = exe.with_file_name(format!("missing-{}.onnx", std::process::id()));
+    assert!(optional_embedder(Some(&missing)).is_none(), "missing file");
+    let junk = exe.with_file_name(format!("junk-{}.onnx", std::process::id()));
+    std::fs::write(&junk, b"not an onnx model").expect("write");
+    let loaded = optional_embedder(Some(&junk));
+    let _ = std::fs::remove_file(&junk);
+    assert!(loaded.is_none(), "unloadable file");
+}
+
+#[test]
 fn detections_are_normalised_into_the_image() {
     let f = normalise(&raw([50.0, 25.0, 100.0, 50.0]), (200, 100));
     assert_eq!(
