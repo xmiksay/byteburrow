@@ -104,7 +104,10 @@ lives — must be fixed so the worker stays context-free.
 - **Task**: worker-only `faces`, one per (image, model) — params key
   `model_id/model_version`, queued for the thumbnail image types, for the
   active model and `FACE_MODELS`; a model queued for the first time gets
-  `face_backfill`, which queues it for every stored image. Core assigns a
+  `face_backfill`, which queues it for every stored image except those
+  another model's done task found no faces in (detection is
+  model-independent — decision 7's "all images with faces", plus the
+  images no model has looked at yet). Core assigns a
   task only to a worker that announced the model (`hello.models`); when the
   image has `face` rows the assignment carries them (decision 7), and a
   result with a different face count is refused (409) so the retry embeds
@@ -116,19 +119,30 @@ lives — must be fixed so the worker stays context-free.
   created on first store with literals from the known-model table only.
   The detector-change carry-over of decision 7 (IoU ≥ 0.5) is not built:
   there is one detector so far.
-- **Matching**: per candidate, Postgres groups the active model's confirmed
-  exemplars by contact (exact cosine — exemplars are few) and returns the
-  best two; `face_match::decide` applies the rule. Thresholds default per
+- **Matching**: per candidate, two kNN lookups through the active model's
+  partial HNSW index (`hnsw.iterative_scan = strict_order`, walking past
+  unconfirmed rows): the nearest confirmed exemplar, and the nearest
+  confirmed exemplar of a different contact — exactly the two inputs
+  `face_match::decide` needs, at O(log exemplars) per candidate instead of
+  a scan of every exemplar (naming a cluster confirms many at once).
+  Approximate like any HNSW search: an exemplar the graph walk misses (or
+  beyond `hnsw.max_scan_tuples`) does not count. Thresholds default per
   model (SFace 0.363 — OpenCV's —, FaceONNX 0.8; margin 0.05);
   `FACE_MATCH_THRESHOLD`/`_MARGIN` override them for the active model. New
   faces are matched in the transaction that stores them.
-- **Clustering**: the `face_cluster` core task (debounced by re-arming one
-  pending task) links each unknown face to its 10 nearest unknown
+- **Clustering**: the `face_cluster` core task links each unknown face to its 10 nearest unknown
   neighbours above the threshold through the HNSW index
   (`hnsw.iterative_scan`), union-find over ids, clusters ≥ 2 stored as
-  `face.cluster_id` (the oldest face's id). API: list clusters, name one
-  (confirms every face the caller may write), remove a face (pinned with no
-  contact).
+  `face.cluster_id` — an opaque id derived (SHA-256) from the oldest face's
+  id, stable while it roots the cluster, never a face id a share recipient
+  could not see otherwise. Debounced: a stored result queues it due in
+  `CLUSTER_DEBOUNCE_SECS` (60 s) and never postpones a pending run, a user
+  decision brings it forward to now. API: list clusters (with a `revision`,
+  a digest of the member ids the caller sees), name one (confirms every
+  face the caller may write; 409 unless the `revision` still matches, so a
+  cluster that grew or merged since it was shown is never confirmed
+  unseen), remove a face (pinned with no contact). `hnsw.iterative_scan`
+  needs pgvector ≥ 0.8 (ADR 0019).
 
 ## Consequences
 

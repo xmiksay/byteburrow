@@ -326,7 +326,8 @@ mod faces;
 mod lease;
 mod worker;
 pub use faces::{
-    enqueue_face_backfill, enqueue_face_cluster, enqueue_face_rematch, enqueue_faces, faces_model,
+    CLUSTER_DEBOUNCE_SECS, enqueue_face_backfill, enqueue_face_cluster, enqueue_face_rematch,
+    enqueue_faces, faces_model,
 };
 pub use lease::{claim, complete, fail, renew};
 pub use worker::{

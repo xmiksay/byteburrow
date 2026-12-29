@@ -2,8 +2,10 @@
 //! confirmed, pinned nor suggested are linked to their nearest unknown
 //! neighbours of the active model (HNSW kNN, similarity ≥ the match
 //! threshold), and the connected components (union-find over the pairs)
-//! of two or more faces become clusters. A cluster's id is its oldest
-//! face's id, so a cluster keeps its id while that face stays in it.
+//! of two or more faces become clusters. A cluster's id is derived from its
+//! oldest face's id ([`cluster_key`]), so a cluster keeps its id while that
+//! face stays in it — without exposing that face's id (which may belong to
+//! a file the caller does not see, #109).
 //!
 //! The kNN runs over the unknown faces in keyset pages of `batch`; only face
 //! ids (never embeddings) are held in core, for the union-find.
@@ -13,6 +15,7 @@ use std::collections::HashMap;
 use sea_orm::{
     ConnectionTrait, DatabaseConnection, DbBackend, FromQueryResult, Statement, TransactionTrait,
 };
+use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
 use super::index::indexed_expr;
@@ -144,7 +147,10 @@ async fn write(
     txn.execute_unprepared("UPDATE face SET cluster_id = NULL WHERE cluster_id IS NOT NULL")
         .await?;
     for chunk in assignments.chunks(WRITE_CHUNK) {
-        let (ids, clusters): (Vec<Uuid>, Vec<Uuid>) = chunk.iter().copied().unzip();
+        let (ids, clusters): (Vec<Uuid>, Vec<Uuid>) = chunk
+            .iter()
+            .map(|&(f, root)| (f, cluster_key(root)))
+            .unzip();
         txn.execute_raw(Statement::from_sql_and_values(
             DbBackend::Postgres,
             "UPDATE face SET cluster_id = v.c FROM unnest($1::uuid[], $2::uuid[]) AS v(id, c) \
@@ -155,6 +161,18 @@ async fn write(
         .await?;
     }
     txn.commit().await
+}
+
+/// The opaque id of the cluster rooted at face `root`: stable while that
+/// face roots it, but not the face's id (nor its UUIDv7 timestamp).
+pub fn cluster_key(root: Uuid) -> Uuid {
+    let digest = Sha256::new()
+        .chain_update(b"byteburrow face cluster\0")
+        .chain_update(root.as_bytes())
+        .finalize();
+    let mut bytes = [0u8; 16];
+    bytes.copy_from_slice(&digest[..16]);
+    uuid::Builder::from_custom_bytes(bytes).into_uuid()
 }
 
 /// Union-find over face ids; a component is named by its smallest id (the
@@ -225,5 +243,14 @@ mod tests {
                 (id(9), id(3)),
             ]
         );
+    }
+
+    #[test]
+    fn a_cluster_key_is_stable_and_hides_its_root() {
+        let root = Uuid::now_v7();
+        assert_eq!(cluster_key(root), cluster_key(root));
+        assert_ne!(cluster_key(root), root);
+        assert_ne!(cluster_key(root), cluster_key(Uuid::now_v7()));
+        assert_eq!(cluster_key(root).get_version_num(), 8);
     }
 }

@@ -66,11 +66,11 @@ export const faceService = {
   },
 
   /** Confirm every face of a cluster (that the caller may change) as `contactId`. */
-  nameCluster(id: string, contactId: string): Promise<NameClusterResponse> {
+  nameCluster(id: string, contactId: string, revision: string): Promise<NameClusterResponse> {
     return unwrap(
       client.POST('/api/face/clusters/{id}/name', {
         params: { path: { id } },
-        body: { contact_id: contactId },
+        body: { contact_id: contactId, revision },
       }),
     )
   },

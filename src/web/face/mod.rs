@@ -143,7 +143,7 @@ async fn queue_followups(state: &AppState, rematch: bool) -> Result<(), ApiError
     if rematch {
         queue::enqueue_face_rematch(&state.db).await?;
     }
-    queue::enqueue_face_cluster(&state.db).await?;
+    queue::enqueue_face_cluster(&state.db, 0).await?;
     queue::wake();
     Ok(())
 }

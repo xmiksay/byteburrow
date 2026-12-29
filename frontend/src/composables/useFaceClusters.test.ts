@@ -20,6 +20,7 @@ const face = (n: number, cluster: string): FaceRef => ({
 const cluster = (n: number, size: number, sample = size): FaceCluster => ({
   id: uuid(n),
   size,
+  revision: `rev-${n}-${size}`,
   faces: Array.from({ length: sample }, (_, i) => face(n * 100 + i, uuid(n))),
 })
 
@@ -67,7 +68,7 @@ describe('useFaceClusters', () => {
       .mockResolvedValue({ contact_id: CONTACT, named: 3 })
 
     expect(await c.name(a, CONTACT)).toBe(3)
-    expect(nameMock).toHaveBeenCalledWith(a.id, CONTACT)
+    expect(nameMock).toHaveBeenCalledWith(a.id, CONTACT, a.revision)
     expect(c.clusters.value.map((x) => x.id)).toEqual([uuid(2)])
     expect(c.total.value).toBe(1)
     expect(c.busyId.value).toBeNull()
@@ -84,50 +85,57 @@ describe('useFaceClusters', () => {
 
     expect(await c.nameAsNew(a, '  Alice ')).toEqual(created)
     expect(create).toHaveBeenCalledWith({ name: 'Alice' })
-    expect(nameMock).toHaveBeenCalledWith(a.id, CONTACT)
+    expect(nameMock).toHaveBeenCalledWith(a.id, CONTACT, a.revision)
     expect(c.clusters.value).toEqual([])
   })
 
-  it('keeps the cluster and clears busy when naming fails', async () => {
+  it('keeps the cluster, reloads and clears busy when naming fails', async () => {
     const a = cluster(1, 2)
-    const { c } = await loaded([a])
+    const { c, list } = await loaded([a])
     vi.spyOn(faceService, 'nameCluster').mockRejectedValue(new Error('403'))
 
     await expect(c.name(a, CONTACT)).rejects.toThrow('403')
+    expect(list).toHaveBeenCalledTimes(2)
     expect(c.clusters.value).toHaveLength(1)
     expect(c.busyId.value).toBeNull()
   })
 
-  it('removes a face from the sample and shrinks the cluster', async () => {
+  it('reloads a cluster that changed since it was listed, for its new revision', async () => {
+    const a = cluster(1, 2)
+    const { c, list } = await loaded([a])
+    vi.spyOn(faceService, 'nameCluster').mockRejectedValue(new Error('The cluster changed'))
+    const grown = cluster(1, 3)
+    list.mockResolvedValue(page([grown]))
+
+    await expect(c.name(a, CONTACT)).rejects.toThrow('changed')
+    expect(c.clusters.value[0]!.revision).toBe(grown.revision)
+    expect(c.clusters.value[0]!.size).toBe(3)
+  })
+
+  it('removes a face and reloads the cluster for its new revision', async () => {
     const a = cluster(1, 3)
-    const { c } = await loaded([a])
+    const { c, list } = await loaded([a])
     const remove = vi.spyOn(faceService, 'removeFromCluster').mockResolvedValue(a.faces[0]!)
+    const shrunk = { ...cluster(1, 2), faces: a.faces.slice(1) }
+    list.mockResolvedValue(page([shrunk]))
 
     await c.removeFace(a, a.faces[0]!.id)
     expect(remove).toHaveBeenCalledWith(a.id, a.faces[0]!.id)
+    expect(list).toHaveBeenCalledTimes(2)
     expect(c.clusters.value[0]!.size).toBe(2)
+    expect(c.clusters.value[0]!.revision).toBe(shrunk.revision)
     expect(c.clusters.value[0]!.faces.map((f) => f.id)).toEqual([a.faces[1]!.id, a.faces[2]!.id])
   })
 
-  it('drops a cluster whose last face is removed', async () => {
-    const a = cluster(1, 1)
-    const { c } = await loaded([a, cluster(2, 2)])
+  it('drops a cluster left with a single face, without reloading', async () => {
+    const a = cluster(1, 2)
+    const { c, list } = await loaded([a, cluster(2, 2)])
     vi.spyOn(faceService, 'removeFromCluster').mockResolvedValue(a.faces[0]!)
 
     await c.removeFace(a, a.faces[0]!.id)
     expect(c.clusters.value.map((x) => x.id)).toEqual([uuid(2)])
     expect(c.total.value).toBe(1)
-  })
-
-  it('refetches when the shown sample runs out but the cluster has more faces', async () => {
-    const a = cluster(1, 5, 1)
-    const { c, list } = await loaded([a])
-    vi.spyOn(faceService, 'removeFromCluster').mockResolvedValue(a.faces[0]!)
-    list.mockResolvedValue(page([cluster(1, 4)]))
-
-    await c.removeFace(a, a.faces[0]!.id)
-    expect(list).toHaveBeenCalledTimes(2)
-    expect(c.clusters.value[0]!.size).toBe(4)
+    expect(list).toHaveBeenCalledTimes(1)
   })
 
   it('refills from the server once the page is emptied but more remain', async () => {

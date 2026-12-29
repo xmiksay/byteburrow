@@ -412,7 +412,7 @@
           "content": {
             "application/json": {
               "schema": {
-                "$ref": "#/components/schemas/ConfirmFaceRequest"
+                "$ref": "#/components/schemas/NameClusterRequest"
               }
             }
           },
@@ -430,7 +430,7 @@
             }
           },
           "400": {
-            "description": "No or unknown contact",
+            "description": "Unknown contact",
             "content": {
               "application/json": {
                 "schema": {
@@ -451,6 +451,16 @@
           },
           "404": {
             "description": "Cluster not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The cluster changed since it was listed",
             "content": {
               "application/json": {
                 "schema": {
@@ -4560,6 +4570,7 @@
         "required": [
           "id",
           "size",
+          "revision",
           "faces"
         ],
         "properties": {
@@ -4573,6 +4584,10 @@
           "id": {
             "type": "string",
             "format": "uuid"
+          },
+          "revision": {
+            "type": "string",
+            "description": "Its membership as listed; naming it requires this value."
           },
           "size": {
             "type": "integer",
@@ -5216,6 +5231,24 @@
           }
         }
       },
+      "NameClusterRequest": {
+        "type": "object",
+        "description": "Name a cluster as a contact.",
+        "required": [
+          "contact_id",
+          "revision"
+        ],
+        "properties": {
+          "contact_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "revision": {
+            "type": "string",
+            "description": "The cluster's `revision` from the list the decision was made on."
+          }
+        }
+      },
       "NameClusterResponse": {
         "type": "object",
         "description": "How many faces naming a cluster confirmed.",
@@ -5323,6 +5356,7 @@
               "required": [
                 "id",
                 "size",
+                "revision",
                 "faces"
               ],
               "properties": {
@@ -5336,6 +5370,10 @@
                 "id": {
                   "type": "string",
                   "format": "uuid"
+                },
+                "revision": {
+                  "type": "string",
+                  "description": "Its membership as listed; naming it requires this value."
                 },
                 "size": {
                   "type": "integer",

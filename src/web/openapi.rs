@@ -133,6 +133,7 @@ use utoipa::{
             face::FaceResponse,
             face::FaceBox,
             face::clusters::ClusterResponse,
+            face::clusters::NameClusterRequest,
             face::clusters::NameClusterResponse,
             Page<face::clusters::ClusterResponse>,
             face::contacts::CreateContactRequest,

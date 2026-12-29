@@ -91,7 +91,7 @@ pub async fn complete<C: ConnectionTrait>(db: &C, task: &task::Model) -> Result<
             "UPDATE task SET \
              status = CASE WHEN attempts = $3 AND attempts > 0 THEN 'done' ELSE 'pending' END, \
              next_attempt_at = CASE WHEN attempts = $3 AND attempts > 0 \
-                 THEN next_attempt_at ELSE now() END, \
+                 THEN next_attempt_at ELSE GREATEST(next_attempt_at, now()) END, \
              lease_until = NULL, last_error = NULL \
          WHERE id = $1 AND status = 'leased' AND lease_until = $2",
             [
@@ -119,7 +119,8 @@ pub async fn fail<C: ConnectionTrait>(
         "UPDATE task SET \
              status = CASE WHEN attempts <> $7 OR attempts = 0 OR ($3 AND attempts < $4) \
                  THEN 'pending' ELSE 'failed' END, \
-             next_attempt_at = CASE WHEN attempts <> $7 OR attempts = 0 THEN now() \
+             next_attempt_at = CASE WHEN attempts <> $7 OR attempts = 0 \
+                 THEN GREATEST(next_attempt_at, now()) \
                  ELSE now() + make_interval(secs => $5::double precision) END, \
              lease_until = NULL, last_error = $2 \
          WHERE id = $1 AND status = 'leased' AND lease_until = $6",

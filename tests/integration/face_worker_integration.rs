@@ -325,3 +325,51 @@ fn a_faces_result_is_stored_matched_indexed_and_reused_by_a_second_model() {
         let _ = std::fs::remove_dir_all(root);
     });
 }
+
+/// A new model's backfill (ADR 0020 decision 7) queues the images with
+/// faces and those no model has looked at, but not the images another
+/// model already found no faces in.
+#[test]
+fn a_backfill_skips_images_known_to_have_no_faces() {
+    runtime().block_on(async {
+        let (_scratch, db) = common::face::scratch().await;
+        let owner = make_user(&db, "fw_backfill", "pw").await;
+        let (stor, _root) = make_storage(&db, &owner).await;
+        let storage = Storage::new(stor);
+        let mut hashes = Vec::new();
+        for name in ["empty", "people", "new"] {
+            let bytes = common::image::bmp(8, 8, format!("{name}{}", uniq()).as_bytes());
+            storage
+                .put_bytes(&db, &format!("{name}.bmp"), &bytes)
+                .await
+                .expect("put");
+            hashes.push(Sha256::digest(&bytes).to_vec());
+        }
+        let (empty, people, new) = (&hashes[0], &hashes[1], &hashes[2]);
+        for hash in [empty, people] {
+            db.execute_raw(Statement::from_sql_and_values(
+                DbBackend::Postgres,
+                "UPDATE task SET status = 'done' WHERE hash = $1 AND kind = 'faces'",
+                [hash.clone().into()],
+            ))
+            .await
+            .expect("done");
+        }
+        insert(&db, people, 0, State::default()).await;
+
+        byteburrow::face::backfill::enqueue_all(&db, &FACEONNX)
+            .await
+            .expect("backfill");
+        let queued = task::Entity::find()
+            .filter(task::Column::Kind.eq(queue::KIND_FACES))
+            .filter(task::Column::ParamsKey.eq(FACEONNX.key()))
+            .all(&db)
+            .await
+            .expect("tasks");
+        let mut got: Vec<&Vec<u8>> = queued.iter().map(|t| &t.hash).collect();
+        got.sort();
+        let mut want = vec![people, new];
+        want.sort();
+        assert_eq!(got, want);
+    });
+}

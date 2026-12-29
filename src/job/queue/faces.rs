@@ -2,7 +2,7 @@
 //! the worker, and core's `face_rematch`, `face_cluster` and
 //! `face_backfill`.
 
-use sea_orm::{ConnectionTrait, DbErr};
+use sea_orm::{ConnectionTrait, DbBackend, DbErr, Statement};
 use serde_json::json;
 
 use super::{
@@ -42,10 +42,37 @@ pub async fn enqueue_face_rematch<C: ConnectionTrait>(db: &C) -> Result<(), DbEr
     enqueue(db, &[], KIND_FACE_REMATCH, json!({}), "", OnExisting::Rearm).await
 }
 
-/// Queue the unknown-face clustering — debounced like the re-match: many
-/// new faces while it is pending queue one run.
-pub async fn enqueue_face_cluster<C: ConnectionTrait>(db: &C) -> Result<(), DbErr> {
-    enqueue(db, &[], KIND_FACE_CLUSTER, json!({}), "", OnExisting::Rearm).await
+/// How long stored results wait for the clustering: a burst of results (an
+/// import, a model backfill) queues one pass after it, not a pass each.
+pub const CLUSTER_DEBOUNCE_SECS: i64 = 60;
+
+/// Queue the unknown-face clustering, due in `delay_secs` (0 after a user
+/// decision, [`CLUSTER_DEBOUNCE_SECS`] after new faces). A pending run is
+/// never postponed — only brought forward — so a steady stream of results
+/// still clusters every `delay_secs`; a running one is marked for a re-run,
+/// due `delay_secs` after this call (like [`OnExisting::Rearm`]).
+pub async fn enqueue_face_cluster<C: ConnectionTrait>(
+    db: &C,
+    delay_secs: i64,
+) -> Result<(), DbErr> {
+    db.execute_raw(Statement::from_sql_and_values(
+        DbBackend::Postgres,
+        "INSERT INTO task (id, hash, kind, params, params_key, next_attempt_at) \
+         VALUES ($1, '', $2, '{}', '', now() + make_interval(secs => $3::double precision)) \
+         ON CONFLICT (hash, kind, params_key) DO UPDATE SET attempts = 0, last_error = NULL, \
+         next_attempt_at = CASE WHEN task.status = 'pending' \
+             THEN LEAST(task.next_attempt_at, EXCLUDED.next_attempt_at) \
+             ELSE EXCLUDED.next_attempt_at END, \
+         status = CASE WHEN task.status = 'leased' THEN 'leased' ELSE 'pending' END, \
+         lease_until = CASE WHEN task.status = 'leased' THEN task.lease_until END",
+        [
+            crate::entity::new_id().into(),
+            KIND_FACE_CLUSTER.into(),
+            delay_secs.max(0).into(),
+        ],
+    ))
+    .await?;
+    Ok(())
 }
 
 /// Queue the backfill of `model`'s `faces` tasks — once per model: a done

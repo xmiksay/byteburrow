@@ -1,6 +1,8 @@
 // State of the "Who is this?" screen: one page of unknown-face clusters and the
 // decisions on them. Decided clusters leave the list at once; the server
-// re-matches and re-clusters in the background (ADR 0020).
+// re-matches and re-clusters in the background (ADR 0020). Naming sends the
+// cluster's listed `revision`: a cluster that changed since is refused (409),
+// so the page is reloaded after a failed naming and after a removal.
 import { ref } from 'vue'
 import { faceService } from '../services/face'
 import { errorMessage } from '../utils/errors'
@@ -56,38 +58,45 @@ export function useFaceClusters() {
     }
   }
 
-  /** Confirm the cluster's faces as `contactId`; returns how many were named. */
-  const name = (cluster: FaceCluster, contactId: string) =>
-    busy(cluster.id, async () => {
-      const { named } = await faceService.nameCluster(cluster.id, contactId)
+  // Name the cluster as `contactId`; on failure (it may have changed since it
+  // was listed) the page is reloaded before the error goes on.
+  const confirmAs = async (cluster: FaceCluster, contactId: string) => {
+    try {
+      const { named } = await faceService.nameCluster(cluster.id, contactId, cluster.revision)
       drop(cluster.id)
       await refillIfEmpty()
       return named
-    })
+    } catch (err: unknown) {
+      await load()
+      throw err
+    }
+  }
+
+  /** Confirm the cluster's faces as `contactId`; returns how many were named. */
+  const name = (cluster: FaceCluster, contactId: string) =>
+    busy(cluster.id, () => confirmAs(cluster, contactId))
 
   /** Create a contact called `contactName` and name the cluster after it. */
   const nameAsNew = (cluster: FaceCluster, contactName: string) =>
     busy(cluster.id, async (): Promise<Contact> => {
       const contact = await faceService.createContact({ name: contactName.trim() })
-      await faceService.nameCluster(cluster.id, contact.id)
-      drop(cluster.id)
-      await refillIfEmpty()
+      await confirmAs(cluster, contact.id)
       return contact
     })
 
-  /** Take one face out of the cluster ("not this person"). */
+  /**
+   * Take one face out of the cluster ("not this person"). A single face left
+   * is no group: it leaves the list (the server dissolves it on its next
+   * clustering); otherwise the page is reloaded for the new revision.
+   */
   const removeFace = (cluster: FaceCluster, faceId: string) =>
     busy(cluster.id, async () => {
       await faceService.removeFromCluster(cluster.id, faceId)
-      const faces = cluster.faces.filter((f) => f.id !== faceId)
-      const size = cluster.size - 1
-      if (size <= 0) {
+      if (cluster.size - 1 < 2) {
         drop(cluster.id)
         await refillIfEmpty()
-      } else if (faces.length === 0) {
-        await load()
       } else {
-        clusters.value = clusters.value.map((c) => (c.id === cluster.id ? { ...c, faces, size } : c))
+        await load()
       }
     })
 

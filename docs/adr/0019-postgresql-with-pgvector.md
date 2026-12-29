@@ -19,8 +19,10 @@ cannot afford. `pgvector` does it in SQL with an HNSW index.
 
 ## Decision
 
-1. **`pgvector` is required.** A migration runs `CREATE EXTENSION IF NOT
-   EXISTS vector`; startup fails with a clear error if it is missing.
+1. **`pgvector` ≥ 0.8 is required.** A migration runs `CREATE EXTENSION IF
+   NOT EXISTS vector`; startup fails with a clear error if it is missing.
+   0.8 brings `hnsw.iterative_scan`, which the face matching and clustering
+   (#120) rely on to search an index past filtered-out rows.
 2. **One code path**: vector search is always SQL; no in-core brute-force
    fallback, no runtime detection.
 3. **The database is a network service.** The core reaches it only through

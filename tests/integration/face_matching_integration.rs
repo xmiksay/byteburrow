@@ -6,7 +6,7 @@
 
 use crate::common;
 
-use byteburrow::face::cluster::cluster;
+use byteburrow::face::cluster::{cluster, cluster_key};
 use byteburrow::face::matching::{Selection, decisions, rematch};
 use byteburrow::face::{FACEONNX, SFACE};
 use byteburrow::face_match::{Exemplar, MatchParams, match_embedding};
@@ -347,8 +347,8 @@ fn clustering_links_unknown_neighbours_in_batches() {
             for id in ids.iter() {
                 assert_eq!(
                     reload(&db, *id).await.cluster_id,
-                    Some(ids[0]),
-                    "named by its oldest face"
+                    Some(cluster_key(ids[0])),
+                    "named after its oldest face"
                 );
             }
         }
@@ -369,7 +369,70 @@ fn clustering_links_unknown_neighbours_in_batches() {
             (1, 2, 7),
             "{out}"
         );
-        assert_eq!(reload(&db, b[0]).await.cluster_id, Some(b[0]));
+        assert_eq!(reload(&db, b[0]).await.cluster_id, Some(cluster_key(b[0])));
         assert_eq!(reload(&db, b[3]).await.cluster_id, None);
+    });
+}
+
+/// Seconds until the `face_cluster` task is due, and its status.
+async fn cluster_due(db: &DatabaseConnection) -> (f64, String) {
+    let row = db
+        .query_one_raw(Statement::from_string(
+            DbBackend::Postgres,
+            "SELECT extract(epoch FROM next_attempt_at - now())::float8 AS secs, status \
+             FROM task WHERE kind = 'face_cluster'",
+        ))
+        .await
+        .expect("query")
+        .expect("task");
+    (
+        row.try_get("", "secs").expect("secs"),
+        row.try_get("", "status").expect("status"),
+    )
+}
+
+#[test]
+fn stored_results_debounce_the_clustering_and_decisions_bring_it_forward() {
+    use byteburrow::job::queue::{
+        CLUSTER_DEBOUNCE_SECS, KIND_FACE_CLUSTER, claim, complete, enqueue_face_cluster,
+    };
+    runtime().block_on(async {
+        let (_scratch, db) = scratch().await;
+        let debounce = CLUSTER_DEBOUNCE_SECS as f64;
+        enqueue_face_cluster(&db, CLUSTER_DEBOUNCE_SECS)
+            .await
+            .expect("enqueue");
+        let (first, _) = cluster_due(&db).await;
+        assert!(first > debounce - 5.0, "due after the burst: {first}");
+        assert!(
+            claim(&db, &[KIND_FACE_CLUSTER], None, 10)
+                .await
+                .expect("claim")
+                .is_empty(),
+            "not due yet"
+        );
+        // More results while it is pending never postpone it.
+        enqueue_face_cluster(&db, CLUSTER_DEBOUNCE_SECS * 10)
+            .await
+            .expect("enqueue");
+        let (again, _) = cluster_due(&db).await;
+        assert!(again <= first, "{again} > {first}");
+        // A user decision brings it forward.
+        enqueue_face_cluster(&db, 0).await.expect("enqueue");
+        let (now, _) = cluster_due(&db).await;
+        assert!(now <= 0.5, "{now}");
+        let task = claim(&db, &[KIND_FACE_CLUSTER], None, 10)
+            .await
+            .expect("claim")
+            .pop()
+            .expect("due");
+        // A result arriving while it runs re-arms it after the debounce.
+        enqueue_face_cluster(&db, CLUSTER_DEBOUNCE_SECS)
+            .await
+            .expect("enqueue");
+        assert!(complete(&db, &task).await.expect("complete"));
+        let (after, status) = cluster_due(&db).await;
+        assert_eq!(status, "pending");
+        assert!(after > debounce - 5.0, "the re-run waits: {after}");
     });
 }

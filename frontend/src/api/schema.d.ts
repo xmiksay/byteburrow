@@ -1066,6 +1066,8 @@ export interface components {
             faces: components["schemas"]["FaceResponse"][];
             /** Format: uuid */
             id: string;
+            /** @description Its membership as listed; naming it requires this value. */
+            revision: string;
             /**
              * Format: int64
              * @description Faces in the cluster the caller sees.
@@ -1333,6 +1335,13 @@ export interface components {
             keywords: string[];
             tags: string[];
         };
+        /** @description Name a cluster as a contact. */
+        NameClusterRequest: {
+            /** Format: uuid */
+            contact_id: string;
+            /** @description The cluster's `revision` from the list the decision was made on. */
+            revision: string;
+        };
         /** @description How many faces naming a cluster confirmed. */
         NameClusterResponse: {
             /** Format: uuid */
@@ -1386,6 +1395,8 @@ export interface components {
                 faces: components["schemas"]["FaceResponse"][];
                 /** Format: uuid */
                 id: string;
+                /** @description Its membership as listed; naming it requires this value. */
+                revision: string;
                 /**
                  * Format: int64
                  * @description Faces in the cluster the caller sees.
@@ -2135,7 +2146,7 @@ export interface operations {
         };
         requestBody: {
             content: {
-                "application/json": components["schemas"]["ConfirmFaceRequest"];
+                "application/json": components["schemas"]["NameClusterRequest"];
             };
         };
         responses: {
@@ -2148,7 +2159,7 @@ export interface operations {
                     "application/json": components["schemas"]["NameClusterResponse"];
                 };
             };
-            /** @description No or unknown contact */
+            /** @description Unknown contact */
             400: {
                 headers: {
                     [name: string]: unknown;
@@ -2168,6 +2179,15 @@ export interface operations {
             };
             /** @description Cluster not found */
             404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description The cluster changed since it was listed */
+            409: {
                 headers: {
                     [name: string]: unknown;
                 };

@@ -84,7 +84,7 @@ pub async fn store(
             apply(&txn, &decided, false).await?;
             cluster = decided.iter().any(|d| d.decided.is_none());
             if cluster {
-                queue::enqueue_face_cluster(&txn).await?;
+                queue::enqueue_face_cluster(&txn, queue::CLUSTER_DEBOUNCE_SECS).await?;
             }
         }
         if !ids.is_empty() {

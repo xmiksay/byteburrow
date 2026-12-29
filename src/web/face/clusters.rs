@@ -2,14 +2,19 @@
 //! at once — every face of the cluster the caller may change becomes a
 //! confirmed exemplar of the contact — or thinned out by removing a face
 //! that does not belong (pinned as "not a known person").
+//!
+//! Clusters are recomputed in the background, so a name request carries
+//! the `revision` (a digest of the member ids the caller saw listed) and
+//! is refused with 409 once the cluster's membership changed — a cluster
+//! that grew or merged since is never confirmed wholesale unseen.
 
-use super::{ConfirmFaceRequest, FACE_HASH, FaceResponse, queue_followups, writable_face};
+use super::{FACE_HASH, FaceResponse, queue_followups, writable_face};
 use crate::auth::Auth;
 use crate::entity::face;
 use crate::face::sync_face_meta;
 use crate::web::access::ContentAccess;
 use crate::web::{
-    ApiError, AppState, ErrorResponse, MessageResponse, Page, Pagination, bad_request, forbidden,
+    ApiError, AppState, ErrorResponse, MessageResponse, Page, Pagination, conflict, forbidden,
     message, not_found, require_admin, require_contact_exists,
 };
 use axum::{
@@ -31,12 +36,18 @@ use uuid::Uuid;
 /// Most sample faces per cluster.
 const MAX_SAMPLE: u64 = 12;
 
+/// A cluster's revision: a digest of the ids of its members the caller
+/// sees (change detection, not security).
+const REVISION: &str = r#"md5(string_agg("face"."id"::text, ',' ORDER BY "face"."id"))"#;
+
 /// A cluster of unknown faces, as far as the caller sees it.
 #[derive(Debug, Serialize, utoipa::ToSchema)]
 pub struct ClusterResponse {
     pub id: Uuid,
     /// Faces in the cluster the caller sees.
     pub size: i64,
+    /// Its membership as listed; naming it requires this value.
+    pub revision: String,
     /// Some of them, oldest first.
     pub faces: Vec<FaceResponse>,
 }
@@ -51,6 +62,14 @@ pub struct ClusterQuery {
     pub per_page: Option<u64>,
     /// Sample faces per cluster (default 6, at most 12).
     pub sample: Option<u64>,
+}
+
+/// Name a cluster as a contact.
+#[derive(Debug, Deserialize, utoipa::ToSchema)]
+pub struct NameClusterRequest {
+    pub contact_id: Uuid,
+    /// The cluster's `revision` from the list the decision was made on.
+    pub revision: String,
 }
 
 /// How many faces naming a cluster confirmed.
@@ -82,6 +101,7 @@ pub(super) async fn list_clusters_handler(
         .select_only()
         .column(face::Column::ClusterId)
         .column_as(Expr::cust("COUNT(*)"), "size")
+        .column_as(Expr::cust(REVISION), "revision")
         .filter(face::Column::ClusterId.is_not_null())
         .group_by(face::Column::ClusterId)
         .order_by_desc(Expr::cust("COUNT(*)"))
@@ -94,17 +114,18 @@ pub(super) async fn list_clusters_handler(
         per_page: query.per_page,
     };
     let paginator = sizes
-        .into_tuple::<(Uuid, i64)>()
+        .into_tuple::<(Uuid, i64, String)>()
         .paginate(&state.db, pagination.per_page());
     let total = paginator.num_items().await?;
     let page = paginator.fetch_page(pagination.page_index()).await?;
     let sample = query.sample.unwrap_or(6).clamp(1, MAX_SAMPLE);
     let mut items = Vec::with_capacity(page.len());
-    for (id, size) in page {
+    for (id, size, revision) in page {
         let faces = visible(&mut access, &state, id, Some(sample), false).await?;
         items.push(ClusterResponse {
             id,
             size,
+            revision,
             faces: faces.into_iter().map(FaceResponse::from).collect(),
         });
     }
@@ -144,12 +165,13 @@ async fn visible(
     path = "/api/face/clusters/{id}/name",
     tag = "face",
     params(("id" = Uuid, Path, description = "Cluster ID")),
-    request_body = ConfirmFaceRequest,
+    request_body = NameClusterRequest,
     responses(
         (status = 200, description = "Faces confirmed, re-match queued", body = NameClusterResponse),
-        (status = 400, description = "No or unknown contact", body = ErrorResponse),
+        (status = 400, description = "Unknown contact", body = ErrorResponse),
         (status = 403, description = "No write access to any of its faces", body = ErrorResponse),
         (status = 404, description = "Cluster not found", body = ErrorResponse),
+        (status = 409, description = "The cluster changed since it was listed", body = ErrorResponse),
     ),
     security(("bearer" = []))
 )]
@@ -157,13 +179,28 @@ pub(super) async fn name_cluster_handler(
     auth: Auth,
     Path(id): Path<Uuid>,
     State(state): State<Arc<AppState>>,
-    Json(payload): Json<ConfirmFaceRequest>,
+    Json(payload): Json<NameClusterRequest>,
 ) -> Result<Json<NameClusterResponse>, ApiError> {
-    let contact_id = payload
-        .contact_id
-        .ok_or_else(|| bad_request("Name a cluster with a contact_id"))?;
+    let contact_id = payload.contact_id;
     require_contact_exists(contact_id, &state.db).await?;
     let mut access = ContentAccess::load(&auth, &state.db).await?;
+    let mut current = face::Entity::find()
+        .select_only()
+        .column_as(Expr::cust(REVISION), "revision")
+        .filter(face::Column::ClusterId.eq(id));
+    if let Some(f) = access.hash_filter(FACE_HASH, false) {
+        current = current.filter(f);
+    }
+    let current = current
+        .into_tuple::<Option<String>>()
+        .one(&state.db)
+        .await?
+        .flatten();
+    if current.is_some_and(|r| r != payload.revision) {
+        return Err(conflict(
+            "The cluster changed since it was listed; reload it",
+        ));
+    }
     let writable = visible(&mut access, &state, id, None, true).await?;
     if writable.is_empty() {
         return Err(
@@ -177,6 +214,8 @@ pub(super) async fn name_cluster_handler(
             },
         );
     }
+    // The revision check and this update are not one snapshot; the window
+    // is milliseconds, against the minutes between listing and naming.
     let ids: Vec<Uuid> = writable.iter().map(|f| f.id).collect();
     let res = state
         .db

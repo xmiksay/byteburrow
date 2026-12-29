@@ -1,20 +1,26 @@
 //! Matching in SQL (ADR 0020 decisions 4, 5): for each machine-decided face
-//! (not confirmed, not pinned) of the active model, Postgres returns the
-//! two contacts whose nearest *confirmed* exemplar of the same model is
-//! closest (exact cosine over the model's exemplars — confirmed faces are
-//! few); [`crate::face_match::decide`] makes the call. A suggestion sets
-//! `contact_id` with `confirmed = false` and takes the face out of its
-//! cluster.
+//! (not confirmed, not pinned) of the active model, Postgres finds the
+//! nearest *confirmed* exemplar of the same model, then the nearest one of
+//! a different contact — two kNN lookups through the model's partial HNSW
+//! index (an iterative scan walks past the unconfirmed rows), so a pass
+//! costs O(candidates × log exemplars), not a scan of every exemplar per
+//! candidate. [`crate::face_match::decide`] makes the call on those two. A
+//! suggestion sets `contact_id` with `confirmed = false` and takes the face
+//! out of its cluster.
 //!
 //! The re-match runs over the candidates in keyset pages of `batch` faces,
 //! so memory stays bounded by the batch whatever the library size.
 
 use std::collections::BTreeSet;
 
-use sea_orm::{ConnectionTrait, DatabaseConnection, DbBackend, DbErr, FromQueryResult, Statement};
+use sea_orm::{
+    ConnectionTrait, DatabaseConnection, DbBackend, DbErr, FromQueryResult, Statement,
+    TransactionSession, TransactionTrait,
+};
 use uuid::Uuid;
 
-use super::{FaceModel, sync_face_meta};
+use super::index::indexed_expr;
+use super::{FaceModel, model_literals, sync_face_meta};
 use crate::face_match::{FaceMatch, MatchParams, decide};
 
 /// Which candidates to decide.
@@ -36,88 +42,99 @@ pub struct Decision {
     pub decided: Option<FaceMatch>,
 }
 
-const CANDIDATES: &str = "\
-WITH q AS (
-    SELECT f.id, f.hash, f.contact_id, e.embedding
-    FROM face f
-    JOIN face_embedding e ON e.face_id = f.id AND e.model_id = $1 AND e.model_version = $2
-    WHERE NOT f.confirmed AND NOT f.pinned
-      AND ($3::uuid[] IS NULL OR f.id = ANY($3))
-      AND ($4::uuid IS NULL OR f.id > $4)
-    ORDER BY f.id
-    LIMIT $5
-)
-SELECT q.id AS face_id, q.hash, q.contact_id AS current, b.contact_id AS best, b.sim
-FROM q
-LEFT JOIN LATERAL (
-    SELECT x.contact_id, max(1 - (xe.embedding <=> q.embedding))::real AS sim
-    FROM face_embedding xe
-    JOIN face x ON x.id = xe.face_id
-    WHERE xe.model_id = $1 AND xe.model_version = $2
-      AND x.confirmed AND x.contact_id IS NOT NULL
-    GROUP BY x.contact_id
-    ORDER BY sim DESC, x.contact_id
-    LIMIT 2
-) b ON true
-ORDER BY q.id, b.sim DESC NULLS LAST, b.contact_id";
+/// The candidates with their nearest exemplar and the nearest of another
+/// contact. The model identity is literal (see [`model_literals`]) and the
+/// distance is over the indexed expression, so the partial index serves
+/// both lookups.
+fn candidates_sql(model: &FaceModel) -> anyhow::Result<String> {
+    let (id, version) = model_literals(model)?;
+    let nearest = |other: &str| {
+        format!(
+            "SELECT x.contact_id, (1 - ({xe} <=> {qe}))::real AS sim
+             FROM face_embedding xe JOIN face x ON x.id = xe.face_id
+             WHERE xe.model_id = {id} AND xe.model_version = {version}
+               AND x.confirmed AND x.contact_id IS NOT NULL{other}
+             ORDER BY {xe} <=> {qe}
+             LIMIT 1",
+            xe = indexed_expr(model, "xe.embedding"),
+            qe = indexed_expr(model, "q.embedding"),
+        )
+    };
+    Ok(format!(
+        "WITH q AS (
+             SELECT f.id, f.hash, f.contact_id, e.embedding
+             FROM face f
+             JOIN face_embedding e ON e.face_id = f.id
+                 AND e.model_id = {id} AND e.model_version = {version}
+             WHERE NOT f.confirmed AND NOT f.pinned
+               AND ($1::uuid[] IS NULL OR f.id = ANY($1))
+               AND ($2::uuid IS NULL OR f.id > $2)
+             ORDER BY f.id
+             LIMIT $3
+         )
+         SELECT q.id AS face_id, q.hash, q.contact_id AS current,
+                b1.contact_id AS best, b1.sim AS best_sim,
+                b2.contact_id AS second, b2.sim AS second_sim
+         FROM q
+         LEFT JOIN LATERAL ({b1}) b1 ON true
+         LEFT JOIN LATERAL ({b2}) b2 ON true
+         ORDER BY q.id",
+        b1 = nearest(""),
+        b2 = nearest(" AND x.contact_id <> b1.contact_id"),
+    ))
+}
 
 /// Decide the candidates `selection` picks, in id order.
-pub async fn decisions<C: ConnectionTrait>(
+pub async fn decisions<C: ConnectionTrait + TransactionTrait>(
     db: &C,
     model: &FaceModel,
     params: MatchParams,
     selection: Selection<'_>,
-) -> Result<Vec<Decision>, DbErr> {
+) -> anyhow::Result<Vec<Decision>> {
     #[derive(FromQueryResult)]
     struct Row {
         face_id: Uuid,
         hash: Vec<u8>,
         current: Option<Uuid>,
         best: Option<Uuid>,
-        sim: Option<f32>,
+        best_sim: Option<f32>,
+        second: Option<Uuid>,
+        second_sim: Option<f32>,
     }
     let (ids, after, limit) = match selection {
         Selection::Ids(ids) => (Some(ids.to_vec()), None, i64::MAX),
         Selection::After(after, limit) => (None, after, i64::try_from(limit).unwrap_or(i64::MAX)),
     };
+    let sql = candidates_sql(model)?;
+    // A savepoint when `db` is a transaction already; SET LOCAL needs one.
+    let txn = db.begin().await?;
+    // Strict order: the first row of each lookup must be the nearest one.
+    txn.execute_unprepared("SET LOCAL hnsw.iterative_scan = strict_order")
+        .await?;
     let rows = Row::find_by_statement(Statement::from_sql_and_values(
         DbBackend::Postgres,
-        CANDIDATES,
-        [
-            model.id.into(),
-            model.version.into(),
-            ids.into(),
-            after.into(),
-            limit.into(),
-        ],
+        &sql,
+        [ids.into(), after.into(), limit.into()],
     ))
-    .all(db)
+    .all(&txn)
     .await?;
+    txn.commit().await?;
 
-    let mut out: Vec<Decision> = Vec::new();
-    let mut ranked: Vec<(Uuid, f32)> = Vec::new();
-    let flush = |out: &mut Vec<Decision>, ranked: &mut Vec<(Uuid, f32)>| {
-        if let Some(last) = out.last_mut() {
-            last.decided = decide(ranked, params);
-        }
-        ranked.clear();
-    };
-    for row in rows {
-        if out.last().map(|d| d.face_id) != Some(row.face_id) {
-            flush(&mut out, &mut ranked);
-            out.push(Decision {
+    Ok(rows
+        .into_iter()
+        .map(|row| {
+            let ranked: Vec<(Uuid, f32)> = [(row.best, row.best_sim), (row.second, row.second_sim)]
+                .into_iter()
+                .filter_map(|(c, s)| Some((c?, s?)))
+                .collect();
+            Decision {
                 face_id: row.face_id,
                 hash: row.hash,
                 current: row.current,
-                decided: None,
-            });
-        }
-        if let (Some(contact), Some(sim)) = (row.best, row.sim) {
-            ranked.push((contact, sim));
-        }
-    }
-    flush(&mut out, &mut ranked);
-    Ok(out)
+                decided: decide(&ranked, params),
+            }
+        })
+        .collect())
 }
 
 /// What applying decisions changed.
@@ -212,7 +229,7 @@ pub async fn rematch(
         tokio::task::yield_now().await;
     }
     if outcome.cleared > 0 {
-        crate::job::queue::enqueue_face_cluster(db).await?;
+        crate::job::queue::enqueue_face_cluster(db, 0).await?;
         crate::job::queue::wake();
     }
     if outcome.assigned + outcome.cleared > 0 {
