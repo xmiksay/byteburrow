@@ -91,7 +91,10 @@ pub async fn upload_item(
         "PUT" if chunk_dir::valid_chunk(name) => {
             put_chunk(&auth.0, &state, &user, &id, name, &parts.headers, body).await
         }
-        "PUT" => Err(bad_request("A chunk name is a number")),
+        "PUT" => Err(bad_request(format!(
+            "A chunk name is a number from 1 to {}",
+            chunk_dir::MAX_CHUNKS
+        ))),
         "MOVE" if name == ASSEMBLE => assemble(&auth.0, &state, &user, &id, &parts.headers).await,
         _ => Ok(StatusCode::METHOD_NOT_ALLOWED.into_response()),
     }
@@ -248,9 +251,14 @@ async fn put_chunk(
         .parse()
         .map_err(|_| bad_request("A chunk name is a number"))?;
     // A snapshot: concurrent chunk PUTs of one upload may together store
-    // more than `max` until the sweep; the assembly refuses that total.
-    let others: u64 = read_chunks(&dir)
-        .await?
+    // more than `max` (or a few more than `MAX_CHUNKS`) until the sweep; the
+    // assembly refuses that total.
+    let stored = read_chunks(&dir).await?;
+    if !chunk_dir::admits(&stored, number) {
+        let msg = format!("An upload holds at most {} chunks", chunk_dir::MAX_CHUNKS);
+        return Ok((StatusCode::INSUFFICIENT_STORAGE, msg).into_response());
+    }
+    let others: u64 = stored
         .iter()
         .filter(|c| c.number != number)
         .map(|c| c.size)

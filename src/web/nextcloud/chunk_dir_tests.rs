@@ -28,11 +28,64 @@ fn ids_and_chunk_names_are_strict() {
     for bad in ["", "..", "a/b", "a.b", "a b", &"x".repeat(101)] {
         assert!(!valid_id(bad), "{bad:?}");
     }
-    assert!(valid_chunk("000001"));
-    assert!(valid_chunk("7"));
-    for bad in ["", ".file", "1a", "-1", "12345678901"] {
+    for good in ["000001", "7", "10000", "0000010000"] {
+        assert!(valid_chunk(good), "{good:?}");
+    }
+    for bad in [
+        "",
+        ".file",
+        "1a",
+        "-1",
+        "0",
+        "000000",
+        "10001",
+        "12345678901",
+    ] {
         assert!(!valid_chunk(bad), "{bad:?}");
     }
+}
+
+fn chunk(number: u64) -> Chunk {
+    Chunk {
+        number,
+        name: number.to_string(),
+        size: 1,
+        modified: SystemTime::UNIX_EPOCH,
+        path: PathBuf::new(),
+    }
+}
+
+#[test]
+fn a_full_upload_admits_only_resent_chunks() {
+    let full: Vec<Chunk> = (1..=MAX_CHUNKS).map(chunk).collect();
+    assert!(admits(&full, 1), "a re-sent chunk replaces its file");
+    assert!(admits(&full, MAX_CHUNKS));
+    let mut respelled = full;
+    respelled.push(Chunk {
+        name: "01".into(),
+        ..chunk(1)
+    });
+    assert!(!admits(&respelled, 2), "10000 other chunks are stored");
+    let almost: Vec<Chunk> = (1..MAX_CHUNKS).map(chunk).collect();
+    assert!(admits(&almost, MAX_CHUNKS));
+}
+
+#[test]
+fn spellings_are_the_zero_paddings() {
+    let s: Vec<String> = spellings(12345).collect();
+    assert_eq!(
+        s,
+        [
+            "12345",
+            "012345",
+            "0012345",
+            "00012345",
+            "000012345",
+            "0000012345"
+        ]
+    );
+    assert_eq!(spellings(1).count(), MAX_CHUNK_NAME);
+    assert!(spellings(MAX_CHUNKS).all(|n| valid_chunk(&n)));
 }
 
 #[test]

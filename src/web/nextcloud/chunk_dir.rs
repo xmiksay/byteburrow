@@ -48,9 +48,34 @@ pub fn valid_id(id: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
 }
 
-/// A chunk name: a number (the Android app pads it to six digits).
+/// Most chunks one upload may hold, and the highest chunk number — as
+/// Nextcloud allows (1..=10000).
+pub const MAX_CHUNKS: u64 = 10_000;
+
+/// Longest chunk name: a number padded with zeros (the Android app pads it
+/// to six digits).
+const MAX_CHUNK_NAME: usize = 10;
+
+/// A chunk name: a number in `1..=MAX_CHUNKS`, possibly zero-padded.
 pub fn valid_chunk(name: &str) -> bool {
-    (1..=10).contains(&name.len()) && name.bytes().all(|b| b.is_ascii_digit())
+    (1..=MAX_CHUNK_NAME).contains(&name.len())
+        && name.bytes().all(|b| b.is_ascii_digit())
+        && name
+            .parse::<u64>()
+            .is_ok_and(|n| (1..=MAX_CHUNKS).contains(&n))
+}
+
+/// Whether one more chunk numbered `number` fits beside `stored`: a re-sent
+/// number replaces its chunk, any other must stay under [`MAX_CHUNKS`].
+pub fn admits(stored: &[Chunk], number: u64) -> bool {
+    stored.iter().filter(|c| c.number != number).count() < MAX_CHUNKS as usize
+}
+
+/// Every name chunk `number` may be stored under: its zero-paddings up to
+/// [`MAX_CHUNK_NAME`] digits (`1`, `01`, … `0000000001`).
+fn spellings(number: u64) -> impl Iterator<Item = String> {
+    let digits = number.to_string().len();
+    (digits..=MAX_CHUNK_NAME).map(move |width| format!("{number:0width$}"))
 }
 
 /// Where the upload `id` of `user_id` lives in `storage`.
@@ -79,7 +104,9 @@ pub async fn find(
 }
 
 /// How many uploads of `user_id` other than `id` are pending, in every
-/// storage root (an unreadable root counts none).
+/// storage root (an unreadable root counts none). Reads every storage root
+/// on each `MKCOL` — accepted for now: storages are few and `MKCOL` comes
+/// once per upload, not per chunk.
 pub async fn pending_others(
     db: &DatabaseConnection,
     user_id: Uuid,
@@ -153,13 +180,13 @@ pub async fn write_chunk(dir: &Path, name: &str, body: Body, limit: u64) -> io::
     let written = write_part(part.path(), body, limit).await?;
     fs::rename(part.path(), dir.join(name)).await?;
     part.disarm();
+    // The few other spellings are removed by name: no second listing of a
+    // directory that may hold thousands of chunks.
     let number = name.parse::<u64>().map_err(io::Error::other)?;
-    for c in chunks(dir).await? {
-        if c.number == number && c.name != name {
-            match fs::remove_file(&c.path).await {
-                Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e),
-                _ => {}
-            }
+    for other in spellings(number).filter(|s| s != name) {
+        match fs::remove_file(dir.join(other)).await {
+            Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e),
+            _ => {}
         }
     }
     Ok(written)
