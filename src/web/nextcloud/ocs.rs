@@ -7,8 +7,8 @@
 
 use axum::{
     Json,
-    extract::{Path, Query, State},
-    http::{HeaderMap, StatusCode, header},
+    extract::{Query, State},
+    http::{HeaderMap, StatusCode, Uri, header},
     response::{IntoResponse, Response},
 };
 use serde_json::{Value, json};
@@ -40,15 +40,14 @@ pub async fn status() -> Json<Value> {
 }
 
 /// `GET /ocs/{v1|v2}.php/cloud/capabilities` — public, as in Nextcloud.
+/// (Static routes: an `{api}` capture would collide with the `/ocs/{*rest}`
+/// 404 fallback.)
 pub async fn capabilities(
-    Path(api): Path<String>,
+    uri: Uri,
     Query(query): Query<HashMap<String, String>>,
     headers: HeaderMap,
     State(state): State<Arc<AppState>>,
 ) -> Response {
-    if !known_api(&api) {
-        return StatusCode::NOT_FOUND.into_response();
-    }
     let (major, minor, micro) = VERSION;
     let data = json!({
         "version": {
@@ -73,20 +72,17 @@ pub async fn capabilities(
             },
         },
     });
-    ocs(&api, &query, &headers, data)
+    ocs(v1(&uri), &query, &headers, data)
 }
 
 /// `GET /ocs/{v1|v2}.php/cloud/user` — the authenticated user. The id is
 /// the username: it is the `{user}` of the WebDAV URLs.
 pub async fn user(
     auth: NcAuth,
-    Path(api): Path<String>,
+    uri: Uri,
     Query(query): Query<HashMap<String, String>>,
     headers: HeaderMap,
 ) -> Response {
-    if !known_api(&api) {
-        return StatusCode::NOT_FOUND.into_response();
-    }
     let user = &auth.0.user;
     let data = json!({
         "enabled": user.enabled,
@@ -97,7 +93,7 @@ pub async fn user(
         "quota": { "free": -3, "used": 0, "total": -3, "relative": 0, "quota": -3 },
         "groups": [],
     });
-    ocs(&api, &query, &headers, data)
+    ocs(v1(&uri), &query, &headers, data)
 }
 
 /// `POST /index.php/core/wipe/check` — no remote wipe is ever requested.
@@ -105,27 +101,54 @@ pub async fn wipe_check() -> Response {
     (StatusCode::NOT_FOUND, Json(json!({}))).into_response()
 }
 
-/// Wrap `data` in the OCS envelope of API `v1.php`/`v2.php` (status code
-/// 100 / 200) in the requested format.
-fn ocs(api: &str, query: &HashMap<String, String>, headers: &HeaderMap, data: Value) -> Response {
-    let statuscode = if api == "v1.php" { 100 } else { 200 };
-    let body = json!({
-        "ocs": {
-            "meta": { "status": "ok", "statuscode": statuscode, "message": "OK" },
-            "data": data,
-        }
-    });
+/// `GET /index.php/204` — no auth; the app's connectivity check: anything
+/// but an empty 204 reads as a captive portal and holds the uploads back.
+pub async fn connectivity() -> StatusCode {
+    StatusCode::NO_CONTENT
+}
+
+/// Any other `/ocs/…` route: an OCS "not found" (status code 998, HTTP
+/// 404) the app parses, never the SPA's HTML.
+pub async fn not_found(
+    Query(query): Query<HashMap<String, String>>,
+    headers: HeaderMap,
+) -> Response {
+    let meta = json!({ "status": "failure", "statuscode": 998, "message": "Not found" });
+    envelope(StatusCode::NOT_FOUND, meta, &query, &headers, json!([]))
+}
+
+/// Wrap `data` in the OCS envelope of API v1 (status code 100) or v2
+/// (200) in the requested format.
+fn ocs(v1: bool, query: &HashMap<String, String>, headers: &HeaderMap, data: Value) -> Response {
+    let statuscode = if v1 { 100 } else { 200 };
+    let meta = json!({ "status": "ok", "statuscode": statuscode, "message": "OK" });
+    envelope(StatusCode::OK, meta, query, headers, data)
+}
+
+fn envelope(
+    status: StatusCode,
+    meta: Value,
+    query: &HashMap<String, String>,
+    headers: &HeaderMap,
+    data: Value,
+) -> Response {
+    let body = json!({ "ocs": { "meta": meta, "data": data } });
     if wants_json(query, headers) {
-        return Json(body).into_response();
+        return (status, Json(body)).into_response();
     }
     let mut xml = String::from("<?xml version=\"1.0\"?>\n");
     write_xml(&mut xml, "ocs", &body["ocs"]);
-    ([(header::CONTENT_TYPE, "text/xml; charset=UTF-8")], xml).into_response()
+    (
+        status,
+        [(header::CONTENT_TYPE, "text/xml; charset=UTF-8")],
+        xml,
+    )
+        .into_response()
 }
 
-/// The `{api}` segment: `v1.php` or `v2.php`.
-fn known_api(api: &str) -> bool {
-    matches!(api, "v1.php" | "v2.php")
+/// The request is to OCS API v1 (`/ocs/v1.php/…`), else v2.
+fn v1(uri: &Uri) -> bool {
+    uri.path().starts_with("/ocs/v1.php/")
 }
 
 fn wants_json(query: &HashMap<String, String>, headers: &HeaderMap) -> bool {
@@ -181,6 +204,13 @@ mod tests {
         assert!(!wants_json(&q, &h));
         q.insert("format".into(), "json".into());
         assert!(wants_json(&q, &HeaderMap::new()));
+    }
+
+    #[test]
+    fn the_api_version_comes_from_the_path() {
+        let uri = |s: &str| s.parse::<Uri>().expect("uri");
+        assert!(v1(&uri("/ocs/v1.php/cloud/user?format=json")));
+        assert!(!v1(&uri("/ocs/v2.php/cloud/user")));
     }
 
     #[test]

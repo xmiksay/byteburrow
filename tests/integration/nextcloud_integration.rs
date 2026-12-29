@@ -1,6 +1,7 @@
 //! ADR 0017 (#95): the request sequence of the Nextcloud Android app,
-//! replayed against the Nextcloud-compatible surface — status.php,
-//! capabilities, Login Flow v2 (start, browser sign-in and grant, poll),
+//! replayed against the Nextcloud-compatible surface — status.php, the
+//! `index.php/204` connectivity check, capabilities, Login Flow v2 (start,
+//! browser sign-in and grant, poll),
 //! cloud/user, PROPFIND of the virtual root and a storage with the app's
 //! `oc:`/`nc:` properties, a small photo PUT and a chunked v2 upload of a
 //! multi-chunk video assembled by `MOVE .file`.
@@ -60,6 +61,17 @@ fn android_app_request_sequence() {
         let v = json(&text);
         assert_eq!(v["installed"], true);
         assert!(v["version"].as_str().unwrap().starts_with("30."));
+        // The connectivity check: an empty 204, else the app sees a captive
+        // portal and holds its uploads back.
+        for method in ["GET", "HEAD"] {
+            let (status, _, text) = send(
+                app.clone(),
+                nc_request(method, "/index.php/204", None, &[], Body::empty()),
+            )
+            .await;
+            assert_eq!(status, StatusCode::NO_CONTENT, "{method}");
+            assert!(text.is_empty(), "{method}: {text}");
+        }
 
         let caps_uri = "/ocs/v2.php/cloud/capabilities?format=json";
         let (status, _, text) = send(

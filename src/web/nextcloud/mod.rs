@@ -27,6 +27,7 @@ pub mod vroot;
 
 use axum::{
     Router,
+    response::IntoResponse,
     routing::{any, get, post},
 };
 use std::sync::Arc;
@@ -59,8 +60,11 @@ pub fn router() -> Router<Arc<AppState>> {
         ));
     Router::new()
         .route("/status.php", get(ocs::status))
-        .route("/ocs/{api}/cloud/capabilities", get(ocs::capabilities))
-        .route("/ocs/{api}/cloud/user", get(ocs::user))
+        .route("/ocs/v1.php/cloud/capabilities", get(ocs::capabilities))
+        .route("/ocs/v2.php/cloud/capabilities", get(ocs::capabilities))
+        .route("/ocs/v1.php/cloud/user", get(ocs::user))
+        .route("/ocs/v2.php/cloud/user", get(ocs::user))
+        .route("/index.php/204", get(ocs::connectivity))
         .route("/index.php/core/wipe/check", post(ocs::wipe_check))
         .route("/index.php/login/v2", post(login_page::start))
         .route("/index.php/login/v2/poll", post(login_page::poll))
@@ -72,5 +76,14 @@ pub fn router() -> Router<Arc<AppState>> {
             "/index.php/login/v2/flow/{token}",
             get(login_page::page).post(login_page::submit),
         )
+        // Anything else the app probes (notifications, user status, other
+        // DAV trees) is a clean 404 it handles, never the SPA's index.html.
+        .route("/ocs/{*rest}", any(ocs::not_found))
+        .route("/index.php/{*rest}", any(not_found))
+        .route("/remote.php/{*rest}", any(not_found))
         .merge(dav)
+}
+
+async fn not_found() -> axum::response::Response {
+    crate::web::not_found_msg("No such Nextcloud route").into_response()
 }
