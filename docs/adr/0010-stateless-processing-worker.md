@@ -563,25 +563,34 @@ a worker whose models fail to load never announces it. Details: ADR 0020 "Implem
    before — per date bucket (`/api/photo`, `/api/photo/list/…`) or, the
    Photos page's search, across the whole library: `GET /api/photo/search`
    (every date and the undated photos, newest first, undated last,
-   paginated like the other lists — `Page`, `?page=&per_page=`, at most
-   200; a page may come back short when a share-only hit lies outside its
-   share, like the face lists).
+   paginated like the other lists — the `Page` fields, `?page=&per_page=`,
+   at most 200; a page may come back short of its SQL `total` when a
+   share-only hit does not resolve inside its share, like the face lists —
+   plus `filtered`: `false` when no filter applied, e.g. a keyword of
+   stopwords only, so the SPA keeps its date view).
 7. **Backfill**: images stored before `analyze` existed get it from the
    core task `analyze_backfill` (`job::analyze::backfill`), queued once at
    `serve` start like the face backfill (a done one stays done): it queues
    `analyze` for every referenced image hash that has no `analyze` task.
    The `?color=` filter is served by the GIN index `idx_meta_custom`
    (`jsonb_path_ops`, migration `m20261229_000007_meta_custom_index`). The
-   `?keyword=` filter is full-text search with the `english` configuration
-   (stemmed: `beaches` finds `beach`; every word must match, across the
-   photo's keywords): `meta_keywords_tsv(keywords) @@
-   websearch_to_tsquery('english', $1)`, served by the GIN expression index
-   `idx_meta_keywords_tsv` (migration
+   `?keyword=` filter is full-text search with the `pg_catalog.english`
+   configuration, every query word a *prefix* of a stemmed keyword word
+   (`sun` finds `sunset`, `bea` and `beaches` find `beach`) and every word
+   required (AND, across the photo's keywords). The query's lexemes are
+   computed first in a small query (`to_tsvector('pg_catalog.english',
+   $1)`); none (stopwords or symbols only) means no keyword condition at
+   all, otherwise they are quoted into `'lex':* & …` (quotes and
+   backslashes doubled — data, never operators), bound and cast, and the
+   listing carries only `"photo"."hash" IN (SELECT … WHERE
+   meta_keywords_tsv(m.keywords) @@ $1::tsquery)`, a semi-join served by
+   the GIN expression index `idx_meta_keywords_tsv` (migration
    `m20261229_000008_meta_keywords_fts`). `meta_keywords_tsv(text[])` is an
-   IMMUTABLE SQL wrapper over `to_tsvector('english', array_to_string(…))`
-   — an expression index, not a stored column, so it can never go stale.
-   A query of stopwords only parses to an empty tsquery and filters
-   nothing.
+   IMMUTABLE SQL wrapper over `pg_catalog.to_tsvector('pg_catalog.english',
+   pg_catalog.array_to_string(…))`, schema-qualified so no `search_path`
+   changes it, created with `OR REPLACE` because `Migrator::fresh` drops
+   tables and types but not functions — an expression index, not a stored
+   column, so it can never go stale.
 
 Validated by (#121): `worker/src/api/analyze/tests.rs` (palette, result
 validation, keyword normalisation), `worker/src/ops/analyze/tests.rs`
@@ -601,10 +610,15 @@ listings carry and filter by keywords and colours, alone and combined,
 scoped; the colour filter's index exists; an `analyze` result with an
 empty keyword list stores no keywords and completes),
 `tests/integration/photo_search_integration.rs` (the library-wide search
-spans years and undated photos in order, stems, needs every word,
-ignores stopwords/symbols-only queries, filters by colour, paginates,
-follows keyword updates, is scoped; `EXPLAIN` with `enable_seqscan = off`
-uses `idx_meta_keywords_tsv`) and
+spans years and undated photos in order, stems, matches word prefixes,
+needs every word, treats tsquery syntax as data, ignores
+stopwords/symbols-only queries with `filtered: false`, filters by colour,
+paginates, follows keyword updates, is scoped — a share recipient sees
+only the share, and a page short of its SQL total when the share root is
+gone; `EXPLAIN` of the statement built from `PhotoFilter::condition`, with
+`enable_seqscan = off`, uses `idx_meta_keywords_tsv`),
+`tests/integration/schema_baseline_integration.rs` (`Migrator::fresh`
+runs twice; `down` leaves no function) and
 `tests/integration/analyze_worker_integration.rs` (the real worker client
 with a mock LLM: a failing LLM still stores the colours and completes the
 task; a forced re-run fills the keywords in; with capacity 1 and an LLM
@@ -614,7 +628,9 @@ end done; the backfill queues `analyze` for an image without one, once),
 `worker/src/client/tests.rs` and `src/web/worker/ws/room.rs` (waiting
 tasks leave the capacity up to the wait budget, at most `waits` `analyze`
 leases; a task cancelled or orphaned by its session's end skips its wait
-and leaves the permit — `worker/src/client/spawn.rs`: an LLM call already
-in flight cannot be aborted, blocking `ureq`, and runs out under its
-timeout without posting) and `src/web/photo/filter.rs` (the SPA's palette equals
+and leaves the permit, and `finish` neither waits nor posts for a gone
+task — `worker/src/client/spawn.rs`: an LLM call already in flight cannot
+be aborted, blocking `ureq`, and runs out under its timeout without
+posting; every spawn has a run number, so a late event of a cancelled run
+never touches the same task assigned again) and `src/web/photo/filter.rs` (the SPA's palette equals
 `api::PALETTE`).
