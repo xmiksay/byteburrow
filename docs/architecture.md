@@ -78,14 +78,18 @@ Deep reference for ByteBurrow's module layout, request flow, and key patterns. S
     match); `vroot.rs` + `files.rs` (`/remote.php/dav/files/{user}/` and
     legacy `/remote.php/webdav/`: a read-only virtual root listing every
     reachable storage — or, for share-only storages, each outermost share
-    root — as a path-safe, unique, stably ordered folder; writes at the top
-    level are 403; below a folder the shared DAV handlers run on its mount);
-    `chunked.rs` + `chunk_dir.rs` (chunked upload v2 at
-    `/remote.php/dav/uploads/{user}/{id}/`: MKCOL with `Destination`, numbered
-    chunk PUTs streamed to `.byteburrow-upload-nc-{user}-{id}` in the target
-    storage's root, `MOVE .file` checks `OC-Total-Length`/`MAX_UPLOAD_BYTES`
-    and streams the concatenated chunks into `Storage::put`; stale upload
-    directories swept after 24 h). Setup and phone test: `docs/nextcloud-app.md`.
+    root, always as `Storage (folder)` — as a path-safe, unique, stably
+    ordered folder; writes at the top level are 403, `MKCOL` of an existing
+    folder 405; below a folder the shared DAV handlers run on its mount);
+    `chunked.rs` + `chunk_dir.rs` + `chunk_list.rs` (chunked upload v2 at
+    `/remote.php/dav/uploads/{user}/{id}/`: MKCOL with `Destination`, at most
+    8 pending per user (507), numbered chunk PUTs streamed to
+    `.byteburrow-upload-nc-{user}-{id}` in the target storage's root (part
+    files removed by a drop guard), `PROPFIND` lists the chunks for resuming,
+    `MOVE .file` requires `OC-Total-Length`, checks it and
+    `MAX_UPLOAD_BYTES` and streams the concatenated chunks — length-checked
+    to the end — into `Storage::put`; stale upload directories swept after
+    24 h). Setup and phone test: `docs/nextcloud-app.md`.
   - `safe_path.rs` — request-boundary path validation (ADR 0005): a
     `from_fn` layer on the storage, share-token, public-link, DAV and Nextcloud WebDAV routers
     rejects, after percent-decoding, any URL path, `?path=` query value (form

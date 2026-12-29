@@ -22,7 +22,9 @@ iOS is not covered yet.
 1. Install the Nextcloud app from Google Play or F-Droid.
 2. *Log in* → enter the server URL (`https://cloud.example.org`).
 3. The app opens the browser at `/login/v2/flow/…`. The page shows the
-   device name (the app's `User-Agent`).
+   device name (the app's `User-Agent`), the IP address the login was
+   started from and how long ago. Grant only a request you started
+   yourself: whoever starts a flow receives the app password.
 4. Enter the ByteBurrow username and **account password**, then confirm
    *Grant access*. The page says access was granted; return to the app.
 5. The app is logged in. In the web UI → user menu → *App passwords* there is a
@@ -31,14 +33,24 @@ iOS is not covered yet.
 
 Expected failures: a wrong password re-shows the form with an error (after
 several failures 429 "Too many failed attempts"); the link expires after
-20 minutes or a server restart — start again from the app.
+20 minutes or a server restart — start again from the app. If the app
+missed the answer to its poll (network drop right after *Grant access*),
+the app password exists but the app never got it: log in again and
+revoke the unused entry of the same name under *App passwords*.
 
 ## 2. Browse
 
 The app's root lists one folder per storage (named after the storage; a
-storage you only reach through shares appears as its shared folder). The
-root itself is **read-only**: creating, uploading, renaming or deleting at
-the top level fails with *"The top level is read-only …"* (HTTP 403).
+storage you only reach through shares appears as each shared folder,
+named `Storage (folder)`). The root itself is **read-only**: creating,
+uploading, renaming or deleting at the top level fails with *"The top
+level is read-only …"* (HTTP 403).
+
+The folder names stay the same while the storages and shared folders keep
+their names. **Renaming a storage or a shared folder renames its
+top-level folder** (as does getting the whole storage instead of a share
+of it): the auto-upload folder then no longer exists and uploads fail —
+pick it again in the app.
 
 ## 3. Choose the upload folder
 
@@ -59,7 +71,9 @@ so it **fails** (403). Set it once inside a storage:
 2. Record (or copy to the camera folder) a video larger than 1 GB. The app
    uploads it in chunks (chunked upload v2): the chunks go to
    `.byteburrow-upload-nc-…` in the root of the target storage, then
-   `MOVE …/.file` assembles them into the destination file.
+   `MOVE …/.file` assembles them into the destination file. The storage
+   needs free space for about **twice the video's size** during the
+   upload: the chunks stay until the assembled file is complete.
 3. Check the result: the file size on disk equals the phone's, and the web
    UI shows the video. No `.byteburrow-upload-nc-…` directory is left in
    the storage root.
@@ -92,5 +106,7 @@ assembly; the difference should be a few MB at most.
   scan).
 - `OC-Total-Length` above `BYTEBURROW__MAX_UPLOAD_BYTES` (default 4 GiB) is
   refused with 413.
+- At most 8 chunked uploads per user may be pending at once; a further one
+  is refused with 507 until one finishes, is cancelled or is swept.
 - The file's modification time is the upload time (`X-OC-MTime` is
   ignored); photo dates come from EXIF.

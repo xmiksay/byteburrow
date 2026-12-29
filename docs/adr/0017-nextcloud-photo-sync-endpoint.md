@@ -88,6 +88,14 @@ sizes) is checked once Android is validated.
   properties when asked by name (`dav/nc_props.rs`), uploads return
   `OC-ETag` / `OC-FileId`, and every explicitly requested property the
   resource lacks gets a `404` propstat (both mounts, RFC 4918 §9.1).
+  **Gateway change:** the `/dav/storage/{id}` gateway (WebDAV, CalDAV,
+  CardDAV) now answers those 404 propstats too, and a `DAV:` property is
+  matched by namespace — a prop with no namespace counts as `DAV:`
+  (lenient clients), a same-named prop in another namespace is not served
+  but reported missing — so a property is either served or 404, never both.
+  `oc:permissions` of a listed child directory is computed for that
+  directory when its parent is not writable (a writable share nested in a
+  read-only one, both collapsed into one top-level folder).
   `oc:fileid` is a 53-bit number derived from (storage id, path) — the app
   parses it as an integer and a file may have no row yet; a rename changes
   it. CalDAV/CardDAV (`REPORT`, `MKCALENDAR`) stay gateway-only.
@@ -99,23 +107,35 @@ sizes) is checked once Android is validated.
 - **Virtual root** (`vroot.rs`): storages reached whole (owner, default
   group; admin: all) are folders named after the storage; a storage reached
   only through shares contributes one folder per outermost received share
-  root (named after the storage, `Storage (folder)` when it has several).
-  Names are made path-safe (`/`, `\`, control characters → `_`) and unique
-  (` (2)`, …) in the stable order storage name, id, root path. `PUT`,
-  `MKCOL`, `MOVE`, `DELETE`, `LOCK`, `PROPPATCH` at the top level — and a
-  write into a top-level folder that does not exist, like the app's default
-  `/InstantUpload` — are 403 with a message saying to pick a folder inside
-  a storage.
+  root, always named `Storage (folder)` — also when it is the only one, so
+  sharing a second folder of that storage later renames nothing. Names are
+  made path-safe (`/`, `\`, control characters → `_`) and unique (` (2)`,
+  …) in the stable order storage name, id, root path. The mapping is
+  stable while the storages and share roots keep their names; **renaming a
+  storage or a shared folder renames its top-level folder** (and can shift
+  a ` (2)` suffix), and a share recipient later given the whole storage
+  sees it as `Storage` instead — the phone's upload folder must then be
+  picked again. `PUT`, `MKCOL`, `MOVE`, `DELETE`, `LOCK`, `PROPPATCH` at the
+  top level — and a write into a top-level folder that does not exist,
+  like the app's default `/InstantUpload` — are 403 with a message saying
+  to pick a folder inside a storage; `MKCOL` of a top-level folder that
+  exists is 405 ("already exists", like any collection).
 - **Login Flow v2**: pending logins live in memory (`LoginFlows`: 20-minute
   TTL, at most 256, starts limited to 10 per IP and minute); the poll
   token is kept as its SHA-256 and compared in constant time; the poll
   that sees the grant removes the flow and **creates the app password
   then**, named after the init request's `User-Agent` (control characters
   dropped, whitespace collapsed, 100 characters), so no credential sits in
-  memory. The browser page (`templates/login_flow.html`, `/base.css`, no
-  cookie, no script) posts back to itself with a per-flow nonce that
-  rotates at each step: sign-in → confirm "Grant access to <device>" →
-  grant / cancel; only the browser that signed in sees the grant nonce,
+  memory. A lost poll response therefore leaves an app password the app
+  never received; it is listed under *App passwords* and can be revoked.
+  The browser page (`templates/login_flow.html`, `/base.css`, no
+  cookie, no script, autoescaped) posts back to itself with a per-flow
+  nonce that rotates at each step: sign-in → confirm "Grant access to
+  <device>" → grant / cancel. Login Flow v2 lets whoever starts a flow
+  name the device and receive the app password, so a link sent to a
+  victim could phish a grant; the pages therefore show the IP address the
+  flow was started from and how long ago, and the confirm page says to
+  grant only a request one started oneself; only the browser that signed in sees the grant nonce,
   and `GET` of the URL never continues an authenticated flow. The sign-in
   is a `LoginStep` (today `AccountPassword`, verified by ADR 0013's
   `basic::authenticate` with its failure limits) — the seam where an
@@ -128,12 +148,21 @@ sizes) is checked once Android is validated.
   RAM-backed `/tmp`; an `MKCOL` without `Destination` is a 400. Chunks
   (numeric names, upload ids `[A-Za-z0-9_-]{1,100}`) stream to a dot-named
   part file renamed into place, so `PROPFIND` (the app's resume check) only
-  lists complete chunks. `OC-Total-Length` over `MAX_UPLOAD_BYTES` is a
-  413 at once, and so is a chunk that would push the stored total over it;
-  `MOVE .file` compares the chunks' total with `OC-Total-Length` (from the
-  `MOVE` or recorded from the chunks) — 400 on a mismatch — and streams the
-  concatenated chunks (64 KiB reads) into `Storage::put`, hashed while
-  writing, then removes the directory. One copy of the bytes (chunks →
+  lists complete chunks; a part file is removed by a drop guard when the
+  chunk write fails or the connection drops mid-chunk. `OC-Total-Length`
+  over `MAX_UPLOAD_BYTES` is a 413 at once, and so is a chunk that would
+  push the stored total over it. A user may have at most 8 uploads pending
+  (`chunk_dir::MAX_PENDING`, across storages): a further `MKCOL` is 507
+  until one is assembled, cancelled (`DELETE`) or swept, which bounds the
+  disk pending chunks can fill. `MOVE .file` requires `OC-Total-Length`
+  (from the `MOVE` or recorded from the chunks; without it a gap in the
+  chunk numbering would go unseen), compares it with the chunks' total —
+  400 on a mismatch — and streams the concatenated chunks (64 KiB reads)
+  into `Storage::put`, hashed while writing; the stream fails unless it
+  holds exactly that total, so a chunk replaced during the assembly makes
+  it a 400 with nothing committed. Then the directory is removed.
+  Assembly needs free space for the chunks plus the assembled file (about
+  twice the file size) until the chunks are removed. One copy of the bytes (chunks →
   file), no buffering. `X-OC-MTime` is ignored: the file keeps its upload
   time (photo dates come from EXIF).
 - **Stale chunks**: an upload directory untouched for 24 h is removed by
@@ -144,9 +173,10 @@ Validated by (once the phone test passes):
 `tests/integration/nextcloud_integration.rs` (the app's request sequence),
 `tests/integration/nextcloud_access_integration.rs` (read-only root,
 account / revoked / foreign app passwords, `{user}` mismatch, share
-recipients, total-length checks, stale sweep), unit tests in
-`src/web/nextcloud/` and `src/web/dav/mount_tests.rs` (incl. the bounded
-assembly stream).
+recipients, nested writable shares, total-length checks, the pending
+upload cap, the escaped device name, stale sweep), unit tests in
+`src/web/nextcloud/` (`chunk_dir_tests.rs`: the bounded assembly stream,
+its length check, the dropped chunk write) and `src/web/dav/mount_tests.rs`.
 
 ## Consequences
 
