@@ -3,12 +3,35 @@
 //! folder — no download, no foreign delete/rename, no overwrite, nothing
 //! outside the folder.
 
-use crate::common::ftp::{code, login, make_drop, put, retr, start};
+use crate::common::ftp::{MAX_FAILURES, code, login, make_drop, put, retr, start, start_with};
 use crate::common::{make_storage, make_user, runtime, test_db};
 use byteburrow::entity::{entry, task};
-use sea_orm::{ColumnTrait, EntityTrait, QueryFilter};
+use byteburrow::web::rate_limit::RateLimiter;
+use sea_orm::{ColumnTrait, EntityTrait, PaginatorTrait, QueryFilter};
 use sha2::{Digest, Sha256};
-use tokio::io::AsyncRead;
+use std::path::Path;
+use std::time::Duration;
+use tokio::io::{AsyncRead, AsyncWriteExt};
+
+/// Wait (up to 5 s: the temp guard removes on the blocking pool) until `dir`
+/// holds no in-flight temp file; whether it got there.
+async fn no_temp_left(dir: &Path) -> bool {
+    let has_temp = || {
+        std::fs::read_dir(dir).expect("read dir").any(|e| {
+            e.expect("dir entry")
+                .file_name()
+                .to_string_lossy()
+                .starts_with(byteburrow::storage::TMP_PREFIX)
+        })
+    };
+    for _ in 0..100 {
+        if !has_temp() {
+            return true;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    false
+}
 
 #[test]
 fn uploads_are_stored_hashed_queued_and_listed_inside_the_folder_only() {
@@ -110,6 +133,71 @@ fn an_existing_name_is_never_overwritten() {
             b"first"
         );
         assert!(root.join("in/b.pdf").is_file());
+
+        // Two sessions racing for one new name: exactly one wins.
+        let mut other = login(start(db).await, &user, &pass).await.expect("login");
+        let (first, second) = tokio::join!(
+            put(&mut ftp, "race.pdf", b"one"),
+            put(&mut other, "race.pdf", b"two")
+        );
+        let won = [&first, &second].iter().filter(|r| r.is_ok()).count();
+        assert_eq!(won, 1, "one STOR wins: {first:?} / {second:?}");
+        let lost = if first.is_ok() { second } else { first };
+        assert_eq!(code(lost), 550);
+        let rows = entry::Entity::find()
+            .filter(entry::Column::StorageId.eq(stor.id))
+            .filter(entry::Column::Path.eq("in/race.pdf"))
+            .count(db)
+            .await
+            .expect("count rows");
+        assert_eq!(rows, 1);
+        assert!(no_temp_left(&root.join("in")).await);
+        let _ = std::fs::remove_dir_all(root);
+    });
+}
+
+#[test]
+fn an_oversized_or_cut_upload_leaves_nothing_behind() {
+    runtime().block_on(async {
+        let db = test_db().await;
+        let owner = make_user(db, "ftp_cut", "account-pass").await;
+        let (stor, root) = make_storage(db, &owner).await;
+        let (user, pass) = make_drop(db, &owner, &stor, "").await;
+        let limiter: &'static RateLimiter = Box::leak(Box::new(RateLimiter::new(
+            MAX_FAILURES,
+            Duration::from_secs(60),
+        )));
+        let mut ftp = login(start_with(db, limiter, 16).await, &user, &pass)
+            .await
+            .expect("login");
+
+        assert_eq!(code(put(&mut ftp, "big.pdf", &[b'x'; 1024]).await), 552);
+        assert!(!root.join("big.pdf").exists());
+        put(&mut ftp, "small.pdf", b"fits").await.expect("STOR");
+
+        // A data connection reset mid-transfer (RST, not FIN) fails the
+        // upload: no file, no row, no temp file.
+        let mut transfer = ftp.put_with_stream("cut.pdf").await.expect("STOR");
+        transfer.write_all(b"partial").await.expect("write");
+        transfer.flush().await.expect("flush");
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        transfer
+            .get_ref()
+            .get_ref()
+            .set_zero_linger()
+            .expect("linger");
+        drop(transfer);
+        drop(ftp);
+        assert!(no_temp_left(&root).await);
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        assert!(!root.join("cut.pdf").exists());
+        let rows = entry::Entity::find()
+            .filter(entry::Column::StorageId.eq(stor.id))
+            .filter(entry::Column::Path.is_in(["big.pdf", "cut.pdf"]))
+            .count(db)
+            .await
+            .expect("count rows");
+        assert_eq!(rows, 0);
         let _ = std::fs::remove_dir_all(root);
     });
 }
@@ -180,12 +268,19 @@ fn nothing_outside_the_folder_is_reachable() {
         assert_eq!(code(put(&mut ftp, "../escape.txt", b"x").await), 550);
         assert_eq!(code(put(&mut ftp, "/../escape.txt", b"x").await), 550);
         assert!(!root.join("escape.txt").exists());
+        assert_eq!(code(ftp.mkdir("../x").await), 550);
+        assert_eq!(code(ftp.mkdir("/../x").await), 550);
+        assert!(!root.join("x").exists());
+        put(&mut ftp, "own.pdf", b"mine").await.expect("STOR own");
+        assert_eq!(code(ftp.rename("own.pdf", "../x").await), 550);
+        assert_eq!(code(ftp.rename("own.pdf", "/../x").await), 550);
+        assert!(!root.join("x").exists() && root.join("in/own.pdf").is_file());
         // Symlinks are neither followed nor listed.
         assert_eq!(code(ftp.cwd("up").await), 550);
         assert_eq!(code(ftp.size("s.txt").await), 550);
         assert_eq!(code(put(&mut ftp, "up/escape.txt", b"x").await), 550);
         assert!(!root.join("escape.txt").exists());
-        assert!(ftp.nlst(None).await.expect("NLST").is_empty());
+        assert_eq!(ftp.nlst(None).await.expect("NLST"), ["own.pdf"]);
         // An absolute path is rooted at the folder.
         put(&mut ftp, "/abs.pdf", b"abs")
             .await

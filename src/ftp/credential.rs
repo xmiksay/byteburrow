@@ -15,7 +15,9 @@
 //! drop, a disabled owner or lost access stops it at once.
 
 use chrono::Utc;
-use sea_orm::{ActiveModelTrait, ColumnTrait, DatabaseConnection, EntityTrait, QueryFilter, Set};
+use sea_orm::{
+    ActiveModelTrait, ColumnTrait, DatabaseConnection, EntityTrait, QueryFilter, Set, SqlErr,
+};
 use secrecy::{ExposeSecret, SecretString};
 use std::net::IpAddr;
 use uuid::Uuid;
@@ -128,10 +130,9 @@ pub async fn create(
     let folder = normalize_folder(folder)?;
     authorize(db, owner, storage_id, &folder).await?;
     if find_by_name(db, &name).await?.is_some() {
-        return Err(conflict(format!(
-            "An FTP drop named '{name}' already exists"
-        )));
+        return Err(taken(&name));
     }
+    let row_name = name.clone();
     let password = generate_password()?;
     let row = ftp_drop::ActiveModel {
         user_id: Set(owner),
@@ -144,8 +145,17 @@ pub async fn create(
         ..Default::default()
     }
     .insert(db)
-    .await?;
+    .await
+    .map_err(|e| match e.sql_err() {
+        // A concurrent create with the same name won the race.
+        Some(SqlErr::UniqueConstraintViolation(_)) => taken(&row_name),
+        _ => e.into(),
+    })?;
     Ok((row, password))
+}
+
+fn taken(name: &str) -> ApiError {
+    conflict(format!("An FTP drop named '{name}' already exists"))
 }
 
 /// The drop called `name`.
@@ -178,8 +188,10 @@ impl From<sea_orm::DbErr> for LoginError {
 }
 
 /// Verify an FTP login. Failed credentials count toward the ADR 0013
-/// buckets `ip:<addr>` and `user:<name>`; while either is full every login
-/// from that IP or for that name is refused, a correct one included.
+/// buckets `ip:<addr>` and `ftp:<name>` — its own name bucket, so failures
+/// against a drop named like an account never lock that account's login;
+/// while either is full every login from that IP or for that name is
+/// refused, a correct one included.
 pub async fn login(
     db: &DatabaseConnection,
     limiter: &RateLimiter,
@@ -191,7 +203,7 @@ pub async fn login(
     let buckets: Vec<String> = client_ip
         .map(|ip| format!("ip:{ip}"))
         .into_iter()
-        .chain(std::iter::once(format!("user:{name}")))
+        .chain(std::iter::once(format!("ftp:{name}")))
         .collect();
     if buckets.iter().any(|b| limiter.is_limited(b)) {
         return Err(LoginError::RateLimited);

@@ -122,6 +122,10 @@ fn failed_logins_fill_the_ip_and_user_buckets() {
         credential::login(db, limiter, &other, &other_pass, ip("10.0.0.3"))
             .await
             .expect("another IP and drop are unaffected");
+        // Drop names have their own bucket: an account of the same name
+        // (Basic, DAV, web login use `user:<name>`) stays unaffected.
+        assert!(limiter.is_limited(&format!("ftp:{user}")));
+        assert!(!limiter.is_limited(&format!("user:{user}")));
         let _ = std::fs::remove_dir_all(root);
     });
 }
@@ -183,6 +187,36 @@ fn a_revoked_drop_or_lost_write_access_stops_it() {
         assert!(refused.is_err(), "no drop without write access");
         let _ = std::fs::remove_dir_all(root);
         let _ = std::fs::remove_dir_all(&other_stor.path);
+    });
+}
+
+#[test]
+fn concurrent_creates_of_one_name_give_one_drop_and_a_conflict() {
+    runtime().block_on(async {
+        let db = test_db().await;
+        let owner = make_user(db, "ftp_race", "account-pass").await;
+        let (stor, root) = make_storage(db, &owner).await;
+        let name = format!("race-{}", crate::common::uniq()).replace('_', "-");
+        for _ in 0..5 {
+            let (a, b) = tokio::join!(
+                credential::create(db, owner.id, stor.id, "", &name),
+                credential::create(db, owner.id, stor.id, "", &name)
+            );
+            let errors: Vec<_> = [a, b].into_iter().filter_map(Result::err).collect();
+            assert!(
+                errors
+                    .iter()
+                    .all(|e| matches!(e, byteburrow::web::ApiError::Conflict { .. })),
+                "only conflicts: {errors:?}"
+            );
+            let rows = ftp_drop::Entity::find()
+                .filter(ftp_drop::Column::Name.eq(name.as_str()))
+                .all(db)
+                .await
+                .expect("query drops");
+            assert_eq!(rows.len(), 1);
+        }
+        let _ = std::fs::remove_dir_all(root);
     });
 }
 
