@@ -25,19 +25,19 @@ pub(super) fn temp_path(dir: &Path) -> PathBuf {
 }
 
 /// Removes its temp file or tree on drop unless [`Self::disarm`]ed.
-pub(super) struct TempGuard(Option<PathBuf>);
+pub(crate) struct TempGuard(Option<PathBuf>);
 
 impl TempGuard {
-    pub(super) fn new(path: PathBuf) -> Self {
+    pub(crate) fn new(path: PathBuf) -> Self {
         Self(Some(path))
     }
 
-    pub(super) fn path(&self) -> &Path {
+    pub(crate) fn path(&self) -> &Path {
         self.0.as_deref().unwrap_or(Path::new(""))
     }
 
     /// The temp was renamed into place: nothing to clean up.
-    pub(super) fn disarm(&mut self) {
+    pub(crate) fn disarm(&mut self) {
         self.0 = None;
     }
 }

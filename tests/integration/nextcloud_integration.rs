@@ -145,6 +145,10 @@ fn android_app_request_sequence() {
         let (status, _, page) = send(app.clone(), browser("POST", login("account-pw-1"))).await;
         assert_eq!(status, StatusCode::OK, "{page}");
         assert!(page.contains("Grant access to"), "{page}");
+        assert!(
+            page.contains("This request was started from"),
+            "origin shown: {page}"
+        );
         let grant_nonce = page_nonce(&page);
         assert_ne!(grant_nonce, nonce, "nonce rotates after sign-in");
         // The URL alone does not continue the flow: no nonce is shown again.

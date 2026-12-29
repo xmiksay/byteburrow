@@ -6,7 +6,7 @@
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
-use super::util::{DavProp, NC_NS, OC_NS, PropFind};
+use super::util::{DAV_NS, DavProp, NC_NS, OC_NS, PropFind};
 use crate::storage::EntryStat;
 
 /// Nextcloud's "unlimited" quota value.
@@ -87,10 +87,10 @@ pub fn push(props: &mut Vec<DavProp>, pf: &PropFind, r: &NcResource<'_>) {
         props.push(DavProp::text("nc:is-encrypted", "0"));
     }
     if r.is_collection {
-        if pf.wants_ns("DAV:", "quota-used-bytes") {
+        if pf.wants_ns(DAV_NS, "quota-used-bytes") {
             props.push(DavProp::text("quota-used-bytes", r.stat.size.to_string()));
         }
-        if pf.wants_ns("DAV:", "quota-available-bytes") {
+        if pf.wants_ns(DAV_NS, "quota-available-bytes") {
             props.push(DavProp::text("quota-available-bytes", QUOTA_UNLIMITED));
         }
     }

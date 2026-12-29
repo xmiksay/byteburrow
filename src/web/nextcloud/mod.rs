@@ -9,7 +9,7 @@
 //! - WebDAV on a read-only virtual root listing the user's storages
 //!   (`vroot`, `files`), served by the shared DAV handlers;
 //! - chunked upload v2 streamed to disk on the target storage (`chunked`,
-//!   `chunk_dir`).
+//!   `chunk_dir`, `chunk_list`).
 //!
 //! WebDAV, OCS `cloud/user` and uploads take Basic auth with an app
 //! password only (`auth`). Every path — URL and `Destination` — passes the
@@ -17,6 +17,7 @@
 
 pub mod auth;
 pub mod chunk_dir;
+mod chunk_list;
 mod chunked;
 mod files;
 pub mod login_flow;

@@ -96,6 +96,16 @@ pub(super) async fn propfind(
                 created_at: Some(child.created_at),
             };
             let is_dir = child.entry_type == EntryType::Directory;
+            // A child directory can be writable where its parent is not: a
+            // writable share nested in a read-only one, collapsed into one
+            // top-level folder. Asked per directory only (few, and the ones
+            // the app offers as upload folders).
+            let writable = writable
+                || (mount.is_nextcloud()
+                    && is_dir
+                    && storage_path_access(auth, &storage.model, &child.path, true, &state.db)
+                        .await
+                        .is_ok());
             let content_type = child.content_type.as_deref().unwrap_or_default();
             responses.push(build_response(
                 mount,

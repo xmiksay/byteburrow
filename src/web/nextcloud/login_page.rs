@@ -23,7 +23,7 @@ use serde_json::json;
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
-use super::login_flow::{FlowError, Poll, Stage, device_name, flows};
+use super::login_flow::{FlowError, FlowView, Poll, Stage, ago, device_name, flows};
 use crate::auth::{AuthError, app_password, basic, client_ip};
 use crate::entity::user;
 use crate::web::rate_limit::RateLimiter;
@@ -98,7 +98,8 @@ fn base_url(state: &AppState) -> &str {
 pub async fn start(State(state): State<Arc<AppState>>, request: Request) -> Response {
     let (mut parts, _) = request.into_parts();
     // No peer address only happens in-process (tests): nothing to key on.
-    if let Some(ip) = client_ip(&mut parts).await
+    let ip = client_ip(&mut parts).await;
+    if let Some(ip) = &ip
         && !start_limiter().check(&format!("ip:{ip}"))
     {
         return crate::web::rate_limited(start_limiter().window().as_secs()).into_response();
@@ -107,7 +108,7 @@ pub async fn start(State(state): State<Arc<AppState>>, request: Request) -> Resp
         .headers
         .get(header::USER_AGENT)
         .and_then(|v| v.to_str().ok());
-    let (login, poll) = match flows().start(device_name(agent)) {
+    let (login, poll) = match flows().start(device_name(agent), ip) {
         Ok(tokens) => tokens,
         Err(_) => {
             return (StatusCode::SERVICE_UNAVAILABLE, "Too many pending logins").into_response();
@@ -161,7 +162,7 @@ pub async fn page(
         return message(&state, StatusCode::NOT_FOUND, GONE);
     };
     match view.stage {
-        Stage::Started => login_form(&state, uri.path(), &view.device, &view.nonce, None),
+        Stage::Started => login_form(&state, uri.path(), &view, None),
         Stage::Authenticated { .. } => message(
             &state,
             StatusCode::OK,
@@ -200,8 +201,7 @@ pub async fn submit(
                 Ok(user) => user,
                 Err(e) => {
                     let (status, error) = login_error(&e);
-                    let mut res =
-                        login_form(&state, uri.path(), &view.device, &view.nonce, Some(error));
+                    let mut res = login_form(&state, uri.path(), &view, Some(error));
                     *res.status_mut() = status;
                     return res;
                 }
@@ -214,6 +214,8 @@ pub async fn submit(
                         stage => "confirm",
                         action => uri.path(),
                         device => view.device,
+                        origin => view.origin,
+                        ago => ago(view.age),
                         username => user.username,
                         nonce,
                     },
@@ -252,13 +254,7 @@ fn flow_error(state: &AppState, e: FlowError) -> Response {
     }
 }
 
-fn login_form(
-    state: &AppState,
-    action: &str,
-    device: &str,
-    nonce: &str,
-    error: Option<&str>,
-) -> Response {
+fn login_form(state: &AppState, action: &str, view: &FlowView, error: Option<&str>) -> Response {
     render(
         state,
         StatusCode::OK,
@@ -266,8 +262,10 @@ fn login_form(
             stage => "login",
             step => LoginStep::configured().template_name(),
             action,
-            device,
-            nonce,
+            device => &view.device,
+            origin => &view.origin,
+            ago => ago(view.age),
+            nonce => &view.nonce,
             error,
         },
     )

@@ -9,6 +9,7 @@ use axum::body::Body;
 use axum::http::StatusCode;
 use byteburrow::config::Config;
 use byteburrow::entity::app_password;
+use byteburrow::web::index::encode_segment;
 use byteburrow::web::nextcloud::chunk_dir;
 use common::nextcloud::*;
 use common::*;
@@ -56,6 +57,12 @@ fn the_virtual_root_is_read_only() {
             assert_eq!(status, StatusCode::FORBIDDEN, "{method} {uri}: {text}");
             assert!(text.contains("read-only"), "{method} {uri}: {text}");
         }
+        // MKCOL of a top-level folder that is there: "already exists".
+        let req = nc_request("MKCOL", &folder, Some(&auth), &[], Body::empty());
+        assert_eq!(
+            send(app.clone(), req).await.0,
+            StatusCode::METHOD_NOT_ALLOWED
+        );
         // Reading a folder that is not there is a plain 404.
         let req = nc_request(
             "PROPFIND",
@@ -192,7 +199,12 @@ fn a_share_recipient_sees_the_shared_folder() {
         );
         let (status, _, xml) = send(app.clone(), req).await;
         assert_eq!(status, StatusCode::MULTI_STATUS, "{xml}");
-        let folder = format!("{top}/{}", stor.name);
+        // A share root is always named after its folder too, so sharing
+        // another folder of the storage later renames nothing.
+        let folder = format!(
+            "{top}/{}",
+            encode_segment(&format!("{} (family)", stor.name))
+        );
         assert!(
             xml.contains(&format!("<D:href>{folder}/</D:href>")),
             "{xml}"
@@ -279,6 +291,38 @@ fn chunk_totals_are_verified() {
         let (status, _, text) = send(app.clone(), mv).await;
         assert_eq!(status, StatusCode::BAD_REQUEST, "{text}");
         assert!(!root.join("v.mp4").exists());
+        // Without any OC-Total-Length a gap in the chunks would go unseen:
+        // assembling needs one.
+        let other = format!("/remote.php/dav/uploads/{}/nototal", user.username);
+        let mk = nc_request(
+            "MKCOL",
+            &other,
+            Some(&auth),
+            &[("destination", &dest)],
+            Body::empty(),
+        );
+        assert_eq!(send(app.clone(), mk).await.0, StatusCode::CREATED);
+        for n in ["000001", "000003"] {
+            let put = nc_request(
+                "PUT",
+                &format!("{other}/{n}"),
+                Some(&auth),
+                &[],
+                Body::from("abc"),
+            );
+            assert_eq!(send(app.clone(), put).await.0, StatusCode::CREATED);
+        }
+        let mv = nc_request(
+            "MOVE",
+            &format!("{other}/.file"),
+            Some(&auth),
+            &[("destination", &dest)],
+            Body::empty(),
+        );
+        let (status, _, text) = send(app.clone(), mv).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{text}");
+        assert!(text.contains("OC-Total-Length"), "{text}");
+        assert!(!root.join("v.mp4").exists());
         // A chunk name must be a number; DELETE cancels the upload.
         let put = nc_request(
             "PUT",
@@ -323,5 +367,114 @@ fn stale_chunk_directories_are_swept() {
         assert!(!stale.exists(), "a day-old upload is swept");
         assert!(fresh.exists(), "an upload in progress is kept");
         std::fs::remove_dir_all(root).ok();
+    });
+}
+
+#[test]
+fn a_writable_share_inside_a_read_only_one_is_writable() {
+    runtime().block_on(async {
+        let db = test_db().await;
+        let app = full_app(db);
+        let owner = make_user(db, "ncnestown", "pw-12345678").await;
+        let recipient = make_user(db, "ncnestrec", "pw-12345678").await;
+        let (stor, root) = make_storage(db, &owner).await;
+        std::fs::create_dir_all(root.join("a/b")).unwrap();
+        std::fs::create_dir_all(root.join("a/c")).unwrap();
+        share_dir(db, &stor, "a", &recipient, false).await;
+        share_dir(db, &stor, "a/b", &recipient, true).await;
+        let auth = app_password_basic(db, &recipient).await;
+        let folder = format!(
+            "{}/{}",
+            files(&recipient.username),
+            encode_segment(&format!("{} (a)", stor.name))
+        );
+        let req = nc_request(
+            "PROPFIND",
+            &format!("{folder}/"),
+            Some(&auth),
+            &[("depth", "1")],
+            Body::from(ANDROID_PROPFIND),
+        );
+        let (status, _, xml) = send(app.clone(), req).await;
+        assert_eq!(status, StatusCode::MULTI_STATUS, "{xml}");
+        let perms = |name: &str| {
+            let at = xml
+                .find(&format!("<D:href>{folder}/{name}/</D:href>"))
+                .unwrap_or_else(|| panic!("{name} listed: {xml}"));
+            let rest = &xml[at..];
+            let start = rest.find("<oc:permissions>").expect("permissions") + 16;
+            let end = rest[start..].find('<').expect("end");
+            rest[start..start + end].to_string()
+        };
+        assert_eq!(perms("b"), "GDNVCK", "the writable share: {xml}");
+        assert_eq!(perms("c"), "G", "read-only: {xml}");
+        std::fs::remove_dir_all(root).ok();
+    });
+}
+
+#[test]
+fn pending_chunked_uploads_are_capped_per_user() {
+    runtime().block_on(async {
+        let db = test_db().await;
+        let app = full_app(db);
+        let user = make_user(db, "nccap", "pw-12345678").await;
+        let (stor, root) = make_storage(db, &user).await;
+        let auth = app_password_basic(db, &user).await;
+        let dest = format!(
+            "http://localhost:3000{}/{}/v.mp4",
+            files(&user.username),
+            stor.name
+        );
+        let mkcol = |id: String| {
+            nc_request(
+                "MKCOL",
+                &format!("/remote.php/dav/uploads/{}/{id}", user.username),
+                Some(&auth),
+                &[("destination", &dest)],
+                Body::empty(),
+            )
+        };
+        for i in 0..chunk_dir::MAX_PENDING {
+            let (status, _, text) = send(app.clone(), mkcol(format!("cap{i}"))).await;
+            assert_eq!(status, StatusCode::CREATED, "{i}: {text}");
+        }
+        let (status, _, text) = send(app.clone(), mkcol("capover".into())).await;
+        assert_eq!(status, StatusCode::INSUFFICIENT_STORAGE, "{text}");
+        // Re-creating one of the pending uploads is not a new one.
+        let (status, _, _) = send(app.clone(), mkcol("cap0".into())).await;
+        assert_eq!(status, StatusCode::METHOD_NOT_ALLOWED);
+        std::fs::remove_dir_all(root).ok();
+    });
+}
+
+#[test]
+fn a_hostile_device_name_is_escaped_on_the_login_page() {
+    runtime().block_on(async {
+        let db = test_db().await;
+        let app = full_app(db);
+        let start = axum::http::Request::builder()
+            .method("POST")
+            .uri("/index.php/login/v2")
+            .header("user-agent", "<script>alert(1)</script>")
+            .body(Body::empty())
+            .unwrap();
+        let (status, _, text) = send(app.clone(), start).await;
+        assert_eq!(status, StatusCode::OK, "{text}");
+        let v: serde_json::Value = serde_json::from_str(&text).unwrap();
+        let base = Config::get().base_url.trim_end_matches('/').to_string();
+        let login = v["login"]
+            .as_str()
+            .unwrap()
+            .strip_prefix(&base)
+            .unwrap()
+            .to_string();
+        let page = axum::http::Request::builder()
+            .uri(&login)
+            .body(Body::empty())
+            .unwrap();
+        let (status, _, html) = send(app.clone(), page).await;
+        assert_eq!(status, StatusCode::OK);
+        assert!(html.contains("&lt;script&gt;alert(1)"), "{html}");
+        assert!(!html.contains("<script>"), "{html}");
     });
 }

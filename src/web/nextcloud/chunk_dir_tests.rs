@@ -1,9 +1,24 @@
 use super::*;
 
+/// A scratch directory on disk under `target/` (never the RAM-backed /tmp).
 fn scratch(tag: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!("bb_chunk_dir_{tag}_{}", Uuid::new_v4()));
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("target/test-scratch")
+        .join(format!("bb_chunk_dir_{tag}_{}", Uuid::new_v4()));
     std::fs::create_dir_all(&dir).expect("create scratch dir");
     dir
+}
+
+/// `dir` is empty within a second: the part guard removes its file off the
+/// async worker (`spawn_blocking`).
+async fn assert_empty_soon(dir: &Path) {
+    for _ in 0..50 {
+        if std::fs::read_dir(dir).expect("read").count() == 0 {
+            return;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    panic!("{} still holds a part file", dir.display());
 }
 
 #[test]
@@ -59,7 +74,7 @@ async fn chunks_are_written_listed_in_order_and_concatenated() {
     assert_eq!(total(&dir).await, Some(12));
 
     let paths = listed.into_iter().map(|c| c.path).collect();
-    let frames: Vec<Bytes> = concat(paths).try_collect().await.expect("read");
+    let frames: Vec<Bytes> = concat(paths, 12).try_collect().await.expect("read");
     assert!(frames.iter().all(|f| f.len() <= READ_CHUNK));
     assert_eq!(frames.concat(), b"hello world!");
     std::fs::remove_dir_all(&dir).expect("cleanup");
@@ -72,7 +87,7 @@ async fn an_oversized_chunk_is_refused_and_leaves_nothing() {
         .await
         .expect_err("over limit");
     assert_eq!(err.kind(), io::ErrorKind::FileTooLarge);
-    assert_eq!(std::fs::read_dir(&dir).expect("read").count(), 0);
+    assert_empty_soon(&dir).await;
     std::fs::remove_dir_all(&dir).expect("cleanup");
 }
 
@@ -87,7 +102,7 @@ async fn assembly_streams_large_chunks_in_bounded_frames() {
         std::fs::write(&p, &chunk).expect("chunk");
         paths.push(p);
     }
-    let mut stream = concat(paths);
+    let mut stream = concat(paths, 3 * 1024 * 1024);
     let (mut total, mut largest) = (0usize, 0usize);
     while let Some(frame) = stream.next().await {
         let frame = frame.expect("frame");
@@ -96,5 +111,34 @@ async fn assembly_streams_large_chunks_in_bounded_frames() {
     }
     assert_eq!(total, 3 * 1024 * 1024);
     assert!(largest <= READ_CHUNK, "largest frame {largest}");
+    std::fs::remove_dir_all(&dir).expect("cleanup");
+}
+
+#[tokio::test]
+async fn assembly_fails_when_the_chunks_changed_size() {
+    let dir = scratch("changed");
+    let p = dir.join("1");
+    std::fs::write(&p, b"hello").expect("chunk");
+    for expected in [4, 6] {
+        let result: io::Result<Vec<Bytes>> = concat(vec![p.clone()], expected).try_collect().await;
+        let err = result.expect_err("size differs");
+        assert_eq!(err.kind(), io::ErrorKind::InvalidData, "{expected}");
+    }
+    std::fs::remove_dir_all(&dir).expect("cleanup");
+}
+
+#[tokio::test]
+async fn a_dropped_chunk_write_leaves_no_part_file() {
+    let dir = scratch("dropped");
+    // A body that yields one frame and then never ends: the write is
+    // cancelled mid-chunk, as when the phone loses its connection.
+    let body = Body::from_stream(
+        futures_util::stream::iter([Ok::<_, io::Error>(Bytes::from_static(b"abc"))])
+            .chain(futures_util::stream::pending()),
+    );
+    let write = write_chunk(&dir, "000001", body, 100);
+    let timed_out = tokio::time::timeout(std::time::Duration::from_millis(200), write).await;
+    assert!(timed_out.is_err(), "the body never ends");
+    assert_empty_soon(&dir).await;
     std::fs::remove_dir_all(&dir).expect("cleanup");
 }

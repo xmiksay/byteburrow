@@ -105,11 +105,18 @@ async fn serve(
     }
 
     let (name, below) = path.split_once('/').unwrap_or((path, ""));
+    let mounts = vroot::mounts(&auth.0, &state.db).await?;
+    let found = mounts.iter().find(|m| m.name == name);
     if below.is_empty() && writes_top_level(&method) {
+        // `MKCOL` of a folder that is there: "already exists", as for any
+        // collection (a client creating each segment of its path reads 405
+        // as success); every other top-level write is refused.
+        if method.as_str() == "MKCOL" && found.is_some() {
+            return Ok(StatusCode::METHOD_NOT_ALLOWED.into_response());
+        }
         return Err(forbidden(ROOT_READ_ONLY));
     }
-    let mounts = vroot::mounts(&auth.0, &state.db).await?;
-    let Some(found) = mounts.iter().find(|m| m.name == name) else {
+    let Some(found) = found else {
         // Writing into a folder that is not there would create one at the
         // top level (the app's default `/InstantUpload`).
         return Err(if writes_top_level(&method) {

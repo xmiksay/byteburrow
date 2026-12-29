@@ -33,6 +33,10 @@ pub enum Stage {
 #[derive(Debug, Clone)]
 pub struct FlowView {
     pub device: String,
+    /// The IP address the flow was started from, if known.
+    pub origin: Option<String>,
+    /// How long ago the flow was started.
+    pub age: Duration,
     pub nonce: String,
     pub stage: Stage,
 }
@@ -60,6 +64,7 @@ pub enum FlowError {
 struct Pending {
     poll_hash: [u8; 32],
     device: String,
+    origin: Option<String>,
     created: Instant,
     nonce: String,
     stage: Stage,
@@ -103,8 +108,13 @@ impl LoginFlows {
         map
     }
 
-    /// Start a flow for `device`: `(login token, poll token)`.
-    pub fn start(&self, device: String) -> Result<(String, SecretString), FlowError> {
+    /// Start a flow for `device`, requested from the IP address `origin`:
+    /// `(login token, poll token)`.
+    pub fn start(
+        &self,
+        device: String,
+        origin: Option<String>,
+    ) -> Result<(String, SecretString), FlowError> {
         let login = token()?.expose_secret().to_string();
         let poll = token()?;
         let nonce = token()?.expose_secret().to_string();
@@ -117,6 +127,7 @@ impl LoginFlows {
             Pending {
                 poll_hash: sha256(poll.expose_secret()),
                 device,
+                origin,
                 created: Instant::now(),
                 nonce,
                 stage: Stage::Started,
@@ -128,6 +139,8 @@ impl LoginFlows {
     pub fn view(&self, login: &str) -> Option<FlowView> {
         self.lock().get(login).map(|p| FlowView {
             device: p.device.clone(),
+            origin: p.origin.clone(),
+            age: p.created.elapsed(),
             nonce: p.nonce.clone(),
             stage: p.stage.clone(),
         })
@@ -217,6 +230,16 @@ impl LoginFlows {
             }
             _ => Poll::NotReady,
         }
+    }
+}
+
+/// A flow's age as the confirm page says it: "just now", "1 minute ago",
+/// "5 minutes ago".
+pub fn ago(age: Duration) -> String {
+    match age.as_secs() / 60 {
+        0 => "just now".to_string(),
+        1 => "1 minute ago".to_string(),
+        n => format!("{n} minutes ago"),
     }
 }
 

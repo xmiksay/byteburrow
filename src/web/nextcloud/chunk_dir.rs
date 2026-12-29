@@ -20,7 +20,7 @@ use tokio_util::io::ReaderStream;
 use uuid::Uuid;
 
 use crate::entity::storage;
-use crate::storage::{TMP_PREFIX, is_stale};
+use crate::storage::{TMP_PREFIX, TempGuard, is_stale};
 
 /// Name prefix of an upload directory (starts with [`TMP_PREFIX`]).
 pub fn dir_prefix() -> String {
@@ -33,6 +33,11 @@ const TOTAL_LENGTH: &str = ".total-length";
 
 /// Read size of the assembly stream: what one chunk of it holds in memory.
 pub const READ_CHUNK: usize = 64 * 1024;
+
+/// Most chunked uploads one user may have pending at once (across
+/// storages): each may hold up to `MAX_UPLOAD_BYTES` until it is assembled,
+/// cancelled or swept, so their number bounds the disk they can fill.
+pub const MAX_PENDING: usize = 8;
 
 /// An upload id: what the clients send (an MD5 hex, `web-file-upload-…`).
 pub fn valid_id(id: &str) -> bool {
@@ -70,6 +75,31 @@ pub async fn find(
     }
     found.sort_by_key(|a| std::cmp::Reverse(a.0));
     Ok(found.into_iter().map(|(_, s, d)| (s, d)).collect())
+}
+
+/// How many uploads of `user_id` other than `id` are pending, in every
+/// storage root (an unreadable root counts none).
+pub async fn pending_others(
+    db: &DatabaseConnection,
+    user_id: Uuid,
+    id: &str,
+) -> Result<usize, DbErr> {
+    let prefix = format!("{}{user_id}-", dir_prefix());
+    let mut count = 0;
+    for s in storage::Entity::find().all(db).await? {
+        let Ok(mut rd) = fs::read_dir(&s.path).await else {
+            continue;
+        };
+        while let Ok(Some(e)) = rd.next_entry().await {
+            let name = e.file_name().to_string_lossy().into_owned();
+            if name.strip_prefix(&prefix).is_some_and(|rest| rest != id)
+                && e.file_type().await.is_ok_and(|t| t.is_dir())
+            {
+                count += 1;
+            }
+        }
+    }
+    Ok(count)
 }
 
 /// One stored chunk.
@@ -111,22 +141,17 @@ pub async fn chunks(dir: &Path) -> io::Result<Vec<Chunk>> {
 }
 
 /// Stream `body` into the chunk `name` of `dir` — through a dot-named part
-/// file renamed into place, so a broken upload never looks complete.
-/// Memory use is one body frame. Over `limit` bytes it fails with
-/// [`io::ErrorKind::FileTooLarge`]. Returns the bytes written.
+/// file renamed into place, so a broken upload never looks complete; the
+/// part is removed when the write fails or its future is dropped (the phone
+/// lost its connection mid-chunk). Memory use is one body frame. Over
+/// `limit` bytes it fails with [`io::ErrorKind::FileTooLarge`]. Returns the
+/// bytes written.
 pub async fn write_chunk(dir: &Path, name: &str, body: Body, limit: u64) -> io::Result<u64> {
-    let part = dir.join(format!(".{name}.part-{}", Uuid::new_v4()));
-    let result = write_part(&part, body, limit).await;
-    match result {
-        Ok(written) => {
-            fs::rename(&part, dir.join(name)).await?;
-            Ok(written)
-        }
-        Err(e) => {
-            let _ = fs::remove_file(&part).await;
-            Err(e)
-        }
-    }
+    let mut part = TempGuard::new(dir.join(format!(".{name}.part-{}", Uuid::new_v4())));
+    let written = write_part(part.path(), body, limit).await?;
+    fs::rename(part.path(), dir.join(name)).await?;
+    part.disarm();
+    Ok(written)
 }
 
 async fn write_part(part: &Path, body: Body, limit: u64) -> io::Result<u64> {
@@ -164,17 +189,54 @@ pub async fn total(dir: &Path) -> Option<u64> {
 }
 
 /// The chunks' bytes in order as one stream, read [`READ_CHUNK`] at a time:
-/// the assembly feeds it to `Storage::put`, which hashes while writing.
-pub fn concat(paths: Vec<PathBuf>) -> Pin<Box<dyn Stream<Item = io::Result<Bytes>> + Send>> {
-    Box::pin(
-        futures_util::stream::iter(paths)
-            .then(|p| async move {
-                fs::File::open(p)
-                    .await
-                    .map(|f| ReaderStream::with_capacity(f, READ_CHUNK))
-            })
-            .try_flatten(),
-    )
+/// the assembly feeds it to `Storage::put`, which hashes while writing. The
+/// stream must hold exactly `expected` bytes — the total the chunks were
+/// checked against — else it ends with [`io::ErrorKind::InvalidData`], so a
+/// chunk replaced during the assembly fails it instead of committing a file
+/// of another size.
+pub fn concat(
+    paths: Vec<PathBuf>,
+    expected: u64,
+) -> Pin<Box<dyn Stream<Item = io::Result<Bytes>> + Send>> {
+    let bytes = futures_util::stream::iter(paths)
+        .then(|p| async move {
+            fs::File::open(p)
+                .await
+                .map(|f| ReaderStream::with_capacity(f, READ_CHUNK))
+        })
+        .try_flatten();
+    let changed = move |n: u64| {
+        io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!("the chunks hold {n} bytes, not the {expected} checked"),
+        )
+    };
+    // State: the byte stream, the bytes seen, whether it ended (an error
+    // is the last item).
+    let state = (Box::pin(bytes), 0u64, false);
+    Box::pin(futures_util::stream::unfold(
+        state,
+        move |(mut bytes, mut seen, done)| async move {
+            if done {
+                return None;
+            }
+            let item = match bytes.next().await {
+                Some(Ok(frame)) => {
+                    seen += frame.len() as u64;
+                    if seen > expected {
+                        Err(changed(seen))
+                    } else {
+                        Ok(frame)
+                    }
+                }
+                Some(Err(e)) => Err(e),
+                None if seen != expected => Err(changed(seen)),
+                None => return None,
+            };
+            let done = item.is_err();
+            Some((item, (bytes, seen, done)))
+        },
+    ))
 }
 
 /// Remove the upload directories in every storage root that were not

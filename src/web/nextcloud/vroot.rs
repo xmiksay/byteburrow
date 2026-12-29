@@ -3,9 +3,11 @@
 //! storage the user reaches whole (owner, default group; an admin all of
 //! them), and for a storage reached only through shares, each received
 //! share root (the outermost ones). Folders are named after the storage —
-//! a storage with several share roots gets `Storage (folder)` per root —
+//! a share root always as `Storage (folder)`, even when it is the only one,
+//! so sharing a second folder of the same storage later renames nothing —
 //! made path-safe and unique in a stable order (storage name, then id, then
-//! root path). The root itself is read-only.
+//! root path). Renaming a storage or a shared folder still renames its
+//! top-level folder (ADR 0017). The root itself is read-only.
 
 use axum::{
     body::Bytes,
@@ -67,12 +69,8 @@ pub async fn mounts(auth: &Auth, db: &DatabaseConnection) -> Result<Vec<VMount>,
                     .map(|r| r.path.clone()),
             ),
         };
-        let several = roots.len() > 1;
         for root in roots {
-            let base = match root.rsplit('/').next() {
-                Some(leaf) if several && !leaf.is_empty() => format!("{} ({leaf})", s.name),
-                _ => s.name.clone(),
-            };
+            let base = folder_base(&s.name, &root);
             candidates.push((base, s.clone(), root));
         }
     }
@@ -86,6 +84,15 @@ pub async fn mounts(auth: &Auth, db: &DatabaseConnection) -> Result<Vec<VMount>,
             prefix,
         })
         .collect())
+}
+
+/// The unsanitized name of the folder showing `root` of storage `name`:
+/// the storage name for the whole storage, `name (leaf)` for a share root.
+fn folder_base(name: &str, root: &str) -> String {
+    match root.rsplit('/').next() {
+        Some(leaf) if !leaf.is_empty() => format!("{name} ({leaf})"),
+        _ => name.to_string(),
+    }
 }
 
 /// Sorted share roots without the ones nested in another.
@@ -239,6 +246,13 @@ mod tests {
             unique_names(["Photos", "Photos", "a/b", "a_b", "Photos"].into_iter()),
             ["Photos", "Photos (2)", "a_b", "a_b (2)", "Photos (3)"]
         );
+    }
+
+    #[test]
+    fn a_share_root_is_named_with_its_leaf_even_alone() {
+        assert_eq!(folder_base("Photos", ""), "Photos");
+        assert_eq!(folder_base("Photos", "family"), "Photos (family)");
+        assert_eq!(folder_base("Photos", "a/b/2024"), "Photos (2024)");
     }
 
     #[test]

@@ -23,11 +23,10 @@ pub struct PropFind {
     pub allprop: bool,
     /// `true` when the request asked for property names only.
     pub propname: bool,
-    /// Specific property names requested via `<prop>`. Local-name only
-    /// (namespace-stripped) since DAV properties live in the `DAV:` namespace.
-    pub props: Vec<String>,
-    /// The same properties as `(namespace URI, local name)`, so the ones
-    /// not served can be answered with a `404` propstat (RFC 4918 §9.1).
+    /// The properties requested via `<prop>`, as `(namespace URI, local
+    /// name)`; an unbound namespace counts as `DAV:` (lenient clients send
+    /// `<getetag/>` without one). The ones not served get a `404` propstat
+    /// (RFC 4918 §9.1).
     pub requested: Vec<(String, String)>,
 }
 
@@ -73,9 +72,8 @@ impl PropFind {
                         _ if in_prop => {
                             let ns = match ns {
                                 ResolveResult::Bound(ns) => ns.as_ref().to_string(),
-                                _ => String::new(),
+                                _ => DAV_NS.to_string(),
                             };
-                            pf.props.push(local.clone());
                             pf.requested.push((ns, local));
                         }
                         _ => {}
@@ -99,14 +97,15 @@ impl PropFind {
         Self {
             allprop: true,
             propname: false,
-            props: Vec::new(),
             requested: Vec::new(),
         }
     }
 
-    /// Whether a given property (local name) should be reported.
+    /// Whether the `DAV:` property `prop` should be reported: `allprop`, or
+    /// asked for in `DAV:` — the same name in another namespace is not it
+    /// (it gets a `404` propstat from [`Self::missing`] instead).
     pub fn wants(&self, prop: &str) -> bool {
-        self.allprop || self.props.iter().any(|p| p == prop)
+        self.allprop || self.wants_ns(DAV_NS, prop)
     }
 
     /// Whether the property `ns`:`local` was asked for by name (never
@@ -144,6 +143,8 @@ pub struct DavResponse {
     pub missing: Vec<(String, String)>,
 }
 
+/// The WebDAV property namespace.
+pub const DAV_NS: &str = "DAV:";
 /// The `oc:` (ownCloud) property namespace the Nextcloud clients use.
 pub const OC_NS: &str = "http://owncloud.org/ns";
 /// The `nc:` (Nextcloud) property namespace.
@@ -190,7 +191,7 @@ impl DavProp {
         let uri = match prefix {
             "oc" => OC_NS,
             "nc" => NC_NS,
-            _ => "DAV:",
+            _ => DAV_NS,
         };
         uri == ns && name == local
     }
@@ -233,14 +234,9 @@ pub fn multistatus(responses: &[DavResponse]) -> (StatusCode, HeaderMap, String)
             for (ns, local) in &r.missing {
                 // Each in its own namespace declaration: any namespace a
                 // client asks for can be echoed back.
-                // (An unprefixed, unbound name gets `xmlns=""`.)
-                out.push_str(if ns.is_empty() { "<" } else { "<x:" });
+                out.push_str("<x:");
                 push_escaped(&mut out, local, true);
-                out.push_str(if ns.is_empty() {
-                    " xmlns=\""
-                } else {
-                    " xmlns:x=\""
-                });
+                out.push_str(" xmlns:x=\"");
                 push_escaped(&mut out, ns, true);
                 out.push_str("\"/>");
             }
@@ -309,9 +305,30 @@ mod tests {
             </D:propfind>"#;
         let pf = PropFind::parse(body);
         assert!(!pf.allprop);
-        assert_eq!(pf.props, vec!["displayname", "getcontentlength"]);
         assert!(pf.wants("displayname"));
+        assert!(pf.wants("getcontentlength"));
         assert!(!pf.wants("resourcetype"));
+    }
+
+    #[test]
+    fn a_prop_is_served_or_missing_never_both() {
+        // `<getetag/>` without a namespace counts as DAV:; `x:getlastmodified`
+        // is another property that merely shares the local name.
+        let body = br#"<?xml version="1.0"?>
+            <D:propfind xmlns:D="DAV:" xmlns:x="urn:x">
+              <D:prop><getetag/><x:getlastmodified/><D:displayname/></D:prop>
+            </D:propfind>"#;
+        let pf = PropFind::parse(body);
+        assert!(pf.wants("getetag"));
+        assert!(!pf.wants("getlastmodified"));
+        let props = vec![
+            DavProp::text("getetag", "\"e\""),
+            DavProp::text("displayname", "a"),
+        ];
+        assert_eq!(
+            pf.missing(&props),
+            vec![("urn:x".to_string(), "getlastmodified".to_string())]
+        );
     }
 
     #[test]

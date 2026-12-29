@@ -18,14 +18,14 @@ use std::time::{Duration, Instant, SystemTime};
 
 use super::auth::NcAuth;
 use super::chunk_dir::{self, Chunk};
+use super::chunk_list;
 use super::files::{LEGACY_ROOT, files_root};
 use super::vroot::{self, VMount};
 use crate::auth::Auth;
-use crate::storage::{Storage, etag};
+use crate::storage::{Storage, WriteError, etag};
 use crate::web::dav::lock::if_header_tokens;
 use crate::web::dav::mount::split_virtual;
-use crate::web::dav::util::{DavProp, DavResponse, PropFind, multistatus};
-use crate::web::dav::webdav::{MAX_DAV_XML_BODY, map_write_err, parse_depth};
+use crate::web::dav::webdav::{MAX_DAV_XML_BODY, map_write_err};
 use crate::web::dav::{enforce_lock_for_write, written_headers};
 use crate::web::{
     ApiError, AppState, bad_request, internal, not_found_msg, require_storage_path_write_access,
@@ -56,7 +56,7 @@ pub async fn upload(
             let body = axum::body::to_bytes(body, MAX_DAV_XML_BODY)
                 .await
                 .map_err(|e| bad_request(format!("Request body unreadable: {e}")))?;
-            list(&auth.0, &state, &user, &id, &parts.headers, &body).await
+            chunk_list::list(&auth.0, &state, &user, &id, &parts.headers, &body).await
         }
         "DELETE" => {
             let found = chunk_dir::find(&state.db, auth.0.user.id, &id).await?;
@@ -139,6 +139,13 @@ async fn mkcol(
         .await?
         .ok_or_else(|| bad_request("MKCOL of an upload needs a Destination header"))?;
     maybe_sweep(state);
+    if chunk_dir::pending_others(&state.db, auth.user.id, id).await? >= chunk_dir::MAX_PENDING {
+        let msg = format!(
+            "{} uploads are already pending; finish or cancel one first",
+            chunk_dir::MAX_PENDING
+        );
+        return Ok((StatusCode::INSUFFICIENT_STORAGE, msg).into_response());
+    }
     let target = chunk_dir::dir_in(&mount.storage, auth.user.id, id);
     // A restarted upload of the same file to another storage: the old
     // chunks are of no use.
@@ -158,7 +165,7 @@ async fn mkcol(
 
 /// The upload directory: the one on the `Destination`'s storage when the
 /// request names one, else wherever it is.
-async fn locate(
+pub(super) async fn locate(
     auth: &Auth,
     state: &AppState,
     id: &str,
@@ -230,7 +237,7 @@ async fn put_chunk(
     }
 }
 
-async fn read_chunks(dir: &std::path::Path) -> Result<Vec<Chunk>, ApiError> {
+pub(super) async fn read_chunks(dir: &std::path::Path) -> Result<Vec<Chunk>, ApiError> {
     chunk_dir::chunks(dir)
         .await
         .map_err(|e| internal(format!("list chunks: {e}")))
@@ -256,13 +263,15 @@ async fn assemble(
     if sum > max {
         return Err(too_large(max));
     }
+    // Required: without it a missing chunk (a gap in the numbering) would
+    // go unnoticed.
     let expected = match total_length(headers)? {
-        Some(t) => Some(t),
-        None => chunk_dir::total(&dir).await,
+        Some(t) => t,
+        None => chunk_dir::total(&dir)
+            .await
+            .ok_or_else(|| bad_request("OC-Total-Length required to assemble"))?,
     };
-    if let Some(expected) = expected
-        && expected != sum
-    {
+    if expected != sum {
         return Err(bad_request(format!(
             "OC-Total-Length is {expected} but the chunks hold {sum} bytes"
         )));
@@ -276,10 +285,20 @@ async fn assemble(
     )?;
     let existed = storage.entry_exists(&dest).await;
     let paths = chunks.into_iter().map(|c| c.path).collect();
-    let row = storage
-        .put(&state.db, &dest, chunk_dir::concat(paths), max)
+    // The stream ends in an error unless it holds exactly `sum` bytes (a
+    // chunk replaced meanwhile), and `put` then commits nothing.
+    let row = match storage
+        .put(&state.db, &dest, chunk_dir::concat(paths, sum), sum)
         .await
-        .map_err(|e| map_write_err(e, &dest))?;
+    {
+        Ok(row) => row,
+        Err(WriteError::Io(e)) if chunks_changed(&e) => {
+            return Err(bad_request(format!(
+                "The chunks changed during assembly: {e}"
+            )));
+        }
+        Err(e) => return Err(map_write_err(e, &dest)),
+    };
     remove_dir(&dir).await;
     let tag = etag(row.size as u64, row.modified_at);
     let dav = mount.dav(&files_root(user));
@@ -291,67 +310,15 @@ async fn assemble(
     Ok((status, written_headers(&dav, &dest, &tag)?).into_response())
 }
 
-/// `PROPFIND` of an upload: the directory and its chunks (for resuming).
-async fn list(
-    auth: &Auth,
-    state: &Arc<AppState>,
-    user: &str,
-    id: &str,
-    headers: &HeaderMap,
-    body: &[u8],
-) -> Result<Response, ApiError> {
-    let dir = locate(auth, state, id, None).await?;
-    let pf = PropFind::parse(body);
-    let base = format!(
-        "/remote.php/dav/uploads/{}/{}",
-        crate::web::index::encode_segment(user),
-        id
-    );
-    let modified = tokio::fs::metadata(&dir)
-        .await
-        .and_then(|m| m.modified())
-        .unwrap_or(SystemTime::UNIX_EPOCH);
-    let mut responses = vec![item(&pf, format!("{base}/"), true, 0, modified)];
-    if parse_depth(headers) >= 1 {
-        for c in read_chunks(&dir).await? {
-            responses.push(item(
-                &pf,
-                format!("{base}/{}", c.name),
-                false,
-                c.size,
-                c.modified,
-            ));
-        }
-    }
-    let (_, hdrs, xml) = multistatus(&responses);
-    Ok((StatusCode::MULTI_STATUS, hdrs, xml).into_response())
-}
-
-fn item(pf: &PropFind, href: String, dir: bool, size: u64, modified: SystemTime) -> DavResponse {
-    let modified: chrono::DateTime<chrono::Utc> = modified.into();
-    let mut props = Vec::new();
-    if pf.wants("resourcetype") {
-        props.push(DavProp::raw(
-            "resourcetype",
-            if dir { "<D:collection/>" } else { "" },
-        ));
-    }
-    if pf.wants("getcontentlength") {
-        props.push(DavProp::text("getcontentlength", size.to_string()));
-    }
-    if pf.wants("getlastmodified") {
-        let s = modified.format("%a, %d %b %Y %H:%M:%S GMT");
-        props.push(DavProp::text("getlastmodified", s.to_string()));
-    }
-    if pf.wants("getetag") {
-        props.push(DavProp::text("getetag", etag(size, modified)));
-    }
-    DavResponse {
-        href,
-        missing: pf.missing(&props),
-        props,
-        status: None,
-    }
+/// Whether the assembly failed because the chunks no longer hold the
+/// checked total (`put` wraps the stream's own error).
+fn chunks_changed(e: &std::io::Error) -> bool {
+    use std::io::ErrorKind::{FileTooLarge, InvalidData};
+    let inner = e.get_ref().and_then(|i| i.downcast_ref::<std::io::Error>());
+    matches!(
+        inner.map_or(e.kind(), |i| i.kind()),
+        InvalidData | FileTooLarge
+    )
 }
 
 async fn remove_dir(dir: &std::path::Path) {
