@@ -39,9 +39,9 @@ pub struct VMount {
 }
 
 impl VMount {
-    pub fn dav(&self, user_root: &str) -> DavMount {
+    pub fn dav(&self, user_root: &str, db: &DatabaseConnection) -> DavMount {
         DavMount::nextcloud(
-            Storage::new(self.storage.clone()),
+            Storage::open(self.storage.clone(), db),
             user_root,
             &self.name,
             &self.prefix,
@@ -165,7 +165,7 @@ pub async fn propfind(
     let mut newest: Option<DateTime<Utc>> = None;
     if parse_depth(headers) >= 1 {
         for m in &mounts {
-            let dav = m.dav(user_root);
+            let dav = m.dav(user_root, &state.db);
             let Ok(stat) = dav.storage.stat_entry(&m.prefix).await else {
                 tracing::warn!(storage = %m.storage.id, root = %m.prefix, "top-level folder missing");
                 continue;

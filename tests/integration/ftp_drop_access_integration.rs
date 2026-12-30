@@ -207,7 +207,8 @@ fn concurrent_creates_of_one_name_give_one_drop_and_a_conflict() {
         let db = test_db().await;
         let owner = make_user(db, "ftp_race", "account-pass").await;
         let (stor, root) = make_storage(db, &owner).await;
-        let name = format!("race-{}", crate::common::uniq()).replace('_', "-");
+        // At most 32 characters, whatever the length of the process id.
+        let name = format!("race-{}", uuid::Uuid::new_v4().simple())[..32].to_string();
         for _ in 0..5 {
             let (a, b) = tokio::join!(
                 credential::create(db, owner.id, stor.id, "", &name),

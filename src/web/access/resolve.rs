@@ -35,7 +35,7 @@ impl RootCache {
             Entry::Occupied(o) => o.into_mut(),
             Entry::Vacant(v) => {
                 let model = storage::Entity::find_by_id(storage_id).one(db).await?;
-                v.insert(model.map(Storage::new))
+                v.insert(model.map(|m| Storage::open(m, db)))
             }
         };
         let Some(storage) = storage.as_ref() else {

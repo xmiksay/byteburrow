@@ -76,14 +76,15 @@ pub async fn run(command: FtpCommand) -> anyhow::Result<()> {
 }
 
 /// The message of a refused request, for the terminal.
-fn api_err(e: ApiError) -> anyhow::Error {
+pub(super) fn api_err(e: ApiError) -> anyhow::Error {
     match e {
         ApiError::BadRequest { msg }
         | ApiError::Forbidden { msg }
         | ApiError::Conflict { msg }
-        | ApiError::NotFoundMsg { msg } => anyhow!(msg),
+        | ApiError::NotFoundMsg { msg }
+        | ApiError::Unprocessable { msg } => anyhow!(msg),
         ApiError::NotFound { entity, id } => anyhow!("{entity} {id} not found"),
-        other => anyhow!("creating the FTP drop failed: {other:?}"),
+        other => anyhow!("the request failed: {other:?}"),
     }
 }
 
@@ -167,7 +168,7 @@ async fn find(db: &DatabaseConnection, key: &str) -> anyhow::Result<ftp_drop::Mo
         .ok_or_else(|| anyhow!("FTP drop '{key}' not found"))
 }
 
-async fn find_user(db: &DatabaseConnection, key: &str) -> anyhow::Result<user::Model> {
+pub(super) async fn find_user(db: &DatabaseConnection, key: &str) -> anyhow::Result<user::Model> {
     if let Ok(id) = key.parse::<Uuid>()
         && let Some(found) = user::Entity::find_by_id(id)
             .one(db)

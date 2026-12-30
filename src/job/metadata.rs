@@ -122,10 +122,15 @@ async fn extract_from(
     hash: &[u8],
 ) -> anyhow::Result<()> {
     info!(path, "Extracting image metadata");
-    let full_path = storage.resolve_safe_path(path).await?;
-    let exif = tokio::task::spawn_blocking(move || exif::extract_exif(&full_path))
-        .await
-        .context("EXIF extraction panicked")?;
+    let exif = match storage.is_s3() {
+        true => super::exif_remote::extract(storage, path).await?,
+        false => {
+            let full_path = storage.resolve_safe_path(path).await?;
+            tokio::task::spawn_blocking(move || exif::extract_exif(&full_path))
+                .await
+                .context("EXIF extraction panicked")?
+        }
+    };
     store(db, hash, &exif, None).await?;
     Ok(())
 }
@@ -248,6 +253,7 @@ mod tests {
                     default_user: Uuid::from_u128(1),
                     default_group: Uuid::from_u128(1),
                     ignore_patterns: String::new(),
+                    ..Default::default()
                 }),
                 "does-not-exist.jpg",
                 b"unreadable-file-hash",

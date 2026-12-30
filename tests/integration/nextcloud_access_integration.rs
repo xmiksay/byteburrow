@@ -13,7 +13,7 @@ use byteburrow::config::Config;
 use byteburrow::entity::{app_password, shared};
 use byteburrow::migration::Migrator;
 use byteburrow::web::index::encode_segment;
-use byteburrow::web::nextcloud::chunk_dir;
+use byteburrow::web::nextcloud::{chunk_dir, chunk_store};
 use common::nextcloud::*;
 use common::scratch::scratch_db_with;
 use common::*;
@@ -340,7 +340,7 @@ fn chunk_totals_are_verified() {
         let del = nc_request("DELETE", &uploads, Some(&auth), &[], Body::empty());
         assert_eq!(send(app.clone(), del).await.0, StatusCode::NO_CONTENT);
         assert!(
-            chunk_dir::find(db, user.id, "totals1")
+            chunk_store::find(&byteburrow::auth::Auth::new(user.clone()), db, "totals1")
                 .await
                 .unwrap()
                 .is_empty()
@@ -367,7 +367,9 @@ fn stale_chunk_directories_are_swept() {
             .set_modified(old)
             .unwrap();
 
-        let removed = chunk_dir::sweep_stale(db, SystemTime::now()).await.unwrap();
+        let removed = chunk_store::sweep_stale(db, SystemTime::now())
+            .await
+            .unwrap();
         assert!(removed >= 1);
         assert!(!stale.exists(), "a day-old upload is swept");
         assert!(fresh.exists(), "an upload in progress is kept");
@@ -415,7 +417,9 @@ fn a_resumed_upload_outlives_the_sweep() {
             send(app.clone(), mk).await.0,
             StatusCode::METHOD_NOT_ALLOWED
         );
-        chunk_dir::sweep_stale(db, SystemTime::now()).await.unwrap();
+        chunk_store::sweep_stale(db, SystemTime::now())
+            .await
+            .unwrap();
         assert!(dir.join("000001").exists(), "the resumed upload is kept");
         std::fs::remove_dir_all(root).ok();
         scratch.close().await.expect("close scratch database");

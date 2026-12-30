@@ -155,6 +155,9 @@ pub(crate) async fn create_entry_handler(
         return Err(forbidden("Only logged-in users can watch a directory"));
     }
     let storage = &scope.storage;
+    if payload.notify && storage.is_s3() {
+        return Err(bad_request(crate::storage::S3_NO_WATCH));
+    }
     match payload.entry_type {
         EntryType::Directory => {
             storage.mkdir(&state.db, &path).await.map_err(write_err)?;

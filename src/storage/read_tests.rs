@@ -14,6 +14,7 @@ fn local(root: &std::path::Path) -> Storage {
         default_user: Uuid::from_u128(1),
         default_group: Uuid::from_u128(1),
         ignore_patterns: String::new(),
+        ..Default::default()
     })
 }
 

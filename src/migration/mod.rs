@@ -10,6 +10,7 @@ mod m20261229_000006_drop_photo_keywords;
 mod m20261229_000007_meta_custom_index;
 mod m20261229_000008_meta_keywords_fts;
 mod m20261229_000009_ftp_drop;
+mod m20261230_000010_storage_s3;
 
 pub struct Migrator;
 
@@ -26,6 +27,7 @@ impl MigratorTrait for Migrator {
             Box::new(m20261229_000007_meta_custom_index::Migration),
             Box::new(m20261229_000008_meta_keywords_fts::Migration),
             Box::new(m20261229_000009_ftp_drop::Migration),
+            Box::new(m20261230_000010_storage_s3::Migration),
         ]
     }
 }

@@ -61,7 +61,9 @@ pub async fn run(config: crate::config::Config) -> anyhow::Result<()> {
     }
 
     // Chunked uploads abandoned while the server was down or idle.
-    crate::web::nextcloud::chunk_dir::spawn_sweep(db.clone());
+    crate::web::nextcloud::chunk_store::spawn_sweep(db.clone());
+    // Objects an overwriting S3 move set aside before a crash (ADR 0021).
+    crate::storage::s3::spawn_recover(db.clone());
 
     // FTP drops (ADR 0018, #96): bound before anything else starts, so a
     // taken port is a startup error.

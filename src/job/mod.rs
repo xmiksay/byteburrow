@@ -1,5 +1,6 @@
 use uuid::Uuid;
 pub(crate) mod analyze;
+mod exif_remote;
 pub(crate) mod metadata;
 pub mod queue;
 mod runner;

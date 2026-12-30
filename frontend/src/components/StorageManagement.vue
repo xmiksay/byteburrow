@@ -5,10 +5,20 @@ import { storageService } from '../services/storage'
 import { userService } from '../services/user'
 import { groupService } from '../services/group'
 import { useEditDialog } from '../composables/useEditDialog'
+import { errorMessage } from '../utils/errors'
 import UserSelect from './UserSelect.vue'
 import GroupSelect from './GroupSelect.vue'
 import EditDialog from './EditDialog.vue'
-import type { Storage, User, Group, CreateStorageRequest } from '../types'
+import StorageS3Fields from './StorageS3Fields.vue'
+import {
+  blankStorageForm,
+  createStorageRequest,
+  storageFormChecks,
+  storageLocation,
+  storageToForm,
+  updateStorageRequest,
+} from '../utils/storageForm'
+import type { Storage, User, Group } from '../types'
 
 const storages = ref<Storage[]>([])
 const users = ref<User[]>([])
@@ -18,13 +28,7 @@ const error = ref<string | null>(null)
 const success = ref<string | null>(null)
 const scanningId = ref<string | null>(null)
 
-const dialog = useEditDialog(() => ({
-  name: '',
-  description: '',
-  path: '',
-  default_user: '',
-  default_group: '',
-}))
+const dialog = useEditDialog(() => blankStorageForm())
 const { form: formData, errors: formErrors, submitting } = dialog
 
 const fetchData = async () => {
@@ -39,8 +43,8 @@ const fetchData = async () => {
     storages.value = storagesRes
     users.value = usersRes
     groups.value = groupsRes
-  } catch (err: any) {
-    error.value = err.message
+  } catch (err: unknown) {
+    error.value = errorMessage(err)
   } finally {
     loading.value = false
   }
@@ -56,58 +60,39 @@ const getGroupName = (id: string) => {
   return group ? group.name : `ID: ${id}`
 }
 
-const openCreateModal = () =>
-  dialog.openCreate({
-    name: '',
-    description: '',
-    path: '',
-    default_user: users.value[0]?.id ?? '',
-    default_group: groups.value[0]?.id ?? '',
-  })
+// The storage being edited (null when creating): its backend is fixed and its
+// S3 settings tell which ones changed.
+const editing = ref<Storage | null>(null)
 
-const openEditModal = (storage: Storage) =>
-  dialog.openEdit(storage.id, {
-    name: storage.name,
-    description: storage.description || '',
-    path: storage.path,
-    default_user: storage.default_user,
-    default_group: storage.default_group,
-  })
+const openCreateModal = () => {
+  editing.value = null
+  dialog.openCreate(blankStorageForm(users.value[0]?.id ?? '', groups.value[0]?.id ?? ''))
+}
+
+const openEditModal = (storage: Storage) => {
+  editing.value = storage
+  dialog.openEdit(storage.id, storageToForm(storage))
+}
 
 const handleSubmit = async () => {
   const f = formData.value
-  const valid = dialog.validate([
-    ['name', !!f.name.trim(), 'Name is required'],
-    ['path', !!f.path.trim(), 'Path is required'],
-    ['default_user', !!f.default_user, 'Default user is required'],
-    ['default_group', !!f.default_group, 'Default group is required'],
-  ])
-  if (!valid) return
+  if (!dialog.validate(storageFormChecks(f, editing.value === null))) return
 
   try {
     submitting.value = true
     error.value = null
 
-    // Create and update take the same body.
-    const payload: CreateStorageRequest = {
-      name: f.name,
-      path: f.path,
-      default_user: f.default_user,
-      default_group: f.default_group,
-    }
-    if (f.description) {
-      payload.description = f.description
-    }
-    if (dialog.editingId.value === null) {
-      await storageService.createStorage(payload)
+    // An S3 connection failure comes back as a 422 with the reason (never the secret).
+    if (editing.value === null) {
+      await storageService.createStorage(createStorageRequest(f))
     } else {
-      await storageService.updateStorage(dialog.editingId.value, payload)
+      await storageService.updateStorage(editing.value.id, updateStorageRequest(f, editing.value))
     }
 
     await fetchData()
     dialog.close()
-  } catch (err: any) {
-    error.value = err.message
+  } catch (err: unknown) {
+    error.value = errorMessage(err)
   } finally {
     submitting.value = false
   }
@@ -122,8 +107,8 @@ const deleteStorage = async (storageId: string, name: string) => {
     error.value = null
     await storageService.deleteStorage(storageId)
     await fetchData()
-  } catch (err: any) {
-    error.value = err.message
+  } catch (err: unknown) {
+    error.value = errorMessage(err)
   }
 }
 
@@ -136,8 +121,8 @@ const scanStorage = async (storageId: string) => {
     const summary = await storageService.scanStorage(storageId)
     success.value = `Scan complete: ${summary.created} new entr${summary.created === 1 ? 'y' : 'ies'}, ${summary.queued} file${summary.queued === 1 ? '' : 's'} queued for processing`
     setTimeout(() => (success.value = null), 6000)
-  } catch (err: any) {
-    error.value = err.message
+  } catch (err: unknown) {
+    error.value = errorMessage(err)
   } finally {
     scanningId.value = null
   }
@@ -185,7 +170,7 @@ onMounted(() => {
         <thead>
           <tr>
             <th>Name</th>
-            <th>Path</th>
+            <th>Location</th>
             <th>Description</th>
             <th>Default User</th>
             <th>Default Group</th>
@@ -201,7 +186,7 @@ onMounted(() => {
               </div>
             </td>
             <td>
-              <span class="mono path">{{ storage.path }}</span>
+              <span class="mono path">{{ storageLocation(storage) }}</span>
             </td>
             <td>
               <span class="description">{{ storage.description || '-' }}</span>
@@ -215,6 +200,7 @@ onMounted(() => {
             <td>
               <div class="actions">
                 <button
+                  v-if="storage.backend === 'local'"
                   class="btn-icon"
                   :disabled="scanningId === storage.id"
                   @click="scanStorage(storage.id)"
@@ -261,6 +247,21 @@ onMounted(() => {
       </div>
       
       <div class="form-group">
+        <label for="backend">Backend</label>
+        <select id="backend" v-model="formData.backend" :disabled="editing !== null">
+          <option value="local">Local directory</option>
+          <option value="s3">S3 (MinIO, Garage)</option>
+        </select>
+      </div>
+
+      <StorageS3Fields
+        v-if="formData.backend === 's3'"
+        v-model="formData.s3"
+        :errors="formErrors"
+        :editing="editing !== null"
+      />
+
+      <div v-else class="form-group">
         <label for="path">Path *</label>
         <input
           id="path"
@@ -306,6 +307,15 @@ onMounted(() => {
 <style scoped src="../styles/management.css"></style>
 <style scoped>
 .path {
+  font-size: 0.875rem;
+}
+
+.form-group select {
+  padding: 10px 12px;
+  background: rgba(255, 255, 255, 0.05);
+  border: 1px solid var(--border-color);
+  border-radius: 8px;
+  color: var(--text-primary);
   font-size: 0.875rem;
 }
 </style>

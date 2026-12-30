@@ -1,0 +1,261 @@
+# 0021. S3 storage backend
+
+Status: Proposed
+Validated by: — (stays Proposed until the manual test against MinIO/Garage in
+[docs/s3-storage.md](../s3-storage.md) has been run, including the RSS check on
+the Omnia)
+Date: 2026-12-30
+
+## Context
+
+ADR 0015 fixes two storage backends: the local filesystem and S3. The router
+(Turris Omnia: ARMv7, 1–2 GB RAM, little disk) is a poor place for a large
+photo library, while a self-hosted object store on a NAS is a common setup.
+Since #90 every door reads content through the backend-independent read API
+(`Storage::stat` + `read_range`) and since #89 every mutation goes through
+the single write path (ADR 0011), so a second backend is an implementation
+of those two APIs, not a change to the doors.
+
+Constraints: a static musl binary for x86_64 and ARMv7 (no OpenSSL, no new
+C build), bounded memory and no local temp files for uploads, the secret
+access key stored encrypted (ADR 0009), and the same behaviour at every door
+(REST raw + download, the index, public links, DAV, the Nextcloud endpoint,
+FTP, worker content).
+
+## Decision
+
+1. **Client: the `object_store` crate** (features `aws-base`, `reqwest`,
+   `ring`; reqwest with `rustls-no-provider`, the `ring` provider installed
+   as the process default). Its `aws` feature would add `aws-lc-rs`; the
+   chosen set adds no C code to the build. The few requests `object_store`
+   cannot express — directory marker objects (keys ending in `/`) and the
+   one-key connection check — are signed with its own `AwsAuthorizer` and
+   sent through its own `HttpClient`.
+2. **Providers: self-hosted MinIO and Garage.** A storage names an endpoint
+   URL (`http://` or `https://`), a bucket, a key prefix, a region (default
+   `garage`), an access key id and a secret access key; requests are
+   path-style. AWS virtual-host addressing, B2 and other providers are out of
+   scope.
+3. **Layout mirrors the tree.** A file at storage path `a/b.jpg` is the
+   object `<prefix>/a/b.jpg`; a directory is the empty marker object
+   `<prefix>/a/`, written by `mkdir` and for every directory a write creates.
+   Object keys use `object_store`'s path encoding (characters S3 recommends
+   avoiding, such as `%`, `#` or `?`, are percent-encoded in the key).
+4. **The DB is the source of truth.** For an S3 storage the `entry` rows are
+   the tree: `stat`, listings, existence checks and PROPFIND read the rows;
+   only bytes come from the bucket (ranged `GET`). An object without a row is
+   invisible garbage. There are no symlinks, so share confinement is lexical.
+5. **Writes keep the ADR 0011 order** — every DB statement first, the backend
+   step last before commit, detached from the request future. Directory
+   marker requests are retried (3 times, 200/400/800 ms) like
+   `object_store`'s own requests:
+   - **put**: the body streams into an S3 multipart upload while being
+     hashed (parts of `max(5 MiB, MAX_UPLOAD_BYTES / 10000)`, at most two in
+     flight, so memory stays at a few parts whatever the size); a body that
+     fits in one part is held and sent as a single `PUT` instead. Nothing
+     touches local disk. The upload is *completed* inside the transaction,
+     after the rows are written — the S3 analogue of the rename into place;
+     any failure (body error, size cap, DB error, dropped request) aborts the
+     multipart upload.
+   - **put_new** (FTP, never replaces): guaranteed by the **DB path lock**,
+     not a conditional put. ByteBurrow is the only writer of the prefix
+     (decision 7) and every writer takes `lock_path_row` before its backend
+     step, so "no row under the lock" means no live object can appear at
+     that key meanwhile; an object already there without a row is garbage
+     and may be replaced.
+   - **mkdir**: rows, then the marker objects.
+   - **rename/move and copy**: per-object server-side copy, not atomic.
+     Inside the transaction (rows updated, locks held) every object of the
+     source subtree is copied to its new key and markers are written; then
+     the transaction commits; then the old keys are deleted. A failure
+     before commit leaves the old state (stray copies at the destination
+     keys are deleted best-effort and replaced on a retry); a failure after
+     commit leaves stray old objects, invisible because no row points at
+     them. `Overwrite` of an existing destination (WebDAV `Overwrite: T`)
+     happens in the same transaction: the destination's rows are deleted
+     with the move's other statements, and before any copy its objects are
+     *set aside* — copied under the hidden prefix
+     `<prefix>/.byteburrow-upload-ow-{uuid}/`, then deleted from their keys
+     — so the copies never land on (or next to) live objects. A failure
+     before commit deletes the copies written so far and puts the set-aside
+     objects back while the locks are still held, then rolls back: the
+     destination is kept, as on a local storage, and a retry starts over.
+     After commit the set-aside copies are deleted. A restore that fails
+     keeps them (logged with their prefix) rather than losing the
+     destination; a commit that fails keeps them too, since whether it took
+     effect is unknown. Cost: two extra copies and a delete per replaced
+     object, and reads of the destination fail (404) while the move runs.
+     Single `CopyObject` requests limit an object
+     to 5 GiB, so an S3 storage takes no file over 5 GiB (a larger upload is
+     413 whatever `MAX_UPLOAD_BYTES` allows): every file it holds can be
+     moved and copied.
+   - **remove**: rows deleted and committed, then the objects. A deletion
+     after commit (remove, the old keys of a move) runs in batches of 256
+     paths; each batch takes the advisory locks writers take for a path
+     without a row (`lock_path_row`) on its paths **and their ancestors**
+     — a put or mkdir locks its own path, a move or copy of a subtree its
+     destination root, an ancestor of every path it creates — and skips
+     any path that has a row again. So a file write (put, or the objects
+     of a move or copy) that recreates a removed path is never deleted.
+     A directory marker the writer creates for a new *ancestor* row
+     (`ensure_ancestors`, no path lock) can still lose that race; markers
+     are only for other S3 tools, the rows are the tree.
+6. **Nextcloud chunked upload** keeps its semantics with its upload
+   directory in the bucket: chunks are objects under the hidden prefix
+   `<prefix>/.byteburrow-upload-nc-{user}-{id}/` (written like a put, never
+   to local disk), with a `.created` object whose `Last-Modified` is the
+   directory's age for the 24 h sweep — rewritten after every chunk, as a
+   new chunk file bumps the directory's mtime on disk. Assembly streams the
+   chunks (ranged `GET`s) into `Storage::put`. Looking for upload
+   directories lists each S3 storage's root (one `LIST` page per 1000 root
+   entries) on `MKCOL` and `HEAD`s each one per chunk request; an S3
+   storage whose bucket did not answer is left out of these lookups for a
+   minute, so a dead endpoint does not slow uploads to other storages.
+7. **ByteBurrow owns bucket + prefix.** Changes made outside it are not
+   reconciled: no inotify, and `POST /api/storage/{id}/scan` refuses an S3
+   storage (400); notify flags are refused too. Two S3 storages may not
+   share a bucket with overlapping prefixes (409) — compared on bucket and
+   prefix only, never the endpoint: two names of one server (`nas` and its
+   IP) are not told apart, and a home setup has one S3 server. Deleting a
+   storage (only possible without entries) leaves what remains under its
+   prefix (markers it could not delete, garbage) in the bucket.
+8. **Management.** Admins create and edit S3 storages over
+   `POST/PUT /api/storage` (`backend: "s3"` + `s3: {…}`) — the SPA's storage
+   form — and with `byteburrow storage add|list`. The secret access key is
+   write-only: never returned by the API or the CLI, never logged; an edit
+   keeps it unless a new one is given. The backend of a storage cannot be
+   changed after creation, and the bucket and prefix of an S3 storage
+   cannot change while it has entries (409): the rows name keys there and
+   no scan rebuilds them. The endpoint and credentials may change — only
+   to reach the same data (another address of the same server, a rotated
+   key).
+9. **Credentials at rest**: `storage.s3_secret_access_key` holds
+   ChaCha20-Poly1305 ciphertext under the ADR 0009 subkey, format `v2:`,
+   with **associated data** `storage.s3_secret_access_key:{storage id}` — a
+   ciphertext copied to another row or column fails to decrypt. This closes
+   the "AEAD without associated data" follow-up of ADR 0009; `v1:` (no
+   associated data, never stored by any column since #87) is no longer
+   accepted.
+10. **Validation on create and on every edit of the connection settings**:
+    one signed `ListObjectsV2` with `max-keys=1` under the prefix. An
+    unreachable endpoint, refused credentials or a missing bucket is a 422
+    with a fixed reason — never the secret, never the provider's raw error
+    (that is logged).
+
+## Consequences
+
+- Every door serves S3 content through the same read API as local files,
+  including Range; S3 content is processed (thumbnails, EXIF, faces) like
+  local content — the worker reads it through core.
+- A move or copy of a large tree costs one server-side copy per object and
+  holds the rows' locks **and one pooled DB connection** while it runs: with
+  the default `DB_MAX_CONNECTIONS=4` the web pool has 2 connections, so
+  moving a folder of thousands of files on the Omnia takes half of it for
+  minutes (raise `DB_MAX_CONNECTIONS` when such moves are common,
+  docs/s3-storage.md). Copying before the transaction would shorten that;
+  not done, to keep the copies under the rows' locks.
+- Upload parts run as their own Tokio tasks (at most two at once), so they
+  progress while a slow client is still sending the next part.
+- Crash windows mostly leave garbage: stray copies (crash before commit)
+  and stray old objects (crash after commit) stay in the bucket until a
+  later write of that key replaces them. A crash during an overwriting
+  rename/copy, after the destination's objects were set aside but before
+  its transaction ended, does leave rows without objects: the rolled-back
+  destination rows remain while their bytes exist only under
+  `<prefix>/.byteburrow-upload-ow-{uuid}/`. `serve` recovers them at
+  startup (`s3/recover.rs`, in the background): each set-aside object whose
+  path still has a file row with the object's hash is copied back under
+  the path's lock (its ancestors' markers rewritten; markers of empty
+  directories are not restored — reads use the rows); any other object —
+  the move committed after all, or the path was written again — is kept
+  and logged, for the admin to delete (docs/s3-storage.md). One window is
+  worse: a `put` that **replaces** an existing file completes the upload
+  (the new bytes are live at the key) right before the commit; when that
+  commit fails, the old row (old hash, size and type) stays over the new
+  bytes. Reads then fail with an unexpected EOF or serve bytes that do not
+  match the row's hash, and — no scan on S3 — nothing repairs it until the
+  file is written again (re-upload or delete). On a local storage the same
+  window exists but a scan or inotify repairs it. The same state follows
+  an **ambiguous completion**: `CompleteMultipartUpload` (or the single
+  `PUT` of a small body) succeeds on the server but the client sees an
+  error (a timeout, a dropped response); the transaction rolls back, so a
+  replace leaves the new bytes under the old row, and a `put_new` leaves an
+  object without a row (invisible garbage, replaced by the next write of
+  that path). Accepted: the commit and the completion are the last steps
+  and rarely fail once the statements before them succeeded. A sweep that
+  deletes objects without a row is a possible follow-up. An abandoned
+  multipart upload (crash mid-upload) is left to the bucket's lifecycle rule
+  (`AbortIncompleteMultipartUpload`, docs/s3-storage.md).
+- Core's dependency tree gains `object_store`, `reqwest`, `hyper-rustls` and
+  `crc-fast` (pure Rust); `ring` and `rustls` were already there.
+- Rotating `SECRET_KEY` makes the stored secret access keys undecryptable:
+  re-enter them (ADR 0009).
+
+## Implementation (#97)
+
+- `src/storage/s3/` — `settings.rs` (`S3Settings`: validation, decrypting
+  the row's secret with its associated data), `client.rs` (the cached
+  `object_store` client per storage, rebuilt when the row's settings change;
+  markers and the connection check signed with `AwsAuthorizer`; connect
+  timeout 10 s, read timeout 60 s, no whole-request timeout so downloads
+  stream as long as they take, 3 retries), `upload.rs` (`stage`: hashing
+  while streaming into a multipart upload, `Staged::finish` completes it,
+  dropping it aborts it), `read.rs` (stat, listings, ranged `GET`s from the
+  rows), `write.rs` (put, mkdir, remove, the post-commit `s3_cleanup` under
+  path locks), `moves.rs` (rename, copy; the destination's advisory lock
+  is always taken, so a pending cleanup below it never deletes a fresh
+  copy), `aside.rs` (the destination of an overwriting rename/copy set
+  aside and restored on failure), `recover.rs` (set-aside objects left by
+  a crash, restored at `serve` startup). `Storage` holds the S3 handle
+  (`Storage::open(model, db)`: the client and the pool its tree is read
+  from; `find_by_id` opens); every public `Storage` method dispatches on
+  `is_s3()`, and the local filesystem helpers (`resolve_safe_path` …)
+  refuse an S3 storage (`Unsupported`), so a missed dispatch fails instead
+  of touching the server's disk.
+- Inside a write transaction an S3 storage never reads rows through the
+  pool (a second connection per writer): ancestors get `now` as mtime and
+  re-typing reads the object with the row's size.
+- Doors: `web/nextcloud/chunk_store.rs` picks the upload directory
+  (`chunk_dir.rs` on disk, `chunk_s3.rs` in the bucket); core's EXIF
+  fallback reads S3 images in memory (`job/exif_remote.rs`: a 256 KiB head,
+  the whole file up to 32 MiB); FTP skips its symlink probe for S3; the
+  scan and notify routes refuse S3 (400).
+- Management: `web/storage/s3.rs` (DTOs, validation, uniqueness of bucket +
+  prefix, the 422 check, writing the encrypted settings), shared by
+  `POST/PUT /api/storage` and `byteburrow storage add|list` (`cli/storage.rs`).
+  Schema: migration `m20261230_000010_storage_s3` (`storage.backend`,
+  `s3_*`, check constraints).
+- Tests: `tests/integration/common/s3.rs` starts an in-process `s3s` +
+  `s3s-fs` server per test (SigV4 checked); `s3_storage_integration.rs`
+  (read API incl. Range, markers, put_new, multipart streaming — parts reach
+  the server while the body is still open — and abort on a failing body,
+  rename/move incl. a failed copy rolled back and retried, copy, remove and
+  GC), `s3_overwrite_integration.rs` (a failed overwriting move or copy
+  keeps the destination — rows and objects — and a retry replaces it, a
+  directory replacing a file, a copy waiting for a concurrent replace of
+  its source, `a//b` refused, a misplaced put refused before its body is
+  read), `s3_doors_integration.rs` (REST raw + download + Range + 304, DAV
+  MKCOL/PUT/GET/MOVE/PROPFIND, public link, Nextcloud PUT and chunked upload
+  with the chunks in the bucket, FTP `STOR` without overwrite, worker
+  content), `s3_admin_integration.rs` (422 for wrong secret / missing bucket
+  / unreachable endpoint without the secret in the answer, secret never
+  returned, `v2:` ciphertext that fails on another row, edits keeping or
+  re-checking the secret, overlapping prefixes 409); unit tests in each
+  `s3/` module and `src/crypto.rs` (associated data binding).
+- Build: `cargo tree` for `armv7-unknown-linux-musleabihf` adds only pure
+  Rust crates (`object_store`, `reqwest`, `hyper-rustls`,
+  `rustls-platform-verifier`/`rustls-native-certs`, `crc-fast` — no build
+  script); `ring` and `aws-lc-rs` were already in the tree. Re-checked
+  with `cargo tree -p byteburrow --target armv7-unknown-linux-musleabihf
+  -e features,normal -i rustls`: `aws-lc-rs` (and `aws-lc-sys`) reach
+  rustls through core's `ureq` default features (`rustls` →
+  `_aws-lc-rs`), not through `object_store` (built without its `aws`
+  feature) or reqwest (`rustls-no-provider`); `ring` comes from
+  `object_store`, `libunftp` and rustls. `-i openssl-sys` and
+  `-i native-tls` match nothing.
+  Cross-built on 2026-12-30 with `make build-armv7` and `make build-musl`
+  (`cross`, release profile): both succeed — `crc-fast`, `object_store`,
+  `hyper-rustls` and `rustls-platform-verifier` compile for
+  `armv7-unknown-linux-musleabihf` — and give static binaries (armv7: ELF
+  32-bit ARM EABI5, statically linked, 25 MB stripped; x86_64:
+  static-pie). Not yet run on the Omnia (the manual checklist).

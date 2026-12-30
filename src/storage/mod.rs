@@ -20,9 +20,11 @@ mod reconcile;
 mod rename;
 mod resolve;
 mod rows;
+pub mod s3;
 mod temp;
 pub mod thumbnail;
 mod write;
+mod write_error;
 pub use content_type::detect;
 pub(crate) use content_type::{SNIFF_LEN, display_type, same_extension};
 pub use gc::purge_storage;
@@ -33,9 +35,18 @@ pub(crate) use temp::{TempGuard, is_stale};
 pub use write::WriteError;
 pub(crate) use {gc::lock_referenced, gc::requeue_content, rows::same_stat};
 
+/// Why an S3 storage refuses a scan: nothing outside ByteBurrow writes
+/// its bucket (ADR 0021 decision 7).
+pub const S3_NO_SCAN: &str =
+    "An S3 storage cannot be scanned: ByteBurrow is the only writer of its bucket";
+/// … and a watch (inotify) flag.
+pub const S3_NO_WATCH: &str = "An S3 storage cannot be watched: there is no inotify for a bucket";
+
 #[derive(Debug, Clone)]
 pub struct Storage {
     pub model: storage::Model,
+    /// The S3 backend (ADR 0021); `None` for a local storage.
+    s3: Option<s3::Handle>,
 }
 
 /// Entry metadata — the `std::fs::Metadata` facts ByteBurrow consumes
@@ -105,8 +116,26 @@ impl From<entry::Model> for DirectoryEntry {
 }
 
 impl Storage {
+    /// A storage without a database handle: enough for a local storage. An
+    /// S3 storage reads its tree from the rows and needs [`Self::open`].
     pub fn new(model: storage::Model) -> Self {
-        Self { model }
+        let s3 = model.is_s3().then(|| s3::Handle::new(&model, None));
+        Self { model, s3 }
+    }
+
+    /// A storage of either backend; `db` is where an S3 storage reads its
+    /// tree (ADR 0021 decision 4) — the caller's pool, so the task runner
+    /// and the web runtime each use their own.
+    pub fn open(model: storage::Model, db: &sea_orm::DatabaseConnection) -> Self {
+        let s3 = model
+            .is_s3()
+            .then(|| s3::Handle::new(&model, Some(db.clone())));
+        Self { model, s3 }
+    }
+
+    /// Whether the content lives in S3 (no local paths, no symlinks).
+    pub fn is_s3(&self) -> bool {
+        self.s3.is_some()
     }
 
     /// Find a storage by ID in the database
@@ -116,7 +145,7 @@ impl Storage {
         id: Uuid,
     ) -> Result<Self, sea_orm::DbErr> {
         let model = storage::Entity::find_by_id(id).one(db).await?;
-        model.map(Self::new).ok_or_else(|| {
+        model.map(|m| Self::open(m, db)).ok_or_else(|| {
             sea_orm::DbErr::RecordNotFound(format!("Storage with id {} not found", id))
         })
     }
@@ -126,6 +155,9 @@ impl Storage {
     /// also when it leads through a symlinked directory, never its target.
     #[instrument]
     pub async fn list_directory_fs(&self, sub_path: &str) -> io::Result<Vec<DirectoryEntry>> {
+        if self.is_s3() {
+            return self.s3_list(sub_path).await;
+        }
         // Resolve the requested directory safely (rejects traversal).
         let full_path = self.resolve_safe_path(sub_path).await?;
         let dir = sub_path.trim_matches('/');
@@ -184,6 +216,9 @@ impl Storage {
     /// `NotFound` means the path does not exist.
     #[instrument]
     pub async fn stat_entry(&self, sub_path: &str) -> io::Result<EntryStat> {
+        if self.is_s3() {
+            return self.s3_stat_entry(sub_path).await;
+        }
         Ok(self.resolve_entry(sub_path).await?.1)
     }
 
@@ -199,6 +234,9 @@ impl Storage {
     /// Existence probe; an unresolvable path counts as absent.
     #[instrument]
     pub async fn entry_exists(&self, sub_path: &str) -> bool {
+        if self.is_s3() {
+            return self.s3_stat_entry(sub_path).await.is_ok();
+        }
         match self.resolve_safe_path(sub_path).await {
             Ok(p) => tokio::fs::try_exists(&p).await.unwrap_or(false),
             Err(_) => false,
@@ -209,6 +247,9 @@ impl Storage {
     /// download/show endpoints.
     #[instrument(skip_all)]
     pub async fn read_file(&self, sub_path: &str) -> io::Result<Vec<u8>> {
+        if self.is_s3() {
+            return self.s3_read_file(sub_path).await;
+        }
         let full_path = self.resolve_safe_path(sub_path).await?;
         fs::read(&full_path).await
     }
@@ -216,6 +257,9 @@ impl Storage {
     /// Read at most `max_len` leading bytes of a file.
     #[instrument(skip_all)]
     pub async fn read_file_prefix(&self, sub_path: &str, max_len: u64) -> io::Result<Vec<u8>> {
+        if self.is_s3() {
+            return self.s3_read_file_prefix(sub_path, max_len).await;
+        }
         let full_path = self.resolve_safe_path(sub_path).await?;
         read_prefix(&full_path, max_len).await
     }

@@ -185,6 +185,11 @@ impl Config {
         INSTANCE.get().expect("Config not initialized").clone()
     }
 
+    /// [`Self::get`] without the panic: `None` before [`Self::set`].
+    pub fn try_get() -> Option<Arc<Config>> {
+        INSTANCE.get().cloned()
+    }
+
     pub fn set(config: Arc<Config>) {
         INSTANCE
             .set(config)

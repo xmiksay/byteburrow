@@ -19,6 +19,7 @@ use std::time::{Duration, Instant};
 use super::auth::NcAuth;
 use super::chunk_dir::{self, Chunk};
 use super::chunk_list;
+use super::chunk_store::{self, ChunkDir};
 use super::files::{LEGACY_ROOT, files_root};
 use super::vroot::{self, VMount};
 use crate::auth::Auth;
@@ -60,12 +61,12 @@ pub async fn upload(
             chunk_list::list(&auth.0, &state, &user, &id, &parts.headers, &body).await
         }
         "DELETE" => {
-            let found = chunk_dir::find(&state.db, auth.0.user.id, &id).await?;
+            let found = chunk_store::find(&auth.0, &state.db, &id).await?;
             if found.is_empty() {
                 return Err(not_found_msg("No such upload"));
             }
             for (_, dir) in found {
-                remove_dir(&dir).await;
+                dir.remove().await;
             }
             Ok(StatusCode::NO_CONTENT.into_response())
         }
@@ -127,7 +128,7 @@ async fn destination(
         .into_iter()
         .find(|m| m.name == name)
         .ok_or_else(|| not_found_msg(format!("No such folder: {name}")))?;
-    let dest = mount.dav(root).storage_path(rest);
+    let dest = mount.dav(root, &state.db).storage_path(rest);
     require_storage_path_write_access(auth, &mount.storage, &dest, &state.db).await?;
     Ok(Some((mount, dest)))
 }
@@ -144,30 +145,26 @@ async fn mkcol(
         .ok_or_else(|| bad_request("MKCOL of an upload needs a Destination header"))?;
     // Checked before the create, so concurrent MKCOLs may pass it together:
     // a few more pending uploads at worst, until the sweep.
-    if chunk_dir::pending_others(&state.db, auth.user.id, id).await? >= chunk_dir::MAX_PENDING {
+    if chunk_store::pending_others(auth, &state.db, id).await? >= chunk_dir::MAX_PENDING {
         let msg = format!(
             "{} uploads are already pending; finish or cancel one first",
             chunk_dir::MAX_PENDING
         );
         return Ok((StatusCode::INSUFFICIENT_STORAGE, msg).into_response());
     }
-    let target = chunk_dir::dir_in(&mount.storage, auth.user.id, id);
+    let target = ChunkDir::of(&mount.storage, &state.db, auth.user.id, id);
     // A restarted upload of the same file to another storage: the old
     // chunks are of no use.
-    for (_, dir) in chunk_dir::find(&state.db, auth.user.id, id).await? {
-        if dir != target {
-            remove_dir(&dir).await;
+    for (_, dir) in chunk_store::find(auth, &state.db, id).await? {
+        if !dir.same(&target) {
+            dir.remove().await;
         }
     }
-    let status = match tokio::fs::create_dir(&target).await {
-        Ok(()) => StatusCode::CREATED,
-        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
-            // A resumed upload: fresh again, so the sweep below keeps it.
-            if let Err(e) = chunk_dir::touch(&target).await {
-                tracing::warn!(path = %target.display(), error = %e, "Failed to touch upload directory");
-            }
-            StatusCode::METHOD_NOT_ALLOWED
-        }
+    // An existing directory is a resumed upload: touched, so fresh again
+    // for the sweep below.
+    let status = match target.create().await {
+        Ok(true) => StatusCode::CREATED,
+        Ok(false) => StatusCode::METHOD_NOT_ALLOWED,
         Err(e) => return Err(internal(format!("create upload directory: {e}"))),
     };
     maybe_sweep(state);
@@ -181,14 +178,14 @@ pub(super) async fn locate(
     state: &AppState,
     id: &str,
     dest: Option<&VMount>,
-) -> Result<(storage::Model, std::path::PathBuf), ApiError> {
+) -> Result<(storage::Model, ChunkDir), ApiError> {
     if let Some(m) = dest {
-        let dir = chunk_dir::dir_in(&m.storage, auth.user.id, id);
-        if tokio::fs::metadata(&dir).await.is_ok_and(|m| m.is_dir()) {
+        let dir = ChunkDir::of(&m.storage, &state.db, auth.user.id, id);
+        if dir.modified().await.is_some() {
             return Ok((m.storage.clone(), dir));
         }
     }
-    chunk_dir::find(&state.db, auth.user.id, id)
+    chunk_store::find(auth, &state.db, id)
         .await?
         .into_iter()
         .next()
@@ -207,6 +204,17 @@ fn total_length(headers: &HeaderMap) -> Result<Option<u64>, ApiError> {
         .transpose()
 }
 
+/// The largest upload `storage` takes: `MAX_UPLOAD_BYTES`, and at most
+/// one S3 object (5 GiB) on an S3 storage — refused up front, before any
+/// chunk crosses the uplink.
+fn upload_limit(state: &AppState, storage: &storage::Model) -> u64 {
+    let max = state.config.max_upload_bytes;
+    match storage.is_s3() {
+        true => max.min(crate::storage::s3::MAX_OBJECT),
+        false => max,
+    }
+}
+
 fn too_large(max: u64) -> ApiError {
     ApiError::TooLarge {
         msg: format!("upload exceeds {max} bytes"),
@@ -222,9 +230,9 @@ async fn put_chunk(
     headers: &HeaderMap,
     body: Body,
 ) -> Result<Response, ApiError> {
-    let max = state.config.max_upload_bytes;
     let dest = destination(auth, state, user, headers).await?;
     let (storage, dir) = locate(auth, state, id, dest.as_ref().map(|(m, _)| m)).await?;
+    let max = upload_limit(state, &storage);
     // `destination` checked the write access to its own storage; when the
     // chunks lie elsewhere (no Destination, or the upload lives on another
     // storage) the caller must still be able to write somewhere there, or a
@@ -243,7 +251,7 @@ async fn put_chunk(
         if total > max {
             return Err(too_large(max));
         }
-        chunk_dir::set_total(&dir, total)
+        dir.set_total(total)
             .await
             .map_err(|e| internal(format!("record total length: {e}")))?;
     }
@@ -264,15 +272,15 @@ async fn put_chunk(
         .map(|c| c.size)
         .sum();
     let limit = max.saturating_sub(others);
-    match chunk_dir::write_chunk(&dir, name, body, limit).await {
+    match dir.write_chunk(name, body, limit).await {
         Ok(_) => Ok(StatusCode::CREATED.into_response()),
         Err(e) if e.kind() == std::io::ErrorKind::FileTooLarge => Err(too_large(max)),
         Err(e) => Err(internal(format!("write chunk: {e}"))),
     }
 }
 
-pub(super) async fn read_chunks(dir: &std::path::Path) -> Result<Vec<Chunk>, ApiError> {
-    chunk_dir::chunks(dir)
+pub(super) async fn read_chunks(dir: &ChunkDir) -> Result<Vec<Chunk>, ApiError> {
+    dir.chunks()
         .await
         .map_err(|e| internal(format!("list chunks: {e}")))
 }
@@ -293,7 +301,7 @@ async fn assemble(
         return Err(bad_request("The upload has no chunks"));
     }
     let sum: u64 = chunks.iter().map(|c| c.size).sum();
-    let max = state.config.max_upload_bytes;
+    let max = upload_limit(state, &mount.storage);
     if sum > max {
         return Err(too_large(max));
     }
@@ -301,7 +309,8 @@ async fn assemble(
     // go unnoticed.
     let expected = match total_length(headers)? {
         Some(t) => t,
-        None => chunk_dir::total(&dir)
+        None => dir
+            .total()
             .await
             .ok_or_else(|| bad_request("OC-Total-Length required to assemble"))?,
     };
@@ -310,7 +319,7 @@ async fn assemble(
             "OC-Total-Length is {expected} but the chunks hold {sum} bytes"
         )));
     }
-    let storage = Storage::new(mount.storage.clone());
+    let storage = Storage::open(mount.storage.clone(), &state.db);
     enforce_lock_for_write(
         storage.model.id,
         &dest,
@@ -318,11 +327,10 @@ async fn assemble(
         &if_header_tokens(headers.get("if")),
     )?;
     let existed = storage.entry_exists(&dest).await;
-    let paths = chunks.into_iter().map(|c| c.path).collect();
     // The stream ends in an error unless it holds exactly `sum` bytes (a
     // chunk replaced meanwhile), and `put` then commits nothing.
     let row = match storage
-        .put(&state.db, &dest, chunk_dir::concat(paths, sum), sum)
+        .put(&state.db, &dest, dir.concat(chunks, sum), sum)
         .await
     {
         Ok(row) => row,
@@ -333,9 +341,9 @@ async fn assemble(
         }
         Err(e) => return Err(map_write_err(e, &dest)),
     };
-    remove_dir(&dir).await;
+    dir.remove().await;
     let tag = etag(row.size as u64, row.modified_at);
-    let dav = mount.dav(&files_root(user));
+    let dav = mount.dav(&files_root(user), &state.db);
     let status = if existed {
         StatusCode::NO_CONTENT
     } else {
@@ -355,12 +363,6 @@ fn chunks_changed(e: &std::io::Error) -> bool {
     )
 }
 
-async fn remove_dir(dir: &std::path::Path) {
-    if let Err(e) = tokio::fs::remove_dir_all(dir).await {
-        tracing::warn!(path = %dir.display(), error = %e, "Failed to remove upload directory");
-    }
-}
-
 /// Sweep stale upload directories in the background, at most hourly
 /// (triggered by `MKCOL`; `serve` sweeps once at startup and the storage
 /// scan sweeps them too).
@@ -374,5 +376,5 @@ fn maybe_sweep(state: &Arc<AppState>) {
         return;
     }
     *last = Some(Instant::now());
-    chunk_dir::spawn_sweep(state.db.clone());
+    chunk_store::spawn_sweep(state.db.clone());
 }

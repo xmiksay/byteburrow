@@ -68,6 +68,9 @@ pub enum ApiError {
     RateLimited { retry_after_secs: u64 },
     /// The request body exceeds the configured limit (413 Content Too Large).
     TooLarge { msg: String },
+    /// Well-formed but cannot be acted on, e.g. S3 settings that do not
+    /// reach a bucket (422 Unprocessable Content).
+    Unprocessable { msg: String },
     /// Any other internal failure (500 Internal Server Error).
     Internal { msg: String },
 }
@@ -99,6 +102,7 @@ impl IntoResponse for ApiError {
             ApiError::UnauthorizedMsg { msg } => (StatusCode::UNAUTHORIZED, msg.clone()),
             ApiError::Gone { msg } => (StatusCode::GONE, msg.clone()),
             ApiError::TooLarge { msg } => (StatusCode::PAYLOAD_TOO_LARGE, msg.clone()),
+            ApiError::Unprocessable { msg } => (StatusCode::UNPROCESSABLE_ENTITY, msg.clone()),
             ApiError::Locked { lock_token } => {
                 // RFC 4918 §10.6: a 423 response carries an XML error body
                 // naming the lock that blocked the request.
@@ -183,6 +187,11 @@ pub fn not_found(entity: &'static str, id: Uuid) -> ApiError {
 /// Construct a not-found error with a custom message body.
 pub fn not_found_msg<S: Into<String>>(msg: S) -> ApiError {
     ApiError::NotFoundMsg { msg: msg.into() }
+}
+
+/// Construct a 422 Unprocessable Content error with a message.
+pub fn unprocessable<S: Into<String>>(msg: S) -> ApiError {
+    ApiError::Unprocessable { msg: msg.into() }
 }
 
 /// Construct a conflict error with a message.

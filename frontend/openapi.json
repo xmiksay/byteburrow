@@ -2625,7 +2625,7 @@
             }
           },
           "400": {
-            "description": "Invalid path",
+            "description": "Invalid path or S3 settings",
             "content": {
               "application/json": {
                 "schema": {
@@ -2646,6 +2646,16 @@
           },
           "409": {
             "description": "Storage already exists",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "The S3 connection check failed",
             "content": {
               "application/json": {
                 "schema": {
@@ -2816,7 +2826,7 @@
             }
           },
           "400": {
-            "description": "Invalid path",
+            "description": "Invalid path or S3 settings",
             "content": {
               "application/json": {
                 "schema": {
@@ -2846,7 +2856,17 @@
             }
           },
           "409": {
-            "description": "Storage path/name already exists",
+            "description": "Storage path/name already exists, or an S3 storage with files would change bucket or prefix",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "The S3 connection check failed, or the stored S3 secret no longer decrypts",
             "content": {
               "application/json": {
                 "schema": {
@@ -3523,6 +3543,16 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ScanResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "An S3 storage cannot be scanned",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
                 }
               }
             }
@@ -5111,11 +5141,14 @@
         "description": "Create storage request",
         "required": [
           "name",
-          "path",
           "default_user",
           "default_group"
         ],
         "properties": {
+          "backend": {
+            "$ref": "#/components/schemas/StorageBackend",
+            "description": "`local` (default) or `s3`; fixed after creation."
+          },
           "default_group": {
             "type": "string",
             "format": "uuid"
@@ -5141,7 +5174,18 @@
           },
           "path": {
             "type": "string",
-            "description": "Filesystem directory path."
+            "description": "Filesystem directory path (a local storage only)."
+          },
+          "s3": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/S3SettingsRequest",
+                "description": "Required for (and only for) an S3 storage; checked against the\nserver before the storage is created."
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         }
       },
@@ -6172,9 +6216,13 @@
                 "path",
                 "default_user",
                 "default_group",
-                "ignore_patterns"
+                "ignore_patterns",
+                "backend"
               ],
               "properties": {
+                "backend": {
+                  "$ref": "#/components/schemas/StorageBackend"
+                },
                 "default_group": {
                   "type": "string",
                   "format": "uuid"
@@ -6201,7 +6249,18 @@
                 },
                 "path": {
                   "type": "string",
-                  "description": "Filesystem root of the storage."
+                  "description": "Filesystem root of a local storage; empty for an S3 storage."
+                },
+                "s3": {
+                  "oneOf": [
+                    {
+                      "$ref": "#/components/schemas/S3SettingsResponse",
+                      "description": "An S3 storage's settings (never its secret), shown to admins only."
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
                 }
               }
             },
@@ -6610,6 +6669,74 @@
           }
         }
       },
+      "S3SettingsRequest": {
+        "type": "object",
+        "description": "S3 connection settings in a request.",
+        "required": [
+          "endpoint",
+          "bucket",
+          "access_key_id"
+        ],
+        "properties": {
+          "access_key_id": {
+            "type": "string"
+          },
+          "bucket": {
+            "type": "string"
+          },
+          "endpoint": {
+            "type": "string",
+            "description": "`http(s)://host[:port]` of the MinIO/Garage server (path-style)."
+          },
+          "prefix": {
+            "type": "string",
+            "description": "Key prefix inside the bucket (empty = the whole bucket)."
+          },
+          "region": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Defaults to `garage`."
+          },
+          "secret_access_key": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "password",
+            "description": "Write-only: required on create; on update omit it to keep the stored\none. Never returned."
+          }
+        }
+      },
+      "S3SettingsResponse": {
+        "type": "object",
+        "description": "S3 connection settings in a response: never the secret.",
+        "required": [
+          "endpoint",
+          "bucket",
+          "prefix",
+          "region",
+          "access_key_id"
+        ],
+        "properties": {
+          "access_key_id": {
+            "type": "string"
+          },
+          "bucket": {
+            "type": "string"
+          },
+          "endpoint": {
+            "type": "string"
+          },
+          "prefix": {
+            "type": "string"
+          },
+          "region": {
+            "type": "string"
+          }
+        }
+      },
       "ScanResponse": {
         "type": "object",
         "description": "Scan summary returned by `POST /api/storage/{id}/scan`.",
@@ -6792,6 +6919,14 @@
           }
         }
       },
+      "StorageBackend": {
+        "type": "string",
+        "description": "Where a storage keeps its content (ADR 0015, ADR 0021).",
+        "enum": [
+          "local",
+          "s3"
+        ]
+      },
       "StorageResponse": {
         "type": "object",
         "description": "Storage response",
@@ -6801,9 +6936,13 @@
           "path",
           "default_user",
           "default_group",
-          "ignore_patterns"
+          "ignore_patterns",
+          "backend"
         ],
         "properties": {
+          "backend": {
+            "$ref": "#/components/schemas/StorageBackend"
+          },
           "default_group": {
             "type": "string",
             "format": "uuid"
@@ -6830,7 +6969,18 @@
           },
           "path": {
             "type": "string",
-            "description": "Filesystem root of the storage."
+            "description": "Filesystem root of a local storage; empty for an S3 storage."
+          },
+          "s3": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/S3SettingsResponse",
+                "description": "An S3 storage's settings (never its secret), shown to admins only."
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         }
       },
@@ -6943,6 +7093,17 @@
             "type": [
               "string",
               "null"
+            ]
+          },
+          "s3": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/S3SettingsRequest",
+                "description": "New settings of an S3 storage (the secret kept when omitted);\nchecked against the server before they are saved."
+              },
+              {
+                "type": "null"
+              }
             ]
           }
         }

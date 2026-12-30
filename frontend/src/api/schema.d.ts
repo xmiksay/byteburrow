@@ -1190,6 +1190,8 @@ export interface components {
         };
         /** @description Create storage request */
         CreateStorageRequest: {
+            /** @description `local` (default) or `s3`; fixed after creation. */
+            backend?: components["schemas"]["StorageBackend"];
             /** Format: uuid */
             default_group: string;
             /** Format: uuid */
@@ -1197,8 +1199,9 @@ export interface components {
             description?: string | null;
             ignore_patterns?: string | null;
             name: string;
-            /** @description Filesystem directory path. */
-            path: string;
+            /** @description Filesystem directory path (a local storage only). */
+            path?: string;
+            s3?: components["schemas"]["S3SettingsRequest"] | null;
         };
         /** @description Create tag request */
         CreateTagRequest: {
@@ -1667,6 +1670,7 @@ export interface components {
         Page_StorageResponse: {
             /** @description Items in this page. */
             items: {
+                backend: components["schemas"]["StorageBackend"];
                 /** Format: uuid */
                 default_group: string;
                 /** Format: uuid */
@@ -1676,8 +1680,9 @@ export interface components {
                 id: string;
                 ignore_patterns: string;
                 name: string;
-                /** @description Filesystem root of the storage. */
+                /** @description Filesystem root of a local storage; empty for an S3 storage. */
                 path: string;
+                s3?: components["schemas"]["S3SettingsResponse"] | null;
             }[];
             /**
              * Format: int64
@@ -1893,6 +1898,31 @@ export interface components {
         RenameEntryRequest: {
             path: string;
         };
+        /** @description S3 connection settings in a request. */
+        S3SettingsRequest: {
+            access_key_id: string;
+            bucket: string;
+            /** @description `http(s)://host[:port]` of the MinIO/Garage server (path-style). */
+            endpoint: string;
+            /** @description Key prefix inside the bucket (empty = the whole bucket). */
+            prefix?: string;
+            /** @description Defaults to `garage`. */
+            region?: string | null;
+            /**
+             * Format: password
+             * @description Write-only: required on create; on update omit it to keep the stored
+             *     one. Never returned.
+             */
+            secret_access_key?: string | null;
+        };
+        /** @description S3 connection settings in a response: never the secret. */
+        S3SettingsResponse: {
+            access_key_id: string;
+            bucket: string;
+            endpoint: string;
+            prefix: string;
+            region: string;
+        };
         /** @description Scan summary returned by `POST /api/storage/{id}/scan`. */
         ScanResponse: {
             /** @description Number of `entry` rows the scan created. */
@@ -1972,8 +2002,14 @@ export interface components {
             token?: string | null;
             user_ids: string[];
         };
+        /**
+         * @description Where a storage keeps its content (ADR 0015, ADR 0021).
+         * @enum {string}
+         */
+        StorageBackend: "local" | "s3";
         /** @description Storage response */
         StorageResponse: {
+            backend: components["schemas"]["StorageBackend"];
             /** Format: uuid */
             default_group: string;
             /** Format: uuid */
@@ -1983,8 +2019,9 @@ export interface components {
             id: string;
             ignore_patterns: string;
             name: string;
-            /** @description Filesystem root of the storage. */
+            /** @description Filesystem root of a local storage; empty for an S3 storage. */
             path: string;
+            s3?: components["schemas"]["S3SettingsResponse"] | null;
         };
         /** @description Tag response */
         TagResponse: {
@@ -2016,6 +2053,7 @@ export interface components {
             ignore_patterns?: string | null;
             name?: string | null;
             path?: string | null;
+            s3?: components["schemas"]["S3SettingsRequest"] | null;
         };
         /** @description Update tag request */
         UpdateTagRequest: {
@@ -3868,7 +3906,7 @@ export interface operations {
                     "application/json": components["schemas"]["StorageResponse"];
                 };
             };
-            /** @description Invalid path */
+            /** @description Invalid path or S3 settings */
             400: {
                 headers: {
                     [name: string]: unknown;
@@ -3888,6 +3926,15 @@ export interface operations {
             };
             /** @description Storage already exists */
             409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description The S3 connection check failed */
+            422: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -4004,7 +4051,7 @@ export interface operations {
                     "application/json": components["schemas"]["StorageResponse"];
                 };
             };
-            /** @description Invalid path */
+            /** @description Invalid path or S3 settings */
             400: {
                 headers: {
                     [name: string]: unknown;
@@ -4031,8 +4078,17 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
-            /** @description Storage path/name already exists */
+            /** @description Storage path/name already exists, or an S3 storage with files would change bucket or prefix */
             409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description The S3 connection check failed, or the stored S3 secret no longer decrypts */
+            422: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -4487,6 +4543,15 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ScanResponse"];
+                };
+            };
+            /** @description An S3 storage cannot be scanned */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
             /** @description Authentication required */
