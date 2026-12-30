@@ -58,11 +58,18 @@ impl Error {
         self.status() == Some(412)
     }
 
-    /// Worth another try: no answer, 429 or a 5xx.
+    /// 501: the server does not implement what the request asked for
+    /// (e.g. `If-None-Match` on a write).
+    pub fn is_not_implemented(&self) -> bool {
+        self.status() == Some(501)
+    }
+
+    /// Worth another try: no answer, 429 or a 5xx other than 501 (which
+    /// answers the same every time).
     pub fn is_retryable(&self) -> bool {
         match self {
             Self::Transport(_) => true,
-            Self::Service { status, .. } => *status == 429 || *status >= 500,
+            Self::Service { status, .. } => *status == 429 || (*status >= 500 && *status != 501),
         }
     }
 }
@@ -109,6 +116,8 @@ mod tests {
         assert!(Error::service(429, "", "").is_retryable());
         assert!(Error::transport("reset").is_retryable());
         assert!(!Error::service(403, "AccessDenied", "").is_retryable());
+        let ni = Error::service(501, "NotImplemented", "If-None-Match");
+        assert!(ni.is_not_implemented() && !ni.is_retryable());
         assert_eq!(Error::transport("x").code(), "");
     }
 }

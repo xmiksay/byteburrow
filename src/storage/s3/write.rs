@@ -41,7 +41,7 @@ impl Storage {
     /// (multipart upload, hashed while streaming), then the rows are written
     /// and the upload completed in one transaction. `put_new` (`!replace`)
     /// completes it with `If-None-Match: *` besides the path lock; a 412 (an
-    /// object no row claims) is logged and replaced by `s3_finish`.
+    /// object no row claims) is logged and replaced by `Staged::commit`.
     pub(crate) async fn s3_write_file<S, B, E>(
         &self,
         db: &DatabaseConnection,
@@ -131,7 +131,7 @@ impl Storage {
         // (ADR 0021 Consequences: no scan repairs it).
         let client = self.s3_client()?;
         self.s3_markers(&created).await?;
-        s3_finish(client, &mut staged, rel, replace).await?;
+        staged.commit(client, replace).await?;
         txn.commit().await?;
         remove_thumbnails(db, &orphans).await;
         queue::wake();
@@ -313,26 +313,6 @@ impl Storage {
             Some(_) => Err(io::Error::from(io::ErrorKind::NotADirectory).into()),
             None => Ok(()),
         }
-    }
-}
-
-/// Complete `staged` at `rel`'s key. A `put_new` (`!replace`) completes it
-/// with `If-None-Match: *` on top of the path lock it holds; since that lock
-/// found no row, an object the server still has at the key is one no entry
-/// claims (a cleanup that failed) and is replaced, as before #131 — logged.
-async fn s3_finish(
-    client: &super::Client,
-    staged: &mut Staged,
-    rel: &str,
-    replace: bool,
-) -> io::Result<()> {
-    match staged.finish(client, !replace).await {
-        Err(e) if !replace && e.kind() == io::ErrorKind::AlreadyExists => {
-            tracing::warn!(key = %client.key(rel),
-                "An S3 object no entry claims was at the key of a new file; replacing it");
-            staged.finish(client, false).await
-        }
-        other => other,
     }
 }
 

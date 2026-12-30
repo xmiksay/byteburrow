@@ -7,13 +7,14 @@
 //!
 //! Timeouts: 10 s to connect; the answer's head within 60 s plus 1 s per
 //! 16 KiB sent (a slow uplink still gets a large part through); 60 s
-//! between two chunks of an answer's body. A transport error, 429, 5xx or
-//! `<Error>` in a 200 answer is retried three times (200, 400, 800 ms
+//! between two chunks of an answer's body. A transport error, 429, 5xx
+//! (but 501) or `<Error>` in a 200 answer is retried three times (200, 400, 800 ms
 //! apart) — every body is in memory, so every request can be replayed. A
 //! replayed request may meet its own earlier effect when only the answer
 //! was lost: a conditional `PUT` its own object (412, which the caller
 //! handles), a `CompleteMultipartUpload` a finished upload (404
-//! `NoSuchUpload`, taken as success when the object is there).
+//! `NoSuchUpload`, taken as success when the object is there; a conditional
+//! one may answer 412 first, which core's caller handles the same way).
 
 mod ops;
 mod tls;
@@ -314,33 +315,53 @@ fn retry_delay(attempt: u32) -> Option<Duration> {
 }
 
 async fn read_body(response: Response<Incoming>) -> Result<Bytes> {
-    let collected = tokio::time::timeout(READ_TIMEOUT, response.into_body().collect())
-        .await
-        .map_err(|_| Error::transport("timed out reading the S3 answer"))?
-        .map_err(Error::transport)?;
-    Ok(collected.to_bytes())
+    collect_body(response.into_body(), READ_TIMEOUT).await
+}
+
+/// The whole of `body`; a pause over `wait` between two chunks fails it (a
+/// long copy's answer trickles in as keep-alive whitespace).
+async fn collect_body<B>(mut body: B, wait: Duration) -> Result<Bytes>
+where
+    B: hyper::body::Body<Data = Bytes> + Unpin,
+    B::Error: std::fmt::Display,
+{
+    let mut out = bytes::BytesMut::new();
+    while let Some(chunk) = next_chunk(&mut body, wait).await {
+        out.extend_from_slice(&chunk?);
+    }
+    Ok(out.freeze())
 }
 
 /// The body as a stream; a pause over [`READ_TIMEOUT`] fails it.
 fn stream(body: Incoming) -> ByteStream {
     futures_util::stream::unfold(Some(body), |state| async move {
         let mut body = state?;
-        loop {
-            match tokio::time::timeout(READ_TIMEOUT, body.frame()).await {
-                Err(_) => {
-                    let e = Error::transport("timed out reading the S3 answer");
-                    return Some((Err(e), None));
-                }
-                Ok(None) => return None,
-                Ok(Some(Err(e))) => return Some((Err(Error::transport(e)), None)),
-                Ok(Some(Ok(frame))) => match frame.into_data() {
-                    Ok(data) if !data.is_empty() => return Some((Ok(data), Some(body))),
-                    _ => continue,
-                },
-            }
+        match next_chunk(&mut body, READ_TIMEOUT).await? {
+            Ok(data) => Some((Ok(data), Some(body))),
+            Err(e) => Some((Err(e), None)),
         }
     })
     .boxed()
+}
+
+/// The next non-empty data chunk of `body` (`None` at its end); a pause
+/// over `wait` is an error.
+async fn next_chunk<B>(body: &mut B, wait: Duration) -> Option<Result<Bytes>>
+where
+    B: hyper::body::Body<Data = Bytes> + Unpin,
+    B::Error: std::fmt::Display,
+{
+    loop {
+        match tokio::time::timeout(wait, body.frame()).await {
+            Err(_) => return Some(Err(Error::transport("timed out reading the S3 answer"))),
+            Ok(None) => return None,
+            Ok(Some(Err(e))) => return Some(Err(Error::transport(e))),
+            Ok(Some(Ok(frame))) => match frame.into_data() {
+                Ok(data) if !data.is_empty() => return Some(Ok(data)),
+                _ => continue,
+            },
+        }
+    }
 }
 
 fn header<'h>(headers: &'h http::HeaderMap, name: &str) -> Result<&'h str> {

@@ -134,3 +134,36 @@ async fn retries_stop_at_success_or_a_final_error_and_say_whether_they_ran() {
     assert!(result.is_err());
     assert!(!retried, "a 404 is final");
 }
+
+/// A body of `chunks`, each sent after its pause.
+fn slow_body(
+    chunks: Vec<(u64, &'static str)>,
+) -> http_body_util::StreamBody<
+    impl futures_util::Stream<Item = std::result::Result<hyper::body::Frame<Bytes>, std::io::Error>>
+    + Unpin,
+> {
+    let frames = futures_util::stream::iter(chunks).then(|(pause, data)| async move {
+        tokio::time::sleep(Duration::from_millis(pause)).await;
+        Ok(hyper::body::Frame::data(Bytes::from_static(
+            data.as_bytes(),
+        )))
+    });
+    http_body_util::StreamBody::new(Box::pin(frames))
+}
+
+#[tokio::test]
+async fn a_trickling_answer_lives_while_each_pause_is_short() {
+    let wait = Duration::from_millis(300);
+    // 750 ms in all, more than `wait`, as a long copy's keep-alive spaces.
+    let trickle = (0..5)
+        .map(|_| (150, " "))
+        .chain([(150, "<Done/>")])
+        .collect();
+    let body = collect_body(slow_body(trickle), wait).await.expect("alive");
+    assert_eq!(body, Bytes::from_static(b"     <Done/>"));
+    let stalled = vec![(0, " "), (900, "<Done/>")];
+    let err = collect_body(slow_body(stalled), wait)
+        .await
+        .expect_err("one pause too long");
+    assert!(err.to_string().contains("timed out"), "{err}");
+}

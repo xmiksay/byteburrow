@@ -101,6 +101,7 @@ contract!(
     multipart_uploads_appear_only_when_completed,
     multipart_completion_can_be_conditional,
     multipart_completion_needs_parts_of_five_mib_but_the_last,
+    multipart_completion_needs_ascending_parts,
     copies_in_parts_concatenate_ranges,
     batch_deletes_ignore_absent_keys,
 );
@@ -418,6 +419,40 @@ async fn multipart_completion_needs_parts_of_five_mib_but_the_last(c: &dyn S3Cli
     assert_eq!(err.status(), Some(400), "{err}");
     assert!(c.head_object("parts").await.is_err());
     c.abort_multipart("parts", &id).await.expect("abort");
+}
+
+async fn multipart_completion_needs_ascending_parts(c: &dyn S3Client) {
+    let id = c.create_multipart("order").await.expect("create");
+    let first = c
+        .upload_part("order", &id, 1, data(5 * MIB, 1))
+        .await
+        .expect("part 1");
+    let last = c
+        .upload_part("order", &id, 2, Bytes::from("last"))
+        .await
+        .expect("part 2");
+    let part = |number, etag: &String| crate::CompletedPart {
+        number,
+        etag: etag.clone(),
+    };
+    let err = c
+        .complete_multipart("order", &id, &[part(2, &last), part(1, &first)], false)
+        .await
+        .expect_err("descending");
+    // AWS (and `MemoryS3`) name it `InvalidPartOrder`, s3s-fs `InvalidRequest`.
+    assert_eq!(err.status(), Some(400), "{err}");
+    assert!(
+        ["InvalidPartOrder", "InvalidRequest"].contains(&err.code()),
+        "{err}"
+    );
+    assert!(c.head_object("order").await.is_err());
+    c.complete_multipart("order", &id, &[part(1, &first), part(2, &last)], false)
+        .await
+        .expect("ascending");
+    assert_eq!(
+        c.head_object("order").await.expect("head").size,
+        5 * MIB as u64 + 4
+    );
 }
 
 async fn copies_in_parts_concatenate_ranges(c: &dyn S3Client) {

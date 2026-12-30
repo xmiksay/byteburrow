@@ -1,8 +1,9 @@
 //! An in-memory [`S3Client`] (feature `memory`): one bucket in a map, with
 //! S3's semantics for what ByteBurrow relies on — conditional writes,
 //! ranges, multipart uploads invisible until completed (at least one part,
-//! each but the last at least 5 MiB), paginated listings with delimiters. The contract suite holds it to the same behaviour as
-//! the HTTP client against a real S3 implementation.
+//! listed in ascending order, each but the last at least 5 MiB), paginated
+//! listings with delimiters. The contract suite holds it to the same
+//! behaviour as the HTTP client against a real S3 implementation.
 
 use async_trait::async_trait;
 use bytes::{Bytes, BytesMut};
@@ -225,6 +226,13 @@ impl S3Client for MemoryS3 {
                 400,
                 "MalformedXML",
                 "At least one part must be listed.",
+            ));
+        }
+        if parts.windows(2).any(|w| w[0].number >= w[1].number) {
+            return Err(Error::service(
+                400,
+                "InvalidPartOrder",
+                "The parts must be listed in ascending order.",
             ));
         }
         let mut data = BytesMut::new();
