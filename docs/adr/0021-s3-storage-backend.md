@@ -330,11 +330,12 @@ the S3 XML anyway. So:
    unreachable endpoint.
 3. **The 5 GiB cap is gone.** `copy` copies a larger object with
    `UploadPartCopy`, so `MAX_UPLOAD_BYTES` is the only limit of an S3
-   storage — also for a Nextcloud chunked upload to one. S3's own ceiling
-   for an upload is 10 000 parts; at most 64 MiB each (one part is held
-   in memory) that is 625 GiB, so a larger `MAX_UPLOAD_BYTES` is capped
-   there and a larger body refused as too large (413) instead of failing
-   at part 10 001.
+   storage — also for a Nextcloud chunked upload to one — up to S3's own
+   5 TiB per object (a larger `MAX_UPLOAD_BYTES` is capped there, a larger
+   body refused as too large, 413). An upload is at most 10 000 parts of
+   `max(5 MiB, MAX_UPLOAD_BYTES / 10000)` (at most ~524 MiB, which a
+   32-bit `usize` holds); up to three are in memory, so a limit over about
+   48 GiB costs RAM per upload in flight — the operator sizes it.
 4. **`put_new` completes with `If-None-Match: *`** in addition to the DB
    path lock, which stays the guarantee. Under that lock no row exists, so
    a `412` means an object no entry claims (garbage from a failed cleanup
@@ -343,8 +344,17 @@ the S3 XML anyway. So:
    object no entry claims was at the key of a new file*). The staged
    upload survives the `412` (S3 keeps an upload whose conditional
    completion failed; the contract suite completes it again on both
-   targets). A retry after a lost answer can also meet its own object and
-   replace it the same way.
+   targets). A retry after a lost answer can also meet its own object
+   (412): the unconditional completion then finds the upload gone
+   (`NoSuchUpload`) and `Staged::commit` takes the object at the key as its
+   own when its size is the upload's. A server answering `501
+   NotImplemented` to the condition (not retried) gets the write again
+   without it, logged. A multipart copy aborts its upload on failure, not
+   when its future is dropped; like a lost `CreateMultipartUpload` answer
+   that leaves it to the bucket's lifecycle rule. Request bodies are
+   buffered per part (the SigV4 payload hash needs the bytes first), the
+   upload as a whole streams part by part; an answer body may take any
+   time as long as no gap between two chunks exceeds 60 s.
 5. **Behaviour of `src/storage/s3/` unchanged** otherwise; its client
    layer (`client.rs`: the cached client and the key/prefix mapping;
    `upload.rs`, `read.rs`, `recover.rs`, `aside.rs`,

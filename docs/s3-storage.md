@@ -37,7 +37,10 @@ rarer cases (ADR 0021):
   top of ByteBurrow's own path lock. When the bucket still holds an object
   no entry claims at that key (one of the leftovers above), the server
   refuses (412); ByteBurrow then replaces it and logs *An S3 object no
-  entry claims was at the key of a new file*.
+  entry claims was at the key of a new file*. A server that does not
+  implement the condition and answers `501 NotImplemented` gets the write
+  again without it (logged: *The S3 server refused a conditional write*);
+  the path lock is the guarantee either way.
 - A WebDAV `MOVE`/`COPY` with `Overwrite: T` sets the destination's objects
   aside under `<prefix>/.byteburrow-upload-ow-{uuid}/` while it runs (reads
   of the destination fail meanwhile) and puts them back when it fails. If
@@ -46,10 +49,12 @@ rarer cases (ADR 0021):
   mid-move, `serve` restores them at startup ([below](#recovering-set-aside-objects)).
 
 **File size**: `BYTEBURROW__MAX_UPLOAD_BYTES` is the only limit, as on a
-local storage (also for Nextcloud chunked uploads) — up to 625 GiB: an
-upload goes in at most 10 000 parts of at most 64 MiB (what one part may
-hold in memory), so a body over 625 GiB is refused (413) even when
-`MAX_UPLOAD_BYTES` is set higher. Moving or copying a file over 5 GiB
+local storage (also for Nextcloud chunked uploads), up to S3's own 5 TiB
+per object. An upload goes in at most 10 000 parts of
+`max(5 MiB, MAX_UPLOAD_BYTES / 10000)`, and up to three parts are held in
+memory at once: the default 4 GiB uses 5 MiB parts, only a limit over about
+48 GiB makes them larger (1 TiB: about 105 MiB parts, ~315 MiB of RAM per
+upload in flight) — size `MAX_UPLOAD_BYTES` to the host's memory. Moving or copying a file over 5 GiB
 (S3's `CopyObject` limit) copies it server-side in 1 GiB parts
 (`UploadPartCopy`); moves and copies take the size from the entry, so a
 copy is one request per object.
@@ -118,7 +123,10 @@ again after an upgrade), otherwise the connection check answers 422
 to the S3 server is the simplest choice.
 
 Incomplete multipart uploads: ByteBurrow aborts its own on every failure,
-but one cut by a crash or power loss stays on the server. Make sure the
+but one cut by a crash or power loss stays on the server — as does a
+multipart copy (a move or copy of a file over 5 GiB) whose request is
+cancelled mid-way (the client disconnects), and an upload created by a
+`CreateMultipartUpload` whose answer was lost and which was retried. Make sure the
 provider cleans those up (MinIO expires stale uploads on its own by
 default; otherwise set an `AbortIncompleteMultipartUpload` lifecycle rule
 or abort them periodically with the provider's tools).
