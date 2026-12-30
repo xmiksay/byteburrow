@@ -7,9 +7,13 @@
 //!
 //! Timeouts: 10 s to connect; the answer's head within 60 s plus 1 s per
 //! 16 KiB sent (a slow uplink still gets a large part through); 60 s
-//! between two chunks of an answer's body. A transport error, 429 or 5xx is
-//! retried three times (200, 400, 800 ms apart) — every body is in memory,
-//! so every request can be replayed.
+//! between two chunks of an answer's body. A transport error, 429, 5xx or
+//! `<Error>` in a 200 answer is retried three times (200, 400, 800 ms
+//! apart) — every body is in memory, so every request can be replayed. A
+//! replayed request may meet its own earlier effect when only the answer
+//! was lost: a conditional `PUT` its own object (412, which the caller
+//! handles), a `CompleteMultipartUpload` a finished upload (404
+//! `NoSuchUpload`, taken as success when the object is there).
 
 mod ops;
 mod tls;
@@ -219,18 +223,7 @@ impl HttpS3 {
     /// Send `call` (retried as the module says); a non-2xx answer is an
     /// [`Error::Service`].
     async fn send(&self, call: Call<'_>) -> Result<Response<Incoming>> {
-        let mut attempt = 0;
-        loop {
-            let err = match self.attempt(&call).await {
-                Ok(response) => return Ok(response),
-                Err(e) => e,
-            };
-            match retry_delay(attempt).filter(|_| err.is_retryable()) {
-                Some(delay) => tokio::time::sleep(delay).await,
-                None => return Err(err),
-            }
-            attempt += 1;
-        }
+        retrying(|| self.attempt(&call)).await.0
     }
 
     async fn attempt(&self, call: &Call<'_>) -> Result<Response<Incoming>> {
@@ -248,11 +241,43 @@ impl HttpS3 {
         Err(service_error(status, &body))
     }
 
-    /// [`Self::send`], the (small) answer body read whole.
+    /// [`Self::send`], the (small) answer body read whole; an `<Error>` in
+    /// a 200 answer is an error, retried like a 5xx.
     async fn send_read(&self, call: Call<'_>) -> Result<(http::HeaderMap, Bytes)> {
-        let response = self.send(call).await?;
-        let headers = response.headers().clone();
-        Ok((headers, read_body(response).await?))
+        self.send_read_retried(call).await.0
+    }
+
+    /// [`Self::send_read`], and whether the request was sent more than once.
+    async fn send_read_retried(&self, call: Call<'_>) -> (Result<(http::HeaderMap, Bytes)>, bool) {
+        retrying(|| async {
+            let response = self.attempt(&call).await?;
+            let headers = response.headers().clone();
+            let body = read_body(response).await?;
+            error_in_ok(&body)?;
+            Ok((headers, body))
+        })
+        .await
+    }
+}
+
+/// Run `attempt` until it succeeds, fails for good or the retries are
+/// spent; the result and whether it ran more than once.
+async fn retrying<T, F, Fut>(mut attempt: F) -> (Result<T>, bool)
+where
+    F: FnMut() -> Fut,
+    Fut: std::future::Future<Output = Result<T>>,
+{
+    let mut tries = 0;
+    loop {
+        let err = match attempt().await {
+            Ok(value) => return (Ok(value), tries > 0),
+            Err(e) => e,
+        };
+        match retry_delay(tries).filter(|_| err.is_retryable()) {
+            Some(delay) => tokio::time::sleep(delay).await,
+            None => return (Err(err), tries > 0),
+        }
+        tries += 1;
     }
 }
 

@@ -1,12 +1,9 @@
 //! The contract suite: every case runs against the in-memory client and
 //! against the HTTP client talking to an in-process `s3s` + `s3s-fs`
-//! server (SigV4 verified by `s3s`). No external S3 server.
+//! server (SigV4 verified by `s3s`, listings URL-encoded by [`crate::fake`]).
+//! No external S3 server.
 
 use bytes::Bytes;
-use hyper_util::rt::{TokioExecutor, TokioIo};
-use hyper_util::server::conn::auto::Builder as ConnBuilder;
-use s3s::auth::SimpleAuth;
-use s3s::service::S3ServiceBuilder;
 use secrecy::SecretString;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -49,30 +46,10 @@ impl Fake {
             .expect("test binary path")
             .with_file_name(format!("s3-contract-{id}"));
         std::fs::create_dir_all(root.join(BUCKET)).expect("bucket dir");
-        let fs = s3s_fs::FileSystem::new(&root).expect("s3s-fs root");
-        let mut builder = S3ServiceBuilder::new(fs);
-        builder.set_auth(SimpleAuth::from_single(ACCESS_KEY, SECRET_KEY));
-        let service = builder.build();
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
-            .await
-            .expect("bind");
-        let addr = listener.local_addr().expect("addr");
-        let server = tokio::spawn(async move {
-            loop {
-                let Ok((socket, _)) = listener.accept().await else {
-                    continue;
-                };
-                let service = service.clone();
-                tokio::spawn(async move {
-                    let _ = ConnBuilder::new(TokioExecutor::new())
-                        .serve_connection(TokioIo::new(socket), service)
-                        .await;
-                });
-            }
-        });
+        let (endpoint, server) = crate::fake::serve(&root, ACCESS_KEY, SECRET_KEY).await;
         Self {
             root,
-            endpoint: format!("http://{addr}"),
+            endpoint,
             server,
         }
     }
@@ -117,11 +94,13 @@ contract!(
     ranges_read_a_slice_and_report_the_whole_size,
     if_none_match_refuses_an_existing_key,
     keys_are_sent_exactly,
+    listed_keys_keep_whitespace_and_control_characters,
     directory_markers_are_written_and_deleted,
     listings_paginate_and_group_by_delimiter,
     copies_are_server_side,
     multipart_uploads_appear_only_when_completed,
     multipart_completion_can_be_conditional,
+    multipart_completion_needs_parts_of_five_mib_but_the_last,
     copies_in_parts_concatenate_ranges,
     batch_deletes_ignore_absent_keys,
 );
@@ -222,6 +201,40 @@ async fn keys_are_sent_exactly(c: &dyn S3Client) {
         .await
         .expect("copy");
     assert_eq!(read(c, "k/copy of 100%.txt").await, "v2");
+}
+
+/// Listings come back URL-encoded: an XML text would lose a key's leading
+/// or trailing whitespace.
+async fn listed_keys_keep_whitespace_and_control_characters(c: &dyn S3Client) {
+    let keys = ["w/ lead", "w/trail ", "w/dir /x", "w/a\tb", "w/plus+ sign"];
+    for key in keys {
+        c.put_object(key, Bytes::from("x"), false)
+            .await
+            .unwrap_or_else(|e| panic!("{key:?}: {e}"));
+    }
+    let mut listed: Vec<String> = list_all(c, "w/")
+        .await
+        .expect("list")
+        .into_iter()
+        .map(|o| o.key)
+        .collect();
+    listed.sort();
+    let mut want = keys.map(String::from).to_vec();
+    want.sort();
+    assert_eq!(listed, want);
+    let mut dirs = list_dirs(c, "w/").await.expect("dirs");
+    dirs.sort();
+    assert_eq!(dirs, ["dir "]);
+    c.put_object(" top/x", Bytes::from("x"), false)
+        .await
+        .expect("put");
+    assert!(
+        list_dirs(c, "")
+            .await
+            .expect("top")
+            .contains(&" top".to_string()),
+        "a top-level folder starting with a space"
+    );
 }
 
 async fn directory_markers_are_written_and_deleted(c: &dyn S3Client) {
@@ -365,7 +378,46 @@ async fn multipart_completion_can_be_conditional(c: &dyn S3Client) {
         .expect_err("exists");
     assert!(err.is_precondition_failed(), "{err}");
     assert_eq!(read(c, "taken").await, "old");
-    c.abort_multipart("taken", &id).await.expect("abort");
+    // The refused upload is still there: completing it unconditionally
+    // replaces the object (core's `put_new` over an unclaimed object).
+    c.complete_multipart("taken", &id, &parts, false)
+        .await
+        .expect("complete after the 412");
+    assert_eq!(read(c, "taken").await, "new");
+}
+
+async fn multipart_completion_needs_parts_of_five_mib_but_the_last(c: &dyn S3Client) {
+    let id = c.create_multipart("parts").await.expect("create");
+    let small = c
+        .upload_part("parts", &id, 1, Bytes::from("small"))
+        .await
+        .expect("part 1");
+    let last = c
+        .upload_part("parts", &id, 2, Bytes::from("last"))
+        .await
+        .expect("part 2");
+    let parts = [
+        crate::CompletedPart {
+            number: 1,
+            etag: small,
+        },
+        crate::CompletedPart {
+            number: 2,
+            etag: last,
+        },
+    ];
+    let err = c
+        .complete_multipart("parts", &id, &parts, false)
+        .await
+        .expect_err("a small middle part");
+    assert_eq!((err.status(), err.code()), (Some(400), "EntityTooSmall"));
+    let err = c
+        .complete_multipart("parts", &id, &[], false)
+        .await
+        .expect_err("no parts");
+    assert_eq!(err.status(), Some(400), "{err}");
+    assert!(c.head_object("parts").await.is_err());
+    c.abort_multipart("parts", &id).await.expect("abort");
 }
 
 async fn copies_in_parts_concatenate_ranges(c: &dyn S3Client) {

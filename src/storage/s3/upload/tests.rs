@@ -30,6 +30,12 @@ fn parts_are_five_mib_unless_ten_thousand_would_not_hold_the_cap() {
     let p = part_size(big) as u64;
     assert!(p * MAX_PARTS >= big && p > MIN_PART);
     assert_eq!(part_size(u64::MAX), MAX_PART as usize);
+    assert_eq!(MAX_OBJECT, 625 * 1024 * 1024 * 1024);
+    assert_eq!(
+        MAX_OBJECT / MAX_PART,
+        MAX_PARTS,
+        "the cap is exactly 10 000 parts"
+    );
 }
 
 #[tokio::test]
@@ -119,7 +125,7 @@ async fn copies_and_deletes_go_through_the_client() {
         .await
         .expect("stage");
     staged.finish(&client, false).await.expect("put");
-    copy(&client, &client.key("x"), &client.key("y"))
+    copy(&client, &client.key("x"), &client.key("y"), 3)
         .await
         .expect("copy");
     assert_eq!(mem.keys(), ["p/x", "p/y"]);
@@ -127,6 +133,8 @@ async fn copies_and_deletes_go_through_the_client() {
         .await
         .expect("delete");
     assert_eq!(mem.keys(), ["p/y"]);
-    let err = copy(&client, "p/absent", "p/z").await.expect_err("missing");
+    let err = copy(&client, "p/absent", "p/z", 1)
+        .await
+        .expect_err("missing");
     assert_eq!(err.kind(), io::ErrorKind::NotFound);
 }

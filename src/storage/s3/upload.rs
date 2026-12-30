@@ -30,6 +30,11 @@ const MAX_PART: u64 = 64 * 1024 * 1024;
 /// Parts uploaded concurrently.
 const IN_FLIGHT: usize = 2;
 
+/// The largest body one upload holds: 10 000 parts of [`MAX_PART`]
+/// (625 GiB). A larger `MAX_UPLOAD_BYTES` is capped here, so a body over it
+/// fails as too large (413) rather than at part 10 001.
+pub(crate) const MAX_OBJECT: u64 = MAX_PART * MAX_PARTS;
+
 /// Part size for a body of at most `max_bytes`: S3's 5 MiB minimum, larger
 /// only when 10 000 parts would not hold `max_bytes`.
 pub(crate) fn part_size(max_bytes: u64) -> usize {
@@ -121,6 +126,7 @@ where
     B: AsRef<[u8]>,
     E: Into<Box<dyn std::error::Error + Send + Sync>>,
 {
+    let max_bytes = max_bytes.min(MAX_OBJECT);
     let part = part_size(max_bytes);
     let mut hasher = Sha256::new();
     let mut header = Vec::with_capacity(SNIFF_LEN as usize);
@@ -218,9 +224,11 @@ async fn next_part(
     }
 }
 
-/// Copy `from` to `to` inside the bucket (server side, any size).
-pub(crate) async fn copy(client: &Client, from: &str, to: &str) -> io::Result<()> {
-    Ok(byteburrow_s3::copy(client.s3(), from, to).await?)
+/// Copy `from`, of `size` bytes (its row's), to `to` inside the bucket
+/// (server side, any size; no `HeadObject` first).
+pub(crate) async fn copy(client: &Client, from: &str, to: &str, size: i64) -> io::Result<()> {
+    let size = u64::try_from(size).unwrap_or_default();
+    Ok(byteburrow_s3::copy_sized(client.s3(), from, to, size).await?)
 }
 
 /// Delete `keys` (absent ones are fine), in bulk requests.

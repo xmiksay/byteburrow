@@ -137,7 +137,7 @@ impl Storage {
             client.put_marker(dir).await?;
             at = parent_of(dir);
         }
-        copy(client, backup, &client.key(rel)).await?;
+        copy(client, backup, &client.key(rel), row.size).await?;
         txn.commit().await?;
         delete_all(client, vec![backup.to_string()]).await?;
         Ok(true)

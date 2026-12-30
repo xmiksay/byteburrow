@@ -117,3 +117,20 @@ fn http_dates_parse() {
     assert_eq!(content_length(&headers).expect("length"), 12);
     assert!(last_modified(&http::HeaderMap::new()).is_err());
 }
+
+#[tokio::test]
+async fn retries_stop_at_success_or_a_final_error_and_say_whether_they_ran() {
+    let tries = std::sync::atomic::AtomicU32::new(0);
+    let (result, retried) = retrying(|| async {
+        match tries.fetch_add(1, std::sync::atomic::Ordering::Relaxed) {
+            0 => Err(Error::service(503, "SlowDown", "")),
+            n => Ok(n),
+        }
+    })
+    .await;
+    assert_eq!((result.expect("second try"), retried), (1, true));
+    let (result, retried) =
+        retrying(|| async { Err::<(), _>(Error::service(404, "NoSuchKey", "")) }).await;
+    assert!(result.is_err());
+    assert!(!retried, "a 404 is final");
+}

@@ -40,8 +40,8 @@ impl Storage {
     /// [`Storage::put`] / `put_new` of an S3 storage: the body is staged
     /// (multipart upload, hashed while streaming), then the rows are written
     /// and the upload completed in one transaction. `put_new` (`!replace`)
-    /// completes it with `If-None-Match: *` besides the path lock: an object
-    /// already at the key (even one no row claims) refuses it.
+    /// completes it with `If-None-Match: *` besides the path lock; a 412 (an
+    /// object no row claims) is logged and replaced by `s3_finish`.
     pub(crate) async fn s3_write_file<S, B, E>(
         &self,
         db: &DatabaseConnection,

@@ -11,6 +11,8 @@
 //! `/` is percent-encoded once, a trailing `/` (a directory marker) kept.
 
 mod error;
+#[cfg(any(test, feature = "fake"))]
+pub mod fake;
 mod http;
 #[cfg(any(test, feature = "memory"))]
 pub mod memory;
@@ -25,7 +27,7 @@ mod sigv4_tests;
 
 pub use error::{Error, Result};
 pub use http::{HttpConfig, HttpS3};
-pub use ops::{MAX_COPY_OBJECT, collect, copy, delete_many, list_all, list_dirs};
+pub use ops::{MAX_COPY_OBJECT, collect, copy, copy_sized, delete_many, list_all, list_dirs};
 
 use async_trait::async_trait;
 use bytes::Bytes;

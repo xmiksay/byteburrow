@@ -20,6 +20,10 @@ pub struct ErrorBody {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename = "ListBucketResult", rename_all = "PascalCase")]
 pub struct ListBucketResult {
+    /// `url` when the keys and prefixes below are URL-encoded (asked with
+    /// `encoding-type=url`, so that no XML whitespace handling touches them).
+    #[serde(default)]
+    pub encoding_type: Option<String>,
     #[serde(default)]
     pub is_truncated: bool,
     #[serde(default)]

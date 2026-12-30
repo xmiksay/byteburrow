@@ -69,9 +69,16 @@ pub async fn delete_many(client: &dyn S3Client, keys: &[String]) -> Result<()> {
     Ok(())
 }
 
-/// Copy object `from` to `to` (server side), whatever its size.
+/// Copy object `from` to `to` (server side), whatever its size (asked
+/// with a `HeadObject` first; [`copy_sized`] when it is known).
 pub async fn copy(client: &dyn S3Client, from: &str, to: &str) -> Result<()> {
     let size = client.head_object(from).await?.size;
+    copy_sized(client, from, to, size).await
+}
+
+/// Copy object `from`, of `size` bytes, to `to` (server side): one
+/// `CopyObject` up to [`MAX_COPY_OBJECT`], a multipart copy above.
+pub async fn copy_sized(client: &dyn S3Client, from: &str, to: &str, size: u64) -> Result<()> {
     if size <= MAX_COPY_OBJECT {
         return client.copy_object(from, to).await;
     }

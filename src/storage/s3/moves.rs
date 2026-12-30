@@ -231,7 +231,9 @@ impl Storage {
         for row in subtree {
             let dst = moved(&row.path, from, to);
             match row.entry_type {
-                EntryType::File => copy(client, &client.key(&row.path), &client.key(&dst)).await?,
+                EntryType::File => {
+                    copy(client, &client.key(&row.path), &client.key(&dst), row.size).await?
+                }
                 EntryType::Directory => client.put_marker(&dst).await?,
                 EntryType::Symlink => {}
             }

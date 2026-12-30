@@ -1,7 +1,7 @@
 //! An in-memory [`S3Client`] (feature `memory`): one bucket in a map, with
 //! S3's semantics for what ByteBurrow relies on — conditional writes,
-//! ranges, multipart uploads invisible until completed, paginated listings
-//! with delimiters. The contract suite holds it to the same behaviour as
+//! ranges, multipart uploads invisible until completed (at least one part,
+//! each but the last at least 5 MiB), paginated listings with delimiters. The contract suite holds it to the same behaviour as
 //! the HTTP client against a real S3 implementation.
 
 use async_trait::async_trait;
@@ -39,6 +39,9 @@ struct State {
 pub struct MemoryS3 {
     state: Mutex<State>,
 }
+
+/// S3's smallest part but the last.
+const MIN_PART: u64 = 5 * 1024 * 1024;
 
 fn no_such_key() -> Error {
     Error::service(404, "NoSuchKey", "The specified key does not exist.")
@@ -217,10 +220,17 @@ impl S3Client for MemoryS3 {
             .get(upload_id)
             .filter(|u| u.key == key)
             .ok_or_else(no_such_upload)?;
+        if parts.is_empty() {
+            return Err(Error::service(
+                400,
+                "MalformedXML",
+                "At least one part must be listed.",
+            ));
+        }
         let mut data = BytesMut::new();
-        for part in parts {
-            match upload.parts.get(&part.number) {
-                Some((etag, bytes)) if *etag == part.etag => data.extend_from_slice(bytes),
+        for (i, part) in parts.iter().enumerate() {
+            let bytes = match upload.parts.get(&part.number) {
+                Some((etag, bytes)) if *etag == part.etag => bytes,
                 _ => {
                     return Err(Error::service(
                         400,
@@ -228,7 +238,15 @@ impl S3Client for MemoryS3 {
                         "A part was not uploaded.",
                     ));
                 }
+            };
+            if i + 1 < parts.len() && (bytes.len() as u64) < MIN_PART {
+                return Err(Error::service(
+                    400,
+                    "EntityTooSmall",
+                    "A part but the last is smaller than 5 MiB.",
+                ));
             }
+            data.extend_from_slice(bytes);
         }
         if if_none_match && state.objects.contains_key(key) {
             return Err(precondition_failed());
