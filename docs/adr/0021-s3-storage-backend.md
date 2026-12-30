@@ -240,3 +240,9 @@ FTP, worker content).
   feature) or reqwest (`rustls-no-provider`); `ring` comes from
   `object_store`, `libunftp` and rustls. `-i openssl-sys` and
   `-i native-tls` match nothing.
+  Cross-built on 2026-12-30 with `make build-armv7` and `make build-musl`
+  (`cross`, release profile): both succeed — `crc-fast`, `object_store`,
+  `hyper-rustls` and `rustls-platform-verifier` compile for
+  `armv7-unknown-linux-musleabihf` — and give static binaries (armv7: ELF
+  32-bit ARM EABI5, statically linked, 25 MB stripped; x86_64:
+  static-pie). Not yet run on the Omnia (the manual checklist).
