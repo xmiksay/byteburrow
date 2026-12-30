@@ -75,16 +75,27 @@ FTP, worker content).
      move cannot leave the destination half-replaced. Single `CopyObject`
      requests limit an object to 5 GiB.
    - **remove**: rows deleted and committed, then the objects. A deletion
-     after commit (remove, the old keys of a move) runs under the same path
-     locks writers take (`lock_path_row`'s advisory lock) in batches, and
-     skips any path that has a row again — a write of the same path that
-     won the race is never deleted.
+     after commit (remove, the old keys of a move) runs in batches of 256
+     paths; each batch takes the advisory locks writers take for a path
+     without a row (`lock_path_row`) on its paths **and their ancestors**
+     — a put or mkdir locks its own path, a move or copy of a subtree its
+     destination root, an ancestor of every path it creates — and skips
+     any path that has a row again. So a file write (put, or the objects
+     of a move or copy) that recreates a removed path is never deleted.
+     A directory marker the writer creates for a new *ancestor* row
+     (`ensure_ancestors`, no path lock) can still lose that race; markers
+     are only for other S3 tools, the rows are the tree.
 6. **Nextcloud chunked upload** keeps its semantics with its upload
    directory in the bucket: chunks are objects under the hidden prefix
    `<prefix>/.byteburrow-upload-nc-{user}-{id}/` (written like a put, never
    to local disk), with a `.created` object whose `Last-Modified` is the
-   directory's age for the 24 h sweep. Assembly streams the chunks (ranged
-   `GET`s) into `Storage::put`.
+   directory's age for the 24 h sweep — rewritten after every chunk, as a
+   new chunk file bumps the directory's mtime on disk. Assembly streams the
+   chunks (ranged `GET`s) into `Storage::put`. Looking for upload
+   directories lists each S3 storage's root (one `LIST` page per 1000 root
+   entries) on `MKCOL` and `HEAD`s each one per chunk request; an S3
+   storage whose bucket did not answer is left out of these lookups for a
+   minute, so a dead endpoint does not slow uploads to other storages.
 7. **ByteBurrow owns bucket + prefix.** Changes made outside it are not
    reconciled: no inotify, and `POST /api/storage/{id}/scan` refuses an S3
    storage (400); notify flags are refused too. Two S3 storages may not
@@ -94,7 +105,11 @@ FTP, worker content).
    form — and with `byteburrow storage add|list`. The secret access key is
    write-only: never returned by the API or the CLI, never logged; an edit
    keeps it unless a new one is given. The backend of a storage cannot be
-   changed after creation.
+   changed after creation, and the bucket and prefix of an S3 storage
+   cannot change while it has entries (409): the rows name keys there and
+   no scan rebuilds them. The endpoint and credentials may change — only
+   to reach the same data (another address of the same server, a rotated
+   key).
 9. **Credentials at rest**: `storage.s3_secret_access_key` holds
    ChaCha20-Poly1305 ciphertext under the ADR 0009 subkey, format `v2:`,
    with **associated data** `storage.s3_secret_access_key:{storage id}` — a
@@ -114,7 +129,14 @@ FTP, worker content).
   including Range; S3 content is processed (thumbnails, EXIF, faces) like
   local content — the worker reads it through core.
 - A move or copy of a large tree costs one server-side copy per object and
-  holds the rows' locks while it runs.
+  holds the rows' locks **and one pooled DB connection** while it runs: with
+  the default `DB_MAX_CONNECTIONS=4` the web pool has 2 connections, so
+  moving a folder of thousands of files on the Omnia takes half of it for
+  minutes (raise `DB_MAX_CONNECTIONS` when such moves are common,
+  docs/s3-storage.md). Copying before the transaction would shorten that;
+  not done, to keep the copies under the rows' locks.
+- Upload parts run as their own Tokio tasks (at most two at once), so they
+  progress while a slow client is still sending the next part.
 - Crash windows leave garbage, never a row without its object: stray copies
   (crash before commit) and stray old objects (crash after commit) stay in
   the bucket until a later write of that key replaces them. A sweep that
@@ -172,4 +194,11 @@ FTP, worker content).
 - Build: `cargo tree` for `armv7-unknown-linux-musleabihf` adds only pure
   Rust crates (`object_store`, `reqwest`, `hyper-rustls`,
   `rustls-platform-verifier`/`rustls-native-certs`, `crc-fast` — no build
-  script); `ring` and `aws-lc-rs` (via `ureq`) were already in the tree.
+  script); `ring` and `aws-lc-rs` were already in the tree. Re-checked
+  with `cargo tree -p byteburrow --target armv7-unknown-linux-musleabihf
+  -e features,normal -i rustls`: `aws-lc-rs` (and `aws-lc-sys`) reach
+  rustls through core's `ureq` default features (`rustls` →
+  `_aws-lc-rs`), not through `object_store` (built without its `aws`
+  feature) or reqwest (`rustls-no-provider`); `ring` comes from
+  `object_store`, `libunftp` and rustls. `-i openssl-sys` and
+  `-i native-tls` match nothing.

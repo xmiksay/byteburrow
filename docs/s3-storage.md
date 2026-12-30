@@ -67,6 +67,18 @@ encrypted in the database (ADR 0009, bound to the storage row) and never
 shown again; editing the storage keeps it unless a new one is entered.
 Rotating `BYTEBURROW__SECRET_KEY` makes it unreadable — re-enter it.
 
+Once the storage has files its **bucket and prefix are fixed** (an edit is
+refused with 409): the database names the keys, and nothing rescans a
+bucket. Change the endpoint or the credentials only to reach the same data
+— another address of the same server, a rotated key.
+
+**Large moves and the DB pool**: moving or copying a folder copies each
+object server-side while the database transaction (one pooled connection)
+stays open. With the default `BYTEBURROW__DB_MAX_CONNECTIONS=4` the web
+pool has 2 connections, so a move of thousands of files holds half of it
+for its whole duration; raise the budget (e.g. `6`) if such moves are
+common.
+
 ## Manual test checklist (to move ADR 0021 to Validated)
 
 Run against a real Garage and a real MinIO, the server on the Omnia:
