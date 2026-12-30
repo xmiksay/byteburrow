@@ -86,13 +86,25 @@ pub(crate) async fn lock_path_row<C: ConnectionTrait>(
     if let Some(row) = row_for_update(db, storage_id, path).await? {
         return Ok(Some(row));
     }
+    lock_path(db, storage_id, path).await?;
+    row_for_update(db, storage_id, path).await
+}
+
+/// The transaction-scoped advisory lock of `path` — the one
+/// [`lock_path_row`] takes for a path without a row, and the S3 cleanup
+/// takes for the paths it deletes and their ancestors.
+pub(crate) async fn lock_path<C: ConnectionTrait>(
+    db: &C,
+    storage_id: Uuid,
+    path: &str,
+) -> Result<(), DbErr> {
     db.execute_raw(Statement::from_sql_and_values(
         DbBackend::Postgres,
         "SELECT pg_advisory_xact_lock(hashtextextended($1, 1))",
         [format!("{storage_id}:{path}").into()],
     ))
-    .await?;
-    row_for_update(db, storage_id, path).await
+    .await
+    .map(drop)
 }
 
 /// The row at `path` (no lock).

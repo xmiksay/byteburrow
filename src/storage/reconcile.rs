@@ -130,18 +130,21 @@ impl Storage {
         }
     }
 
-    /// Drop the rows of `path` and its subtree (it vanished from disk). The
-    /// disk is re-checked under the path's row lock, which the write path
-    /// holds until it commits: a path a concurrent put/rename just created is
-    /// kept, whatever the caller saw before.
+    /// Drop the rows of `path` and its subtree (gone from disk), re-checked
+    /// under the path's row lock the write path holds until it commits — a
+    /// path a concurrent put just created is kept. On S3 rows are the tree.
     pub async fn forget(&self, db: &DatabaseConnection, path: &str) -> Result<(), WriteError> {
         let rel = norm(path);
         let txn = db.begin().await?;
-        lock_path_row(&txn, self.model.id, rel).await?;
-        match self.stat_entry(rel).await {
-            Err(e) if e.kind() == io::ErrorKind::NotFound => {}
-            Ok(_) => return Ok(()),
-            Err(e) => return Err(e.into()),
+        let row = lock_path_row(&txn, self.model.id, rel).await?;
+        let exists = match self.is_s3() {
+            true => Ok(rel.is_empty() || row.is_some()),
+            false => self.stat_entry(rel).await.map(|_| true),
+        };
+        match exists {
+            Ok(true) => return Ok(()),
+            Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e.into()),
+            _ => {}
         }
         let hashes = self.delete_rows(&txn, rel).await?;
         let orphans = gc_hashes(&txn, hashes).await?;

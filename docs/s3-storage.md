@@ -14,11 +14,13 @@ added there by other tools are not picked up (no scan, no inotify).
 | file `photos/a.jpg` | `<prefix>/photos/a.jpg` |
 | directory `photos` | empty marker `<prefix>/photos/` |
 | a Nextcloud chunked upload in progress | `<prefix>/.byteburrow-upload-nc-{user}-{id}/…` (swept after 24 h) |
+| the destination of a running overwriting move | `<prefix>/.byteburrow-upload-ow-{uuid}/…` (restored at startup after a crash) |
 
 The database is the source of truth for the tree: an object without an
 `entry` row is ignored. A move or copy is a server-side copy per object
-(not atomic); a crash can leave stray objects behind, never a file without
-its bytes. Two rarer cases (ADR 0021):
+(not atomic); a crash can leave stray objects behind, and a file without
+its bytes only in the overwrite case below, which startup repairs. Two
+rarer cases (ADR 0021):
 
 - A replacing upload whose final DB commit fails — or whose completion
   succeeds on the server while ByteBurrow sees an error (a timeout, a lost
@@ -30,16 +32,47 @@ its bytes. Two rarer cases (ADR 0021):
   aside under `<prefix>/.byteburrow-upload-ow-{uuid}/` while it runs (reads
   of the destination fail meanwhile) and puts them back when it fails. If
   even that fails, the log names the prefix that still holds them —
-  restore by copying them back with the provider's tools.
+  restore by copying them back with the provider's tools. After a crash
+  mid-move, `serve` restores them at startup ([below](#recovering-set-aside-objects)).
 
 **Files over 5 GiB** are refused (413) on an S3 storage, even when
 `BYTEBURROW__MAX_UPLOAD_BYTES` is larger: a move or copy is one
-`CopyObject` per file, which S3 limits to 5 GiB.
+`CopyObject` per file, which S3 limits to 5 GiB. A Nextcloud chunked
+upload to an S3 storage is refused up front, as soon as a chunk or its
+`OC-Total-Length` exceeds that.
+
+**Rotating `SECRET_KEY`** makes the stored secret access keys
+undecryptable: the storage stops working, and an edit that keeps the
+secret is refused (422, *send s3.secret_access_key again*). Re-enter the
+secret in the storage's settings.
 
 Deleting a storage (possible only once it has no entries) leaves whatever
 remains under its prefix in the bucket — clean it up with the provider's
 tools. Two storages may not share a bucket with overlapping prefixes; the
 check ignores the endpoint, so it also catches two names of one server.
+
+### Recovering set-aside objects
+
+At every start `serve` looks for leftover
+`<prefix>/.byteburrow-upload-ow-{uuid}/` prefixes in each S3 storage. An
+object there whose path (the part after the `ow-…/`) still has a file
+entry with the same SHA-256 is copied back to `<prefix>/<path>` and
+removed from the temp prefix (log: *Restored S3 objects set aside …*).
+Objects no entry claims — the move committed before the crash, or the
+file was written again since — stay and are logged (*Set-aside S3
+objects no entry claims are kept …*, with the storage id and the
+prefix). For those:
+
+1. Check that the files at the logged paths read correctly in ByteBurrow
+   (open or download them); the entries are the truth, the kept objects
+   are older bytes.
+2. If a file is wrong and the kept object is the version you want,
+   upload it again through ByteBurrow (download it from the bucket first,
+   e.g. `mc cp alias/<bucket>/<prefix>/.byteburrow-upload-ow-…/<path> .`).
+3. Delete the prefix: `mc rm --recursive --force
+   alias/<bucket>/<prefix>/.byteburrow-upload-ow-…/` (Garage: any S3
+   client, e.g. `aws s3 rm --recursive s3://<bucket>/<prefix>/.byteburrow-upload-ow-…/
+   --endpoint-url …`).
 
 ## Server setup
 

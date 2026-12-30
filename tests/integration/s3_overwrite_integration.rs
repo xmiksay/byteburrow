@@ -230,3 +230,129 @@ fn empty_segments_are_refused_and_misplaced_puts_never_read_the_body() {
         assert!(s3.no_open_uploads().await);
     });
 }
+
+/// An overwriting move onto a destination whose row exists takes the
+/// destination's advisory lock too — the one a pending cleanup of a removed
+/// path below it holds while it deletes objects — so the cleanup can never
+/// delete an object the move just copied there.
+#[test]
+fn an_overwriting_move_waits_for_a_cleanup_below_its_destination() {
+    runtime().block_on(async {
+        let db = test_db().await;
+        let s3 = FakeS3::start().await;
+        let storage = s3_storage(db, &s3, "lk").await;
+        storage.put_bytes(db, "t/x.txt", b"old").await.expect("t");
+        storage.put_bytes(db, "s/x.txt", b"new").await.expect("s");
+
+        // What `s3_cleanup` takes for `t/x.txt`: its lock and its ancestors'.
+        let cleanup = db.begin().await.expect("begin");
+        for path in ["t", "t/x.txt"] {
+            cleanup
+                .execute_raw(Statement::from_sql_and_values(
+                    DbBackend::Postgres,
+                    "SELECT pg_advisory_xact_lock(hashtextextended($1, 1))",
+                    [format!("{}:{path}", storage.model.id).into()],
+                ))
+                .await
+                .expect("lock");
+        }
+        let mv = {
+            let (storage, db) = (storage.clone(), db.clone());
+            tokio::spawn(async move { storage.rename(&db, "s", "t", true).await })
+        };
+        tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+        assert!(!mv.is_finished(), "the move waits for the cleanup");
+        cleanup.commit().await.expect("release");
+        mv.await.expect("join").expect("move");
+        assert_eq!(s3.object("lk/t/x.txt").as_deref(), Some(&b"new"[..]));
+
+        // A copy onto an existing destination waits the same way.
+        storage.put_bytes(db, "c.txt", b"copy").await.expect("c");
+        storage.put_bytes(db, "f.txt", b"old f").await.expect("f");
+        let cleanup = db.begin().await.expect("begin");
+        cleanup
+            .execute_raw(Statement::from_sql_and_values(
+                DbBackend::Postgres,
+                "SELECT pg_advisory_xact_lock(hashtextextended($1, 1))",
+                [format!("{}:f.txt", storage.model.id).into()],
+            ))
+            .await
+            .expect("lock");
+        let cp = {
+            let (storage, db) = (storage.clone(), db.clone());
+            tokio::spawn(async move { storage.copy(&db, "c.txt", "f.txt", true).await })
+        };
+        tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+        assert!(!cp.is_finished(), "the copy waits for the cleanup");
+        cleanup.commit().await.expect("release");
+        cp.await.expect("join").expect("copy");
+        assert_eq!(s3.object("lk/f.txt").as_deref(), Some(&b"copy"[..]));
+    });
+}
+
+/// A crash between setting the destination aside and the end of the move's
+/// transaction leaves the destination's rows (rolled back) with their
+/// objects only under the temp prefix. The startup recovery puts back each
+/// object whose row still carries its hash and keeps (logs) the rest.
+#[test]
+fn startup_recovery_restores_objects_set_aside_before_a_crash() {
+    runtime().block_on(async {
+        let db = test_db().await;
+        let s3 = FakeS3::start().await;
+        let storage = s3_storage(db, &s3, "rc").await;
+        storage
+            .put_bytes(db, "t/x y.txt", b"old x")
+            .await
+            .expect("x");
+        storage.put_bytes(db, "u.txt", b"live u").await.expect("u");
+        let bucket = s3.bucket_dir();
+        let root = bucket.join("rc/.byteburrow-upload-ow-crashed");
+        std::fs::create_dir_all(root.join("t")).expect("aside dir");
+        // Set aside: moved off its key, its marker gone.
+        std::fs::rename(bucket.join("rc/t/x y.txt"), root.join("t/x y.txt")).expect("aside");
+        // Not claimed: the row has other bytes, or there is no row.
+        std::fs::write(root.join("u.txt"), b"stale u").expect("stale");
+        std::fs::write(root.join("gone.txt"), b"gone").expect("gone");
+        assert!(s3.object("rc/t/x y.txt").is_none());
+
+        let restored = storage.s3_recover_asides(db).await.expect("recover");
+        assert_eq!(restored, 1);
+        assert_eq!(s3.object("rc/t/x y.txt").as_deref(), Some(&b"old x"[..]));
+        assert_eq!(s3.object("rc/u.txt").as_deref(), Some(&b"live u"[..]));
+        let left: Vec<String> = s3
+            .keys()
+            .into_iter()
+            .filter(|k| k.contains(".byteburrow-upload-ow-"))
+            .collect();
+        assert_eq!(
+            left,
+            [
+                "rc/.byteburrow-upload-ow-crashed/gone.txt",
+                "rc/.byteburrow-upload-ow-crashed/u.txt"
+            ],
+            "unclaimed objects are kept"
+        );
+        assert_eq!(
+            storage.s3_recover_asides(db).await.expect("again"),
+            0,
+            "idempotent"
+        );
+    });
+}
+
+/// `forget` reads an S3 storage's tree (its rows) through its transaction:
+/// a path with a row exists, so nothing is dropped.
+#[test]
+fn forget_on_s3_keeps_paths_that_have_rows() {
+    runtime().block_on(async {
+        let db = test_db().await;
+        let s3 = FakeS3::start().await;
+        let storage = s3_storage(db, &s3, "fg").await;
+        storage.put_bytes(db, "d/a.txt", b"a").await.expect("a");
+        storage.forget(db, "d").await.expect("forget d");
+        storage.forget(db, "").await.expect("forget root");
+        assert!(row(db, &storage, "d").await.is_some());
+        assert!(row(db, &storage, "d/a.txt").await.is_some());
+        storage.forget(db, "nope").await.expect("forget missing");
+    });
+}

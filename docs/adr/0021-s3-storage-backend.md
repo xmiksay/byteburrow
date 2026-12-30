@@ -156,9 +156,19 @@ FTP, worker content).
   not done, to keep the copies under the rows' locks.
 - Upload parts run as their own Tokio tasks (at most two at once), so they
   progress while a slow client is still sending the next part.
-- Crash windows leave garbage, never a row without its object: stray copies
-  (crash before commit) and stray old objects (crash after commit) stay in
-  the bucket until a later write of that key replaces them. One window is
+- Crash windows mostly leave garbage: stray copies (crash before commit)
+  and stray old objects (crash after commit) stay in the bucket until a
+  later write of that key replaces them. A crash during an overwriting
+  rename/copy, after the destination's objects were set aside but before
+  its transaction ended, does leave rows without objects: the rolled-back
+  destination rows remain while their bytes exist only under
+  `<prefix>/.byteburrow-upload-ow-{uuid}/`. `serve` recovers them at
+  startup (`s3/recover.rs`, in the background): each set-aside object whose
+  path still has a file row with the object's hash is copied back under
+  the path's lock (its ancestors' markers rewritten; markers of empty
+  directories are not restored — reads use the rows); any other object —
+  the move committed after all, or the path was written again — is kept
+  and logged, for the admin to delete (docs/s3-storage.md). One window is
   worse: a `put` that **replaces** an existing file completes the upload
   (the new bytes are live at the key) right before the commit; when that
   commit fails, the old row (old hash, size and type) stays over the new
@@ -192,8 +202,11 @@ FTP, worker content).
   while streaming into a multipart upload, `Staged::finish` completes it,
   dropping it aborts it), `read.rs` (stat, listings, ranged `GET`s from the
   rows), `write.rs` (put, mkdir, remove, the post-commit `s3_cleanup` under
-  path locks), `moves.rs` (rename, copy), `aside.rs` (the destination of an overwriting
-  rename/copy set aside and restored on failure). `Storage` holds the S3 handle
+  path locks), `moves.rs` (rename, copy; the destination's advisory lock
+  is always taken, so a pending cleanup below it never deletes a fresh
+  copy), `aside.rs` (the destination of an overwriting rename/copy set
+  aside and restored on failure), `recover.rs` (set-aside objects left by
+  a crash, restored at `serve` startup). `Storage` holds the S3 handle
   (`Storage::open(model, db)`: the client and the pool its tree is read
   from; `find_by_id` opens); every public `Storage` method dispatches on
   `is_s3()`, and the local filesystem helpers (`resolve_safe_path` …)

@@ -5,9 +5,12 @@
 //! source's copies never land on (or next to) live objects. A failure before
 //! commit puts them back ([`Storage::s3_undo`]); after commit the set-aside
 //! copies are deleted. A destination is never lost: a restore that fails
-//! keeps the set-aside copies and logs where they are.
+//! keeps the set-aside copies and logs where they are, and a crash before
+//! commit leaves them for the recovery at `serve` startup (`recover.rs`).
 
+use std::collections::HashSet;
 use std::io;
+use std::sync::{LazyLock, Mutex, MutexGuard};
 
 use super::upload::copy;
 use super::{Client, delete_all};
@@ -24,7 +27,36 @@ pub(super) struct Aside {
     dirs: Vec<String>,
 }
 
+/// The set-aside roots of overwrites running in this process: the startup
+/// recovery (`recover.rs`) leaves them alone.
+static ACTIVE: LazyLock<Mutex<HashSet<String>>> = LazyLock::new(Mutex::default);
+
+fn active() -> MutexGuard<'static, HashSet<String>> {
+    ACTIVE.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// Whether set-aside root `root` belongs to an overwrite still running.
+pub(super) fn in_use(root: &str) -> bool {
+    active().contains(root)
+}
+
+impl Drop for Aside {
+    fn drop(&mut self) {
+        active().remove(&self.root);
+    }
+}
+
 impl Aside {
+    fn new(dirs: Vec<String>) -> Self {
+        let root = format!("{TMP_PREFIX}ow-{}", uuid::Uuid::new_v4());
+        active().insert(root.clone());
+        Self {
+            root,
+            files: Vec::new(),
+            dirs,
+        }
+    }
+
     fn backup(&self, path: &str) -> String {
         format!("{}/{path}", self.root)
     }
@@ -46,15 +78,12 @@ impl Storage {
             return Ok(None);
         }
         let client = self.s3_client()?;
-        let mut aside = Aside {
-            root: format!("{TMP_PREFIX}ow-{}", uuid::Uuid::new_v4()),
-            files: Vec::new(),
-            dirs: dest
-                .iter()
+        let mut aside = Aside::new(
+            dest.iter()
                 .filter(|d| d.is_dir())
                 .map(|d| d.path.clone())
                 .collect(),
-        };
+        );
         for file in dest.iter().filter(|d| !d.is_dir()) {
             let backup = client.path(&aside.backup(&file.path));
             match copy(client, &client.path(&file.path), &backup).await {

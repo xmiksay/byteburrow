@@ -20,7 +20,7 @@ use crate::job::queue;
 use crate::storage::gc::{gc_hashes, remove_thumbnails};
 use crate::storage::rename::check_pair;
 use crate::storage::rows::{
-    Deleted, NewRow, descendants_pattern, find_row, lock_path_row, norm, parent_of,
+    Deleted, NewRow, descendants_pattern, find_row, lock_path, lock_path_row, norm, parent_of,
 };
 use crate::storage::write::{WriteError, already_exists};
 use crate::storage::{SNIFF_LEN, Storage, detect, same_extension};
@@ -195,12 +195,19 @@ impl Storage {
     /// Under the destination's lock: an existing destination is
     /// `AlreadyExists` unless `overwrite`, which deletes its rows in the
     /// move's transaction (its objects are set aside by the caller).
+    ///
+    /// The destination's advisory lock is taken even when its row exists
+    /// (`lock_path_row` then takes only the row lock): a pending
+    /// [`Storage::s3_cleanup`] of a removed path below `to` holds it, so
+    /// it never deletes an object this move is about to copy there — and
+    /// a cleanup starting later waits and sees the committed rows.
     async fn s3_take_destination<C: sea_orm::ConnectionTrait>(
         &self,
         txn: &C,
         to: &str,
         overwrite: bool,
     ) -> Result<Vec<Deleted>, WriteError> {
+        lock_path(txn, self.model.id, to).await?;
         if find_row(txn, self.model.id, to).await?.is_none() {
             return Ok(Vec::new());
         }
