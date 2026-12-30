@@ -37,6 +37,12 @@ async fn thumbnail_handler(
     Path(rest): Path<String>,
     State(state): State<Arc<AppState>>,
 ) -> Response {
+    serve(std::path::Path::new(&state.config.thumbnail_storage), &rest).await
+}
+
+/// The thumbnail `{hash}/{size}` (`rest`) from `dir` — this route's and the
+/// UPnP/DLNA server's album art (ADR 0022).
+pub async fn serve(dir: &std::path::Path, rest: &str) -> Response {
     let Some((hash, size)) = rest
         .split_once('/')
         .and_then(|(hash, size)| Some((hash, parse_size(size)?)))
@@ -44,11 +50,7 @@ async fn thumbnail_handler(
     else {
         return plain(StatusCode::BAD_REQUEST);
     };
-    let path = get_thumbnail_path(
-        std::path::Path::new(&state.config.thumbnail_storage),
-        hash,
-        size,
-    );
+    let path = get_thumbnail_path(dir, hash, size);
     let file = match tokio::fs::File::open(&path).await {
         Ok(file) => file,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {

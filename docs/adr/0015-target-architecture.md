@@ -33,7 +33,7 @@ ByteBurrow is **one core** (on the router) with three layers:
    | Nextcloud-compatible endpoint | **server** for the Nextcloud mobile app's photo auto-upload — not a storage | 0017 |
    | FTP | scan-to-FTP from a printer/scanner | 0018 |
    | S3 API | export a storage as an S3 bucket | later ADR |
-   | UPnP/DLNA | media playback on TVs/players | later ADR |
+   | UPnP/DLNA | media playback on TVs/players (flagged storages, read-only, LAN) | 0022 |
 
 2. **Storage backends** — a storage is **local filesystem** or (later)
    **S3**. Nothing else; no WebDAV/Nextcloud backend. The `Storage` API is the

@@ -1,6 +1,7 @@
 //! `byteburrow serve` (the default command): migrations, then the web
 //! server, the inotify reconciler, the task runner and — when
-//! `BYTEBURROW__FTP_ADDR` is set — the FTP drop server.
+//! `BYTEBURROW__FTP_ADDR` is set — the FTP drop server and — when
+//! `BYTEBURROW__DLNA_ADDR` is set — the UPnP/DLNA media server.
 
 use crate::{inotify::InotifyHandler, job::TaskRunner, migration::Migrator};
 use anyhow::Context;
@@ -47,10 +48,16 @@ pub async fn run(config: crate::config::Config) -> anyhow::Result<()> {
             .await
             .context("queueing the face task backfill")?;
     }
-    // Images stored before `analyze` existed (#121) get it once.
-    crate::job::queue::enqueue_analyze_backfill(&db)
-        .await
-        .context("queueing the analyze task backfill")?;
+    // Images stored before `analyze` existed (#121), and audio and video
+    // stored before `audio_meta` (#99), get it once.
+    for kind in [
+        crate::job::queue::KIND_ANALYZE_BACKFILL,
+        crate::job::queue::KIND_AUDIO_META_BACKFILL,
+    ] {
+        crate::job::queue::enqueue_backfill(&db, kind)
+            .await
+            .with_context(|| format!("queueing the {kind} task"))?;
+    }
     tracing::info!(active = %config.face.active.key(), params = ?config.face.params,
                    "Face recognition model");
 
@@ -82,6 +89,23 @@ pub async fn run(config: crate::config::Config) -> anyhow::Result<()> {
         }
     };
 
+    // The UPnP/DLNA server (ADR 0022, #99): bound here too, so a taken
+    // port is a startup error.
+    let dlna = match config.dlna()? {
+        Some(settings) => Some((crate::dlna::bind(&settings).await?, settings)),
+        None => None,
+    };
+    let dlna_db = db.clone();
+    let thumbnail_dir = std::path::PathBuf::from(&config.thumbnail_storage);
+    let dlna_server = async move {
+        match dlna {
+            Some((bound, settings)) => {
+                crate::dlna::serve(bound, settings, dlna_db, thumbnail_dir).await
+            }
+            None => std::future::pending().await,
+        }
+    };
+
     let notify_reload = Arc::new(tokio::sync::Notify::new());
     let inotify_handler = InotifyHandler::new(db.clone(), notify_reload.clone());
 
@@ -99,7 +123,7 @@ pub async fn run(config: crate::config::Config) -> anyhow::Result<()> {
     .await?;
 
     // The main tokio runtime handles only the web server, the inotify
-    // watcher and the FTP server, keeping request handling at normal OS priority. Any arm
+    // watcher, the FTP server and the DLNA server, keeping request handling at normal OS priority. Any arm
     // ending — the runner thread dying included — is a failure, so a
     // supervisor (procd respawn, Restart=on-failure) restarts the server.
     tokio::select! {
@@ -111,6 +135,10 @@ pub async fn run(config: crate::config::Config) -> anyhow::Result<()> {
         res = ftp_server => {
             res.context("FTP server failed")?;
             anyhow::bail!("FTP server exited")
+        }
+        res = dlna_server => {
+            res.context("DLNA server failed")?;
+            anyhow::bail!("DLNA server exited")
         }
         res = crate::web::run(config, db, notify_reload) => {
             res.context("web server failed")?;

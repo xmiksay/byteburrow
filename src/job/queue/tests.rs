@@ -52,10 +52,15 @@ fn core_defers_only_the_worker_kinds_a_live_worker_serves() {
         KIND_FACE_CLUSTER,
         KIND_FACE_BACKFILL,
         KIND_ANALYZE_BACKFILL,
+        KIND_AUDIO_META_BACKFILL,
         KIND_GEOCODE,
     ] {
         assert!(deferred.contains(&kind), "{kind} always stays in core");
     }
+    // `audio_meta` (#99) falls back to core like `metadata`, independently.
+    assert!(deferred.contains(&KIND_AUDIO_META));
+    let audio = claimable_core_kinds(&[KIND_AUDIO_META.to_string()]);
+    assert!(!audio.contains(&KIND_AUDIO_META) && audio.contains(&KIND_METADATA));
     // Thumbnails are a worker's only, worker or not (ADR 0010 decision 4).
     assert!(WORKER_KINDS.contains(&KIND_THUMBNAILS));
     assert!(!claimable_core_kinds(&[]).contains(&KIND_THUMBNAILS));

@@ -1,14 +1,17 @@
-//! `byteburrow storage add|list` — storages, the CLI twin of
-//! `POST/GET /api/storage` (ADR 0021): a local directory or an S3 bucket.
+//! `byteburrow storage add|list|dlna` — storages, the CLI twin of
+//! `POST/GET/PUT /api/storage` (ADR 0021): a local directory or an S3
+//! bucket, optionally exposed over UPnP/DLNA (ADR 0022).
 //! An S3 secret access key is read from a hidden prompt (or one stdin
 //! line), never from an argument, and never printed.
 
 use anyhow::{Context, anyhow};
-use clap::Subcommand;
-use sea_orm::{ColumnTrait, DatabaseConnection, EntityTrait, QueryFilter, QueryOrder};
+use clap::{Subcommand, ValueEnum};
+use sea_orm::{
+    ActiveModelTrait, ColumnTrait, DatabaseConnection, EntityTrait, QueryFilter, QueryOrder, Set,
+};
 use uuid::Uuid;
 
-use super::ftp::{api_err, find_user};
+use super::ftp::{api_err, find_storage, find_user};
 use crate::entity::storage::StorageBackend;
 use crate::entity::{group, storage};
 use crate::web::storage::CreateStorageRequest;
@@ -54,9 +57,24 @@ pub enum StorageCommand {
         /// S3 access key id
         #[arg(long)]
         access_key_id: Option<String>,
+        /// Expose it read-only to the LAN over UPnP/DLNA (no login there)
+        #[arg(long)]
+        dlna: bool,
     },
     /// List the storages
     List,
+    /// Expose a storage read-only over UPnP/DLNA, or stop exposing it
+    Dlna {
+        /// Storage name or id
+        storage: String,
+        state: Switch,
+    },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub enum Switch {
+    On,
+    Off,
 }
 
 pub async fn run(command: StorageCommand) -> anyhow::Result<()> {
@@ -65,6 +83,20 @@ pub async fn run(command: StorageCommand) -> anyhow::Result<()> {
     let db = super::connect(&config.database_url, super::CLI_MAX_CONNECTIONS).await?;
     match command {
         StorageCommand::List => list(&db).await,
+        StorageCommand::Dlna { storage, state } => {
+            let found = find_storage(&db, &storage).await?;
+            let name = found.name.clone();
+            let mut row: storage::ActiveModel = found.into();
+            row.dlna = Set(state == Switch::On);
+            row.update(&db).await.context("updating the storage")?;
+            let verb = if state == Switch::On {
+                "exposed"
+            } else {
+                "not exposed"
+            };
+            println!("✓ Storage '{name}' is {verb} over UPnP/DLNA");
+            Ok(())
+        }
         StorageCommand::Add {
             name,
             user,
@@ -76,6 +108,7 @@ pub async fn run(command: StorageCommand) -> anyhow::Result<()> {
             prefix,
             region,
             access_key_id,
+            dlna,
         } => {
             let owner = find_user(&db, &user).await?;
             let group = find_group(&db, &group).await?;
@@ -104,6 +137,7 @@ pub async fn run(command: StorageCommand) -> anyhow::Result<()> {
                     None => StorageBackend::Local,
                 },
                 s3,
+                dlna,
             };
             let created = crate::web::storage::create(&db, &config, request)
                 .await
@@ -125,20 +159,21 @@ async fn list(db: &DatabaseConnection) -> anyhow::Result<()> {
         return Ok(());
     }
     println!(
-        "\n{:<36} {:<24} {:<6} {:<40}",
-        "ID", "Name", "Kind", "Location"
+        "\n{:<36} {:<24} {:<6} {:<5} {:<40}",
+        "ID", "Name", "Kind", "DLNA", "Location"
     );
-    println!("{}", "-".repeat(108));
+    println!("{}", "-".repeat(114));
     for s in storages {
         let (kind, location) = match S3SettingsResponse::of(&s) {
             Some(s3) => ("s3", format!("{}/{}/{}", s3.endpoint, s3.bucket, s3.prefix)),
             None => ("local", s.path.clone()),
         };
         println!(
-            "{:<36} {:<24} {:<6} {:<40}",
+            "{:<36} {:<24} {:<6} {:<5} {:<40}",
             s.id.to_string(),
             s.name,
             kind,
+            if s.dlna { "yes" } else { "no" },
             location
         );
     }

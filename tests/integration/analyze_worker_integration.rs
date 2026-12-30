@@ -274,7 +274,9 @@ fn the_backfill_queues_analyze_for_images_without_one() {
             .expect("forget the old image's analyze");
         let kept = analyze_task(&db, &current).await;
 
-        queue::enqueue_analyze_backfill(&db).await.expect("enqueue");
+        queue::enqueue_backfill(&db, queue::KIND_ANALYZE_BACKFILL)
+            .await
+            .expect("enqueue");
         let backfill = task::Entity::find()
             .filter(task::Column::Kind.eq(queue::KIND_ANALYZE_BACKFILL))
             .one(&db)
@@ -287,7 +289,9 @@ fn the_backfill_queues_analyze_for_images_without_one() {
         assert_eq!(analyze_task(&db, &old).await.status, "pending");
         assert_eq!(analyze_task(&db, &current).await, kept, "left alone");
 
-        queue::enqueue_analyze_backfill(&db).await.expect("again");
+        queue::enqueue_backfill(&db, queue::KIND_ANALYZE_BACKFILL)
+            .await
+            .expect("again");
         let again = task::Entity::find_by_id(backfill.id)
             .one(&db)
             .await

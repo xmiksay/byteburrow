@@ -52,6 +52,8 @@ pub struct Model {
     pub s3_access_key: Option<String>,
     /// `v2:` ciphertext bound to this row and column (`crypto::Keys`).
     pub s3_secret_access_key: Option<String>,
+    /// Exposed read-only to the LAN by the UPnP/DLNA server (ADR 0022).
+    pub dlna: bool,
 }
 
 #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]
@@ -93,6 +95,7 @@ impl std::fmt::Debug for Model {
             .field("name", &self.name)
             .field("path", &self.path)
             .field("backend", &self.backend)
+            .field("dlna", &self.dlna)
             .field("s3_endpoint", &self.s3_endpoint)
             .field("s3_bucket", &self.s3_bucket)
             .field("s3_prefix", &self.s3_prefix)

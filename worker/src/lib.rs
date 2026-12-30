@@ -8,6 +8,8 @@
 pub mod api;
 #[cfg(feature = "api")]
 pub mod exif;
+#[cfg(feature = "api")]
+pub mod media;
 
 #[cfg(feature = "client")]
 pub mod client;

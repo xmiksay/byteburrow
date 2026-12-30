@@ -22,6 +22,7 @@ const s3Storage: Storage = {
   default_group: GROUP,
   ignore_patterns: '',
   backend: 's3',
+  dlna: false,
   s3: {
     endpoint: 'http://garage.lan:3900',
     bucket: 'bb',

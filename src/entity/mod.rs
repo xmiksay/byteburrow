@@ -1,4 +1,5 @@
 pub mod app_password;
+pub mod audio;
 pub mod contact;
 pub mod dav_lock;
 pub mod entry;
@@ -15,6 +16,7 @@ pub mod task;
 pub mod thumbnail;
 pub mod token;
 pub mod user;
+pub mod video;
 pub mod worker;
 
 use sea_orm::prelude::Uuid;

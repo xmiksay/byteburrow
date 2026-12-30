@@ -97,7 +97,6 @@ pub async fn create(
         )));
     }
 
-    // Verify default_user and default_group exist
     require_user_exists(payload.default_user, db).await?;
     require_group_exists(payload.default_group, db).await?;
 
@@ -114,6 +113,7 @@ pub async fn create(
         default_user: Set(payload.default_user),
         default_group: Set(payload.default_group),
         ignore_patterns: Set(ignore_patterns),
+        dlna: Set(payload.dlna),
         ..Default::default()
     };
     if let Some(settings) = &s3_settings {
@@ -235,7 +235,6 @@ pub(super) async fn update_storage_handler(
         )));
     }
 
-    // Check name conflict if changed
     if let Some(ref new_name) = payload.name
         && new_name != &storage.name
         && storage_name_taken(&state.db, new_name).await?
@@ -246,12 +245,10 @@ pub(super) async fn update_storage_handler(
         )));
     }
 
-    // Validate default_user if being changed
     if let Some(user_id) = payload.default_user {
         require_user_exists(user_id, &state.db).await?;
     }
 
-    // Validate default_group if being changed
     if let Some(group_id) = payload.default_group {
         require_group_exists(group_id, &state.db).await?;
     }
@@ -279,6 +276,9 @@ pub(super) async fn update_storage_handler(
     }
     if let Some(ignore_patterns) = payload.ignore_patterns {
         active_storage.ignore_patterns = Set(ignore_patterns);
+    }
+    if let Some(dlna) = payload.dlna {
+        active_storage.dlna = Set(dlna);
     }
     if let Some(settings) = &s3_settings {
         s3::check(settings).await?;

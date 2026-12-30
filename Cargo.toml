@@ -75,11 +75,14 @@ async-trait = "0.1"
 # The S3 storage backend (#97, ADR 0021): our own client (#131).
 byteburrow-s3 = { path = "s3" }
 url = "2"
+# The SSDP socket of the UPnP/DLNA server (#99, ADR 0022): SO_REUSEPORT and
+# multicast options tokio does not expose; already in the tree via tokio.
+socket2 = { version = "0.6", features = ["all"] }
 
 [dev-dependencies]
 # The in-process worker of the round-trip tests (#118) and the EXIF fixture
 # writer of the metadata tests.
-byteburrow-worker = { path = "worker" }
+byteburrow-worker = { path = "worker", features = ["test-fixtures"] }
 kamadak-exif = { workspace = true }
 tokio-tungstenite = "0.29"
 # The FTP client of the FTP drop tests (#96).

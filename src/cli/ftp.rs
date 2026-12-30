@@ -185,7 +185,10 @@ pub(super) async fn find_user(db: &DatabaseConnection, key: &str) -> anyhow::Res
         .ok_or_else(|| anyhow!("User '{key}' not found"))
 }
 
-async fn find_storage(db: &DatabaseConnection, key: &str) -> anyhow::Result<storage::Model> {
+pub(super) async fn find_storage(
+    db: &DatabaseConnection,
+    key: &str,
+) -> anyhow::Result<storage::Model> {
     if let Ok(id) = key.parse::<Uuid>()
         && let Some(found) = storage::Entity::find_by_id(id)
             .one(db)

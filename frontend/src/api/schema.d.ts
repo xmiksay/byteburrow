@@ -1197,6 +1197,11 @@ export interface components {
             /** Format: uuid */
             default_user: string;
             description?: string | null;
+            /**
+             * @description Expose it read-only to the LAN over UPnP/DLNA (ADR 0022; default
+             *     `false`).
+             */
+            dlna?: boolean;
             ignore_patterns?: string | null;
             name: string;
             /** @description Filesystem directory path (a local storage only). */
@@ -1676,6 +1681,8 @@ export interface components {
                 /** Format: uuid */
                 default_user: string;
                 description?: string | null;
+                /** @description Exposed read-only to the LAN by the UPnP/DLNA server (ADR 0022). */
+                dlna: boolean;
                 /** Format: uuid */
                 id: string;
                 ignore_patterns: string;
@@ -2015,6 +2022,8 @@ export interface components {
             /** Format: uuid */
             default_user: string;
             description?: string | null;
+            /** @description Exposed read-only to the LAN by the UPnP/DLNA server (ADR 0022). */
+            dlna: boolean;
             /** Format: uuid */
             id: string;
             ignore_patterns: string;
@@ -2050,6 +2059,8 @@ export interface components {
             /** Format: uuid */
             default_user?: string | null;
             description?: string | null;
+            /** @description Expose it read-only to the LAN over UPnP/DLNA (ADR 0022). */
+            dlna?: boolean | null;
             ignore_patterns?: string | null;
             name?: string | null;
             path?: string | null;

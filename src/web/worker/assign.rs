@@ -4,8 +4,8 @@
 //! no worker after all are settled by core right away.
 
 use byteburrow_worker::api::{
-    Assignment, BBox, FacesParams, KIND_ANALYZE, KIND_FACES, KIND_METADATA, KIND_THUMBNAILS,
-    StoredFace, is_thumbnailable,
+    Assignment, BBox, FacesParams, KIND_ANALYZE, KIND_AUDIO_META, KIND_FACES, KIND_METADATA,
+    KIND_THUMBNAILS, StoredFace, has_cover_art, is_media, is_thumbnailable,
 };
 use sea_orm::{ColumnTrait, DatabaseConnection, DbErr, EntityTrait, QueryFilter, QueryOrder};
 
@@ -29,7 +29,10 @@ pub(super) async fn prepare(db: &DatabaseConnection, task: &task::Model) -> Prep
     // one the op takes; anything else needs no worker.
     let wanted: fn(&str) -> bool = match task.kind.as_str() {
         KIND_METADATA => is_image,
-        KIND_THUMBNAILS | KIND_FACES | KIND_ANALYZE => is_thumbnailable,
+        // Audio's thumbnails are its cover art (#99).
+        KIND_THUMBNAILS => |t| is_thumbnailable(t) || has_cover_art(t),
+        KIND_FACES | KIND_ANALYZE => is_thumbnailable,
+        KIND_AUDIO_META => is_media,
         _ => {
             return Prepared::Failed {
                 error: format!("no worker preparation for kind {}", task.kind),

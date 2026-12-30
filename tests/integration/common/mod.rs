@@ -29,6 +29,7 @@ use tokio::sync::OnceCell;
 use tower::ServiceExt;
 
 pub mod content;
+pub mod dlna;
 pub mod face;
 pub mod ftp;
 pub mod image;

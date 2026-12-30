@@ -17,8 +17,10 @@ use uuid::Uuid;
 use crate::exif::ExifMetadata;
 
 mod analyze;
+mod audio_meta;
 mod faces;
 pub use analyze::*;
+pub use audio_meta::*;
 pub use faces::*;
 
 /// The protocol version every message carries in `v`.
@@ -212,6 +214,9 @@ pub enum TaskResult {
     Faces(FacesResult),
     /// The image's dominant colours and keywords (#121).
     Analyze(AnalyzeResult),
+    /// An audio file's tags or a video file's probe (#99); boxed, it would
+    /// dwarf the other results.
+    AudioMeta(Box<AudioMetaResult>),
 }
 
 #[cfg(test)]

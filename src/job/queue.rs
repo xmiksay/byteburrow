@@ -35,6 +35,9 @@ pub const KIND_FACE_BACKFILL: &str = "face_backfill";
 /// Queue `analyze` for every stored image that has none (#121: a library
 /// stored before the op existed); `hash` empty, queued once.
 pub const KIND_ANALYZE_BACKFILL: &str = "analyze_backfill";
+/// Queue `audio_meta` for every stored audio/video file that has none
+/// (#99); `hash` empty, queued once.
+pub const KIND_AUDIO_META_BACKFILL: &str = "audio_meta_backfill";
 
 /// Reverse-geocode one photo's EXIF coordinates (per content hash). Queued
 /// whenever metadata with coordinates is stored; always core's (the API key
@@ -55,12 +58,19 @@ pub const KIND_FACES: &str = byteburrow_worker::api::KIND_FACES;
 /// with `thumbnails` (the same image types).
 pub const KIND_ANALYZE: &str = byteburrow_worker::api::KIND_ANALYZE;
 
-/// The kinds core executes itself. `metadata` is also a worker kind: the
-/// runner leaves it to workers while one serving it is alive
-/// ([`claimable_core_kinds`]).
-pub const CORE_KINDS: [&str; 7] = [
+/// Audio tags / video container probe of audio and video content (#99),
+/// stored in `audio`/`video`. A worker kind with a core fallback, like
+/// `metadata`.
+pub const KIND_AUDIO_META: &str = byteburrow_worker::api::KIND_AUDIO_META;
+
+/// The kinds core executes itself. `metadata` and `audio_meta` are also
+/// worker kinds: the runner leaves them to workers while one serving them
+/// is alive ([`claimable_core_kinds`]).
+pub const CORE_KINDS: [&str; 9] = [
     KIND_HASH,
     KIND_METADATA,
+    KIND_AUDIO_META,
+    KIND_AUDIO_META_BACKFILL,
     KIND_FACE_REMATCH,
     KIND_FACE_CLUSTER,
     KIND_FACE_BACKFILL,
@@ -69,7 +79,13 @@ pub const CORE_KINDS: [&str; 7] = [
 ];
 
 /// The kinds a worker may be assigned (intersected with its `hello.ops`).
-pub const WORKER_KINDS: [&str; 4] = [KIND_METADATA, KIND_THUMBNAILS, KIND_FACES, KIND_ANALYZE];
+pub const WORKER_KINDS: [&str; 5] = [
+    KIND_METADATA,
+    KIND_THUMBNAILS,
+    KIND_FACES,
+    KIND_ANALYZE,
+    KIND_AUDIO_META,
+];
 
 /// The kinds core's runner claims: all of [`CORE_KINDS`], minus the worker
 /// kinds a live worker serves (`served` — [`served_kinds`]). A worker kind
@@ -212,7 +228,7 @@ fn rehash_params(entry_id: Uuid, size: u64, modified_at: DateTime<Utc>) -> serde
 /// Queue the per-content processing for `hash`, of the detected
 /// `content_type` (`storage::detect`), unless it already ran (or is
 /// queued/running); a `failed` one is re-armed. `metadata` always (its run
-/// skips non-images), `thumbnails` for a thumbnailable type only. Call it in
+/// skips non-images), the rest by type ([`enqueue_thumbnails`]). Call it in
 /// the transaction that makes an entry reference `hash`: the hash lock
 /// orders it against a concurrent garbage collection of the same content.
 pub async fn enqueue_content<C: ConnectionTrait>(
@@ -234,20 +250,34 @@ pub async fn enqueue_content<C: ConnectionTrait>(
     Ok(())
 }
 
-/// Queue `thumbnails`, `analyze` and `faces` for every queued embedding
-/// model (`face::queued_models`) for `hash` when its detected `content_type` is
-/// one the worker decodes ([`is_thumbnailable`]); `true` when it is. Like
-/// [`enqueue_content`], call it in the transaction that references `hash`
-/// — also when a rename re-detects the type of existing content.
+/// Queue the per-type work for `hash` of the detected `content_type`:
+/// `thumbnails`, `analyze` and `faces` for every queued embedding model
+/// (`face::queued_models`) when it is an image the worker decodes
+/// ([`is_thumbnailable`]); `audio_meta` for audio and video ([`is_media`])
+/// and `thumbnails` (its cover art) for audio. `true` when `thumbnails`
+/// were queued. Like [`enqueue_content`], call it in the transaction that
+/// references `hash` — also when a rename re-detects the type of existing
+/// content.
 ///
 /// [`is_thumbnailable`]: byteburrow_worker::api::is_thumbnailable
+/// [`is_media`]: byteburrow_worker::api::is_media
 pub async fn enqueue_thumbnails<C: ConnectionTrait>(
     db: &C,
     hash: &[u8],
     content_type: &str,
     on_existing: OnExisting,
 ) -> Result<bool, DbErr> {
-    if !byteburrow_worker::api::is_thumbnailable(content_type) {
+    use byteburrow_worker::api::{has_cover_art, is_media, is_thumbnailable};
+    if is_media(content_type) {
+        lock_hash(db, hash).await?;
+        enqueue(db, hash, KIND_AUDIO_META, json!({}), "", on_existing).await?;
+        if !has_cover_art(content_type) {
+            return Ok(false);
+        }
+        enqueue(db, hash, KIND_THUMBNAILS, json!({}), "", on_existing).await?;
+        return Ok(true);
+    }
+    if !is_thumbnailable(content_type) {
         return Ok(false);
     }
     lock_hash(db, hash).await?;
@@ -259,18 +289,11 @@ pub async fn enqueue_thumbnails<C: ConnectionTrait>(
     Ok(true)
 }
 
-/// Queue the `analyze` backfill — once: a done backfill stays done (new
-/// images are queued as they arrive), a failed one starts over.
-pub async fn enqueue_analyze_backfill<C: ConnectionTrait>(db: &C) -> Result<(), DbErr> {
-    enqueue(
-        db,
-        &[],
-        KIND_ANALYZE_BACKFILL,
-        json!({}),
-        "",
-        OnExisting::RearmFailed,
-    )
-    .await
+/// Queue the one-off backfill `kind` (`analyze_backfill`,
+/// `audio_meta_backfill`) — once: a done backfill stays done (new content is
+/// queued as it arrives), a failed one starts over.
+pub async fn enqueue_backfill<C: ConnectionTrait>(db: &C, kind: &str) -> Result<(), DbErr> {
+    enqueue(db, &[], kind, json!({}), "", OnExisting::RearmFailed).await
 }
 
 /// [`lock_hash`] every hash a transaction is about to touch, once each and in

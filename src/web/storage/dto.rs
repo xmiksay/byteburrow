@@ -19,6 +19,8 @@ pub struct StorageResponse {
     pub backend: StorageBackend,
     /// An S3 storage's settings (never its secret), shown to admins only.
     pub s3: Option<S3SettingsResponse>,
+    /// Exposed read-only to the LAN by the UPnP/DLNA server (ADR 0022).
+    pub dlna: bool,
 }
 
 impl StorageResponse {
@@ -35,6 +37,7 @@ impl StorageResponse {
             ignore_patterns: storage.ignore_patterns,
             backend: storage.backend,
             s3,
+            dlna: storage.dlna,
         }
     }
 }
@@ -56,6 +59,10 @@ pub struct CreateStorageRequest {
     /// Required for (and only for) an S3 storage; checked against the
     /// server before the storage is created.
     pub s3: Option<S3SettingsRequest>,
+    /// Expose it read-only to the LAN over UPnP/DLNA (ADR 0022; default
+    /// `false`).
+    #[serde(default)]
+    pub dlna: bool,
 }
 
 /// Update storage request (all fields optional)
@@ -70,4 +77,6 @@ pub struct UpdateStorageRequest {
     /// New settings of an S3 storage (the secret kept when omitted);
     /// checked against the server before they are saved.
     pub s3: Option<S3SettingsRequest>,
+    /// Expose it read-only to the LAN over UPnP/DLNA (ADR 0022).
+    pub dlna: Option<bool>,
 }

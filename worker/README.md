@@ -5,12 +5,15 @@ It has no database, no storage access and no state: it connects to core,
 receives tasks, reads their content over HTTP and posts typed results back.
 Core decides what to process and stores every result.
 
-It runs four ops: `metadata` (EXIF: GPS, capture date, camera info),
+It runs five ops: `metadata` (EXIF: GPS, capture date, camera info),
 `thumbnails` (#119: WebP renditions of JPEG, PNG, WebP, GIF, TIFF and BMP
-images), `faces` (#120: YuNet detection + SFace embeddings on
+images, and of the embedded cover art of audio files — #99), `faces` (#120:
+YuNet detection + SFace embeddings on
 [tract](https://github.com/sonos/tract), pure Rust on the CPU — see
-[Faces](#faces)) and `analyze` (#121: dominant colours and, with an LLM
-configured, keywords — see [Colours and keywords](#colours-and-keywords)).
+[Faces](#faces)), `analyze` (#121: dominant colours and, with an LLM
+configured, keywords — see [Colours and keywords](#colours-and-keywords))
+and `audio_meta` (#99: audio tags and a video container probe — see
+[Audio and video](#audio-and-video)).
 Core never renders thumbnails itself: without a worker they stay queued and
 the clients show type icons.
 
@@ -131,9 +134,9 @@ core and the worker.
   A second `assign` of a task already running is ignored. The reconnect
   backoff (`RECONNECT_MIN_SECS` doubling to `RECONNECT_MAX_SECS`) starts
   over after every session core welcomed.
-  While a worker serving `metadata` was connected within
+  While a worker serving `metadata` (or `audio_meta`) was connected within
   `BYTEBURROW__WORKER_GRACE_SECS` (core, default 120 s), core's own runner
-  leaves `metadata` to the workers.
+  leaves that kind to the workers.
 
 ## Code layout
 
@@ -141,9 +144,15 @@ Flat, one crate (ADR 0010 decision 5):
 
 ```
 src/
-  lib.rs      features: `api` (contract + EXIF, shared with core) and `client` (default)
+  lib.rs      features: `api` (contract + EXIF + media probe, shared with core),
+              `client` (default) and `test-fixtures` (tiny media files for tests)
   api.rs      protocol messages and results
   exif.rs     EXIF extraction (also core's fallback path)
+  media.rs    audio tags (lofty) and the MP4/Matroska probe (also core's
+              fallback path); media/reader.rs: `Read + Seek` over ranged
+              fetches; media/fixtures.rs: MP3/FLAC/MP4/WebM built in code
+  api/audio_meta.rs  the audio_meta contract: result, text cleaning, validation
+  ops/audio_meta.rs  the `audio_meta` op over ranged content requests
   config.rs   BYTEBURROW_WORKER__* configuration
   client.rs   WebSocket control loop, reconnect with backoff
   http.rs     data requests (content, result)
@@ -171,6 +180,35 @@ the `image` and `webp` crates) never reach the core binary built for the
 router. libwebp is compiled from the sources bundled with `libwebp-sys` and
 linked statically — no system library, also in the musl release build. TLS (`wss://`, `https://`)
 uses rustls with the aws-lc-rs provider only.
+
+## Audio and video
+
+The `audio_meta` op (#99, [ADR 0010](../docs/adr/0010-stateless-processing-worker.md)
+amendment 2026-12-30; it feeds the UPnP/DLNA libraries of
+[ADR 0022](../docs/adr/0022-upnp-dlna-access-method.md)) runs for audio and
+video content:
+
+- **Audio** (`lofty`, pure Rust: MP3, FLAC, Ogg/Opus, WAV, AIFF, M4A, AAC,
+  APE, WavPack, …): title, artist, album, album artist, track and disc
+  number, genre, year, duration and whether there is embedded cover art.
+  Text is stripped of control characters, trimmed and cut to 256
+  characters.
+- **Video**: a light probe of MP4/QuickTime (`mvhd`, the video track's
+  `tkhd`) and Matroska/WebM (`Info`, `Tracks` up to the first cluster):
+  duration, resolution and the container's creation time. Other formats
+  (AVI, MPEG-TS, …) give no data and the task is done.
+- The file is read through ranged content requests (256 KiB blocks, at most
+  128 MiB per task), so a large video costs a few requests.
+- Result: `{"v": 1, "kind": "audio_meta", "audio": {…}}` or `"video":
+  {"container", "duration_ms", "width", "height", "recorded_at"}`, or
+  neither. Core validates it and stores it in its `audio`/`video` tables.
+- Cover art: a `thumbnails` task of audio content renders the embedded
+  picture (the front cover, else the first one) like an image; no picture
+  means no thumbnails.
+
+Core runs the same extraction itself while no worker serving `audio_meta`
+is connected, and backfills the audio and video stored before the op
+existed (`audio_meta_backfill`).
 
 ## Colours and keywords
 

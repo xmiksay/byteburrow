@@ -7,71 +7,16 @@
 //! [`backfill`] queues `analyze` for the images stored before it existed.
 
 use byteburrow_worker::api::{AnalyzeResult, COLORS_CUSTOM_KEY, THUMBNAIL_TYPES};
-use sea_orm::{
-    ConnectionTrait, DatabaseConnection, DbBackend, FromQueryResult, Statement, TransactionTrait,
-    Value,
-};
+use sea_orm::{ConnectionTrait, DatabaseConnection, DbBackend, Statement, TransactionTrait, Value};
 use uuid::Uuid;
 
-use super::queue::{self, OnExisting};
-
-/// Hashes enqueued per transaction by [`backfill`].
-const BACKFILL_PAGE: i64 = 500;
+use super::queue;
 
 /// Queue `analyze` for every referenced image (the thumbnail types) that
-/// has no `analyze` task, in keyset pages; returns how many hashes were
-/// visited (an unreferenced one is skipped, not queued). Like the face
-/// backfill (`face::backfill`).
+/// has no `analyze` task; returns how many hashes were visited. Like the
+/// face backfill (`face::backfill`).
 pub async fn backfill(db: &DatabaseConnection) -> anyhow::Result<usize> {
-    #[derive(FromQueryResult)]
-    struct Hash {
-        hash: Vec<u8>,
-    }
-    let types: Vec<String> = THUMBNAIL_TYPES.iter().map(|t| t.to_string()).collect();
-    let mut after: Option<Vec<u8>> = None;
-    let mut visited = 0;
-    loop {
-        let page = Hash::find_by_statement(Statement::from_sql_and_values(
-            DbBackend::Postgres,
-            "SELECT DISTINCT hash FROM entry \
-             WHERE hash IS NOT NULL AND content_type = ANY($1) \
-               AND ($2::bytea IS NULL OR hash > $2) \
-               AND NOT EXISTS (SELECT 1 FROM task t \
-                   WHERE t.hash = entry.hash AND t.kind = $4) \
-             ORDER BY hash LIMIT $3",
-            [
-                types.clone().into(),
-                after.clone().into(),
-                BACKFILL_PAGE.into(),
-                queue::KIND_ANALYZE.into(),
-            ],
-        ))
-        .all(db)
-        .await?;
-        let Some(last) = page.last() else { break };
-        after = Some(last.hash.clone());
-        visited += page.len();
-        let txn = db.begin().await?;
-        let hashes: Vec<&[u8]> = page.iter().map(|h| h.hash.as_slice()).collect();
-        queue::lock_hashes(&txn, &hashes).await?;
-        for hash in hashes {
-            if crate::storage::lock_referenced(&txn, hash).await? {
-                queue::enqueue(
-                    &txn,
-                    hash,
-                    queue::KIND_ANALYZE,
-                    serde_json::json!({}),
-                    "",
-                    OnExisting::Keep,
-                )
-                .await?;
-            }
-        }
-        txn.commit().await?;
-        queue::wake();
-        tokio::task::yield_now().await;
-    }
-    Ok(visited)
+    super::backfill::enqueue_missing(db, queue::KIND_ANALYZE, &THUMBNAIL_TYPES).await
 }
 
 /// Store `result` for `hash` and complete the task `leased` (task id,

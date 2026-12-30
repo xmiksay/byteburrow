@@ -237,3 +237,32 @@ fn ftp_is_off_by_default_and_configured_by_address_ports_and_host() {
         .contains("ftp_passive_ports")
     );
 }
+
+#[test]
+fn dlna_is_off_by_default_and_validated_when_on() {
+    assert!(config_with(&[]).dlna().expect("valid").is_none());
+    let settings = config_with(&[("BYTEBURROW__DLNA_ADDR", "0.0.0.0:8200")])
+        .dlna()
+        .expect("valid")
+        .expect("enabled");
+    assert_eq!(settings.addr, "0.0.0.0:8200");
+    assert_eq!(settings.name, "ByteBurrow");
+    assert_eq!(settings.announce_ip, None);
+    let settings = config_with(&[
+        ("BYTEBURROW__DLNA_ADDR", "0.0.0.0:8200"),
+        ("BYTEBURROW__DLNA_NAME", "Living room"),
+        ("BYTEBURROW__DLNA_ANNOUNCE_IP", "192.168.1.1"),
+    ])
+    .dlna()
+    .expect("valid")
+    .expect("enabled");
+    assert_eq!(settings.name, "Living room");
+    assert_eq!(settings.announce_ip, Some([192, 168, 1, 1].into()));
+    let mut vars = base_vars();
+    vars.extend([
+        ("BYTEBURROW__DLNA_ADDR", "0.0.0.0:8200"),
+        ("BYTEBURROW__DLNA_ANNOUNCE_IP", "router.lan"),
+    ]);
+    let err = Config::from_vars(vars).expect_err("not an IPv4 address");
+    assert!(format!("{err:#}").contains("dlna_announce_ip"), "{err:#}");
+}
