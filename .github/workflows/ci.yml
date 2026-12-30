@@ -15,8 +15,9 @@ env:
 
 jobs:
   # ── Rust: fmt + clippy + OpenAPI drift + unit + integration tests ───
-  # Every make target here covers the whole workspace: core and the
-  # processing worker crate (worker/, #118).
+  # Every make target here covers the whole workspace: core, the
+  # processing worker crate (worker/, #118) and the S3 client crate
+  # (s3/, #131).
   # Single job so the workspace is compiled only once. (A per-job cache is
   # only restored on the *next* run — sibling jobs running concurrently on
   # this run would each rebuild from scratch.)

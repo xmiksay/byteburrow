@@ -1,7 +1,7 @@
 export CARGO_BUILD_JOBS ?= 4
 
 .DEFAULT_GOAL := help
-.PHONY: help build build-musl build-armv7 cross-build cross-build-worker build-worker-musl worker-build worker-run worker-test run dev frontend-install frontend-dev frontend-build frontend-dist-stub \
+.PHONY: help build build-musl build-armv7 cross-build cross-build-worker build-worker-musl worker-build worker-run worker-test s3-test run dev frontend-install frontend-dev frontend-build frontend-dist-stub \
         check fmt fmt-check clippy file-size-check lint frontend-typecheck frontend-lint \
         test test-guard test-unit test-integration test-backend test-frontend frontend-test test-list verify coverage install-hooks \
         openapi-spec openapi-generate openapi-check \
@@ -42,6 +42,9 @@ worker-run: ## Run the worker in debug mode (BYTEBURROW_WORKER__* from env / .en
 
 worker-test: ## Unit tests of the worker crate only (no database)
 	cargo test -p byteburrow-worker
+
+s3-test: ## Unit + contract tests of the S3 client crate only (no database)
+	cargo test -p byteburrow-s3
 
 cross-build-worker: ## Static worker binary for TARGET via cross [TARGET=triple]
 	GIT_COMMIT=$$(git rev-parse HEAD) cross build --release --locked --target $(TARGET) -p byteburrow-worker

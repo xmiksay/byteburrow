@@ -30,7 +30,9 @@ FTP, worker content).
    chosen set adds no C code to the build. The few requests `object_store`
    cannot express — directory marker objects (keys ending in `/`) and the
    one-key connection check — are signed with its own `AwsAuthorizer` and
-   sent through its own `HttpClient`.
+   sent through its own `HttpClient`. *Amended 2026-12-30 (#131): replaced
+   by our own client, the workspace crate `byteburrow-s3` — see the
+   amendment below.*
 2. **Providers: self-hosted MinIO and Garage.** A storage names an endpoint
    URL (`http://` or `https://`), a bucket, a key prefix, a region (default
    `garage`), an access key id and a secret access key; requests are
@@ -41,6 +43,9 @@ FTP, worker content).
    `<prefix>/a/`, written by `mkdir` and for every directory a write creates.
    Object keys use `object_store`'s path encoding (characters S3 recommends
    avoiding, such as `%`, `#` or `?`, are percent-encoded in the key).
+   *Amended (#131): the key is the storage path itself, byte for byte — a
+   file `100%.txt` is the object `<prefix>/100%.txt`, no longer
+   `<prefix>/100%25.txt`; only the request URL encodes it.*
 4. **The DB is the source of truth.** For an S3 storage the `entry` rows are
    the tree: `stat`, listings, existence checks and PROPFIND read the rows;
    only bytes come from the bucket (ranged `GET`). An object without a row is
@@ -62,7 +67,8 @@ FTP, worker content).
      (decision 7) and every writer takes `lock_path_row` before its backend
      step, so "no row under the lock" means no live object can appear at
      that key meanwhile; an object already there without a row is garbage
-     and may be replaced.
+     and may be replaced. *Amended (#131): the completion also sends
+     `If-None-Match: *` — see the amendment.*
    - **mkdir**: rows, then the marker objects.
    - **rename/move and copy**: per-object server-side copy, not atomic.
      Inside the transaction (rows updated, locks held) every object of the
@@ -88,7 +94,8 @@ FTP, worker content).
      Single `CopyObject` requests limit an object
      to 5 GiB, so an S3 storage takes no file over 5 GiB (a larger upload is
      413 whatever `MAX_UPLOAD_BYTES` allows): every file it holds can be
-     moved and copied.
+     moved and copied. *Amended (#131): lifted — a larger object is copied
+     with `UploadPartCopy`; `MAX_UPLOAD_BYTES` is the only limit.*
    - **remove**: rows deleted and committed, then the objects. A deletion
      after commit (remove, the old keys of a move) runs in batches of 256
      paths; each batch takes the advisory locks writers take for a path
@@ -187,7 +194,8 @@ FTP, worker content).
   multipart upload (crash mid-upload) is left to the bucket's lifecycle rule
   (`AbortIncompleteMultipartUpload`, docs/s3-storage.md).
 - Core's dependency tree gains `object_store`, `reqwest`, `hyper-rustls` and
-  `crc-fast` (pure Rust); `ring` and `rustls` were already there.
+  `crc-fast` (pure Rust); `ring` and `rustls` were already there. *Amended
+  (#131): `object_store`, `reqwest`, `crc-fast` and the rest leave it again.*
 - Rotating `SECRET_KEY` makes the stored secret access keys undecryptable:
   re-enter them (ADR 0009).
 
@@ -259,3 +267,89 @@ FTP, worker content).
   `armv7-unknown-linux-musleabihf` — and give static binaries (armv7: ELF
   32-bit ARM EABI5, statically linked, 25 MB stripped; x86_64:
   static-pie). Not yet run on the Omnia (the manual checklist).
+
+## Amendment 2026-12-30: our own S3 client (#131)
+
+`object_store` needed workarounds (its `Path` drops a trailing `/`, so
+markers and the connection check were signed by hand; no `If-None-Match`;
+no `UploadPartCopy`, hence the 5 GiB cap) and pulled reqwest and the
+platform verifier onto the Omnia. #98 (the S3 API export) needs SigV4 and
+the S3 XML anyway. So:
+
+1. **Crate `s3/` (`byteburrow-s3`)**, a workspace member core depends on:
+   - `sigv4` — header SigV4 with S3's rules (path encoded once, never
+     normalized), every step a pure function so a server can rebuild and
+     compare a received request's signature (#98). Checked against AWS's
+     published vectors: the aws-c-auth suite (`s3/testdata/sigv4/`,
+     Apache-2.0, source and commit in its README; the cases whose result
+     depends on path normalization, double encoding or session tokens are
+     left out) and the four examples of the Amazon S3 API Reference.
+   - `xml` — the request and answer bodies, quick-xml + serde.
+   - the `S3Client` trait with exactly the operations ByteBurrow uses:
+     PutObject (optionally `If-None-Match: *`), GetObject with Range,
+     HeadObject, DeleteObject, DeleteObjects, CopyObject, multipart
+     create/upload part/complete (optionally `If-None-Match: *`)/abort,
+     UploadPartCopy, ListObjectsV2 (pagination, prefix, delimiter),
+     HeadBucket; plus `list_all`, `list_dirs`, `delete_many` and `copy`
+     (CopyObject up to 5 GiB, a multipart copy of 1 GiB parts beyond).
+   - `HttpS3` — hyper-util's pooled client over hyper-rustls with the
+     `ring` provider (core's; no aws-lc-rs from this crate), trusting the
+     system CA store (`rustls-native-certs`, as `rustls-platform-verifier`
+     did on Linux) plus the Mozilla roots (`webpki-roots`, already in the
+     tree through sqlx). Path-style addressing on a custom endpoint and
+     region. Keys are sent exactly: every byte but `A-Za-z0-9-._~` and `/`
+     percent-encoded once, a trailing `/` kept — markers are ordinary
+     `PutObject`s now. Request bodies are in memory (an upload goes part
+     by part, each part hashed for SigV4); answers stream. Timeouts: 10 s
+     connect, the answer's head within 60 s + 1 s per 16 KiB sent, 60 s
+     between body chunks; a transport error, 429 or 5xx is retried three
+     times (200/400/800 ms) — every request, since every body is in
+     memory. An `<Error>` in a 200 answer (CopyObject, UploadPartCopy,
+     CompleteMultipartUpload) is an error.
+   - `memory::MemoryS3` (feature `memory`) — one bucket in a map, for
+     tests (core's `storage::s3::upload` unit tests use it).
+2. **One contract suite, two targets** (`s3/src/contract_tests.rs`): every
+   case runs against `MemoryS3` and against `HttpS3` talking to an
+   in-process `s3s` + `s3s-fs` server (which verifies SigV4). No MinIO or
+   Garage target. HTTP-only cases: wrong secret (403
+   `SignatureDoesNotMatch`), missing bucket (404 `NoSuchBucket`),
+   unreachable endpoint.
+3. **The 5 GiB cap is gone.** `copy` copies a larger object with
+   `UploadPartCopy`, so `MAX_UPLOAD_BYTES` is the only limit of an S3
+   storage — also for a Nextcloud chunked upload to one.
+4. **`put_new` completes with `If-None-Match: *`** in addition to the DB
+   path lock, which stays the guarantee. Under that lock no row exists, so
+   a `412` means an object no entry claims (garbage from a failed cleanup
+   or an ambiguous completion); as decision 5 allows, it is replaced — the
+   completion is repeated unconditionally and the key logged (*An S3
+   object no entry claims was at the key of a new file*). The staged
+   upload survives the `412` (S3 keeps an upload whose conditional
+   completion failed). A retry after a lost answer can also meet its own
+   object and replace it the same way.
+5. **Behaviour of `src/storage/s3/` unchanged** otherwise; its client
+   layer (`client.rs`: the cached client and the key/prefix mapping;
+   `upload.rs`, `read.rs`, `recover.rs`, `aside.rs`,
+   `web/nextcloud/chunk_s3.rs`) calls the trait. Core's integration suites
+   keep the in-process `s3s-fs` server (`tests/integration/common/s3.rs`):
+   the doors then exercise the real HTTP path, SigV4 included, and the
+   suites inspect the bucket on disk; the suite stays fast (one server per
+   test, ~7 s for the 22 S3 tests).
+
+Consequences:
+
+- Keys of files whose names hold a character `object_store` encoded (`%`,
+  `#`, `?`, `\`, `{`, `}`, `[`, `]`, `^`, `|`, `<`, `>`, `"`, a backtick,
+  control characters) differ from #97's: such objects written before #131
+  are not found under their rows (reads fail). There is no upgrade path —
+  re-upload those files (roadmap: no backward compatibility).
+- A `put_new` whose key holds garbage costs one extra request (the `412`)
+  and a log line.
+- Dependency tree of core for `armv7-unknown-linux-musleabihf`
+  (`cargo tree -p byteburrow -e normal`): 978 → 914 lines, 332 → 322
+  distinct crates. Removed: `object_store`, `reqwest`,
+  `rustls-platform-verifier`, `crc-fast`, `h2`, `ipnet`, `itertools`,
+  `parking_lot` 0.13 (+ `parking_lot_core` 0.10, `lock_api` 0.5),
+  `quick-xml` 0.42; added: `byteburrow-s3` only (`hyper-rustls`,
+  `rustls-native-certs`, `webpki-roots`, `md-5` were already there).
+  `aws-lc-rs` remains, through core's `ureq` default features, not this
+  crate.

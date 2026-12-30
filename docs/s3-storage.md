@@ -16,6 +16,11 @@ added there by other tools are not picked up (no scan, no inotify).
 | a Nextcloud chunked upload in progress | `<prefix>/.byteburrow-upload-nc-{user}-{id}/…` (swept after 24 h) |
 | the destination of a running overwriting move | `<prefix>/.byteburrow-upload-ow-{uuid}/…` (restored at startup after a crash) |
 
+Keys are the storage paths exactly (no escaping: a file `100%.txt` is the
+object `<prefix>/100%.txt`). Objects written before #131 under a name with
+`%`, `#`, `?` or another character `object_store` escaped are not found
+under their new keys — re-upload such files.
+
 The database is the source of truth for the tree: an object without an
 `entry` row is ignored. A move or copy is a server-side copy per object
 (not atomic); a crash can leave stray objects behind, and a file without
@@ -28,6 +33,11 @@ rarer cases (ADR 0021):
   reads of that file fail or mismatch until it is uploaded again or
   deleted — there is no scan to repair it. A new file in the same situation
   leaves only an invisible object without an entry.
+- A new file (`put_new`: FTP drops) is completed with `If-None-Match: *` on
+  top of ByteBurrow's own path lock. When the bucket still holds an object
+  no entry claims at that key (one of the leftovers above), the server
+  refuses (412); ByteBurrow then replaces it and logs *An S3 object no
+  entry claims was at the key of a new file*.
 - A WebDAV `MOVE`/`COPY` with `Overwrite: T` sets the destination's objects
   aside under `<prefix>/.byteburrow-upload-ow-{uuid}/` while it runs (reads
   of the destination fail meanwhile) and puts them back when it fails. If
@@ -35,11 +45,10 @@ rarer cases (ADR 0021):
   restore by copying them back with the provider's tools. After a crash
   mid-move, `serve` restores them at startup ([below](#recovering-set-aside-objects)).
 
-**Files over 5 GiB** are refused (413) on an S3 storage, even when
-`BYTEBURROW__MAX_UPLOAD_BYTES` is larger: a move or copy is one
-`CopyObject` per file, which S3 limits to 5 GiB. A Nextcloud chunked
-upload to an S3 storage is refused up front, as soon as a chunk or its
-`OC-Total-Length` exceeds that.
+**File size**: `BYTEBURROW__MAX_UPLOAD_BYTES` is the only limit, as on a
+local storage (also for Nextcloud chunked uploads). Moving or copying a file
+over 5 GiB (S3's `CopyObject` limit) copies it server-side in 1 GiB parts
+(`UploadPartCopy`).
 
 **Rotating `SECRET_KEY`** makes the stored secret access keys
 undecryptable: the storage stops working, and an edit that keeps the
@@ -95,8 +104,9 @@ mc admin policy attach nas readwrite --user byteburrow
 ```
 
 **https and certificates**: an `https://` endpoint's certificate is
-verified against the **system CA store** (`rustls-platform-verifier`). On
-the Omnia (OpenWrt) install it first (`opkg install ca-bundle`); a
+verified against the **system CA store** (`rustls-native-certs`) plus the
+built-in Mozilla roots (`webpki-roots`), so a public endpoint works even
+without a CA bundle. A
 self-signed or private-CA certificate must be added to the system store
 (on OpenWrt: append it to `/etc/ssl/certs/ca-certificates.crt` and add it
 again after an upgrade), otherwise the connection check answers 422
