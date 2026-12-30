@@ -262,3 +262,109 @@ fn an_edit_keeps_the_secret_unless_replaced_and_is_rechecked() {
         assert_eq!(s, StatusCode::OK, "same location still editable: {text}");
     });
 }
+
+/// A stored secret that no longer decrypts (`SECRET_KEY` rotated, or — as
+/// here — a ciphertext bound to another row) makes an edit that keeps it a
+/// 422 asking for it again, never an opaque 500; a new secret fixes it.
+#[test]
+fn an_undecryptable_stored_secret_is_a_422_asking_for_it_again() {
+    runtime().block_on(async {
+        let db = test_db().await;
+        let s3 = FakeS3::start().await;
+        let owner = admin(db).await;
+        let auth = bearer(db, &owner).await;
+        let stor = s3.make_storage(db, &owner, "rot").await;
+        let other = s3.make_storage(db, &owner, "rot-other").await;
+        let mut am: storage::ActiveModel = stor.clone().into();
+        am.s3_secret_access_key = Set(other.s3_secret_access_key.clone());
+        am.update(db).await.expect("foreign ciphertext");
+        let uri = format!("/api/storage/{}", stor.id);
+
+        let mut keep = s3.request_json("rot");
+        keep.as_object_mut()
+            .expect("obj")
+            .remove("secret_access_key");
+        let (s, text) = call(
+            db,
+            &auth,
+            Method::PUT,
+            &uri,
+            serde_json::json!({ "s3": keep }),
+        )
+        .await;
+        assert_eq!(s, StatusCode::UNPROCESSABLE_ENTITY, "{text}");
+        assert!(text.contains("secret_access_key again"), "{text}");
+        assert!(!text.contains(SECRET_KEY), "{text}");
+
+        let (s, text) = call(
+            db,
+            &auth,
+            Method::PUT,
+            &uri,
+            serde_json::json!({ "s3": s3.request_json("rot") }),
+        )
+        .await;
+        assert_eq!(s, StatusCode::OK, "re-entered: {text}");
+    });
+}
+
+/// The bucket + prefix uniqueness check runs again under the bucket's
+/// advisory lock in the transaction that writes the row: a create that
+/// passed the early check waits while another writer holds the lock, then
+/// sees its row and is refused.
+#[test]
+fn concurrent_creates_on_one_bucket_are_serialised() {
+    use sea_orm::{ConnectionTrait, DbBackend, Statement, TransactionTrait};
+    runtime().block_on(async {
+        let db = test_db().await;
+        let s3 = FakeS3::start().await;
+        let owner = admin(db).await;
+        let group = make_group(db).await;
+        let auth = bearer(db, &owner).await;
+
+        let other = db.begin().await.expect("begin");
+        other
+            .execute_raw(Statement::from_sql_and_values(
+                DbBackend::Postgres,
+                "SELECT pg_advisory_xact_lock(hashtextextended($1, 2))",
+                [byteburrow::web::storage::s3::bucket_lock_key(&s3.bucket).into()],
+            ))
+            .await
+            .expect("hold the bucket lock");
+        let create = {
+            let (db, auth) = (db.clone(), auth.clone());
+            let body = create_body(&owner, group.id, s3.request_json("race"));
+            tokio::spawn(async move { call(&db, &auth, Method::POST, "/api/storage", body).await })
+        };
+        tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+        assert!(
+            !create.is_finished(),
+            "the create waits for the bucket lock"
+        );
+        // The other writer's storage, on the same bucket and prefix.
+        let id = byteburrow::entity::new_id();
+        let mut row = storage::ActiveModel {
+            id: Set(id),
+            name: Set(format!("s3_theirs_{}", uniq())),
+            path: Set(String::new()),
+            default_user: Set(owner.id),
+            default_group: Set(group.id),
+            ignore_patterns: Set(String::new()),
+            ..Default::default()
+        };
+        let keys = &byteburrow::config::Config::get().secret_key;
+        byteburrow::web::storage::s3::apply(&mut row, id, &s3.settings("race"), keys)
+            .expect("apply");
+        let theirs = row.insert(&other).await.expect("insert theirs");
+        other.commit().await.expect("commit");
+        let (s, text) = create.await.expect("join");
+        assert_eq!(s, StatusCode::CONFLICT, "{text}");
+        assert!(
+            storage::Entity::find_by_id(theirs.id)
+                .one(db)
+                .await
+                .expect("q")
+                .is_some()
+        );
+    });
+}

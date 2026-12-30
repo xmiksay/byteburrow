@@ -4087,7 +4087,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
-            /** @description The S3 connection check failed */
+            /** @description The S3 connection check failed, or the stored S3 secret no longer decrypts */
             422: {
                 headers: {
                     [name: string]: unknown;

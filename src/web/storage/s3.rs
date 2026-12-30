@@ -1,9 +1,13 @@
 //! S3 settings of a storage in the admin API (ADR 0021 decision 8): the
-//! request/response bodies, validation, the uniqueness of bucket + prefix,
+//! request/response bodies, validation, the uniqueness of bucket + prefix
+//! (checked early, then again under the bucket's lock with the write),
 //! the connection check (422) and writing the settings onto a row with the
 //! secret encrypted to it. The CLI (`byteburrow storage`) uses the same.
 
-use sea_orm::{ColumnTrait, DatabaseConnection, EntityTrait, QueryFilter, Set};
+use sea_orm::{
+    ColumnTrait, ConnectionTrait, DatabaseConnection, DatabaseTransaction, DbBackend, EntityTrait,
+    QueryFilter, Set, Statement,
+};
 use secrecy::SecretString;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
@@ -11,7 +15,7 @@ use uuid::Uuid;
 use crate::crypto::Keys;
 use crate::entity::entry;
 use crate::entity::storage::{self, StorageBackend};
-use crate::storage::s3::{S3Settings, check_connection};
+use crate::storage::s3::{S3Settings, check_connection, secret_aad};
 use crate::web::{ApiError, bad_request, conflict, internal, unprocessable};
 
 /// S3 connection settings in a request.
@@ -83,19 +87,29 @@ pub fn settings(
 }
 
 /// The stored secret of S3 storage `model`, decrypted (an update that keeps
-/// it still re-checks the connection).
+/// it still re-checks the connection). One that no longer decrypts — the
+/// `SECRET_KEY` was rotated (ADR 0009) — is a 422 asking for it again.
 pub fn stored_secret(model: &storage::Model, keys: &Keys) -> Result<SecretString, ApiError> {
-    S3Settings::from_model(model, keys)
-        .map(|s| s.secret_access_key)
-        .map_err(|e| internal(format!("reading the stored S3 secret: {e}")))
+    let stored = model
+        .s3_secret_access_key
+        .as_deref()
+        .ok_or_else(|| internal(format!("S3 storage {} has no stored secret", model.id)))?;
+    keys.decrypt(stored, &secret_aad(model.id)).map_err(|e| {
+        tracing::warn!(storage = %model.id, error = %e, "The stored S3 secret does not decrypt");
+        unprocessable(UNDECRYPTABLE_SECRET)
+    })
 }
+
+/// The 422 reason of [`stored_secret`] (never names the secret).
+pub const UNDECRYPTABLE_SECRET: &str = "The stored S3 secret access key cannot be decrypted \
+     (was SECRET_KEY changed?); send s3.secret_access_key again";
 
 /// 409 when another S3 storage (not `except`) uses the same bucket with an
 /// overlapping prefix: ByteBurrow must be the only writer of its keys. The
 /// endpoint is ignored — `http://nas:3900` and its IP name one server, and a
 /// home setup has one.
-pub async fn ensure_unique(
-    db: &DatabaseConnection,
+pub async fn ensure_unique<C: ConnectionTrait>(
+    db: &C,
     s: &S3Settings,
     except: Option<Uuid>,
 ) -> Result<(), ApiError> {
@@ -114,6 +128,28 @@ pub async fn ensure_unique(
         ))),
         false => Ok(()),
     }
+}
+
+/// [`ensure_unique`] inside `txn`, the transaction that then writes the
+/// storage row, under the bucket's transaction-scoped advisory lock: two
+/// concurrent creates or edits on one bucket would both pass a bare check.
+pub async fn ensure_unique_locked(
+    txn: &DatabaseTransaction,
+    s: &S3Settings,
+    except: Option<Uuid>,
+) -> Result<(), ApiError> {
+    txn.execute_raw(Statement::from_sql_and_values(
+        DbBackend::Postgres,
+        "SELECT pg_advisory_xact_lock(hashtextextended($1, 2))",
+        [bucket_lock_key(&s.bucket).into()],
+    ))
+    .await?;
+    ensure_unique(txn, s, except).await
+}
+
+/// The advisory-lock key of `bucket` (seed 2: no other lock uses it).
+pub fn bucket_lock_key(bucket: &str) -> String {
+    format!("s3-bucket:{bucket}")
 }
 
 /// 409 when an edit points S3 storage `model`, which already has entries,

@@ -340,7 +340,7 @@ fn chunk_totals_are_verified() {
         let del = nc_request("DELETE", &uploads, Some(&auth), &[], Body::empty());
         assert_eq!(send(app.clone(), del).await.0, StatusCode::NO_CONTENT);
         assert!(
-            chunk_store::find(db, user.id, "totals1")
+            chunk_store::find(&byteburrow::auth::Auth::new(user.clone()), db, "totals1")
                 .await
                 .unwrap()
                 .is_empty()

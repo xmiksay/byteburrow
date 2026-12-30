@@ -10,7 +10,7 @@ use crate::storage::validate_storage_path;
 use crate::web::{
     ApiError, AppState, ErrorResponse, MessageResponse, Page, Pagination, bad_request, conflict,
     message, not_found, require_admin, require_group_exists, require_storage_access,
-    require_user_exists, save_or_err, storage_name_taken, storage_path_taken,
+    require_user_exists, storage_name_taken, storage_path_taken,
 };
 use axum::{
     Json,
@@ -18,7 +18,7 @@ use axum::{
 };
 use sea_orm::{
     ActiveModelTrait, ColumnTrait, DatabaseConnection, EntityTrait, PaginatorTrait, QueryFilter,
-    QueryOrder, Set,
+    QueryOrder, Set, TransactionTrait,
 };
 use std::sync::Arc;
 use tracing::instrument;
@@ -121,8 +121,13 @@ pub async fn create(
         s3::check(settings).await?;
         s3::apply(&mut new_storage, id, settings, &config.secret_key)?;
     }
-
-    Ok(new_storage.insert(db).await?)
+    let txn = db.begin().await?;
+    if let Some(settings) = &s3_settings {
+        s3::ensure_unique_locked(&txn, settings, None).await?;
+    }
+    let created = new_storage.insert(&txn).await?;
+    txn.commit().await?;
+    Ok(created)
 }
 
 /// Get storage by ID
@@ -169,7 +174,7 @@ pub(super) async fn get_storage_handler(
         (status = 403, description = "Admin access required", body = ErrorResponse),
         (status = 404, description = "Storage not found", body = ErrorResponse),
         (status = 409, description = "Storage path/name already exists, or an S3 storage with files would change bucket or prefix", body = ErrorResponse),
-        (status = 422, description = "The S3 connection check failed", body = ErrorResponse),
+        (status = 422, description = "The S3 connection check failed, or the stored S3 secret no longer decrypts", body = ErrorResponse),
     ),
     security(("bearer" = []))
 )]
@@ -285,7 +290,12 @@ pub(super) async fn update_storage_handler(
         )?;
     }
 
-    let updated_storage = save_or_err(active_storage, &state.db).await?;
+    let txn = state.db.begin().await?;
+    if let Some(settings) = &s3_settings {
+        s3::ensure_unique_locked(&txn, settings, Some(storage_id)).await?;
+    }
+    let updated_storage = active_storage.update(&txn).await?;
+    txn.commit().await?;
 
     Ok(Json(StorageResponse::new(updated_storage, true)))
 }

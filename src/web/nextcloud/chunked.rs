@@ -61,7 +61,7 @@ pub async fn upload(
             chunk_list::list(&auth.0, &state, &user, &id, &parts.headers, &body).await
         }
         "DELETE" => {
-            let found = chunk_store::find(&state.db, auth.0.user.id, &id).await?;
+            let found = chunk_store::find(&auth.0, &state.db, &id).await?;
             if found.is_empty() {
                 return Err(not_found_msg("No such upload"));
             }
@@ -145,7 +145,7 @@ async fn mkcol(
         .ok_or_else(|| bad_request("MKCOL of an upload needs a Destination header"))?;
     // Checked before the create, so concurrent MKCOLs may pass it together:
     // a few more pending uploads at worst, until the sweep.
-    if chunk_store::pending_others(&state.db, auth.user.id, id).await? >= chunk_dir::MAX_PENDING {
+    if chunk_store::pending_others(auth, &state.db, id).await? >= chunk_dir::MAX_PENDING {
         let msg = format!(
             "{} uploads are already pending; finish or cancel one first",
             chunk_dir::MAX_PENDING
@@ -155,7 +155,7 @@ async fn mkcol(
     let target = ChunkDir::of(&mount.storage, &state.db, auth.user.id, id);
     // A restarted upload of the same file to another storage: the old
     // chunks are of no use.
-    for (_, dir) in chunk_store::find(&state.db, auth.user.id, id).await? {
+    for (_, dir) in chunk_store::find(auth, &state.db, id).await? {
         if !dir.same(&target) {
             dir.remove().await;
         }
@@ -185,7 +185,7 @@ pub(super) async fn locate(
             return Ok((m.storage.clone(), dir));
         }
     }
-    chunk_store::find(&state.db, auth.user.id, id)
+    chunk_store::find(auth, &state.db, id)
         .await?
         .into_iter()
         .next()
@@ -204,6 +204,17 @@ fn total_length(headers: &HeaderMap) -> Result<Option<u64>, ApiError> {
         .transpose()
 }
 
+/// The largest upload `storage` takes: `MAX_UPLOAD_BYTES`, and at most
+/// one S3 object (5 GiB) on an S3 storage — refused up front, before any
+/// chunk crosses the uplink.
+fn upload_limit(state: &AppState, storage: &storage::Model) -> u64 {
+    let max = state.config.max_upload_bytes;
+    match storage.is_s3() {
+        true => max.min(crate::storage::s3::MAX_OBJECT),
+        false => max,
+    }
+}
+
 fn too_large(max: u64) -> ApiError {
     ApiError::TooLarge {
         msg: format!("upload exceeds {max} bytes"),
@@ -219,9 +230,9 @@ async fn put_chunk(
     headers: &HeaderMap,
     body: Body,
 ) -> Result<Response, ApiError> {
-    let max = state.config.max_upload_bytes;
     let dest = destination(auth, state, user, headers).await?;
     let (storage, dir) = locate(auth, state, id, dest.as_ref().map(|(m, _)| m)).await?;
+    let max = upload_limit(state, &storage);
     // `destination` checked the write access to its own storage; when the
     // chunks lie elsewhere (no Destination, or the upload lives on another
     // storage) the caller must still be able to write somewhere there, or a
@@ -290,7 +301,7 @@ async fn assemble(
         return Err(bad_request("The upload has no chunks"));
     }
     let sum: u64 = chunks.iter().map(|c| c.size).sum();
-    let max = state.config.max_upload_bytes;
+    let max = upload_limit(state, &mount.storage);
     if sum > max {
         return Err(too_large(max));
     }

@@ -12,8 +12,11 @@ use uuid::Uuid;
 
 use super::chunk_dir::{self, ByteStream, Chunk, dir_prefix};
 use super::chunk_s3::{self, S3Dir};
+use crate::auth::Auth;
 use crate::entity::storage;
 use crate::storage::Storage;
+use crate::web::ApiError;
+use crate::web::access::ContentAccess;
 
 /// One upload directory.
 #[derive(Debug, Clone)]
@@ -126,19 +129,37 @@ impl std::fmt::Display for ChunkDir {
     }
 }
 
-/// Every existing directory of upload `id` of `user_id`, newest first (one,
-/// normally: `MKCOL` removes the others).
-pub async fn find(
+/// The storages that may hold `auth`'s upload directories: the ones it
+/// reaches (an upload is created only on a storage its user can write; one
+/// whose access is gone is left to the sweep). The other storages — maybe
+/// many, some S3 ones unreachable — are never asked.
+async fn user_storages(
+    auth: &Auth,
     db: &DatabaseConnection,
-    user_id: Uuid,
+) -> Result<Vec<storage::Model>, ApiError> {
+    let all = storage::Entity::find().all(db).await?;
+    Ok(match ContentAccess::load(auth, db).await? {
+        ContentAccess::All => all,
+        ContentAccess::Scoped { full, roots, .. } => all
+            .into_iter()
+            .filter(|s| full.contains(&s.id) || roots.iter().any(|r| r.storage_id == s.id))
+            .collect(),
+    })
+}
+
+/// Every existing directory of upload `id` of `auth`'s user, newest first
+/// (one, normally: `MKCOL` removes the others).
+pub async fn find(
+    auth: &Auth,
+    db: &DatabaseConnection,
     id: &str,
-) -> Result<Vec<(storage::Model, ChunkDir)>, DbErr> {
+) -> Result<Vec<(storage::Model, ChunkDir)>, ApiError> {
     let mut found = Vec::new();
-    for s in storage::Entity::find().all(db).await? {
+    for s in user_storages(auth, db).await? {
         if s.is_s3() && !chunk_s3::reachable(s.id) {
             continue;
         }
-        let dir = ChunkDir::of(&s, db, user_id, id);
+        let dir = ChunkDir::of(&s, db, auth.user.id, id);
         if let Some(modified) = dir.modified().await {
             found.push((modified, s, dir));
         }
@@ -147,20 +168,20 @@ pub async fn find(
     Ok(found.into_iter().map(|(_, s, d)| (s, d)).collect())
 }
 
-/// How many uploads of `user_id` other than `id` are pending, in every
-/// storage (an unreadable root or bucket counts none). Reads every storage
-/// root on each `MKCOL` — one `LIST` page per 1000 root entries of an S3
-/// storage; accepted for now: storages are few and `MKCOL` comes once per
-/// upload, not per chunk. An S3 storage that just failed is skipped
+/// How many uploads of `auth`'s user other than `id` are pending, in the
+/// storages it reaches (an unreadable root or bucket counts none). Reads
+/// each root on every `MKCOL` — one `LIST` page per 1000 root entries of an
+/// S3 storage; accepted for now: storages are few and `MKCOL` comes once
+/// per upload, not per chunk. An S3 storage that just failed is skipped
 /// ([`chunk_s3::reachable`]).
 pub async fn pending_others(
+    auth: &Auth,
     db: &DatabaseConnection,
-    user_id: Uuid,
     id: &str,
-) -> Result<usize, DbErr> {
-    let prefix = format!("{}{user_id}-", dir_prefix());
+) -> Result<usize, ApiError> {
+    let prefix = format!("{}{}-", dir_prefix(), auth.user.id);
     let mut count = 0;
-    for s in storage::Entity::find().all(db).await? {
+    for s in user_storages(auth, db).await? {
         count += match s.is_s3() {
             true if !chunk_s3::reachable(s.id) => 0,
             true => chunk_s3::pending(&Storage::open(s, db), &prefix, id).await,

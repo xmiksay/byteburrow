@@ -424,3 +424,51 @@ fn the_worker_content_endpoint_reads_s3_content() {
         assert_eq!(s, StatusCode::PARTIAL_CONTENT);
     });
 }
+
+/// A chunked upload to an S3 storage is capped at one S3 object (5 GiB)
+/// even when `MAX_UPLOAD_BYTES` allows more: an `OC-Total-Length` beyond it
+/// is refused (413) with the first chunk, before any byte is stored.
+#[test]
+fn a_chunked_upload_to_s3_is_refused_beyond_5_gib_up_front() {
+    runtime().block_on(async {
+        let db = test_db().await;
+        let s3 = FakeS3::start().await;
+        let user = make_user(db, "s3big", "pw").await;
+        let stor = s3.make_storage(db, &user, "big").await;
+        let auth = app_password_basic(db, &user).await;
+        let mut state = std::sync::Arc::try_unwrap(make_state(db.clone()))
+            .ok()
+            .expect("sole owner");
+        state.config.max_upload_bytes = 8 << 30;
+        let app = byteburrow::web::routes().with_state(std::sync::Arc::new(state));
+        let uploads = format!("/remote.php/dav/uploads/{}/big1", user.username);
+        let dest = format!(
+            "http://localhost:3000/remote.php/dav/files/{}/{}/huge.mp4",
+            user.username, stor.name
+        );
+        let mk = nc_request(
+            "MKCOL",
+            &uploads,
+            Some(&auth),
+            &[("destination", &dest)],
+            Body::empty(),
+        );
+        assert_eq!(send(app.clone(), mk).await.0, StatusCode::CREATED);
+        let five_gib: u64 = 5 << 30;
+        for (total, want) in [
+            (five_gib + 1, StatusCode::PAYLOAD_TOO_LARGE),
+            (five_gib, StatusCode::CREATED),
+        ] {
+            let total = total.to_string();
+            let put = nc_request(
+                "PUT",
+                &format!("{uploads}/1"),
+                Some(&auth),
+                &[("destination", &dest), ("oc-total-length", &total)],
+                Body::from("x"),
+            );
+            let (s, _, text) = send(app.clone(), put).await;
+            assert_eq!(s, want, "{total}: {text}");
+        }
+    });
+}
