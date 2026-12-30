@@ -46,7 +46,9 @@ FTP, worker content).
    only bytes come from the bucket (ranged `GET`). An object without a row is
    invisible garbage. There are no symlinks, so share confinement is lexical.
 5. **Writes keep the ADR 0011 order** — every DB statement first, the backend
-   step last before commit, detached from the request future:
+   step last before commit, detached from the request future. Directory
+   marker requests are retried (3 times, 200/400/800 ms) like
+   `object_store`'s own requests:
    - **put**: the body streams into an S3 multipart upload while being
      hashed (parts of `max(5 MiB, MAX_UPLOAD_BYTES / 10000)`, at most two in
      flight, so memory stays at a few parts whatever the size); a body that
@@ -72,8 +74,16 @@ FTP, worker content).
      them. `Overwrite` of an existing destination (WebDAV `Overwrite: T`)
      first removes the destination as its own operation, then moves into
      the free name — the copies never overwrite live content, so a failed
-     move cannot leave the destination half-replaced. Single `CopyObject`
-     requests limit an object to 5 GiB.
+     move cannot leave the destination half-replaced. **Deviation from the
+     #97 decision** "a failure before commit leaves the old state": with
+     `Overwrite: T` the destination is already gone when the move or copy
+     fails (on a local storage a failed move keeps it). Copying into the
+     destination's keys inside the transaction that deletes its rows would
+     overwrite live objects before commit, so the trade-off stays — pending
+     the owner's confirmation. Single `CopyObject` requests limit an object
+     to 5 GiB, so an S3 storage takes no file over 5 GiB (a larger upload is
+     413 whatever `MAX_UPLOAD_BYTES` allows): every file it holds can be
+     moved and copied.
    - **remove**: rows deleted and committed, then the objects. A deletion
      after commit (remove, the old keys of a move) runs in batches of 256
      paths; each batch takes the advisory locks writers take for a path
@@ -99,7 +109,11 @@ FTP, worker content).
 7. **ByteBurrow owns bucket + prefix.** Changes made outside it are not
    reconciled: no inotify, and `POST /api/storage/{id}/scan` refuses an S3
    storage (400); notify flags are refused too. Two S3 storages may not
-   share a bucket with overlapping prefixes (409).
+   share a bucket with overlapping prefixes (409) — compared on bucket and
+   prefix only, never the endpoint: two names of one server (`nas` and its
+   IP) are not told apart, and a home setup has one S3 server. Deleting a
+   storage (only possible without entries) leaves what remains under its
+   prefix (markers it could not delete, garbage) in the bucket.
 8. **Management.** Admins create and edit S3 storages over
    `POST/PUT /api/storage` (`backend: "s3"` + `s3: {…}`) — the SPA's storage
    form — and with `byteburrow storage add|list`. The secret access key is
@@ -139,7 +153,15 @@ FTP, worker content).
   progress while a slow client is still sending the next part.
 - Crash windows leave garbage, never a row without its object: stray copies
   (crash before commit) and stray old objects (crash after commit) stay in
-  the bucket until a later write of that key replaces them. A sweep that
+  the bucket until a later write of that key replaces them. One window is
+  worse: a `put` that **replaces** an existing file completes the upload
+  (the new bytes are live at the key) right before the commit; when that
+  commit fails, the old row (old hash, size and type) stays over the new
+  bytes. Reads then fail with an unexpected EOF or serve bytes that do not
+  match the row's hash, and — no scan on S3 — nothing repairs it until the
+  file is written again (re-upload or delete). On a local storage the same
+  window exists but a scan or inotify repairs it. Accepted: the commit is
+  the last step and rarely fails once the statements before it succeeded. A sweep that
   deletes objects without a row is a possible follow-up. An abandoned
   multipart upload (crash mid-upload) is left to the bucket's lifecycle rule
   (`AbortIncompleteMultipartUpload`, docs/s3-storage.md).

@@ -18,7 +18,23 @@ added there by other tools are not picked up (no scan, no inotify).
 The database is the source of truth for the tree: an object without an
 `entry` row is ignored. A move or copy is a server-side copy per object
 (not atomic); a crash can leave stray objects behind, never a file without
-its bytes.
+its bytes. Two rarer cases (ADR 0021):
+
+- A replacing upload whose final DB commit fails leaves the new bytes under
+  the old entry (old hash and size); reads of that file fail or mismatch
+  until it is uploaded again or deleted — there is no scan to repair it.
+- A WebDAV `MOVE`/`COPY` with `Overwrite: T` deletes the destination first;
+  if the copy then fails, the destination is gone (a local storage keeps
+  it).
+
+**Files over 5 GiB** are refused (413) on an S3 storage, even when
+`BYTEBURROW__MAX_UPLOAD_BYTES` is larger: a move or copy is one
+`CopyObject` per file, which S3 limits to 5 GiB.
+
+Deleting a storage (possible only once it has no entries) leaves whatever
+remains under its prefix in the bucket — clean it up with the provider's
+tools. Two storages may not share a bucket with overlapping prefixes; the
+check ignores the endpoint, so it also catches two names of one server.
 
 ## Server setup
 
@@ -39,6 +55,15 @@ mc mb nas/byteburrow
 mc admin user add nas byteburrow 'a-long-secret'
 mc admin policy attach nas readwrite --user byteburrow
 ```
+
+**https and certificates**: an `https://` endpoint's certificate is
+verified against the **system CA store** (`rustls-platform-verifier`). On
+the Omnia (OpenWrt) install it first (`opkg install ca-bundle`); a
+self-signed or private-CA certificate must be added to the system store
+(on OpenWrt: append it to `/etc/ssl/certs/ca-certificates.crt` and add it
+again after an upgrade), otherwise the connection check answers 422
+*unreachable*. There is no per-storage CA setting. On a LAN, plain `http://`
+to the S3 server is the simplest choice.
 
 Incomplete multipart uploads: ByteBurrow aborts its own on every failure,
 but one cut by a crash or power loss stays on the server. Make sure the

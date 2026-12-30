@@ -103,8 +103,9 @@ The at-rest encryption is now covered only by the `src/crypto.rs` unit tests
 (`encrypt_roundtrips_with_fresh_nonce`,
 `decrypt_rejects_wrong_key_tampering_and_plaintext`,
 `pre_upgrade_token_hash_and_ciphertext_still_match` — since #97
-`golden_token_hash_and_ciphertext_still_match`) until the S3 backend stores
-credentials again.
+`golden_token_hash_and_ciphertext_still_match`) until #97, when the S3
+backend stored credentials again — see the amendment below for the
+integration tests that cover it since.
 
 ## Amendment (2026-12-30, #97, ADR 0021): associated data
 
