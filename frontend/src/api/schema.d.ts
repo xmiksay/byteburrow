@@ -4078,7 +4078,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
-            /** @description Storage path/name already exists */
+            /** @description Storage path/name already exists, or an S3 storage with files would change bucket or prefix */
             409: {
                 headers: {
                     [name: string]: unknown;

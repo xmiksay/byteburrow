@@ -5,14 +5,19 @@
 //! memory stays at a few parts — whose *completion* (the object appearing
 //! at its key) is likewise left to `finish`. Until then the upload is
 //! invisible; dropping a [`Staged`] or failing anywhere aborts it.
+//!
+//! Each part is its own Tokio task: it progresses while the body is still
+//! arriving. A part future polled only between body chunks would stall on
+//! a slow client and fail on the client's read timeout although S3 had
+//! answered.
 
 use bytes::{Bytes, BytesMut};
-use futures_util::stream::FuturesUnordered;
 use futures_util::{Stream, StreamExt};
 use object_store::path::Path as ObjectPath;
 use object_store::{MultipartUpload, ObjectStore, ObjectStoreExt, PutPayload};
 use sha2::{Digest, Sha256};
 use std::io;
+use tokio::task::JoinSet;
 
 use super::client::{Client, io_err};
 use crate::storage::SNIFF_LEN;
@@ -78,18 +83,16 @@ impl Staged {
                 .await
                 .map(drop)
                 .map_err(io_err),
+            // The guard keeps the upload until it completed: a failure, or
+            // this future dropped mid-way, aborts it.
             Pending::Multipart(mut guard) => {
-                let mut upload = guard
+                let upload = guard
                     .0
-                    .take()
+                    .as_mut()
                     .ok_or_else(|| io::Error::other("no upload"))?;
-                match upload.complete().await {
-                    Ok(_) => Ok(()),
-                    Err(e) => {
-                        guard.0 = Some(upload); // aborted on drop
-                        Err(io_err(e))
-                    }
-                }
+                upload.complete().await.map_err(io_err)?;
+                guard.0 = None;
+                Ok(())
             }
         }
     }
@@ -115,7 +118,9 @@ where
     let mut size: u64 = 0;
     let mut buf = BytesMut::new();
     let mut upload = Upload(None);
-    let mut in_flight = FuturesUnordered::new();
+    // Dropped on any early return: the running parts are cancelled (and
+    // `upload` aborts the multipart upload).
+    let mut in_flight: JoinSet<object_store::Result<()>> = JoinSet::new();
     while let Some(chunk) = body.next().await {
         let chunk = chunk.map_err(io::Error::other)?;
         let chunk = chunk.as_ref();
@@ -145,7 +150,7 @@ where
                 .0
                 .as_mut()
                 .ok_or_else(|| io::Error::other("no upload"))?;
-            in_flight.push(up.put_part(PutPayload::from(bytes)));
+            in_flight.spawn(up.put_part(PutPayload::from(bytes)));
             while in_flight.len() >= IN_FLIGHT {
                 next_part(&mut in_flight).await?;
             }
@@ -155,7 +160,7 @@ where
         None => Pending::Small(buf.freeze()),
         Some(up) => {
             if !buf.is_empty() {
-                in_flight.push(up.put_part(PutPayload::from(buf.freeze())));
+                in_flight.spawn(up.put_part(PutPayload::from(buf.freeze())));
             }
             while !in_flight.is_empty() {
                 next_part(&mut in_flight).await?;
@@ -172,9 +177,11 @@ where
     })
 }
 
-async fn next_part(in_flight: &mut FuturesUnordered<object_store::UploadPart>) -> io::Result<()> {
-    match in_flight.next().await {
-        Some(result) => result.map_err(io_err),
+/// Wait for one part to finish; its failure (or panic) fails the upload.
+async fn next_part(in_flight: &mut JoinSet<object_store::Result<()>>) -> io::Result<()> {
+    match in_flight.join_next().await {
+        Some(Ok(result)) => result.map_err(io_err),
+        Some(Err(e)) => Err(io::Error::other(format!("S3 part upload task: {e}"))),
         None => Ok(()),
     }
 }

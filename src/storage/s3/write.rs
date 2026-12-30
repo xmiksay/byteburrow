@@ -185,9 +185,12 @@ impl Storage {
 
     /// Delete the objects (files) and markers (directories) of `paths`,
     /// which a committed transaction removed or moved away — skipping any
-    /// that has a row again. Each batch holds the paths' advisory locks
-    /// (the ones `lock_path_row` takes for a path without a row), so a
-    /// concurrent write of the same path waits and is never deleted.
+    /// that has a row again. Each batch holds the advisory locks (the ones
+    /// `lock_path_row` takes for a path without a row) of its paths *and of
+    /// their ancestors*: a put or mkdir of the same path locks that path, a
+    /// move or copy of a subtree locks its destination root — an ancestor
+    /// of every path it creates — so a concurrent write that recreates one
+    /// of the paths waits, then is seen as live and never deleted.
     /// Failures leave invisible garbage and are only logged.
     pub(crate) async fn s3_cleanup(&self, db: &DatabaseConnection, mut paths: Vec<(bool, String)>) {
         paths.sort_by(|a, b| a.1.cmp(&b.1));
@@ -210,7 +213,10 @@ impl Storage {
         }
         let id = self.model.id;
         let paths: Vec<String> = batch.iter().map(|(_, p)| p.clone()).collect();
-        let keys: Vec<String> = paths.iter().map(|p| format!("{id}:{p}")).collect();
+        let keys: Vec<String> = lock_paths(&paths)
+            .into_iter()
+            .map(|p| format!("{id}:{p}"))
+            .collect();
         let txn = db.begin().await?;
         txn.execute_raw(Statement::from_sql_and_values(
             DbBackend::Postgres,
@@ -282,5 +288,34 @@ impl Storage {
             Some(_) => Err(io::Error::from(io::ErrorKind::NotADirectory).into()),
             None => Ok(()),
         }
+    }
+}
+
+/// Every path of `paths` and each of its ancestors (not the root), once,
+/// in byte order — the one order every cleanup batch locks in.
+fn lock_paths(paths: &[String]) -> Vec<&str> {
+    let mut out = std::collections::BTreeSet::new();
+    for path in paths {
+        let mut at = Some(path.as_str());
+        while let Some(p) = at {
+            if !out.insert(p) {
+                break;
+            }
+            at = parent_of(p);
+        }
+    }
+    out.into_iter().collect()
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn cleanup_locks_each_path_and_its_ancestors_once_in_byte_order() {
+        let paths = ["x/a/b".to_string(), "x/a/c".into(), "x-y".into()];
+        assert_eq!(
+            super::lock_paths(&paths),
+            ["x", "x-y", "x/a", "x/a/b", "x/a/c"]
+        );
+        assert!(super::lock_paths(&[]).is_empty());
     }
 }

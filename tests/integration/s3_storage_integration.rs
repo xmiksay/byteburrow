@@ -183,8 +183,10 @@ fn put_new_never_replaces_and_put_replaces_atomically() {
 }
 
 /// A large body streams into a multipart upload while it arrives (parts
-/// reach the server before the body ends — it is never held whole), and
-/// the object appears only with the commit; a failing body aborts it.
+/// reach the server before the body ends — it is never held whole), every
+/// buffered part completes while the body stalls (a slow client must not
+/// leave a part unpolled until it times out), and the object appears only
+/// with the commit; a failing body aborts it.
 #[test]
 fn large_uploads_stream_as_multipart_and_failures_abort() {
     runtime().block_on(async {
@@ -202,18 +204,22 @@ fn large_uploads_stream_as_multipart_and_failures_abort() {
                     .await
             })
         };
-        for _ in 0..12 {
+        // Three full 5 MiB parts and a bit, then the body stalls.
+        for _ in 0..16 {
             tx.send(Ok(mib.clone())).await.expect("send");
         }
         let mut streamed = false;
         for _ in 0..200 {
-            if s3.pending_parts() >= 1 {
+            if s3.pending_parts() >= 3 {
                 streamed = true;
                 break;
             }
             tokio::time::sleep(std::time::Duration::from_millis(25)).await;
         }
-        assert!(streamed, "parts reach S3 while the body is still open");
+        assert!(
+            streamed,
+            "all buffered parts reach S3 while the body is still open"
+        );
         assert!(
             s3.object("big/video.mp4").is_none(),
             "not visible before commit"
@@ -223,15 +229,15 @@ fn large_uploads_stream_as_multipart_and_failures_abort() {
         }
         drop(tx);
         let written = writer.await.expect("join").expect("put");
-        assert_eq!(written.size, 14 * 1024 * 1024);
+        assert_eq!(written.size, 18 * 1024 * 1024);
         let mut whole = Sha256::new();
-        for _ in 0..14 {
+        for _ in 0..18 {
             whole.update(&mib);
         }
         assert_eq!(written.hash.as_deref(), Some(whole.finalize().as_slice()));
         assert_eq!(
             s3.object("big/video.mp4").map(|o| o.len()),
-            Some(14 * 1024 * 1024)
+            Some(18 * 1024 * 1024)
         );
         assert!(s3.no_open_uploads().await, "completed");
 

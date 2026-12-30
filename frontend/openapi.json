@@ -2856,7 +2856,7 @@
             }
           },
           "409": {
-            "description": "Storage path/name already exists",
+            "description": "Storage path/name already exists, or an S3 storage with files would change bucket or prefix",
             "content": {
               "application/json": {
                 "schema": {

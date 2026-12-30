@@ -168,7 +168,7 @@ pub(super) async fn get_storage_handler(
         (status = 400, description = "Invalid path or S3 settings", body = ErrorResponse),
         (status = 403, description = "Admin access required", body = ErrorResponse),
         (status = 404, description = "Storage not found", body = ErrorResponse),
-        (status = 409, description = "Storage path/name already exists", body = ErrorResponse),
+        (status = 409, description = "Storage path/name already exists, or an S3 storage with files would change bucket or prefix", body = ErrorResponse),
         (status = 422, description = "The S3 connection check failed", body = ErrorResponse),
     ),
     security(("bearer" = []))
@@ -198,6 +198,7 @@ pub(super) async fn update_storage_handler(
                 None => Some(s3::stored_secret(&storage, &state.config.secret_key)?),
             };
             let settings = s3::settings(req, kept)?;
+            s3::ensure_location_kept(&state.db, &storage, &settings).await?;
             s3::ensure_unique(&state.db, &settings, Some(storage.id)).await?;
             Some(settings)
         }

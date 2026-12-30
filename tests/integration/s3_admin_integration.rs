@@ -221,5 +221,29 @@ fn an_edit_keeps_the_secret_unless_replaced_and_is_rechecked() {
             after.s3_secret_access_key, model.s3_secret_access_key,
             "unchanged on failure"
         );
+
+        // With files, the bucket and prefix are fixed: the rows name keys.
+        byteburrow::storage::Storage::open(after, db)
+            .put_bytes(db, "a.txt", b"kept")
+            .await
+            .expect("put");
+        let (s, text) = call(
+            db,
+            &auth,
+            Method::PUT,
+            &uri,
+            serde_json::json!({ "s3": s3.request_json("edit3") }),
+        )
+        .await;
+        assert_eq!(s, StatusCode::CONFLICT, "{text}");
+        let (s, text) = call(
+            db,
+            &auth,
+            Method::PUT,
+            &uri,
+            serde_json::json!({ "s3": s3.request_json("edit2") }),
+        )
+        .await;
+        assert_eq!(s, StatusCode::OK, "same location still editable: {text}");
     });
 }

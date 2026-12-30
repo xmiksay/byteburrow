@@ -135,6 +135,9 @@ pub async fn find(
 ) -> Result<Vec<(storage::Model, ChunkDir)>, DbErr> {
     let mut found = Vec::new();
     for s in storage::Entity::find().all(db).await? {
+        if s.is_s3() && !chunk_s3::reachable(s.id) {
+            continue;
+        }
         let dir = ChunkDir::of(&s, db, user_id, id);
         if let Some(modified) = dir.modified().await {
             found.push((modified, s, dir));
@@ -146,8 +149,10 @@ pub async fn find(
 
 /// How many uploads of `user_id` other than `id` are pending, in every
 /// storage (an unreadable root or bucket counts none). Reads every storage
-/// root on each `MKCOL` — accepted for now: storages are few and `MKCOL`
-/// comes once per upload, not per chunk.
+/// root on each `MKCOL` — one `LIST` page per 1000 root entries of an S3
+/// storage; accepted for now: storages are few and `MKCOL` comes once per
+/// upload, not per chunk. An S3 storage that just failed is skipped
+/// ([`chunk_s3::reachable`]).
 pub async fn pending_others(
     db: &DatabaseConnection,
     user_id: Uuid,
@@ -157,6 +162,7 @@ pub async fn pending_others(
     let mut count = 0;
     for s in storage::Entity::find().all(db).await? {
         count += match s.is_s3() {
+            true if !chunk_s3::reachable(s.id) => 0,
             true => chunk_s3::pending(&Storage::open(s, db), &prefix, id).await,
             false => chunk_dir::local_pending(std::path::Path::new(&s.path), &prefix, id).await,
         };
@@ -184,6 +190,7 @@ pub async fn sweep_stale(db: &DatabaseConnection, now: SystemTime) -> Result<usi
     for s in storage::Entity::find().all(db).await? {
         let id = s.id;
         let result = match s.is_s3() {
+            true if !chunk_s3::reachable(id) => Ok(0),
             true => chunk_s3::sweep(&Storage::open(s, db), now).await,
             false => chunk_dir::local_sweep(std::path::Path::new(&s.path), now).await,
         };

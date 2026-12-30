@@ -239,6 +239,17 @@ fn nextcloud_chunked_upload_keeps_its_chunks_in_the_bucket() {
         )
         .await;
         assert_eq!(s, StatusCode::CREATED, "{text}");
+        // Made a day ago: each chunk touches it, as on disk, so a long
+        // upload still receiving chunks is not swept.
+        let dir = format!("nc/.byteburrow-upload-nc-{}-abc123", user.id);
+        let created = s3.bucket_dir().join(&dir).join(".created");
+        let day_ago = std::time::SystemTime::now() - std::time::Duration::from_secs(25 * 3600);
+        std::fs::File::options()
+            .write(true)
+            .open(&created)
+            .expect("open .created")
+            .set_modified(day_ago)
+            .expect("backdate .created");
         let chunk1 = vec![1u8; 6 * 1024 * 1024];
         let chunk2 = b"tail".to_vec();
         let total = (chunk1.len() + chunk2.len()).to_string();
@@ -256,7 +267,10 @@ fn nextcloud_chunked_upload_keeps_its_chunks_in_the_bucket() {
             .await;
             assert_eq!(s, StatusCode::CREATED, "chunk {i}: {text}");
         }
-        let dir = format!("nc/.byteburrow-upload-nc-{}-abc123", user.id);
+        let touched = std::fs::metadata(&created)
+            .and_then(|m| m.modified())
+            .expect(".created mtime");
+        assert!(touched > day_ago + std::time::Duration::from_secs(24 * 3600));
         assert_eq!(
             s3.object(&format!("{dir}/000002")).as_deref(),
             Some(&b"tail"[..]),

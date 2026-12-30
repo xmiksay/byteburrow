@@ -9,6 +9,7 @@ use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use crate::crypto::Keys;
+use crate::entity::entry;
 use crate::entity::storage::{self, StorageBackend};
 use crate::storage::s3::{S3Settings, check_connection};
 use crate::web::{ApiError, bad_request, conflict, internal, unprocessable};
@@ -113,6 +114,32 @@ pub async fn ensure_unique(
             "Another storage already uses bucket '{}' with an overlapping prefix",
             s.bucket
         ))),
+        false => Ok(()),
+    }
+}
+
+/// 409 when an edit points S3 storage `model`, which already has entries,
+/// at another bucket or prefix: its rows are the tree (no scan rebuilds
+/// it), so every one would name a key that is not there.
+pub async fn ensure_location_kept(
+    db: &DatabaseConnection,
+    model: &storage::Model,
+    s: &S3Settings,
+) -> Result<(), ApiError> {
+    let same = model.s3_bucket.as_deref() == Some(s.bucket.as_str())
+        && model.s3_prefix.as_deref().unwrap_or_default() == s.prefix;
+    if same {
+        return Ok(());
+    }
+    let has_entries = entry::Entity::find()
+        .filter(entry::Column::StorageId.eq(model.id))
+        .one(db)
+        .await?
+        .is_some();
+    match has_entries {
+        true => Err(conflict(
+            "The storage has files: its bucket and prefix cannot change",
+        )),
         false => Ok(()),
     }
 }
