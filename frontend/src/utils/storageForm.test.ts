@@ -92,6 +92,7 @@ describe('createStorageRequest', () => {
       path: '/srv/data',
       default_user: USER,
       default_group: GROUP,
+      dlna: false,
     })
   })
 
@@ -101,6 +102,7 @@ describe('createStorageRequest', () => {
       backend: 's3',
       default_user: USER,
       default_group: GROUP,
+      dlna: false,
       s3: {
         endpoint: 'http://garage.lan:3900',
         bucket: 'bb',
@@ -125,7 +127,12 @@ describe('updateStorageRequest', () => {
     const f = storageToForm(s3Storage)
     f.name = 'renamed'
     const req = updateStorageRequest(f, s3Storage)
-    expect(req).toEqual({ name: 'renamed', default_user: USER, default_group: GROUP })
+    expect(req).toEqual({
+      name: 'renamed',
+      default_user: USER,
+      default_group: GROUP,
+      dlna: false,
+    })
     expect(req).not.toHaveProperty('path')
   })
 
@@ -155,7 +162,29 @@ describe('updateStorageRequest', () => {
       path: '/srv/moved',
       default_user: USER,
       default_group: GROUP,
+      dlna: false,
     })
+  })
+})
+
+describe('dlna flag', () => {
+  it('is off for a new storage', () => {
+    expect(blankStorageForm(USER, GROUP).dlna).toBe(false)
+    expect(createStorageRequest(s3Form()).dlna).toBe(false)
+  })
+
+  it('is sent on create when ticked', () => {
+    const f = { ...blankStorageForm(USER, GROUP), name: 'media', path: '/srv/media', dlna: true }
+    expect(createStorageRequest(f).dlna).toBe(true)
+  })
+
+  it('round-trips through an edit, on and off', () => {
+    const flagged = { ...diskStorage, dlna: true }
+    const f = storageToForm(flagged)
+    expect(f.dlna).toBe(true)
+    expect(updateStorageRequest(f, flagged).dlna).toBe(true)
+    f.dlna = false
+    expect(updateStorageRequest(f, flagged).dlna).toBe(false)
   })
 })
 

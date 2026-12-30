@@ -25,6 +25,8 @@ export interface StorageForm {
   path: string
   default_user: string
   default_group: string
+  /** Exposed read-only to the LAN by the UPnP/DLNA server (ADR 0022). */
+  dlna: boolean
   s3: S3Form
 }
 
@@ -44,6 +46,7 @@ export const blankStorageForm = (defaultUser = '', defaultGroup = ''): StorageFo
   path: '',
   default_user: defaultUser,
   default_group: defaultGroup,
+  dlna: false,
   s3: blankS3(),
 })
 
@@ -55,6 +58,7 @@ export const storageToForm = (storage: Storage): StorageForm => ({
   path: storage.path,
   default_user: storage.default_user,
   default_group: storage.default_group,
+  dlna: storage.dlna,
   s3: storage.s3 ? { ...storage.s3, secret_access_key: '' } : blankS3(),
 })
 
@@ -101,6 +105,7 @@ export function createStorageRequest(f: StorageForm): CreateStorageRequest {
     backend: f.backend,
     default_user: f.default_user,
     default_group: f.default_group,
+    dlna: f.dlna,
   }
   if (f.description) req.description = f.description
   if (f.backend === 'local') req.path = f.path
@@ -118,6 +123,7 @@ export function updateStorageRequest(f: StorageForm, original: Storage): UpdateS
     name: f.name.trim(),
     default_user: f.default_user,
     default_group: f.default_group,
+    dlna: f.dlna,
   }
   if (f.description) req.description = f.description
   if (original.backend === 'local') {
