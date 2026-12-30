@@ -268,22 +268,22 @@ fn an_undecodable_image_completes_with_no_thumbnails() {
         ];
         let uri = format!("/api/worker/tasks/{}/result", task.id);
         let post = |body: &'static str| call(db, "POST", &uri, &headers, body.into());
-        let (status, _, _) = post(r#"{"v":1,"kind":"thumbnails","none":false}"#).await;
+        let (status, _, _) = post(r#"{"v":2,"kind":"thumbnails","none":false}"#).await;
         assert_eq!(
             status,
             StatusCode::BAD_REQUEST,
             "renditions go as multipart"
         );
-        let (status, _, _) = post(r#"{"v":1,"kind":"metadata"}"#).await;
+        let (status, _, _) = post(r#"{"v":2,"kind":"metadata"}"#).await;
         assert_eq!(status, StatusCode::BAD_REQUEST, "not a metadata task");
-        let (status, _, body) = post(r#"{"v":1,"kind":"thumbnails","none":true}"#).await;
+        let (status, _, body) = post(r#"{"v":2,"kind":"thumbnails","none":true}"#).await;
         assert_eq!(status, StatusCode::OK, "{body}");
 
         let done = thumbnails_task(db, &hash).await.expect("task");
         assert_eq!(done.status, "done");
         let presence = thumbnail::Entity::find_by_id(hash.clone()).one(db).await;
         assert!(presence.expect("query").is_none(), "no thumbnail row");
-        let (status, _, _) = post(r#"{"v":1,"kind":"thumbnails","none":true}"#).await;
+        let (status, _, _) = post(r#"{"v":2,"kind":"thumbnails","none":true}"#).await;
         assert_eq!(status, StatusCode::NOT_FOUND, "a finished task");
         std::fs::remove_dir_all(root).ok();
     });

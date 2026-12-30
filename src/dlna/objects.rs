@@ -28,7 +28,10 @@ pub enum ObjectId {
     Artist(Tag),
     ArtistAlbum(Tag, Tag),
     Albums,
-    Album(Tag),
+    /// An album of the Albums view: its album artist (the album artist tag,
+    /// else the track artist) and its name. The unknown album is one,
+    /// whoever the artist: `Album(None, None)`.
+    Album(Tag, Tag),
     Genres,
     Genre(Tag),
     Tracks,
@@ -55,7 +58,8 @@ fn parse_tag(s: &str) -> Option<Tag> {
     (!value.is_empty() && tag(&canonical) == s).then_some(canonical)
 }
 
-fn year(s: &str) -> Option<i32> {
+/// A year segment: four digits, 1..=9999.
+pub(crate) fn year(s: &str) -> Option<i32> {
     let y: i32 = s.parse().ok()?;
     (s.len() == 4 && (1..=9999).contains(&y)).then_some(y)
 }
@@ -95,7 +99,10 @@ impl ObjectId {
             ["music", "artists", a] => Artist(parse_tag(a)?),
             ["music", "artists", a, b] => ArtistAlbum(parse_tag(a)?, parse_tag(b)?),
             ["music", "albums"] => Albums,
-            ["music", "albums", b] => Album(parse_tag(b)?),
+            ["music", "albums", a, b] => match (parse_tag(a)?, parse_tag(b)?) {
+                (Some(_), None) => return None,
+                (a, b) => Album(a, b),
+            },
             ["music", "genres"] => Genres,
             ["music", "genres", g] => Genre(parse_tag(g)?),
             ["music", "tracks"] => Tracks,
@@ -119,7 +126,7 @@ impl ObjectId {
             Artists | Albums | Genres | Tracks => Music,
             Artist(_) => Artists,
             ArtistAlbum(a, _) => Artist(a.clone()),
-            Album(_) => Albums,
+            Album(..) => Albums,
             Genre(_) => Genres,
             MoviesAll | MoviesByDate => Movies,
             MovieYear(_) => MoviesByDate,
@@ -144,7 +151,7 @@ impl std::fmt::Display for ObjectId {
             Artist(a) => write!(f, "music/artists/{}", tag(a)),
             ArtistAlbum(a, b) => write!(f, "music/artists/{}/{}", tag(a), tag(b)),
             Albums => write!(f, "music/albums"),
-            Album(b) => write!(f, "music/albums/{}", tag(b)),
+            Album(a, b) => write!(f, "music/albums/{}/{}", tag(a), tag(b)),
             Genres => write!(f, "music/genres"),
             Genre(g) => write!(f, "music/genres/{}", tag(g)),
             Tracks => write!(f, "music/tracks"),
@@ -180,7 +187,9 @@ mod tests {
             Artist(None),
             ArtistAlbum(a.clone(), None),
             Albums,
-            Album(Some("-".into())),
+            Album(a.clone(), Some("-".into())),
+            Album(None, Some("x".into())),
+            Album(None, None),
             Genres,
             Genre(Some("Hip Hop".into())),
             Tracks,
@@ -216,6 +225,8 @@ mod tests {
             "movies/date/0000",
             "../etc/passwd",
             "music/genres/x/y",
+            "music/albums/x",
+            "music/albums/x/-",
         ] {
             assert_eq!(ObjectId::parse(bad), None, "{bad:?}");
         }

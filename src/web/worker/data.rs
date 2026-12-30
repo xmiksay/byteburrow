@@ -222,11 +222,11 @@ mod tests {
 
     #[test]
     fn results_need_the_current_version_and_a_known_kind() {
-        assert!(parse_result(br#"{"v":1,"kind":"metadata","latitude":1.0}"#).is_ok());
-        assert!(parse_result(br#"{"v":2,"kind":"metadata"}"#).is_err());
-        assert!(parse_result(br#"{"v":1,"kind":"thumbnails"}"#).is_err());
+        assert!(parse_result(br#"{"v":2,"kind":"metadata","latitude":1.0}"#).is_ok());
+        assert!(parse_result(br#"{"v":1,"kind":"metadata"}"#).is_err());
+        assert!(parse_result(br#"{"v":2,"kind":"thumbnails"}"#).is_err());
         assert_eq!(
-            parse_result(br#"{"v":1,"kind":"thumbnails","none":true}"#).ok(),
+            parse_result(br#"{"v":2,"kind":"thumbnails","none":true}"#).ok(),
             Some(TaskResult::Thumbnails { none: true })
         );
         assert!(parse_result(b"not json").is_err());

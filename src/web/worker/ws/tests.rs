@@ -45,11 +45,11 @@ fn faces_are_offered_only_with_a_known_model() {
 #[test]
 fn messages_of_another_version_are_refused() {
     assert!(
-        parse(r#"{"v":2,"type":"heartbeat","task_id":"00000000-0000-0000-0000-000000000000"}"#)
+        parse(r#"{"v":1,"type":"heartbeat","task_id":"00000000-0000-0000-0000-000000000000"}"#)
             .is_err()
     );
     assert!(
-        parse(r#"{"v":1,"type":"heartbeat","task_id":"00000000-0000-0000-0000-000000000000"}"#)
+        parse(r#"{"v":2,"type":"heartbeat","task_id":"00000000-0000-0000-0000-000000000000"}"#)
             .is_ok()
     );
 }

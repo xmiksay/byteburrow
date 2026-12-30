@@ -1,10 +1,12 @@
 //! The SSDP socket (ADR 0022): one UDP socket on `0.0.0.0:1900`, shared
 //! with any other SSDP daemon on the router (`SO_REUSEADDR`/`SO_REUSEPORT`),
 //! joined to the group on the announce interface. It announces the server
-//! (byebye then alive at start, alive again every [`ANNOUNCE_EVERY`]) and
-//! answers `M-SEARCH` requests by unicast after a random delay within `MX`.
+//! (byebye then alive at start, alive again every [`ANNOUNCE_EVERY`], each
+//! burst sent twice against UDP loss, byebye when it stops — the future
+//! dropped on shutdown included) and answers `M-SEARCH` requests from LAN
+//! addresses ([`is_lan`]) by unicast after a random delay within `MX`.
 
-use std::net::{Ipv4Addr, SocketAddr, SocketAddrV4};
+use std::net::{IpAddr, Ipv4Addr, SocketAddr, SocketAddrV4};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -24,6 +26,19 @@ const MAX_DELAY: Duration = Duration::from_secs(3);
 const MAX_PENDING: usize = 32;
 /// Multicast hops: the LAN only.
 const TTL: u32 = 2;
+/// The gap between the two copies of an announcement burst.
+const REPEAT_AFTER: Duration = Duration::from_millis(200);
+
+/// Whether `ip` is a LAN address: private, link-local or loopback. Only
+/// these are announced on or answered — a search from anywhere else (the
+/// WAN side of a router, a spoofed source) gets nothing, so the server
+/// never amplifies traffic towards the internet.
+pub fn is_lan(ip: IpAddr) -> bool {
+    match ip {
+        IpAddr::V4(ip) => ip.is_private() || ip.is_link_local() || ip.is_loopback(),
+        IpAddr::V6(_) => false,
+    }
+}
 
 /// Bind the SSDP socket and join the group on `interface`.
 pub fn bind(interface: Ipv4Addr) -> anyhow::Result<UdpSocket> {
@@ -68,12 +83,44 @@ fn jitter(max: Duration) -> Duration {
     Duration::from_millis(uuid::Uuid::new_v4().as_u128() as u64 % (millis + 1))
 }
 
+/// `messages` to `to` twice, [`REPEAT_AFTER`] apart.
+async fn burst(socket: &UdpSocket, messages: Vec<String>, to: SocketAddr) {
+    send_all(socket, messages.clone(), to).await;
+    tokio::time::sleep(REPEAT_AFTER).await;
+    send_all(socket, messages, to).await;
+}
+
+/// Sends `ssdp:byebye` when dropped — when [`run`] ends or its future is
+/// dropped because `serve` stops —, so TVs drop the server at once instead
+/// of after `max-age`. Sent without waiting: a few small datagrams on a
+/// UDP socket go out at once.
+struct ByeOnDrop {
+    socket: Arc<UdpSocket>,
+    messages: Vec<String>,
+}
+
+impl Drop for ByeOnDrop {
+    fn drop(&mut self) {
+        let group = SocketAddr::from((GROUP, PORT));
+        for msg in &self.messages {
+            if let Err(e) = self.socket.try_send_to(msg.as_bytes(), group) {
+                tracing::warn!(error = %e, "SSDP byebye failed");
+            }
+        }
+        tracing::info!("DLNA server said byebye over SSDP");
+    }
+}
+
 /// Announce `device` and answer searches until the socket fails for good.
 pub async fn run(socket: UdpSocket, device: Device) -> anyhow::Result<()> {
     let socket = Arc::new(socket);
     let group = SocketAddr::from((GROUP, PORT));
     send_all(&socket, device.notify(false), group).await;
-    send_all(&socket, device.notify(true), group).await;
+    let _bye = ByeOnDrop {
+        socket: socket.clone(),
+        messages: device.notify(false),
+    };
+    burst(&socket, device.notify(true), group).await;
     tracing::info!(location = %device.location, "DLNA server announced over SSDP");
     let pending = Arc::new(Semaphore::new(MAX_PENDING));
     let mut announce = tokio::time::interval(ANNOUNCE_EVERY);
@@ -81,7 +128,7 @@ pub async fn run(socket: UdpSocket, device: Device) -> anyhow::Result<()> {
     let mut buf = vec![0u8; 2048];
     loop {
         tokio::select! {
-            _ = announce.tick() => send_all(&socket, device.notify(true), group).await,
+            _ = announce.tick() => burst(&socket, device.notify(true), group).await,
             received = socket.recv_from(&mut buf) => {
                 let (n, from) = match received {
                     Ok(r) => r,
@@ -91,6 +138,9 @@ pub async fn run(socket: UdpSocket, device: Device) -> anyhow::Result<()> {
                         continue;
                     }
                 };
+                if !is_lan(from.ip()) {
+                    continue;
+                }
                 let Some(search) = ssdp::parse_search(&buf[..n]) else { continue };
                 let answers = device.answers(&search.st, &ssdp::http_date(chrono::Utc::now()));
                 let Ok(permit) = pending.clone().try_acquire_owned() else { continue };
@@ -118,5 +168,28 @@ mod tests {
             assert!(jitter(Duration::from_millis(50)) <= Duration::from_millis(50));
         }
         assert_eq!(jitter(Duration::ZERO), Duration::ZERO);
+    }
+
+    #[test]
+    fn only_lan_sources_are_answered() {
+        for lan in [
+            "192.168.1.20",
+            "10.0.0.1",
+            "172.16.5.5",
+            "169.254.1.1",
+            "127.0.0.1",
+        ] {
+            assert!(is_lan(lan.parse().unwrap()), "{lan}");
+        }
+        for other in [
+            "8.8.8.8",
+            "100.64.0.1",
+            "172.32.0.1",
+            "0.0.0.0",
+            "::1",
+            "fe80::1",
+        ] {
+            assert!(!is_lan(other.parse().unwrap()), "{other}");
+        }
     }
 }

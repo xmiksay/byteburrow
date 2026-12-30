@@ -71,9 +71,28 @@ pub fn duration(ms: i64) -> String {
     )
 }
 
+/// Whether XML 1.0 allows `c` in a document at all.
+fn xml_char(c: char) -> bool {
+    matches!(c, '\t' | '\n' | '\r') || (c >= ' ' && !matches!(c, '\u{FFFE}' | '\u{FFFF}'))
+}
+
+/// `value` as XML text: characters XML 1.0 forbids (control characters a
+/// file name may carry) replaced by U+FFFD, the rest escaped — one bad name
+/// must not make a whole result unparseable.
+pub fn xml(value: &str) -> std::borrow::Cow<'_, str> {
+    if value.chars().all(xml_char) {
+        return escape(value);
+    }
+    let clean: String = value
+        .chars()
+        .map(|c| if xml_char(c) { c } else { '\u{FFFD}' })
+        .collect();
+    std::borrow::Cow::Owned(escape(clean.as_str()).into_owned())
+}
+
 fn element(out: &mut String, name: &str, value: Option<&str>) {
     if let Some(v) = value {
-        out.push_str(&format!("<{name}>{}</{name}>", escape(v)));
+        out.push_str(&format!("<{name}>{}</{name}>", xml(v)));
     }
 }
 
@@ -102,8 +121,8 @@ fn container(out: &mut String, c: &Container) {
         .unwrap_or_default();
     out.push_str(&format!(
         "<container id=\"{}\" parentID=\"{}\" restricted=\"1\" searchable=\"0\"{count}>",
-        escape(c.id.as_str()),
-        escape(c.parent.as_str())
+        xml(c.id.as_str()),
+        xml(c.parent.as_str())
     ));
     element(out, "dc:title", Some(&c.title));
     element(out, "upnp:class", Some(c.class));
@@ -113,8 +132,8 @@ fn container(out: &mut String, c: &Container) {
 fn item(out: &mut String, i: &Item) {
     out.push_str(&format!(
         "<item id=\"{}\" parentID=\"{}\" restricted=\"1\">",
-        escape(i.id.as_str()),
-        escape(i.parent.as_str())
+        xml(i.id.as_str()),
+        xml(i.parent.as_str())
     ));
     element(out, "dc:title", Some(&i.title));
     element(out, "upnp:class", Some(i.class));
@@ -128,7 +147,7 @@ fn item(out: &mut String, i: &Item) {
     element(out, "upnp:albumArtURI", i.album_art.as_deref());
     let mut attrs = format!(
         " protocolInfo=\"http-get:*:{}:{}\" size=\"{}\"",
-        escape(i.mime.as_str()),
+        xml(i.mime.as_str()),
         features(&i.mime),
         i.size
     );
@@ -138,10 +157,7 @@ fn item(out: &mut String, i: &Item) {
     if let Some((w, h)) = i.resolution {
         attrs.push_str(&format!(" resolution=\"{w}x{h}\""));
     }
-    out.push_str(&format!(
-        "<res{attrs}>{}</res></item>",
-        escape(i.url.as_str())
-    ));
+    out.push_str(&format!("<res{attrs}>{}</res></item>", xml(i.url.as_str())));
 }
 
 #[cfg(test)]
@@ -197,6 +213,24 @@ mod tests {
         )), "{doc}");
         assert!(!doc.contains("albumArtURI"), "{doc}");
         assert!(doc.ends_with("</DIDL-Lite>"));
+    }
+
+    #[test]
+    fn characters_xml_forbids_are_replaced() {
+        assert_eq!(xml("a\u{1}b\u{1b}c\td&"), "a\u{FFFD}b\u{FFFD}c\td&amp;");
+        assert_eq!(xml("plain"), "plain");
+        let doc = document(&[Object::Container(Container {
+            id: "d:1".into(),
+            parent: "0".into(),
+            title: "bad\u{0}name\u{FFFF}".into(),
+            class: "object.container",
+            child_count: None,
+        })]);
+        assert!(
+            doc.contains("<dc:title>bad\u{FFFD}name\u{FFFD}</dc:title>"),
+            "{doc}"
+        );
+        assert!(!doc.chars().any(|c| !xml_char(c)));
     }
 
     #[test]

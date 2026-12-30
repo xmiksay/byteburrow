@@ -119,7 +119,7 @@ async fn listing(ctx: &Ctx<'_>, id: &ObjectId, page: Page) -> Result<Listing> {
         Photos | PhotoYear(_) | PhotoMonth(..) | PhotosUndated => {
             photos::children(ctx, id, page).await
         }
-        Music | Artists | Artist(_) | ArtistAlbum(..) | Albums | Album(_) | Genres | Genre(_)
+        Music | Artists | Artist(_) | ArtistAlbum(..) | Albums | Album(..) | Genres | Genre(_)
         | Tracks => music::children(ctx, id, page).await,
         Movies | MoviesAll | MoviesByDate | MovieYear(_) => movies::children(ctx, id, page).await,
     }
@@ -169,7 +169,7 @@ fn label(id: &ObjectId) -> (String, &'static str) {
             unknown(a, "Unknown artist"),
             "object.container.person.musicArtist",
         ),
-        ArtistAlbum(_, b) | Album(b) => (
+        ArtistAlbum(_, b) | Album(_, b) => (
             unknown(b, "Unknown album"),
             "object.container.album.musicAlbum",
         ),
@@ -209,22 +209,26 @@ fn library(parent: &ObjectId, id: ObjectId, child_count: Option<u64>) -> Object 
     container(&id, parent.to_string(), title, class, child_count)
 }
 
-/// `groups` of `parent` as its `child` containers, paged.
+/// `groups` of `parent` as its `child` containers (`child` of a group's
+/// `key` and `sub`), paged. A group `child` refuses is no container and is
+/// not counted either, so the total is what paging can reach.
 fn grouped(
     parent: &ObjectId,
     groups: Vec<Group>,
     page: Page,
-    child: impl Fn(Option<String>) -> Option<ObjectId>,
+    child: impl Fn(Option<String>, Option<String>) -> Option<ObjectId>,
 ) -> Listing {
-    let total = groups.len() as u64;
-    let objects = groups
+    let children: Vec<(ObjectId, Option<u64>)> = groups
         .into_iter()
-        .skip(page.window(total).start)
-        .take(page.window(total).len())
-        .filter_map(|g| {
-            let n = u64::try_from(g.n).ok();
-            child(g.key).map(|id| library(parent, id, n))
-        })
+        .filter_map(|g| Some((child(g.key, g.sub)?, u64::try_from(g.n).ok())))
+        .collect();
+    let total = children.len() as u64;
+    let window = page.window(total);
+    let objects = children
+        .into_iter()
+        .skip(window.start)
+        .take(window.len())
+        .map(|(id, n)| library(parent, id, n))
         .collect();
     Listing { objects, total }
 }

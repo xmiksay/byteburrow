@@ -1,14 +1,71 @@
 //! The UPnP/DLNA suites' client side (#99): SOAP requests against the
 //! DLNA router and a small DIDL-Lite reader.
 
+use std::path::PathBuf;
+
 use axum::Router;
 use axum::body::Body;
 use axum::http::{Method, Request, StatusCode, header};
+use byteburrow::entity::{storage, task};
+use byteburrow::storage::Storage;
 use quick_xml::Reader;
 use quick_xml::events::{BytesStart, Event};
+use sea_orm::{ActiveModelTrait, ColumnTrait, DatabaseConnection, EntityTrait, QueryFilter, Set};
+
+use super::{make_group, make_user, uniq};
 
 /// The host every request names (URLs in answers are built from it).
 pub const HOST: &str = "tv.test:8200";
+
+/// A storage rooted next to the test binary, flagged `dlna` or not.
+pub async fn storage_of(db: &DatabaseConnection, dlna: bool) -> (Storage, PathBuf) {
+    let owner = make_user(db, "dlna", "pw").await;
+    let grp = make_group(db).await;
+    let root = std::env::current_exe()
+        .expect("test binary")
+        .with_file_name(format!("integration-dlna-{}", uniq()));
+    std::fs::create_dir_all(&root).expect("storage root");
+    let row = storage::ActiveModel {
+        name: Set(format!("dlna_{dlna}_{}", uniq())),
+        path: Set(root.to_string_lossy().into_owned()),
+        default_user: Set(owner.id),
+        default_group: Set(grp.id),
+        ignore_patterns: Set(String::new()),
+        dlna: Set(dlna),
+        ..Default::default()
+    }
+    .insert(db)
+    .await
+    .expect("insert storage");
+    (Storage::new(row), root)
+}
+
+/// Run every queued `metadata` and `audio_meta` task (core's fallback: no
+/// worker in the scratch database).
+pub async fn settle(db: &DatabaseConnection) {
+    let ids: Vec<uuid::Uuid> = task::Entity::find()
+        .filter(task::Column::Kind.is_in(["metadata", "audio_meta"]))
+        .all(db)
+        .await
+        .expect("tasks")
+        .into_iter()
+        .map(|t| t.id)
+        .collect();
+    byteburrow::job::run_tasks_until_settled(db, &ids)
+        .await
+        .expect("run tasks");
+}
+
+/// The DLNA router over `db`.
+pub fn server(db: &DatabaseConnection) -> Router {
+    let server = byteburrow::dlna::DlnaServer::new(
+        db.clone(),
+        "Test Server",
+        PathBuf::from(super::thumbnail_dir()),
+        "127.0.0.1:8200".parse().expect("addr"),
+    );
+    byteburrow::dlna::router(std::sync::Arc::new(server))
+}
 
 /// One DIDL-Lite object as the tests look at it.
 #[derive(Debug, Default, Clone, PartialEq)]

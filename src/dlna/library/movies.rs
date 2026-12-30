@@ -4,14 +4,14 @@
 
 use chrono::{NaiveDate, Utc};
 
-use super::sql::{self, Filter, NAME};
+use super::sql::{self, Family, Filter, NAME};
 use super::{BrowseError, Ctx, Listing, Page, Result, grouped, library, page_of};
 use crate::dlna::objects::ObjectId;
 
 const DATE: &str = "COALESCE(v.recorded_at, e.modified_at)";
 
 fn videos() -> Filter {
-    Filter::library("video/")
+    Filter::library(Family::Video)
 }
 
 fn new_year(year: i32) -> Option<chrono::DateTime<Utc>> {
@@ -43,8 +43,8 @@ pub(super) async fn children(ctx: &Ctx<'_>, id: &ObjectId, page: Page) -> Result
         MoviesByDate => {
             let year = format!("to_char({DATE} AT TIME ZONE 'UTC', 'YYYY')");
             let groups = sql::groups(ctx.db, &videos(), &year, "count(*)", "1 DESC").await?;
-            Ok(grouped(id, groups, page, |y| {
-                Some(MovieYear(y?.parse().ok()?))
+            Ok(grouped(id, groups, page, |y, _| {
+                Some(MovieYear(crate::dlna::objects::year(&y?)?))
             }))
         }
         MovieYear(y) => {

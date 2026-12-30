@@ -100,13 +100,16 @@ pub fn main(cli: Cli) -> anyhow::Result<()> {
     if matches!(command, Command::Serve) {
         // Config errors never carry secret values (see `Config::from_env`).
         let config = load_config().context("configuration error")?;
-        return tokio::runtime::Builder::new_multi_thread()
+        let runtime = tokio::runtime::Builder::new_multi_thread()
             .worker_threads(config.web_worker_threads())
             .thread_name("byteburrow-web")
             .enable_all()
             .build()
-            .context("failed to create the web runtime")?
-            .block_on(serve::run(config));
+            .context("failed to create the web runtime")?;
+        let result = runtime.block_on(serve::run(config));
+        // A clean stop (SIGTERM) must not hang on a blocking task.
+        runtime.shutdown_timeout(std::time::Duration::from_secs(5));
+        return result;
     }
     tokio::runtime::Builder::new_current_thread()
         .enable_all()

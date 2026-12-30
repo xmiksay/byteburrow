@@ -17,6 +17,7 @@ mod dav_integration;
 mod dav_read_integration;
 mod db_pool_integration;
 mod dlna_integration;
+mod dlna_library_integration;
 mod face_cluster_scope_integration;
 mod face_management_integration;
 mod face_matching_integration;

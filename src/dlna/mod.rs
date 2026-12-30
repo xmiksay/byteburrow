@@ -160,6 +160,14 @@ pub async fn bind(settings: &DlnaSettings) -> anyhow::Result<Bound> {
         (None, IpAddr::V4(ip)) if !ip.is_unspecified() => ip,
         _ => default_interface()?,
     };
+    // LAN only (ADR 0022): on a router the route to the SSDP group is often
+    // the WAN default route, so a public address is never announced on.
+    anyhow::ensure!(
+        ssdp_loop::is_lan(IpAddr::V4(ip)),
+        "the DLNA announce address {ip} is not a LAN address (private, link-local or \
+         loopback); set BYTEBURROW__DLNA_ANNOUNCE_IP (or BYTEBURROW__DLNA_ADDR) to the \
+         LAN address"
+    );
     let ssdp = ssdp_loop::bind(ip)?;
     Ok(Bound {
         http,

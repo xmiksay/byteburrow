@@ -33,9 +33,9 @@ fn waiting_tasks_leave_the_capacity_up_to_the_wait_budget() {
 
 #[test]
 fn messages_of_another_version_are_refused() {
-    assert!(parse(r#"{"v":2,"type":"welcome","heartbeat_secs":5}"#).is_err());
+    assert!(parse(r#"{"v":1,"type":"welcome","heartbeat_secs":5}"#).is_err());
     assert_eq!(
-        parse(r#"{"v":1,"type":"welcome","heartbeat_secs":5}"#).unwrap(),
+        parse(r#"{"v":2,"type":"welcome","heartbeat_secs":5}"#).unwrap(),
         CoreMessage::Welcome { heartbeat_secs: 5 }
     );
 }

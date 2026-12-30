@@ -3,7 +3,7 @@
 //! and the worker both compile this module, so the two sides cannot drift.
 //!
 //! - Control: `GET /api/worker/ws` (WebSocket, `Authorization: Bearer
-//!   <worker token>`). Every message is a JSON text frame `{"v": 1, "type":
+//!   <worker token>`). Every message is a JSON text frame `{"v": 2, "type":
 //!   …, …}` ([`Envelope`]). The worker opens with [`WorkerMessage::Hello`];
 //!   core answers [`CoreMessage::Welcome`] and then pushes
 //!   [`CoreMessage::Assign`] — never more tasks than the declared capacity.
@@ -24,7 +24,7 @@ pub use audio_meta::*;
 pub use faces::*;
 
 /// The protocol version every message carries in `v`.
-pub const PROTOCOL_VERSION: u32 = 1;
+pub const PROTOCOL_VERSION: u32 = 2;
 
 /// Prefix of a worker token (`bbwrk_` + 32 random bytes, base64url).
 pub const TOKEN_PREFIX: &str = "bbwrk_";
@@ -107,7 +107,7 @@ pub fn result_path(task_id: Uuid) -> String {
     format!("/api/worker/tasks/{task_id}/result")
 }
 
-/// A versioned message: `{"v": 1, <the message's own fields>}`.
+/// A versioned message: `{"v": 2, <the message's own fields>}`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Envelope<T> {
     pub v: u32,
@@ -236,7 +236,7 @@ mod tests {
         let wire = serde_json::to_value(&hello).unwrap();
         assert_eq!(
             wire,
-            json!({"v": 1, "type": "hello", "ops": ["metadata"], "capacity": 2,
+            json!({"v": 2, "type": "hello", "ops": ["metadata"], "capacity": 2,
                    "worker_version": "0.1.0"})
         );
         assert_eq!(
@@ -273,7 +273,7 @@ mod tests {
         }));
         let wire = serde_json::to_value(&result).unwrap();
         assert_eq!(wire["kind"], "metadata");
-        assert_eq!(wire["v"], 1);
+        assert_eq!(wire["v"], PROTOCOL_VERSION);
         assert_eq!(
             serde_json::from_value::<Envelope<TaskResult>>(wire).unwrap(),
             result
@@ -284,12 +284,12 @@ mod tests {
     fn no_thumbnails_is_a_json_result() {
         let wire =
             serde_json::to_value(Envelope::new(TaskResult::Thumbnails { none: true })).unwrap();
-        assert_eq!(wire, json!({"v": 1, "kind": "thumbnails", "none": true}));
+        assert_eq!(wire, json!({"v": 2, "kind": "thumbnails", "none": true}));
     }
 
     #[test]
     fn unknown_types_are_rejected() {
-        let bad = json!({"v": 1, "type": "launch_missiles"});
+        let bad = json!({"v": 2, "type": "launch_missiles"});
         assert!(serde_json::from_value::<Envelope<WorkerMessage>>(bad).is_err());
     }
 

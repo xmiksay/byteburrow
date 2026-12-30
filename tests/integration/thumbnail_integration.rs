@@ -267,7 +267,7 @@ fn a_result_is_validated_before_anything_is_written_and_gc_removes_it() {
             (header::CONTENT_TYPE, "application/json".to_string()),
         ];
         let uri = format!("/api/worker/tasks/{}/result", task.id);
-        let json = br#"{"v":1,"kind":"metadata"}"#.to_vec();
+        let json = br#"{"v":2,"kind":"metadata"}"#.to_vec();
         let (status, _, _) = call(db, Method::POST, &uri, &headers, json).await;
         assert_eq!(status, StatusCode::BAD_REQUEST);
         nothing_written().await;

@@ -123,10 +123,16 @@ pub async fn run(config: crate::config::Config) -> anyhow::Result<()> {
     .await?;
 
     // The main tokio runtime handles only the web server, the inotify
-    // watcher, the FTP server and the DLNA server, keeping request handling at normal OS priority. Any arm
-    // ending — the runner thread dying included — is a failure, so a
-    // supervisor (procd respawn, Restart=on-failure) restarts the server.
+    // watcher, the FTP server and the DLNA server, keeping request handling
+    // at normal OS priority. Any arm ending — the runner thread dying
+    // included — is a failure, so a supervisor (procd respawn,
+    // Restart=on-failure) restarts the server; only SIGTERM/SIGINT end it
+    // cleanly, dropping the other arms (the DLNA server says SSDP byebye).
     tokio::select! {
+        signal = shutdown_signal() => {
+            tracing::info!(signal, "Shutting down");
+            Ok(())
+        }
         cause = runner.exited() => {
             tracing::error!(%cause, "Task runner exited");
             anyhow::bail!("task runner exited: {cause}")
@@ -144,5 +150,29 @@ pub async fn run(config: crate::config::Config) -> anyhow::Result<()> {
             res.context("web server failed")?;
             anyhow::bail!("web server exited")
         }
+    }
+}
+
+/// The first SIGTERM or SIGINT (Ctrl-C), by name.
+async fn shutdown_signal() -> &'static str {
+    #[cfg(unix)]
+    {
+        use tokio::signal::unix::{SignalKind, signal};
+        match signal(SignalKind::terminate()) {
+            Ok(mut term) => tokio::select! {
+                _ = term.recv() => "SIGTERM",
+                _ = tokio::signal::ctrl_c() => "SIGINT",
+            },
+            Err(e) => {
+                tracing::warn!(error = %e, "cannot listen for SIGTERM");
+                let _ = tokio::signal::ctrl_c().await;
+                "SIGINT"
+            }
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = tokio::signal::ctrl_c().await;
+        "SIGINT"
     }
 }

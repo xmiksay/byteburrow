@@ -23,10 +23,17 @@ const FROM: &str = "FROM entry e JOIN storage s ON s.id = e.storage_id AND s.dln
      LEFT JOIN photo p ON p.hash = e.hash";
 
 /// Content held by several exported entries is listed once in a library:
-/// by its oldest entry.
-const FIRST_OF_HASH: &str = "NOT EXISTS (SELECT 1 FROM entry e2 \
-     JOIN storage s2 ON s2.id = e2.storage_id AND s2.dlna \
-     WHERE e2.hash = e.hash AND e2.entry_type = 'file' AND e2.id < e.id)";
+/// by its oldest entry of the library's family (`{family}` — the other
+/// entries are restricted to it too, so both sides read only the family's
+/// partial index, never the whole table).
+fn first_of_hash(family: &str) -> String {
+    let family = family.replace("e.", "e2.");
+    format!(
+        "NOT EXISTS (SELECT 1 FROM entry e2 \
+         JOIN storage s2 ON s2.id = e2.storage_id AND s2.dlna \
+         WHERE e2.hash = e.hash AND e2.entry_type = 'file' AND {family} AND e2.id < e.id)"
+    )
+}
 
 const ITEM_COLUMNS: &str = "e.id, e.storage_id, e.parent_id, e.path, e.size, e.content_type, \
      e.hash, a.title, a.artist, a.album, a.genre, a.track, a.year, \
@@ -42,14 +49,33 @@ pub(super) struct Filter {
     values: Vec<Value>,
 }
 
+/// The media family a library lists.
+#[derive(Debug, Clone, Copy)]
+pub(super) enum Family {
+    Image,
+    Audio,
+    Video,
+}
+
+impl Family {
+    /// The family as a constant condition: literally the predicate of the
+    /// family's partial `entry` indexes (migration 000012), which the
+    /// planner can only match against constants, never a bound value.
+    fn condition(self) -> &'static str {
+        match self {
+            Self::Image => "e.content_type LIKE 'image/%'",
+            Self::Audio => "e.content_type LIKE 'audio/%'",
+            Self::Video => "e.content_type LIKE 'video/%'",
+        }
+    }
+}
+
 impl Filter {
-    /// Files of the library kind `type_prefix` (`image/`, `audio/`,
-    /// `video/`), each content once.
-    pub fn library(type_prefix: &str) -> Self {
+    /// Files of the library `family`, each content once.
+    pub fn library(family: Family) -> Self {
         let mut f = Self::default();
-        let like = f.bind(format!("{type_prefix}%"));
-        f.and(format!("e.content_type LIKE {like}"));
-        f.and(FIRST_OF_HASH.to_string());
+        f.and(family.condition().to_string());
+        f.and(first_of_hash(family.condition()));
         f
     }
 
@@ -154,11 +180,12 @@ pub(super) async fn count(db: &DatabaseConnection, filter: &Filter) -> Result<u6
     Ok(row.map_or(0, |r| u64::try_from(r.n).unwrap_or(0)))
 }
 
-/// One value of a grouping (`key` `None` = no tag) and how many children
-/// its container has.
+/// One value of a grouping (`key` `None` = no tag; `sub` the second key of
+/// a two-key grouping) and how many children its container has.
 #[derive(Debug, Clone, FromQueryResult)]
 pub(super) struct Group {
     pub key: Option<String>,
+    pub sub: Option<String>,
     pub n: i64,
 }
 
@@ -171,9 +198,21 @@ pub(super) async fn groups(
     children: &str,
     order: &str,
 ) -> Result<Vec<Group>, DbErr> {
+    groups_by(db, filter, key, "NULL::text", children, order).await
+}
+
+/// [`groups`] by two text expressions, `key` and `sub`.
+pub(super) async fn groups_by(
+    db: &DatabaseConnection,
+    filter: &Filter,
+    key: &str,
+    sub: &str,
+    children: &str,
+    order: &str,
+) -> Result<Vec<Group>, DbErr> {
     let sql = filter.sql(
-        &format!("{key} AS key, {children} AS n"),
-        &format!("GROUP BY 1 ORDER BY {order}"),
+        &format!("{key} AS key, {sub} AS sub, {children} AS n"),
+        &format!("GROUP BY 1, 2 ORDER BY {order}"),
     );
     Group::find_by_statement(Statement::from_sql_and_values(
         DbBackend::Postgres,

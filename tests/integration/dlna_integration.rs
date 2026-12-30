@@ -13,40 +13,18 @@ use axum::Router;
 use axum::body::Body;
 use axum::http::{Method, Request, StatusCode, header};
 use byteburrow::dlna::{DlnaServer, router};
-use byteburrow::entity::{entry, storage, task, thumbnail};
+use byteburrow::entity::{entry, storage, thumbnail};
 use byteburrow::migration::Migrator;
-use byteburrow::storage::Storage;
 use byteburrow_worker::media::fixtures::{COVER_PNG, flac, mp3, mp4};
-use common::dlna::{HOST, browse, children, fault_code, metadata, soap, try_browse};
+use common::dlna::{
+    self, HOST, browse, children, fault_code, metadata, settle, soap, storage_of, try_browse,
+};
 use common::image::{bmp, jpeg_with_exif};
 use common::scratch::scratch_db_with;
 use common::*;
 use sea_orm::{ActiveModelTrait, ColumnTrait, DatabaseConnection, EntityTrait, QueryFilter, Set};
 use sea_orm_migration::MigratorTrait;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
-
-/// A storage rooted next to the test binary, flagged `dlna` or not.
-async fn storage_of(db: &DatabaseConnection, dlna: bool) -> (Storage, PathBuf) {
-    let owner = make_user(db, "dlna", "pw").await;
-    let grp = make_group(db).await;
-    let root = std::env::current_exe()
-        .expect("test binary")
-        .with_file_name(format!("integration-dlna-{}", uniq()));
-    std::fs::create_dir_all(&root).expect("storage root");
-    let row = storage::ActiveModel {
-        name: Set(format!("dlna_{dlna}_{}", uniq())),
-        path: Set(root.to_string_lossy().into_owned()),
-        default_user: Set(owner.id),
-        default_group: Set(grp.id),
-        ignore_patterns: Set(String::new()),
-        dlna: Set(dlna),
-        ..Default::default()
-    }
-    .insert(db)
-    .await
-    .expect("insert storage");
-    (Storage::new(row), root)
-}
 
 fn tagged(title: &str, artist: &str, album: &str, track: &str, genre: &str) -> Vec<u8> {
     mp3(
@@ -168,26 +146,10 @@ async fn library(db: DatabaseConnection) -> Library {
         .expect("put");
     hidden.put_bytes(&db, "b.mp3", &b).await.expect("put");
 
-    let ids: Vec<uuid::Uuid> = task::Entity::find()
-        .filter(task::Column::Kind.is_in(["metadata", "audio_meta"]))
-        .all(&db)
-        .await
-        .expect("tasks")
-        .into_iter()
-        .map(|t| t.id)
-        .collect();
-    byteburrow::job::run_tasks_until_settled(&db, &ids)
-        .await
-        .expect("run tasks");
+    settle(&db).await;
 
-    let server = DlnaServer::new(
-        db.clone(),
-        "Test Server",
-        PathBuf::from(thumbnail_dir()),
-        "127.0.0.1:8200".parse().expect("addr"),
-    );
     Library {
-        app: router(Arc::new(server)),
+        app: dlna::server(&db),
         db,
         exported: shown.model.clone(),
         hidden: hidden.model.clone(),
