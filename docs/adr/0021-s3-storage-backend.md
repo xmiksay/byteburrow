@@ -352,4 +352,10 @@ Consequences:
   `quick-xml` 0.42; added: `byteburrow-s3` only (`hyper-rustls`,
   `rustls-native-certs`, `webpki-roots`, `md-5` were already there).
   `aws-lc-rs` remains, through core's `ureq` default features, not this
-  crate.
+  crate (`cargo tree -p byteburrow-s3 -e normal -i aws-lc-rs` matches
+  nothing; its rustls provider is `ring`).
+- Cross-built on 2026-12-30 after the switch with `make build-musl` and
+  `make build-armv7` (`cross`, release profile, one after the other): both
+  succeed. x86_64: static-pie, 28.3 MB stripped; armv7: ELF 32-bit ARM
+  EABI5, statically linked, 22.9 MB stripped (25 MB with `object_store`).
+  RSS on the Omnia is still part of the manual checklist.
