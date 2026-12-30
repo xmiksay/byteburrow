@@ -79,10 +79,15 @@ option yet. On a trusted LAN or a WireGuard tunnel use `http://`/`ws://`. Loggin
 ## Protocol
 
 The contract lives in [`src/api.rs`](src/api.rs) and is compiled by both
-core and the worker.
+core and the worker. Its version is `v` in every message, currently **2**
+(#99: a `thumbnails` task may now be an audio file's cover art, which a
+worker built before #99 would try to decode as an image and report as
+having none). Core refuses any other version, so **upgrade core and the
+workers together** — a worker of an older release cannot connect to a
+newer core.
 
 - **Control — WebSocket** `GET /api/worker/ws` with `Authorization: Bearer
-  <token>`. JSON text frames, each `{"v": 1, "type": …}`:
+  <token>`. JSON text frames, each `{"v": 2, "type": …}`:
   - worker → core: `hello {ops, capacity, worker_version, models?,
     waits?}` (first message; `waits` — how many tasks may wait on the LLM
     outside `capacity`, 0 when omitted), `heartbeat {task_id}` (extends the
@@ -106,13 +111,13 @@ core and the worker.
     no EXIF in its head fails permanently, where core's own fallback would
     read it whole);
   - `POST /api/worker/tasks/{id}/result` — for `metadata`
-    `application/json` `{"v": 1, "kind": "metadata", "latitude",
+    `application/json` `{"v": 2, "kind": "metadata", "latitude",
     "longitude", "date_unix", "custom": {"exif": {…}}}`; for `thumbnails`
     one `multipart/form-data` body with an `image/webp` part per size, named
     `mini`, `small` and `large` (`api::thumbnail_multipart`). Core requires
     all three, each at most 2 MiB and starting with the WebP signature, and
     writes nothing otherwise (400/413).
-  For `faces`: `application/json` `{"v": 1, "kind": "faces", "faces":
+  For `faces`: `application/json` `{"v": 2, "kind": "faces", "faces":
   [{"bbox": {"x","y","w","h"}, "landmarks": [[x,y]×5], "score",
   "embedding": [f32; dim]}], "detector": {"id","version"}, "model":
   {"id","version","dim"}}` — box and landmarks normalised (0..1) to the
@@ -199,7 +204,7 @@ video content:
   (AVI, MPEG-TS, …) give no data and the task is done.
 - The file is read through ranged content requests (256 KiB blocks, at most
   128 MiB per task), so a large video costs a few requests.
-- Result: `{"v": 1, "kind": "audio_meta", "audio": {…}}` or `"video":
+- Result: `{"v": 2, "kind": "audio_meta", "audio": {…}}` or `"video":
   {"container", "duration_ms", "width", "height", "recorded_at"}`, or
   neither. Core validates it and stores it in its `audio`/`video` tables.
 - Cover art: a `thumbnails` task of audio content renders the embedded

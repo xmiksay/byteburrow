@@ -21,7 +21,7 @@ then the folder tree of each exported storage:
 | Container | Content |
 |---|---|
 | **Photos** | Images by year, then month, of their EXIF date (newest first), plus *Undated* for images without one. |
-| **Music** | *Artists* → albums → tracks, *Albums* → tracks, *Genres* → tracks, and *All tracks*. Tracks are ordered by disc and track number. Untagged files, and files not processed yet, are under *Unknown artist*, *Unknown album* and *Unknown genre*. |
+| **Music** | *Artists* → albums → tracks, *Albums* → tracks, *Genres* → tracks, and *All tracks*. Artists and albums go by the album artist (the album artist tag, else the track artist), so a compilation is one album and two artists' albums of the same name are two. Tracks are ordered by disc and track number. Untagged files, and files not processed yet, are under *Unknown artist*, *Unknown album* and *Unknown genre*. |
 | **Movies** | *All movies* by name, and *By date*: years of the recording date (the container's creation time, else the file's modification time). |
 | *storage name* | The storage's folders and media files (images, audio, video), folders first, by name. Other files are not listed. |
 
@@ -50,6 +50,14 @@ BYTEBURROW__DLNA_NAME=Home cloud
 # BYTEBURROW__DLNA_ANNOUNCE_IP=192.168.1.1
 ```
 
+The announce address must be a LAN address (private `10/8`,
+`172.16/12`, `192.168/16`, link-local or loopback); otherwise startup
+fails. On the **Omnia** (and any router) the route to the SSDP group is
+often the WAN default route, so set `BYTEBURROW__DLNA_ANNOUNCE_IP` (or a
+concrete `BYTEBURROW__DLNA_ADDR`, e.g. `192.168.1.1:8200`) to the router's
+LAN address. Searches (`M-SEARCH`) are answered only when they come from a
+LAN address, whatever the firewall lets through.
+
 Restart `byteburrow serve`. The log shows `DLNA server listening` and
 `DLNA server announced over SSDP`. If the port is taken, or the SSDP socket
 cannot join the multicast group, startup fails and names the setting.
@@ -57,13 +65,16 @@ cannot join the multicast group, startup fails and names the setting.
 Besides the TCP port, the server binds **UDP 1900** (SSDP) on all
 interfaces, with `SO_REUSEADDR`/`SO_REUSEPORT`, so it can run next to
 another SSDP daemon (minissdpd, miniupnpd). It announces itself every
-5 minutes and answers searches by unicast.
+5 minutes (each announcement sent twice) and answers searches by unicast.
+On a clean stop (SIGTERM, e.g. `/etc/init.d/byteburrow stop` or
+`systemctl stop`, or Ctrl-C) it says `ssdp:byebye`, so TVs drop it at once.
 
 ### Exposing a storage
 
 Flag each storage to expose (admin only):
 
-- In the web UI: *Storages* → edit → *Expose over UPnP/DLNA*.
+- In the web UI: *Storages* → create or edit → the *DLNA* checkbox (the
+  list shows the flag in its *DLNA* column).
 - With the API: `PUT /api/storage/{id}` with `{"dlna": true}` (or
   `"dlna": true` in the create request).
 - With the CLI: `byteburrow storage dlna <name|id> on` (or `off`), or
@@ -135,8 +146,8 @@ VLC:
 2. Flag one storage that holds music (tagged MP3/FLAC with cover art),
    photos and a few videos (MP4 and MKV). Leave another storage unflagged.
 3. **VLC** on a laptop finds the server under *Universal Plug'n'Play*
-   within a few seconds. Restart ByteBurrow: VLC shows it again without a
-   restart of VLC.
+   within a few seconds. Stop ByteBurrow: VLC drops it at once (byebye).
+   Start it again: VLC shows it again without a restart of VLC.
 4. Browse every root container: *Photos* (years, months, *Undated*),
    *Music* (*Artists* → album → tracks in track order, *Albums*,
    *Genres*, *All tracks*), *Movies* (*All movies*, *By date*), and the

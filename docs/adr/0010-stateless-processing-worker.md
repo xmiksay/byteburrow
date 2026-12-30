@@ -682,8 +682,9 @@ For the UPnP/DLNA Music and Movies libraries (ADR 0022).
    task completed in the same transaction): upserts (`ActiveModel` +
    `ON CONFLICT (hash)`) of `audio` (`hash` PK, `title`, `artist`,
    `album`, `album_artist`, `track`, `disc`, `genre`, `year`,
-   `duration_ms`, `has_cover`; indexes `(artist, album)`, `album`,
-   `genre`) and `video` (`hash` PK, `container`, `duration_ms`, `width`,
+   `duration_ms`, `has_cover`; indexes `(COALESCE(album_artist, artist),
+   album)` — migration `m20261230_000012_dlna_library_indexes`, replacing
+   000011's `(artist, album)` —, `album`, `genre`) and `video` (`hash` PK, `container`, `duration_ms`, `width`,
    `height`, `recorded_at`; index `recorded_at`) — migration
    `m20261230_000011_dlna_media`. Both are garbage-collected with the
    content (`storage::gc`).
@@ -693,7 +694,15 @@ For the UPnP/DLNA Music and Movies libraries (ADR 0022).
    first) through the same decoder and WebP renditions as an image, stored
    as the thumbnails of the audio hash (`thumbnail` row, public route); no
    picture is `none: true`. Core never decodes the picture, so the
-   fallback only records `has_cover`.
+   fallback only records `has_cover`. A worker of an older release would
+   decode the audio as an image and report `none: true`, marking the cover
+   art done without thumbnails, so this bumps the protocol to **v2**
+   (`api::PROTOCOL_VERSION`): core and workers are upgraded together, an
+   older worker cannot connect. The tags read keeps the pictures in memory
+   for `has_cover` (lofty 0.26 cannot tell a picture is there without
+   reading it — `read_cover_art(false)` drops the frames, and its global
+   allocation limit would fail the whole parse); it is transient, one task
+   at a time on the Omnia's core fallback (`TASK_CONCURRENCY` 1).
 6. **Backfill**: `audio_meta_backfill`, a one-off core task queued at
    `serve` start (`queue::enqueue_backfill`, like `analyze_backfill`, which
    now shares `job::backfill::enqueue_missing`), queues `audio_meta` for
