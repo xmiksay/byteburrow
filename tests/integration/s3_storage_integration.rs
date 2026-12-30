@@ -136,6 +136,20 @@ fn mkdir_writes_markers_and_a_file_in_the_way_is_refused() {
             .await
             .expect_err("onto a dir");
         assert_eq!(io_kind(err), io::ErrorKind::IsADirectory);
+
+        // A row of the root itself (a root share inserts one) is not
+        // listed as a nameless child of the root.
+        let root = storage.ensure_entry(db, "").await.expect("root row");
+        assert_eq!(root.path, "");
+        let mut names: Vec<String> = storage
+            .list_directory_fs("")
+            .await
+            .expect("list")
+            .into_iter()
+            .map(|e| e.path)
+            .collect();
+        names.sort();
+        assert_eq!(names, ["a", "f.txt"]);
     });
 }
 

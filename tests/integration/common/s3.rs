@@ -19,10 +19,13 @@ use super::{make_group, uniq};
 
 pub const ACCESS_KEY: &str = "GKtestaccesskey";
 pub const SECRET_KEY: &str = "fake-s3-secret-access-key";
-pub const BUCKET: &str = "photos";
 
 pub struct FakeS3 {
     pub endpoint: String,
+    /// Unique per server: the shared test DB keeps every suite's storages,
+    /// and two S3 storages may not overlap in one bucket name (whatever
+    /// the endpoint).
+    pub bucket: String,
     pub root: PathBuf,
     server: tokio::task::JoinHandle<()>,
 }
@@ -35,12 +38,14 @@ impl Drop for FakeS3 {
 }
 
 impl FakeS3 {
-    /// Start a server with the bucket [`BUCKET`].
+    /// Start a server with one bucket, [`FakeS3::bucket`].
     pub async fn start() -> Self {
+        let id = uniq().replace('_', "-");
         let root = std::env::current_exe()
             .expect("test binary path")
-            .with_file_name(format!("integration-s3-{}", uniq()));
-        std::fs::create_dir_all(root.join(BUCKET)).expect("bucket dir");
+            .with_file_name(format!("integration-s3-{id}"));
+        let bucket = format!("photos-{id}");
+        std::fs::create_dir_all(root.join(&bucket)).expect("bucket dir");
         let fs = s3s_fs::FileSystem::new(&root).expect("s3s-fs root");
         let mut builder = S3ServiceBuilder::new(fs);
         builder.set_auth(SimpleAuth::from_single(ACCESS_KEY, SECRET_KEY));
@@ -64,6 +69,7 @@ impl FakeS3 {
         });
         Self {
             endpoint: format!("http://{addr}"),
+            bucket,
             root,
             server,
         }
@@ -73,7 +79,7 @@ impl FakeS3 {
     pub fn settings(&self, prefix: &str) -> S3Settings {
         S3Settings {
             endpoint: self.endpoint.clone(),
-            bucket: BUCKET.into(),
+            bucket: self.bucket.clone(),
             prefix: prefix.into(),
             region: "garage".into(),
             access_key_id: ACCESS_KEY.into(),
@@ -85,7 +91,7 @@ impl FakeS3 {
     pub fn request_json(&self, prefix: &str) -> serde_json::Value {
         serde_json::json!({
             "endpoint": self.endpoint,
-            "bucket": BUCKET,
+            "bucket": self.bucket,
             "prefix": prefix,
             "access_key_id": ACCESS_KEY,
             "secret_access_key": SECRET_KEY,
@@ -120,7 +126,7 @@ impl FakeS3 {
 
     /// The bucket's directory on disk.
     pub fn bucket_dir(&self) -> PathBuf {
-        self.root.join(BUCKET)
+        self.root.join(&self.bucket)
     }
 
     /// The object (file) at `key` of the bucket, if any.

@@ -10,7 +10,7 @@ use sea_orm::{
 };
 use std::io;
 
-use super::{Staged, delete_all, stage};
+use super::{MAX_OBJECT, Staged, delete_all, stage};
 use crate::entity::entry::{self, EntryType};
 use crate::job::queue;
 use crate::storage::gc::{gc_hashes, remove_thumbnails};
@@ -29,7 +29,8 @@ pub(super) fn now() -> DateTime<Utc> {
 impl Storage {
     /// [`Storage::put`] / `put_new` of an S3 storage: the body is staged
     /// (multipart upload, hashed while streaming), then the rows are written
-    /// and the upload completed in one transaction.
+    /// and the upload completed in one transaction. A body is capped at
+    /// [`MAX_OBJECT`] (5 GiB) whatever `max_bytes` allows.
     pub(crate) async fn s3_write_file<S, B, E>(
         &self,
         db: &DatabaseConnection,
@@ -51,6 +52,7 @@ impl Storage {
             return Err(already_exists());
         }
         let client = self.s3_client()?;
+        let max_bytes = max_bytes.min(MAX_OBJECT);
         let staged = stage(client, client.path(&rel), body, max_bytes).await?;
         self.detached(db, |s, db| async move {
             s.s3_commit_put(&db, &rel, staged, replace).await
@@ -104,7 +106,9 @@ impl Storage {
             .await?;
         let orphans = gc_hashes(&txn, stale).await?;
         queue::enqueue_content(&txn, &hash, content_type).await?;
-        // The backend last: markers, then the object appears at its key.
+        // The backend last: markers, then the object appears at its key. A
+        // replace whose commit fails after `finish` leaves the new bytes
+        // under the old row (ADR 0021 Consequences: no scan repairs it).
         let client = self.s3_client()?;
         self.s3_markers(&created).await?;
         staged.finish(client).await?;

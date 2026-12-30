@@ -198,18 +198,34 @@ impl Client {
         Err(classify(status.as_u16(), &body))
     }
 
-    /// Send a signed body-less request; a non-2xx answer is an error.
+    /// Send a signed body-less request; a non-2xx answer is an error. A
+    /// transport error, 429 or 5xx is retried (as `object_store` retries its
+    /// own requests), so one hiccup on a marker never fails a write.
     async fn raw(&self, method: http::Method, url: &str) -> io::Result<()> {
-        let response = self.send(method, url).await?;
-        if response.status().is_success() {
-            return Ok(());
+        let mut attempt = 0;
+        loop {
+            let err = match self.send(method.clone(), url).await {
+                Ok(response) if response.status().is_success() => return Ok(()),
+                Ok(response) => {
+                    let status = response.status();
+                    let body = response.into_body().bytes().await.unwrap_or_default();
+                    let err = io::Error::other(format!(
+                        "S3 request failed: HTTP {status}: {}",
+                        String::from_utf8_lossy(&body)
+                    ));
+                    if !retryable(status.as_u16()) {
+                        return Err(err);
+                    }
+                    err
+                }
+                Err(e) => e,
+            };
+            match retry_delay(attempt) {
+                Some(delay) => tokio::time::sleep(delay).await,
+                None => return Err(err),
+            }
+            attempt += 1;
         }
-        let status = response.status();
-        let body = response.into_body().bytes().await.unwrap_or_default();
-        Err(io::Error::other(format!(
-            "S3 request failed: HTTP {status}: {}",
-            String::from_utf8_lossy(&body)
-        )))
     }
 
     async fn send(
@@ -227,6 +243,17 @@ impl Client {
             .map_err(|e| io::Error::other(format!("signing S3 request: {e}")))?;
         self.http.execute(request).await.map_err(io::Error::other)
     }
+}
+
+/// Whether a marker request answered `status` is worth another try.
+fn retryable(status: u16) -> bool {
+    status == 429 || status >= 500
+}
+
+/// The wait before retry `attempt` (from 0) of a marker request; `None`
+/// once its 3 retries are spent.
+fn retry_delay(attempt: u32) -> Option<Duration> {
+    (attempt < 3).then(|| Duration::from_millis(200 << attempt))
 }
 
 fn encode_key(path: &ObjectPath) -> String {
@@ -253,11 +280,21 @@ pub(crate) fn classify(status: u16, body: &str) -> CheckError {
 /// Clients by storage id, with the [`fingerprint`] they were built from.
 type Cache = HashMap<Uuid, (u64, Arc<Client>)>;
 
+static CLIENTS: LazyLock<Mutex<Cache>> = LazyLock::new(Mutex::default);
+
+fn clients() -> std::sync::MutexGuard<'static, Cache> {
+    CLIENTS.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// Drop the cached client of a deleted storage.
+pub fn forget_client(storage_id: Uuid) {
+    clients().remove(&storage_id);
+}
+
 /// A storage's client from the cache, (re)built when its settings changed.
 pub(crate) fn client_for(model: &storage::Model) -> io::Result<Arc<Client>> {
-    static CLIENTS: LazyLock<Mutex<Cache>> = LazyLock::new(Mutex::default);
     let fingerprint = fingerprint(model);
-    let mut cache = CLIENTS.lock().unwrap_or_else(|e| e.into_inner());
+    let mut cache = clients();
     if let Some((fp, client)) = cache.get(&model.id)
         && *fp == fingerprint
     {
@@ -315,6 +352,23 @@ mod tests {
             CheckError::WrongRegion
         );
         assert_eq!(classify(500, ""), CheckError::Unexpected(500));
+    }
+
+    #[test]
+    fn marker_requests_retry_transient_failures_three_times_with_backoff() {
+        assert!(retryable(503) && retryable(500) && retryable(429));
+        assert!(!retryable(403) && !retryable(404));
+        let delays: Vec<_> = (0..5).map(retry_delay).collect();
+        assert_eq!(
+            delays,
+            [
+                Some(Duration::from_millis(200)),
+                Some(Duration::from_millis(400)),
+                Some(Duration::from_millis(800)),
+                None,
+                None
+            ]
+        );
     }
 
     #[test]

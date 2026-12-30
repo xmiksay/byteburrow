@@ -104,7 +104,7 @@ fn create_checks_the_connection_and_never_returns_the_secret() {
         assert!(!text.contains(SECRET_KEY), "{text}");
         let created: serde_json::Value = serde_json::from_str(&text).expect("json");
         assert_eq!(created["backend"], "s3");
-        assert_eq!(created["s3"]["bucket"], "photos");
+        assert_eq!(created["s3"]["bucket"], s3.bucket.as_str());
         assert!(created["s3"].get("secret_access_key").is_none());
         let id = json_uuid(&created["id"]).expect("id");
 
@@ -141,6 +141,21 @@ fn create_checks_the_connection_and_never_returns_the_secret() {
         )
         .await;
         assert_eq!(s, StatusCode::CONFLICT);
+
+        // Also under another name of the same server: the endpoint is not
+        // compared.
+        let mut renamed = s3.request_json("a/c");
+        renamed["endpoint"] = s3.endpoint.replace("127.0.0.1", "localhost").into();
+        assert_ne!(renamed["endpoint"], s3.endpoint.as_str());
+        let (s, text) = call(
+            db,
+            &auth,
+            Method::POST,
+            "/api/storage",
+            create_body(&owner, group.id, renamed),
+        )
+        .await;
+        assert_eq!(s, StatusCode::CONFLICT, "{text}");
 
         // Reading the storage back never returns the secret.
         let (s, text) = call(

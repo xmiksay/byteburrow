@@ -29,6 +29,9 @@ const MAX_PARTS: u64 = 10_000;
 const MAX_PART: u64 = 64 * 1024 * 1024;
 /// Parts uploaded concurrently.
 const IN_FLIGHT: usize = 2;
+/// Largest object one `CopyObject` copies — and so the largest file an S3
+/// storage takes: rename, move and copy must work on every file it holds.
+pub(crate) const MAX_OBJECT: u64 = 5 * 1024 * 1024 * 1024;
 
 /// Part size for a body of at most `max_bytes`: S3's 5 MiB minimum, larger
 /// only when 10 000 parts would not hold `max_bytes`.

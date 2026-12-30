@@ -26,6 +26,24 @@ fn not_found() -> io::Error {
     io::Error::from(io::ErrorKind::NotFound)
 }
 
+/// The stat of an entry from its row (`None`: the storage root).
+fn stat_of(row: Option<&entry::Model>) -> EntryStat {
+    match row {
+        None => EntryStat {
+            entry_type: EntryType::Directory,
+            size: 0,
+            modified_at: DateTime::<Utc>::UNIX_EPOCH,
+            created_at: None,
+        },
+        Some(row) => EntryStat {
+            entry_type: row.entry_type,
+            size: u64::try_from(row.size).unwrap_or(0),
+            modified_at: row.modified_at,
+            created_at: Some(row.created_at),
+        },
+    }
+}
+
 impl Storage {
     /// The row at `path` (`None` for the storage root, which has none);
     /// `NotFound` when there is no such entry.
@@ -45,27 +63,14 @@ impl Storage {
     }
 
     pub(crate) async fn s3_stat_entry(&self, path: &str) -> io::Result<EntryStat> {
-        Ok(match self.s3_row(path).await? {
-            None => EntryStat {
-                entry_type: EntryType::Directory,
-                size: 0,
-                modified_at: DateTime::<Utc>::UNIX_EPOCH,
-                created_at: None,
-            },
-            Some(row) => EntryStat {
-                entry_type: row.entry_type,
-                size: u64::try_from(row.size).unwrap_or(0),
-                modified_at: row.modified_at,
-                created_at: Some(row.created_at),
-            },
-        })
+        Ok(stat_of(self.s3_row(path).await?.as_ref()))
     }
 
     /// [`Storage::stat`] of an S3 storage: the row; its stored type (or,
     /// never expected for a row ByteBurrow wrote, detected from the bytes).
     pub(crate) async fn s3_stat(&self, path: &str) -> io::Result<ObjectStat> {
         let row = self.s3_row(path).await?;
-        let stat = self.s3_stat_entry(path).await?;
+        let stat = stat_of(row.as_ref());
         let content_type = match (&row, stat.entry_type) {
             (Some(row), EntryType::File) => match &row.content_type {
                 Some(t) => t.clone(),
@@ -90,7 +95,11 @@ impl Storage {
         let db = self.s3_db()?;
         let query = entry::Entity::find().filter(entry::Column::StorageId.eq(self.model.id));
         let query = match self.s3_row(path).await? {
-            None => query.filter(entry::Column::ParentId.is_null()),
+            // A row of the root itself (path "", which `ensure_entry("")`
+            // inserts for a root share) is no child of it.
+            None => query
+                .filter(entry::Column::ParentId.is_null())
+                .filter(entry::Column::Path.ne("")),
             Some(dir) if dir.entry_type == EntryType::Directory => {
                 query.filter(entry::Column::ParentId.eq(dir.id))
             }

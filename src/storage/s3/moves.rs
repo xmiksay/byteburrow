@@ -57,7 +57,8 @@ impl Storage {
             .map(|r| (r.is_directory(), moved(&r.path, from, to)))
             .collect();
         if let Err(e) = self.s3_copy_objects(&subtree, from, to, &created).await {
-            drop(txn);
+            // Releases the `to` locks before cleanup takes them again.
+            let _ = txn.rollback().await;
             self.s3_cleanup(db, targets).await;
             return Err(e.into());
         }
@@ -139,7 +140,8 @@ impl Storage {
             ids.insert(dst, row.id);
         }
         if let Err(e) = self.s3_copy_objects(&source, from, to, &created).await {
-            drop(txn);
+            // Releases the `to` locks before cleanup takes them again.
+            let _ = txn.rollback().await;
             self.s3_cleanup(db, targets).await;
             return Err(e.into());
         }

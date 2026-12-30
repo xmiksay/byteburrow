@@ -91,7 +91,9 @@ pub fn stored_secret(model: &storage::Model, keys: &Keys) -> Result<SecretString
 }
 
 /// 409 when another S3 storage (not `except`) uses the same bucket with an
-/// overlapping prefix: ByteBurrow must be the only writer of its keys.
+/// overlapping prefix: ByteBurrow must be the only writer of its keys. The
+/// endpoint is ignored — `http://nas:3900` and its IP name one server, and a
+/// home setup has one.
 pub async fn ensure_unique(
     db: &DatabaseConnection,
     s: &S3Settings,
@@ -103,11 +105,7 @@ pub async fn ensure_unique(
         .all(db)
         .await?;
     let clash = others.iter().any(|o| {
-        Some(o.id) != except
-            && o.s3_endpoint
-                .as_deref()
-                .is_some_and(|e| e.eq_ignore_ascii_case(&s.endpoint))
-            && overlaps(o.s3_prefix.as_deref().unwrap_or_default(), &s.prefix)
+        Some(o.id) != except && overlaps(o.s3_prefix.as_deref().unwrap_or_default(), &s.prefix)
     });
     match clash {
         true => Err(conflict(format!(

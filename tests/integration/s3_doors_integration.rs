@@ -361,8 +361,18 @@ fn ftp_stor_writes_into_an_s3_storage_and_never_replaces() {
             "no overwrite"
         );
         assert_eq!(s3.object("ftp/scans/scan1.pdf").as_deref(), Some(&pdf[..]));
-        let row = row(db, stor.id, "scans/scan1.pdf").await.expect("row");
-        assert_eq!(row.hash.as_deref(), Some(Sha256::digest(pdf).as_slice()));
+        let stored = row(db, stor.id, "scans/scan1.pdf").await.expect("row");
+        assert_eq!(stored.hash.as_deref(), Some(Sha256::digest(pdf).as_slice()));
+
+        // The drop's folder removed: a STOR fails, as on disk, and never
+        // recreates it.
+        Storage::open(stor.clone(), db)
+            .remove(db, "scans")
+            .await
+            .expect("remove folder");
+        assert!(put(&mut ftp, "late.pdf", b"%PDF-1.4 late").await.is_err());
+        assert!(row(db, stor.id, "scans").await.is_none());
+        assert!(!s3.is_dir("ftp/scans"));
         let _ = ftp.quit().await;
     });
 }

@@ -333,6 +333,8 @@ pub(super) async fn delete_storage_handler(
     // Rows created since the count (inotify, scan) go with their per-hash
     // data instead of being dropped by the cascade alone.
     crate::storage::purge_storage(&state.db, storage_id).await?;
+    // Objects the storage leaves in its bucket prefix stay (docs/s3-storage.md).
+    crate::storage::s3::forget_client(storage_id);
 
     Ok(message(format!(
         "Storage '{}' deleted successfully",
