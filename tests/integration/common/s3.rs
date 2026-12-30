@@ -30,10 +30,18 @@ pub struct FakeS3 {
     server: tokio::task::JoinHandle<()>,
 }
 
+/// Also deletes the server's storages (rows cascade) from the shared test
+/// DB: left behind, every run would add S3 storages no server answers for,
+/// and the lookups walking every storage would slow down run after run.
 impl Drop for FakeS3 {
     fn drop(&mut self) {
         self.server.abort();
         let _ = std::fs::remove_dir_all(&self.root);
+        // The bucket name is `[a-z0-9-]` only.
+        let sql = format!("DELETE FROM storage WHERE s3_bucket = '{}'", self.bucket);
+        if let Err(e) = super::scratch::execute_blocking(sql) {
+            eprintln!("could not delete the storages of {}: {e}", self.bucket);
+        }
     }
 }
 
