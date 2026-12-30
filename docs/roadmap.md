@@ -137,8 +137,14 @@ Phase 2 is complete.
    `byteburrow ftp`. ADR 0018 stays Proposed until the printer test of
    `docs/ftp-scan.md` passes; FTPS is #128.
 4. #97 **S3 storage backend** — done (ADR 0021, credentials encrypted per ADR 0009 with associated data); ADR stays Proposed until the manual MinIO/Garage test of `docs/s3-storage.md`.
-5. #98 **S3 API export** of a storage (new ADR).
-6. #99 **UPnP/DLNA** media access (new ADR).
+5. ~~#131 **Own S3 client** instead of `object_store`.~~ Done — the
+   workspace crate `s3/` (`byteburrow-s3`: SigV4 checked against AWS's
+   vectors, S3 XML, the `S3Client` trait, HTTP and in-memory clients, one
+   contract suite against both); lifts the 5 GiB cap (UploadPartCopy) and
+   adds `If-None-Match: *` to `put_new` (ADR 0021 amendment 2026-12-30).
+6. #98 **S3 API export** of a storage (new ADR) — next; reuses `s3/`'s
+   `sigv4` and `xml`.
+7. #99 **UPnP/DLNA** media access (new ADR).
 
 ## Backlog (unscheduled)
 

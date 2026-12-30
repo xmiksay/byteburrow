@@ -21,8 +21,9 @@ use crate::storage::{Storage, TMP_PREFIX};
 pub(super) struct Aside {
     /// Storage-relative temp directory, `.byteburrow-upload-ow-{uuid}`.
     root: String,
-    /// Files whose objects were copied to `root` (absent objects skipped).
-    files: Vec<String>,
+    /// Files whose objects were copied to `root` (absent objects skipped),
+    /// with their rows' sizes.
+    files: Vec<(String, i64)>,
     /// Directories whose markers were deleted, parents first.
     dirs: Vec<String>,
 }
@@ -61,10 +62,10 @@ impl Aside {
         format!("{}/{path}", self.root)
     }
 
-    fn backups(&self, client: &Client) -> Vec<object_store::path::Path> {
+    fn backups(&self, client: &Client) -> Vec<String> {
         self.files
             .iter()
-            .map(|f| client.path(&self.backup(f)))
+            .map(|(f, _)| client.key(&self.backup(f)))
             .collect()
     }
 }
@@ -85,9 +86,9 @@ impl Storage {
                 .collect(),
         );
         for file in dest.iter().filter(|d| !d.is_dir()) {
-            let backup = client.path(&aside.backup(&file.path));
-            match copy(client, &client.path(&file.path), &backup).await {
-                Ok(()) => aside.files.push(file.path.clone()),
+            let backup = client.key(&aside.backup(&file.path));
+            match copy(client, &client.key(&file.path), &backup, file.size).await {
+                Ok(()) => aside.files.push((file.path.clone(), file.size)),
                 // A row without its object: nothing to keep.
                 Err(e) if e.kind() == io::ErrorKind::NotFound => {}
                 Err(e) => {
@@ -96,7 +97,7 @@ impl Storage {
                 }
             }
         }
-        let originals = aside.files.iter().map(|f| client.path(f)).collect();
+        let originals = aside.files.iter().map(|(f, _)| client.key(f)).collect();
         let cleared = async {
             delete_all(client, originals).await?;
             for dir in aside.dirs.iter().rev() {
@@ -121,7 +122,7 @@ impl Storage {
             let files = targets
                 .iter()
                 .filter(|(dir, _)| !dir)
-                .map(|(_, p)| client.path(p))
+                .map(|(_, p)| client.key(p))
                 .collect();
             delete_all(client, files).await?;
             for (_, dir) in targets.iter().filter(|(dir, _)| *dir).rev() {
@@ -147,13 +148,9 @@ impl Storage {
             for dir in &aside.dirs {
                 client.put_marker(dir).await?;
             }
-            for file in &aside.files {
-                copy(
-                    client,
-                    &client.path(&aside.backup(file)),
-                    &client.path(file),
-                )
-                .await?;
+            for (file, size) in &aside.files {
+                let backup = client.key(&aside.backup(file));
+                copy(client, &backup, &client.key(file), *size).await?;
             }
             io::Result::Ok(())
         }

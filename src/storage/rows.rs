@@ -128,6 +128,7 @@ pub(crate) struct Deleted {
     /// `file`, `directory` or `symlink`.
     pub kind: String,
     pub hash: Option<Vec<u8>>,
+    pub size: i64,
 }
 
 impl Deleted {
@@ -338,7 +339,7 @@ impl Storage {
             DbBackend::Postgres,
             "DELETE FROM entry WHERE storage_id = $1 \
                  AND (path = $2 OR path LIKE $3 ESCAPE '\\') \
-             RETURNING id, path, entry_type::text AS kind, hash",
+             RETURNING id, path, entry_type::text AS kind, hash, size",
             [
                 self.model.id.into(),
                 path.into(),

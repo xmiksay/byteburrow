@@ -10,8 +10,6 @@
 
 use axum::body::{Body, Bytes};
 use futures_util::{Stream, StreamExt, TryStreamExt};
-use object_store::path::Path as ObjectPath;
-use object_store::{ObjectStore, ObjectStoreExt, PutPayload};
 use std::collections::HashMap;
 use std::io;
 use std::path::PathBuf;
@@ -20,7 +18,7 @@ use std::time::{Duration, Instant, SystemTime};
 use uuid::Uuid;
 
 use super::chunk_dir::{Chunk, TOTAL_LENGTH, dir_prefix, spellings, valid_chunk};
-use crate::storage::s3::{Client, delete_all, io_err, stage};
+use crate::storage::s3::{Client, delete_all, stage};
 use crate::storage::{Storage, is_stale};
 
 /// The object whose `Last-Modified` dates the upload directory.
@@ -65,17 +63,17 @@ impl S3Dir {
         self.storage.s3_client()
     }
 
-    fn key(&self, name: &str) -> io::Result<ObjectPath> {
-        Ok(self.client()?.path(&format!("{}/{name}", self.rel)))
+    fn key(&self, name: &str) -> io::Result<String> {
+        Ok(self.client()?.key(&format!("{}/{name}", self.rel)))
     }
 
     /// When the directory was created or last touched; `None` when it does
     /// not exist.
     pub async fn modified(&self) -> Option<SystemTime> {
         let client = self.client().ok()?;
-        match client.store().head(&self.key(CREATED).ok()?).await {
-            Ok(meta) => Some(meta.last_modified.into()),
-            Err(object_store::Error::NotFound { .. }) => None,
+        match client.s3().head_object(&self.key(CREATED).ok()?).await {
+            Ok(meta) => Some(meta.last_modified),
+            Err(e) if e.is_not_found() => None,
             Err(e) => {
                 mark_unreachable(self.storage.model.id, &e);
                 None
@@ -96,24 +94,22 @@ impl S3Dir {
 
     async fn put_small(&self, name: &str, data: Bytes) -> io::Result<()> {
         let client = self.client()?;
-        client
-            .store()
-            .put(&self.key(name)?, PutPayload::from(data))
-            .await
-            .map(drop)
-            .map_err(io_err)
+        Ok(client
+            .s3()
+            .put_object(&self.key(name)?, data, false)
+            .await?)
     }
 
     /// The complete chunks, in number order.
     pub async fn chunks(&self) -> io::Result<Vec<Chunk>> {
         let client = self.client()?;
-        let mut listing = client.store().list(Some(&client.path(&self.rel)));
+        let listing = byteburrow_s3::list_all(client.s3(), &client.dir_prefix(&self.rel)).await?;
         let mut out = Vec::new();
-        while let Some(meta) = listing.next().await {
-            let meta = meta.map_err(io_err)?;
-            let Some(name) = meta.location.filename().map(str::to_string) else {
+        for meta in listing {
+            let Some((_, name)) = meta.key.rsplit_once('/') else {
                 continue;
             };
+            let name = name.to_string();
             let Ok(number) = name.parse::<u64>() else {
                 continue;
             };
@@ -122,7 +118,7 @@ impl S3Dir {
                     number,
                     name,
                     size: meta.size,
-                    modified: meta.last_modified.into(),
+                    modified: meta.last_modified,
                     path: PathBuf::new(),
                 });
             }
@@ -136,7 +132,7 @@ impl S3Dir {
     /// touched so an upload still receiving chunks is never swept.
     pub async fn write_chunk(&self, name: &str, body: Body, limit: u64) -> io::Result<u64> {
         let client = self.client()?;
-        let staged = stage(
+        let mut staged = stage(
             client,
             self.key(name)?,
             Box::pin(body.into_data_stream()),
@@ -144,7 +140,7 @@ impl S3Dir {
         )
         .await?;
         let written = staged.size;
-        staged.finish(client).await?;
+        staged.finish(client, false).await?;
         let number = name.parse::<u64>().map_err(io::Error::other)?;
         let others = spellings(number)
             .filter(|s| s != name)
@@ -163,11 +159,11 @@ impl S3Dir {
     pub async fn total(&self) -> Option<u64> {
         let client = self.client().ok()?;
         let got = client
-            .store()
-            .get(&self.key(TOTAL_LENGTH).ok()?)
+            .s3()
+            .get_object(&self.key(TOTAL_LENGTH).ok()?, None)
             .await
             .ok()?;
-        let bytes = got.bytes().await.ok()?;
+        let bytes = byteburrow_s3::collect(got.body).await.ok()?;
         std::str::from_utf8(&bytes).ok()?.trim().parse().ok()
     }
 
@@ -182,12 +178,8 @@ impl S3Dir {
                 let dir = dir.clone();
                 async move {
                     let client = dir.client()?;
-                    let got = client
-                        .store()
-                        .get(&dir.key(&c.name)?)
-                        .await
-                        .map_err(io_err)?;
-                    Ok::<_, io::Error>(got.into_stream().map_err(io_err))
+                    let got = client.s3().get_object(&dir.key(&c.name)?, None).await?;
+                    Ok::<_, io::Error>(got.body.map_err(io::Error::from))
                 }
             })
             .try_flatten()
@@ -196,13 +188,11 @@ impl S3Dir {
     /// Delete every object of the directory.
     pub async fn remove(&self) -> io::Result<()> {
         let client = self.client()?;
-        let keys: Vec<ObjectPath> = client
-            .store()
-            .list(Some(&client.path(&self.rel)))
-            .map_ok(|m| m.location)
-            .try_collect()
-            .await
-            .map_err(io_err)?;
+        let keys: Vec<String> = byteburrow_s3::list_all(client.s3(), &client.dir_prefix(&self.rel))
+            .await?
+            .into_iter()
+            .map(|m| m.key)
+            .collect();
         delete_all(client, keys).await
     }
 }
@@ -210,22 +200,16 @@ impl S3Dir {
 /// The upload directory names directly under the storage root.
 async fn dirs(storage: &Storage) -> io::Result<Vec<String>> {
     let client = storage.s3_client()?;
-    let listed = match client
-        .store()
-        .list_with_delimiter(Some(&client.path("")))
-        .await
-    {
+    let listed = match byteburrow_s3::list_dirs(client.s3(), &client.dir_prefix("")).await {
         Ok(listed) => listed,
         Err(e) => {
             mark_unreachable(storage.model.id, &e);
-            return Err(io_err(e));
+            return Err(e.into());
         }
     };
     let prefix = dir_prefix();
     Ok(listed
-        .common_prefixes
-        .iter()
-        .filter_map(|p| p.filename().map(str::to_string))
+        .into_iter()
         .filter(|name| name.starts_with(&prefix))
         .collect())
 }

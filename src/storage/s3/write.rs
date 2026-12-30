@@ -10,7 +10,7 @@ use sea_orm::{
 };
 use std::io;
 
-use super::{MAX_OBJECT, Staged, delete_all, stage};
+use super::{Staged, delete_all, stage};
 use crate::entity::entry::{self, EntryType};
 use crate::job::queue;
 use crate::storage::gc::{gc_hashes, remove_thumbnails};
@@ -39,8 +39,9 @@ pub(super) fn now() -> DateTime<Utc> {
 impl Storage {
     /// [`Storage::put`] / `put_new` of an S3 storage: the body is staged
     /// (multipart upload, hashed while streaming), then the rows are written
-    /// and the upload completed in one transaction. A body is capped at
-    /// [`MAX_OBJECT`] (5 GiB) whatever `max_bytes` allows.
+    /// and the upload completed in one transaction. `put_new` (`!replace`)
+    /// completes it with `If-None-Match: *` besides the path lock; a 412 (an
+    /// object no row claims) is logged and replaced by `Staged::commit`.
     pub(crate) async fn s3_write_file<S, B, E>(
         &self,
         db: &DatabaseConnection,
@@ -70,8 +71,7 @@ impl Storage {
         }
         self.s3_require_dirs(db, &rel).await?;
         let client = self.s3_client()?;
-        let max_bytes = max_bytes.min(MAX_OBJECT);
-        let staged = stage(client, client.path(&rel), body, max_bytes).await?;
+        let staged = stage(client, client.key(&rel), body, max_bytes).await?;
         self.detached(db, |s, db| async move {
             s.s3_commit_put(&db, &rel, staged, replace).await
         })
@@ -82,7 +82,7 @@ impl Storage {
         &self,
         db: &DatabaseConnection,
         rel: &str,
-        staged: Staged,
+        mut staged: Staged,
         replace: bool,
     ) -> Result<entry::Model, WriteError> {
         let content_type = detect(rel, &staged.header);
@@ -131,7 +131,7 @@ impl Storage {
         // (ADR 0021 Consequences: no scan repairs it).
         let client = self.s3_client()?;
         self.s3_markers(&created).await?;
-        staged.finish(client).await?;
+        staged.commit(client, replace).await?;
         txn.commit().await?;
         remove_thumbnails(db, &orphans).await;
         queue::wake();
@@ -265,7 +265,7 @@ impl Storage {
         let files = gone
             .clone()
             .filter(|(dir, _)| !dir)
-            .map(|(_, p)| client.path(p))
+            .map(|(_, p)| client.key(p))
             .collect();
         delete_all(client, files).await?;
         // Deepest first: a store backed by directories removes empty ones.

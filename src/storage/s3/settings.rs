@@ -39,7 +39,7 @@ impl S3Settings {
             .strip_prefix("http://")
             .or_else(|| lower.strip_prefix("https://"))
             .ok_or("endpoint must be an http:// or https:// URL")?;
-        let parsed = reqwest::Url::parse(&self.endpoint).map_err(|_| "endpoint is not a URL")?;
+        let parsed = url::Url::parse(&self.endpoint).map_err(|_| "endpoint is not a URL")?;
         if rest.is_empty()
             || parsed.host_str().is_none_or(str::is_empty)
             || parsed.query().is_some()

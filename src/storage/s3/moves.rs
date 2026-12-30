@@ -232,7 +232,7 @@ impl Storage {
             let dst = moved(&row.path, from, to);
             match row.entry_type {
                 EntryType::File => {
-                    copy(client, &client.path(&row.path), &client.path(&dst)).await?
+                    copy(client, &client.key(&row.path), &client.key(&dst), row.size).await?
                 }
                 EntryType::Directory => client.put_marker(&dst).await?,
                 EntryType::Symlink => {}

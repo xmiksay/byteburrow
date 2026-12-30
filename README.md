@@ -83,6 +83,7 @@ Common commands are wrapped in the root `Makefile` (`make help` for the full lis
 | `make build-musl` / `make build-armv7` | Static x86_64 / ARMv7 (Turris Omnia) musl release binary via `cross` (docker), frontend embedded |
 | `make cross-build TARGET=<triple>` | The same for any target, using an already built `frontend/dist` |
 | `make worker-build` / `make worker-run` / `make worker-test` | Build (release) / run (debug) / unit-test the processing worker `byteburrow-worker` (`worker/`) |
+| `make s3-test` | Unit + contract tests of the S3 client crate `byteburrow-s3` (`s3/`) |
 | `make build-worker-musl` / `make cross-build-worker TARGET=<triple>` | Static worker binary via `cross` (x86_64 musl by default) |
 | `make clean` | Remove build artifacts |
 
@@ -218,6 +219,7 @@ The system is designed with a clear separation of concerns:
 - **`src/entity/`**: Database models and shared types.
 - **`src/job/`**: durable task queue and core's background runner — hashing, reverse geocoding, face re-match and clustering, and EXIF extraction while no worker is connected.
 - **`src/face/`**: faces on pgvector — storing worker results, SQL matching, re-match, unknown-face clustering (ADR 0020).
+- **`s3/`**: the S3 client crate (`byteburrow-s3`: SigV4, S3 XML, the `S3Client` trait with an HTTP client on hyper + rustls and an in-memory one, one contract suite against both); core's S3 storages use it (#131).
 - **`worker/`**: the processing worker crate (`byteburrow-worker`: EXIF, thumbnails, faces with YuNet + SFace on tract); its `api` feature (worker contract + EXIF extraction) is shared with core.
 - **`frontend/src/components/`**: Vue components (FileExplorer, FileViewer, UserSelect, etc.), with the pieces of larger views in `explorer/`, `viewer/`, `share/`, `photos/` and `layout/`; logic shared between views lives in `frontend/src/composables/`.
 

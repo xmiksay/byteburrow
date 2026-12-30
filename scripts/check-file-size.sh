@@ -1,7 +1,7 @@
 #!/bin/sh
 # Fail when a production source file exceeds the line cap (#91).
 #
-# Checked: Rust under src/ and worker/src/ and the frontend under
+# Checked: Rust under src/, worker/src/ and s3/src/ and the frontend under
 # frontend/src/ (.vue, .ts, .js, .css). Exempt, by rule:
 #   - generated code: frontend/src/api/schema.d.ts
 #   - DB migrations: src/migration/
@@ -26,7 +26,7 @@ fail=0
 
 files=$(
 	{
-		find src worker/src -type f -name '*.rs' \
+		find src worker/src s3/src -type f -name '*.rs' \
 			-not -path 'src/migration/*' -not -name 'tests.rs' -not -name '*_tests.rs'
 		find frontend/src -type f \( -name '*.vue' -o -name '*.ts' -o -name '*.js' -o -name '*.css' \) \
 			-not -path 'frontend/src/api/schema.d.ts' -not -name '*.spec.ts' -not -name '*.test.ts'

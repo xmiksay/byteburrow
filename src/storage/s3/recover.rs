@@ -8,17 +8,14 @@
 //! Anything else — the move committed after all, or the file was written
 //! again since — is left where it is and logged (docs/s3-storage.md).
 
-use futures_util::{StreamExt, TryStreamExt};
-use object_store::path::Path as ObjectPath;
-use object_store::{ObjectStore, ObjectStoreExt};
-use percent_encoding::percent_decode_str;
+use futures_util::StreamExt;
 use sea_orm::{ColumnTrait, DatabaseConnection, EntityTrait, QueryFilter, TransactionTrait};
 use sha2::{Digest, Sha256};
 use std::io;
 
 use super::aside::in_use;
 use super::upload::copy;
-use super::{Client, delete_all, io_err};
+use super::{Client, delete_all};
 use crate::entity::storage::{self, StorageBackend};
 use crate::storage::rows::{lock_path_row, parent_of};
 use crate::storage::write::WriteError;
@@ -49,19 +46,12 @@ pub fn spawn_recover(db: DatabaseConnection) {
     });
 }
 
-/// The storage path `location` names below set-aside root `base`, decoded
-/// (`object_store` percent-encodes some characters of each segment).
-fn original_path(base: &ObjectPath, location: &ObjectPath) -> Option<String> {
-    let parts: Option<Vec<String>> = location
-        .prefix_match(base)?
-        .map(|p| {
-            percent_decode_str(p.as_ref())
-                .decode_utf8()
-                .ok()
-                .map(|s| s.into_owned())
-        })
-        .collect();
-    parts.filter(|p| !p.is_empty()).map(|p| p.join("/"))
+/// The storage path key `key` names below the set-aside root whose
+/// listing prefix is `base` (`<root key>/`); `None` for anything else
+/// (another prefix, a marker).
+fn original_path(base: &str, key: &str) -> Option<String> {
+    let rel = key.strip_prefix(base)?;
+    (!rel.is_empty() && !rel.ends_with('/')).then(|| rel.to_string())
 }
 
 impl Storage {
@@ -69,16 +59,10 @@ impl Storage {
     /// many objects were restored.
     pub async fn s3_recover_asides(&self, db: &DatabaseConnection) -> io::Result<usize> {
         let client = self.s3_client()?;
-        let listed = client
-            .store()
-            .list_with_delimiter(Some(&client.path("")))
-            .await
-            .map_err(io_err)?;
+        let listed = byteburrow_s3::list_dirs(client.s3(), &client.dir_prefix("")).await?;
         let prefix = format!("{TMP_PREFIX}ow-");
         let roots: Vec<String> = listed
-            .common_prefixes
-            .iter()
-            .filter_map(|p| p.filename().map(str::to_string))
+            .into_iter()
             .filter(|name| name.starts_with(&prefix) && !in_use(name))
             .collect();
         let mut restored = 0;
@@ -94,18 +78,16 @@ impl Storage {
         client: &Client,
         root: &str,
     ) -> io::Result<usize> {
-        let base = client.path(root);
-        let objects: Vec<ObjectPath> = client
-            .store()
-            .list(Some(&base))
-            .map_ok(|m| m.location)
-            .try_collect()
-            .await
-            .map_err(io_err)?;
+        let base = client.dir_prefix(root);
+        let objects: Vec<String> = byteburrow_s3::list_all(client.s3(), &base)
+            .await?
+            .into_iter()
+            .map(|m| m.key)
+            .collect();
         let (mut restored, mut kept) = (0, 0);
         for location in objects {
             let rel = original_path(&base, &location)
-                .filter(|rel| client.path(&format!("{root}/{rel}")) == location);
+                .filter(|rel| client.key(&format!("{root}/{rel}")) == location);
             let done = match rel {
                 Some(rel) => self
                     .s3_restore_one(db, client, &location, &rel)
@@ -140,7 +122,7 @@ impl Storage {
         &self,
         db: &DatabaseConnection,
         client: &Client,
-        backup: &ObjectPath,
+        backup: &str,
         rel: &str,
     ) -> Result<bool, WriteError> {
         let txn = db.begin().await?;
@@ -155,20 +137,19 @@ impl Storage {
             client.put_marker(dir).await?;
             at = parent_of(dir);
         }
-        copy(client, backup, &client.path(rel)).await?;
+        copy(client, backup, &client.key(rel), row.size).await?;
         txn.commit().await?;
-        delete_all(client, vec![backup.clone()]).await?;
+        delete_all(client, vec![backup.to_string()]).await?;
         Ok(true)
     }
 }
 
 /// SHA-256 of the object at `location`.
-async fn hash_of(client: &Client, location: &ObjectPath) -> io::Result<[u8; 32]> {
-    let got = client.store().get(location).await.map_err(io_err)?;
-    let mut stream = got.into_stream();
+async fn hash_of(client: &Client, key: &str) -> io::Result<[u8; 32]> {
+    let mut stream = client.s3().get_object(key, None).await?.body;
     let mut hasher = Sha256::new();
     while let Some(chunk) = stream.next().await {
-        hasher.update(chunk.map_err(io_err)?);
+        hasher.update(chunk?);
     }
     Ok(hasher.finalize().into())
 }
@@ -179,11 +160,11 @@ mod tests {
 
     #[test]
     fn backup_keys_map_back_to_their_storage_path() {
-        let base = ObjectPath::from_iter(["pre", ".byteburrow-upload-ow-1"]);
-        let key = ObjectPath::from_iter(["pre", ".byteburrow-upload-ow-1", "a b", "100%.txt"]);
-        assert_eq!(original_path(&base, &key).as_deref(), Some("a b/100%.txt"));
-        assert_eq!(original_path(&base, &base), None);
-        let other = ObjectPath::from_iter(["pre", "x"]);
-        assert_eq!(original_path(&base, &other), None);
+        let base = "pre/.byteburrow-upload-ow-1/";
+        let key = "pre/.byteburrow-upload-ow-1/a b/100%.txt";
+        assert_eq!(original_path(base, key).as_deref(), Some("a b/100%.txt"));
+        assert_eq!(original_path(base, base), None);
+        assert_eq!(original_path(base, "pre/.byteburrow-upload-ow-1/d/"), None);
+        assert_eq!(original_path(base, "pre/x"), None);
     }
 }

@@ -1,16 +1,12 @@
-//! An in-process fake S3 server (`s3s` + `s3s-fs`, ADR 0021) for the S3
-//! backend suites: one per test, on a free local port, rooted in a fresh
-//! directory next to the test binary (never `/tmp`), with SigV4 checked
-//! against one access key. `s3s-fs` keeps each object as a file under
+//! An in-process fake S3 server (`byteburrow_s3::fake`: `s3s` + `s3s-fs`,
+//! ADR 0021) for the S3 backend suites: one per test, on a free local port,
+//! rooted in a fresh directory next to the test binary (never `/tmp`), with
+//! SigV4 checked against one access key. `s3s-fs` keeps each object as a file under
 //! `<root>/<bucket>/` and in-flight multipart uploads as `.upload_id-*`
 //! files in `<root>`, which the tests inspect.
 
 use byteburrow::entity::{storage, user};
 use byteburrow::storage::s3::S3Settings;
-use hyper_util::rt::{TokioExecutor, TokioIo};
-use hyper_util::server::conn::auto::Builder as ConnBuilder;
-use s3s::auth::SimpleAuth;
-use s3s::service::S3ServiceBuilder;
 use sea_orm::{ActiveModelTrait, DatabaseConnection, Set};
 use secrecy::SecretString;
 use std::path::{Path, PathBuf};
@@ -54,29 +50,9 @@ impl FakeS3 {
             .with_file_name(format!("integration-s3-{id}"));
         let bucket = format!("photos-{id}");
         std::fs::create_dir_all(root.join(&bucket)).expect("bucket dir");
-        let fs = s3s_fs::FileSystem::new(&root).expect("s3s-fs root");
-        let mut builder = S3ServiceBuilder::new(fs);
-        builder.set_auth(SimpleAuth::from_single(ACCESS_KEY, SECRET_KEY));
-        let service = builder.build();
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
-            .await
-            .expect("bind fake S3");
-        let addr = listener.local_addr().expect("addr");
-        let server = tokio::spawn(async move {
-            loop {
-                let Ok((socket, _)) = listener.accept().await else {
-                    continue;
-                };
-                let service = service.clone();
-                tokio::spawn(async move {
-                    let _ = ConnBuilder::new(TokioExecutor::new())
-                        .serve_connection(TokioIo::new(socket), service)
-                        .await;
-                });
-            }
-        });
+        let (endpoint, server) = byteburrow_s3::fake::serve(&root, ACCESS_KEY, SECRET_KEY).await;
         Self {
-            endpoint: format!("http://{addr}"),
+            endpoint,
             bucket,
             root,
             server,

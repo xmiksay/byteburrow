@@ -3,13 +3,11 @@
 
 use chrono::{DateTime, Utc};
 use futures_util::{StreamExt, TryStreamExt};
-use object_store::{GetOptions, GetRange, ObjectStore};
 use sea_orm::{ColumnTrait, EntityTrait, QueryFilter};
 use std::io;
 use std::ops::Range;
 use std::path::PathBuf;
 
-use super::client::io_err;
 use crate::entity::entry::{self, EntryType};
 use crate::storage::read::{ByteStream, ObjectStat, etag};
 use crate::storage::rows::{find_row, norm};
@@ -138,22 +136,17 @@ impl Storage {
     /// `GET` of `range` (not empty) of the object of storage path `rel`.
     async fn s3_get(&self, rel: &str, range: Range<u64>) -> io::Result<ByteStream> {
         let client = self.s3_client()?;
-        let options = GetOptions {
-            range: Some(GetRange::Bounded(range.clone())),
-            ..Default::default()
-        };
         let result = client
-            .store()
-            .get_opts(&client.path(rel), options)
-            .await
-            .map_err(io_err)?;
-        if result.meta.size < range.end {
+            .s3()
+            .get_object(&client.key(rel), Some(range.clone()))
+            .await?;
+        if result.size < range.end {
             return Err(io::Error::new(
                 io::ErrorKind::UnexpectedEof,
                 "object shorter than its entry",
             ));
         }
-        Ok(result.into_stream().map_err(io_err).boxed())
+        Ok(result.body.map_err(io::Error::from).boxed())
     }
 
     /// At most `max` leading bytes of the `size`-byte object of `rel`

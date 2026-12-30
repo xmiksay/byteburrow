@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = [".", "worker"]
+members = [".", "worker", "s3"]
 
 [package]
 name = "byteburrow"
@@ -72,14 +72,9 @@ tokio-util = { version = "0.7", features = ["io"] }
 libunftp = { version = "0.27.2", default-features = false, features = ["ring"] }
 unftp-core = "0.1.3"
 async-trait = "0.1"
-# The S3 storage backend (#97, ADR 0021): object_store's S3 client without
-# its `aws` feature, which would pull aws-lc-rs (a C build) — `aws-base` +
-# `ring` for SigV4, reqwest with rustls but no bundled provider (ring is
-# installed as the process default before the client is built).
-object_store = { version = "0.14.3", default-features = false, features = ["aws-base", "reqwest", "ring"] }
-reqwest = { version = "0.13", default-features = false, features = ["rustls-no-provider", "http2"] }
-rustls = { version = "0.23", default-features = false, features = ["ring", "std"] }
-http = "1"
+# The S3 storage backend (#97, ADR 0021): our own client (#131).
+byteburrow-s3 = { path = "s3" }
+url = "2"
 
 [dev-dependencies]
 # The in-process worker of the round-trip tests (#118) and the EXIF fixture
@@ -89,10 +84,9 @@ kamadak-exif = { workspace = true }
 tokio-tungstenite = "0.29"
 # The FTP client of the FTP drop tests (#96).
 suppaftp = { version = "13.1", features = ["tokio"] }
-# The in-process fake S3 server of the S3 backend tests (#97).
-s3s = "0.17"
-s3s-fs = "0.17"
-hyper-util = { version = "0.1", features = ["server-auto", "http1", "tokio"] }
+# The in-memory S3 client of the S3 unit tests and the in-process fake S3
+# server (`s3s` + `s3s-fs`) of the S3 backend tests (#97, #131).
+byteburrow-s3 = { path = "s3", features = ["memory", "fake"] }
 
 # Release builds target the Turris Omnia (#92): one static binary, size and
 # speed over build time. Panics keep unwinding (a panicking request task must
