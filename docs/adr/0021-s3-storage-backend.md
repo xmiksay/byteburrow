@@ -290,8 +290,13 @@ the S3 XML anyway. So:
      HeadObject, DeleteObject, DeleteObjects, CopyObject, multipart
      create/upload part/complete (optionally `If-None-Match: *`)/abort,
      UploadPartCopy, ListObjectsV2 (pagination, prefix, delimiter),
-     HeadBucket; plus `list_all`, `list_dirs`, `delete_many` and `copy`
-     (CopyObject up to 5 GiB, a multipart copy of 1 GiB parts beyond).
+     HeadBucket; plus `list_all`, `list_dirs`, `delete_many`, `copy_sized`
+     (CopyObject up to 5 GiB, a multipart copy of 1 GiB parts beyond; core
+     passes the entry's size) and `copy` (a `HeadObject` for the size
+     first). Listings are asked with `encoding-type=url` and decoded (`+`
+     a space): an XML text loses its leading and trailing whitespace in
+     quick-xml's reader, and a key may end in a space. A truncated listing
+     without a continuation token is an error, not a short listing.
    - `HttpS3` — hyper-util's pooled client over hyper-rustls with the
      `ring` provider (core's; no aws-lc-rs from this crate), trusting the
      system CA store (`rustls-native-certs`, as `rustls-platform-verifier`
@@ -302,12 +307,21 @@ the S3 XML anyway. So:
      `PutObject`s now. Request bodies are in memory (an upload goes part
      by part, each part hashed for SigV4); answers stream. Timeouts: 10 s
      connect, the answer's head within 60 s + 1 s per 16 KiB sent, 60 s
-     between body chunks; a transport error, 429 or 5xx is retried three
-     times (200/400/800 ms) — every request, since every body is in
-     memory. An `<Error>` in a 200 answer (CopyObject, UploadPartCopy,
-     CompleteMultipartUpload) is an error.
+     between body chunks; a transport error, 429, 5xx or `<Error>` in a
+     200 answer (CopyObject, UploadPartCopy, CompleteMultipartUpload) is
+     retried three times (200/400/800 ms) — every request, since every
+     body is in memory. A replay may meet its own effect when only the
+     answer was lost: a conditional `PUT` its own object (412, see 4); a
+     `CompleteMultipartUpload` the finished upload (404 `NoSuchUpload`),
+     taken as success when a `HeadObject` finds the object. A ranged
+     `GET` answered 200 (the range ignored) is an error.
    - `memory::MemoryS3` (feature `memory`) — one bucket in a map, for
-     tests (core's `storage::s3::upload` unit tests use it).
+     tests (core's `storage::s3::upload` unit tests use it); as strict as
+     S3 where core could slip (a part but the last under 5 MiB:
+     `EntityTooSmall`; a completion without parts: 400).
+   - `fake::serve` (feature `fake`) — the in-process `s3s` + `s3s-fs`
+     server of the HTTP tests, here and in core; it URL-encodes listings
+     as AWS does (`s3s-fs` echoes `encoding-type=url` but sends keys raw).
 2. **One contract suite, two targets** (`s3/src/contract_tests.rs`): every
    case runs against `MemoryS3` and against `HttpS3` talking to an
    in-process `s3s` + `s3s-fs` server (which verifies SigV4). No MinIO or
@@ -316,7 +330,11 @@ the S3 XML anyway. So:
    unreachable endpoint.
 3. **The 5 GiB cap is gone.** `copy` copies a larger object with
    `UploadPartCopy`, so `MAX_UPLOAD_BYTES` is the only limit of an S3
-   storage — also for a Nextcloud chunked upload to one.
+   storage — also for a Nextcloud chunked upload to one. S3's own ceiling
+   for an upload is 10 000 parts; at most 64 MiB each (one part is held
+   in memory) that is 625 GiB, so a larger `MAX_UPLOAD_BYTES` is capped
+   there and a larger body refused as too large (413) instead of failing
+   at part 10 001.
 4. **`put_new` completes with `If-None-Match: *`** in addition to the DB
    path lock, which stays the guarantee. Under that lock no row exists, so
    a `412` means an object no entry claims (garbage from a failed cleanup
@@ -324,13 +342,15 @@ the S3 XML anyway. So:
    completion is repeated unconditionally and the key logged (*An S3
    object no entry claims was at the key of a new file*). The staged
    upload survives the `412` (S3 keeps an upload whose conditional
-   completion failed). A retry after a lost answer can also meet its own
-   object and replace it the same way.
+   completion failed; the contract suite completes it again on both
+   targets). A retry after a lost answer can also meet its own object and
+   replace it the same way.
 5. **Behaviour of `src/storage/s3/` unchanged** otherwise; its client
    layer (`client.rs`: the cached client and the key/prefix mapping;
    `upload.rs`, `read.rs`, `recover.rs`, `aside.rs`,
    `web/nextcloud/chunk_s3.rs`) calls the trait. Core's integration suites
-   keep the in-process `s3s-fs` server (`tests/integration/common/s3.rs`):
+   keep the in-process `s3s-fs` server (`tests/integration/common/s3.rs`,
+   on `byteburrow_s3::fake`):
    the doors then exercise the real HTTP path, SigV4 included, and the
    suites inspect the bucket on disk; the suite stays fast (one server per
    test, ~7 s for the 22 S3 tests).

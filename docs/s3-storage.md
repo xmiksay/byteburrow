@@ -46,9 +46,13 @@ rarer cases (ADR 0021):
   mid-move, `serve` restores them at startup ([below](#recovering-set-aside-objects)).
 
 **File size**: `BYTEBURROW__MAX_UPLOAD_BYTES` is the only limit, as on a
-local storage (also for Nextcloud chunked uploads). Moving or copying a file
-over 5 GiB (S3's `CopyObject` limit) copies it server-side in 1 GiB parts
-(`UploadPartCopy`).
+local storage (also for Nextcloud chunked uploads) — up to 625 GiB: an
+upload goes in at most 10 000 parts of at most 64 MiB (what one part may
+hold in memory), so a body over 625 GiB is refused (413) even when
+`MAX_UPLOAD_BYTES` is set higher. Moving or copying a file over 5 GiB
+(S3's `CopyObject` limit) copies it server-side in 1 GiB parts
+(`UploadPartCopy`); moves and copies take the size from the entry, so a
+copy is one request per object.
 
 **Rotating `SECRET_KEY`** makes the stored secret access keys
 undecryptable: the storage stops working, and an edit that keeps the
