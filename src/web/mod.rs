@@ -8,6 +8,7 @@ pub mod entries;
 mod error;
 pub mod face;
 mod frontend;
+pub mod ftp_drop;
 pub mod group;
 pub mod icons;
 pub mod index;
@@ -107,7 +108,12 @@ pub fn routes() -> Router<Arc<AppState>> {
         .route("/health", get(health_handler))
         .route("/version", get(version_handler))
         .route("/ws", get(ws::ws_handler))
-        .nest("/user", user::router().merge(app_password::router()))
+        .nest(
+            "/user",
+            user::router()
+                .merge(app_password::router())
+                .merge(ftp_drop::router()),
+        )
         .nest("/group", group::router())
         .nest("/storage", storage::router())
         .nest("/shares", shares::router())

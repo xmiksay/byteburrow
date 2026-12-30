@@ -3,6 +3,7 @@ pub mod contact;
 pub mod dav_lock;
 pub mod entry;
 pub mod face;
+pub mod ftp_drop;
 pub mod group;
 pub mod group_user;
 pub mod meta;

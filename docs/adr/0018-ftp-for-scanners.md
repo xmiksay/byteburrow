@@ -46,3 +46,139 @@ often speak only plain FTP and sit on the LAN.
   dropping files into one folder.
 - `libunftp` (tokio-based) adds a dependency; it is pure Rust and builds for
   static musl.
+
+## Implementation (#96)
+
+Status stays **Proposed**: the code and the tests below are in, but
+validation waits for the manual test with the target printer
+([`docs/ftp-scan.md`](../ftp-scan.md), "Manual test checklist", RSS
+included).
+
+Decisions taken in the #96 grilling (2026-12-29) refine the decision above:
+
+- **FTPS is out of scope** for now (follow-up #128). Plain FTP is for the
+  LAN only, and the guide says not to forward the port.
+- **Name collisions.** `STOR` onto an existing name is refused with `550`.
+  There is no overwrite and no automatic rename. `RNTO` onto an existing
+  name is refused too.
+- **Management in the SPA and the CLI** (`byteburrow ftp add|list|revoke`).
+
+How the code realizes each decision:
+
+1. **Inside core on `libunftp`** (`src/ftp/`, `libunftp` 0.27 with
+   `default-features = false, features = ["ring"]`). That leaves out
+   Prometheus and proxy-protocol. `ring` is the rustls provider already in
+   the dependency tree, and the remaining dependencies are pure Rust, so
+   the static musl builds need no new C toolchain. Checked with `cross`
+   debug builds of `byteburrow` for `armv7-unknown-linux-musleabihf` and
+   `x86_64-unknown-linux-musl`, both statically linked. The release build
+   (fat LTO, `make build-armv7`) was not run.
+   - `serve` binds `BYTEBURROW__FTP_ADDR` before anything else starts, so a
+     taken port is a startup error. The server then runs as one more arm of
+     `serve`'s `select!`.
+   - The storage-backend adapter (`src/ftp/backend.rs`) writes through
+     `Storage::put_new`, `mkdir`, `rename` (`overwrite = false`) and
+     `remove`, which is the single write path (ADR 0011). `put_new` is
+     `put` that never replaces: an entry on disk or as a row is
+     `AlreadyExists`, checked before the body is read and again under the
+     path lock before the move into place. That move is
+     `renameat2(RENAME_NOREPLACE)` (`temp::rename_noreplace`), so a file
+     created at the name outside ByteBurrow (another process, Samba) since
+     the check is refused, never replaced; a file system without the flag
+     (EINVAL, e.g. vfat) falls back to check + rename.
+   - Uploads are streamed in 64 KiB chunks (`ReaderStream`) and hashed
+     while they are written.
+   - Passive mode only (libunftp's default; active mode would let a client
+     point the server at any address). The port range is
+     `BYTEBURROW__FTP_PASSIVE_PORTS` (default `50000-50009`), and
+     `BYTEBURROW__FTP_PASSIVE_HOST` optionally sets the announced address.
+2. **Drops** (`src/ftp/credential.rs`, table `ftp_drop`, migration
+   `m20261229_000009_ftp_drop`):
+   - Each drop has its own table, so the credential is never looked up by
+     Basic, DAV, the API, Nextcloud or workers, and the FTP authenticator
+     looks up nothing else.
+   - The drop's unique lowercase **name is the FTP username**:
+     `[a-z0-9][a-z0-9._-]{0,31}`, which fits short printer fields.
+   - The password is 24 random alphanumerics (~143 bits). It has no prefix,
+     because printers often cap the field length. Only its keyed hash
+     (`Auth::hash_token`) is stored, so a login is one indexed lookup.
+   - The owner must be able to write the folder. This is checked at create,
+     at every login and before every FTP command (`credential::authorize`),
+     so a revoked drop, a disabled owner or a share turned read-only stops
+     even an open session.
+   - Permissions:
+     - `STOR`/`STOU`/`MKD` work below the folder.
+     - `CWD`, `LIST`, `NLST`, `MLSD`, `SIZE` and `MDTM` work inside it.
+     - `DELE` and `RNFR`/`RNTO` work only on paths in the session's upload
+       set, and only while the path still holds that upload: the same
+       `entry` row (id and hash) and a plain file of its size on disk —
+       anything written over it since (WebDAV, REST, outside ByteBurrow,
+       even a directory) is refused. libunftp builds a new user object per
+       login, so the set (`DropSession`) is per session. `RNFR` is refused
+       at once through `symlink_metadata`. `RNTO` is `Storage::rename`
+       without overwrite, whose final move is `renameat2(RENAME_NOREPLACE)`
+       like `put_new`'s, so a name created outside ByteBurrow meanwhile is
+       never replaced.
+     - `RETR`, `SITE MD5`, `RMD` and resumes are refused. `APPE` never
+       extends a file: libunftp starts it at the file's size, which the
+       backend refuses; to a new name it starts at 0 and is a plain `STOR`.
+     - A login without `PASS` counts as a failed one.
+   - Paths are rooted at the folder. A `..` above it, a control character,
+     a backslash or any symlink component is refused, and symlinks are not
+     listed.
+   - Management:
+     - SPA: *FTP Drops* in the user menu (`/ftp-drops`, `FtpDrops.vue` +
+       `useFtpDrops`): create (name, storage, folder; the password shown
+       once with copy), list (storage, folder, created, last used) and
+       revoke after a confirm.
+     - REST: `GET`/`POST /api/user/me/ftp-drops` and
+       `DELETE /api/user/me/ftp-drops/{id}`. These need a session, are
+       owner-scoped (admins included) and return the password only in the
+       create response.
+     - CLI: `byteburrow ftp add <name> --user --storage --folder`,
+       `ftp list`, and `ftp revoke <name|id>`, which asks for confirmation
+       or `--yes`.
+3. **Off by default.** FTP stays off until `BYTEBURROW__FTP_ADDR` is set.
+   There is no FTPS (see above).
+4. **Rate limiting.** Failed logins (unknown name or wrong password) are
+   recorded in the ADR 0013 limiter (`auth_failure_limiter`), in the
+   buckets `ip:<addr>` and `ftp:<name>`. The name bucket is per drop, not
+   the accounts' `user:<name>`: drop names and usernames are separate
+   namespaces, so failures against a drop named like an account never lock
+   that account's web, Basic or DAV login, and the reverse. While either
+   bucket is full, every login from that IP or for that name is refused
+   with `530`, a correct one included.
+
+Validated in code by:
+
+- `tests/integration/ftp_drop_integration.rs`. A real FTP client
+  (`suppaftp`) runs against the in-process server on an ephemeral port. It
+  covers:
+  - STOR with hash and queued tasks, MKD and multi-file uploads, and the
+    folder-only listing;
+  - `550` on collision and on RNTO onto an existing name, and two sessions
+    racing for one new name (exactly one wins, one row, no temp file);
+  - `552` over the upload limit and a data connection reset mid-transfer,
+    both leaving no file, row or temp file;
+  - refused RETR and RMD;
+  - DELE and rename of the session's own upload, and refused DELE and
+    rename of pre-existing files and of another session's uploads;
+  - refused traversal, absolute and symlink escapes (incl. MKD and RNTO);
+  - a 32 MiB streamed upload with its hash.
+- `tests/integration/ftp_drop_access_integration.rs`. It covers:
+  - login with a drop works, while the account password and an app
+    password are refused;
+  - the drop is refused on Basic, Bearer, DAV, the Nextcloud surface and
+    worker routes;
+  - the per-IP and per-drop buckets (and that an account's bucket stays
+    untouched);
+  - a revoked drop, and a share turned read-only, stop open sessions and
+    new logins;
+  - the REST API (create, `409`/`400`/`403`, owner-scoped list and revoke,
+    app password `403`).
+- Unit tests in `src/ftp/` (path mapping, name, folder and password rules,
+  session upload set, error mapping, port range), `src/config/tests.rs` and
+  `src/cli/tests.rs`.
+
+Still to validate by hand: the printer delivering a multi-page scan, and
+flat router RSS during a large upload.

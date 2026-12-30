@@ -23,7 +23,7 @@ use tokio::io::AsyncWriteExt;
 use super::Storage;
 use super::gc::{gc_hashes, remove_thumbnails};
 use super::rows::{NewRow, find_row, lock_path_row, norm, parent_of};
-use super::temp::{TempGuard, is_temp_name, temp_path};
+use super::temp::{TempGuard, is_temp_name, rename_noreplace, temp_path};
 use crate::entity::entry::{self, EntryType};
 use crate::job::queue;
 
@@ -129,11 +129,49 @@ impl Storage {
         B: AsRef<[u8]>,
         E: Into<Box<dyn std::error::Error + Send + Sync>>,
     {
+        self.write_file(db, path, body, max_bytes, true).await
+    }
+
+    /// [`Self::put`] that never replaces anything (FTP drops, ADR 0018): an
+    /// entry at `path` — on disk (a symlink included) or as a row — is
+    /// [`io::ErrorKind::AlreadyExists`], checked before the body is read and
+    /// again under the path lock right before the rename into place.
+    pub async fn put_new<S, B, E>(
+        &self,
+        db: &DatabaseConnection,
+        path: &str,
+        body: S,
+        max_bytes: u64,
+    ) -> Result<entry::Model, WriteError>
+    where
+        S: Stream<Item = Result<B, E>> + Unpin,
+        B: AsRef<[u8]>,
+        E: Into<Box<dyn std::error::Error + Send + Sync>>,
+    {
+        self.write_file(db, path, body, max_bytes, false).await
+    }
+
+    async fn write_file<S, B, E>(
+        &self,
+        db: &DatabaseConnection,
+        path: &str,
+        body: S,
+        max_bytes: u64,
+        replace: bool,
+    ) -> Result<entry::Model, WriteError>
+    where
+        S: Stream<Item = Result<B, E>> + Unpin,
+        B: AsRef<[u8]>,
+        E: Into<Box<dyn std::error::Error + Send + Sync>>,
+    {
         let rel = norm(path);
         if rel.is_empty() || is_temp_name(rel) {
             return Err(invalid("not a writable file path"));
         }
         let full = self.resolve_safe_path_lexical(rel).await?;
+        if !replace && exists_on_disk(&full).await {
+            return Err(already_exists());
+        }
         let dir = full
             .parent()
             .ok_or_else(|| invalid("no parent directory"))?
@@ -151,7 +189,7 @@ impl Storage {
         let hash = write_hashed(tmp.path(), body, max_bytes).await?;
         let rel = rel.to_string();
         self.detached(db, |s, db| async move {
-            s.commit_put(&db, &rel, tmp, &full, hash).await
+            s.commit_put(&db, &rel, tmp, &full, hash, replace).await
         })
         .await
     }
@@ -174,6 +212,7 @@ impl Storage {
         mut tmp: TempGuard,
         full: &Path,
         hash: Vec<u8>,
+        replace: bool,
     ) -> Result<entry::Model, WriteError> {
         let stat = super::entry_stat(&fs::metadata(tmp.path()).await?);
         let header = super::read_prefix(tmp.path(), super::SNIFF_LEN).await?;
@@ -181,6 +220,9 @@ impl Storage {
         let txn = db.begin().await?;
         let parent_id = self.ensure_ancestors(&txn, rel).await?;
         let old = lock_path_row(&txn, self.model.id, rel).await?;
+        if !replace && (old.is_some() || exists_on_disk(full).await) {
+            return Err(already_exists());
+        }
         let stale: Vec<Vec<u8>> = old
             .and_then(|o| o.hash)
             .filter(|h| *h != hash)
@@ -205,7 +247,11 @@ impl Storage {
             .await?;
         let orphans = gc_hashes(&txn, stale).await?;
         queue::enqueue_content(&txn, &hash, content_type).await?;
-        fs::rename(tmp.path(), full).await?;
+        if replace {
+            fs::rename(tmp.path(), full).await?;
+        } else {
+            rename_noreplace(tmp.path(), full).await?;
+        }
         tmp.disarm();
         txn.commit().await?;
         remove_thumbnails(db, &orphans).await;
@@ -329,6 +375,15 @@ impl Storage {
     }
 }
 
+/// Something (a dangling symlink included) is at `full`.
+async fn exists_on_disk(full: &Path) -> bool {
+    fs::symlink_metadata(full).await.is_ok()
+}
+
+fn already_exists() -> WriteError {
+    io::Error::new(io::ErrorKind::AlreadyExists, "destination exists").into()
+}
+
 /// `Ok(None)` for a `NotFound` error.
 fn not_found_as_none<T>(result: io::Result<T>) -> io::Result<Option<T>> {
     match result {
@@ -339,32 +394,5 @@ fn not_found_as_none<T>(result: io::Result<T>) -> io::Result<Option<T>> {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[tokio::test]
-    async fn write_hashed_streams_chunks_and_hashes_them() {
-        let dir = std::env::temp_dir().join(format!("bb_write_hashed_{}", uuid::Uuid::new_v4()));
-        fs::create_dir_all(&dir).await.unwrap();
-        let tmp = dir.join("t");
-        let chunks = || -> Vec<Result<&[u8], io::Error>> { vec![Ok(b"hello "), Ok(b"world")] };
-        let hash = write_hashed(&tmp, futures_util::stream::iter(chunks()), 11)
-            .await
-            .unwrap();
-        assert_eq!(hash, Sha256::digest(b"hello world").to_vec());
-        assert_eq!(fs::read(&tmp).await.unwrap(), b"hello world");
-        // A failing body surfaces as an io error.
-        let bad: Vec<Result<&[u8], io::Error>> = vec![Err(io::Error::other("client gone"))];
-        assert!(
-            write_hashed(&dir.join("u"), futures_util::stream::iter(bad), 11)
-                .await
-                .is_err()
-        );
-        // One byte over the cap is refused as too large.
-        let err = write_hashed(&dir.join("v"), futures_util::stream::iter(chunks()), 10)
-            .await
-            .unwrap_err();
-        assert_eq!(err.kind(), io::ErrorKind::FileTooLarge);
-        fs::remove_dir_all(&dir).await.unwrap();
-    }
-}
+#[path = "write_tests.rs"]
+mod tests;

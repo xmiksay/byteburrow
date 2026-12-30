@@ -1,8 +1,9 @@
 //! The OpenAPI document served at `/api/docs/openapi.json`.
 
 use super::{
-    ErrorResponse, MessageResponse, Page, app_password, entries, face, group, meta::*, photo,
-    share_by_id, share_token, share_token::ShareTokenPaths, shares, storage, tag, user, worker,
+    ErrorResponse, MessageResponse, Page, app_password, entries, face, ftp_drop, group, meta::*,
+    photo, share_by_id, share_token, share_token::ShareTokenPaths, shares, storage, tag, user,
+    worker,
 };
 use utoipa::{
     Modify, OpenApi,
@@ -148,6 +149,7 @@ use utoipa::{
     ),
     nest(
         (path = "/api/user/me", api = app_password::AppPasswordApi),
+        (path = "/api/user/me", api = ftp_drop::FtpDropApi),
         (path = "/api/admin", api = worker::admin::WorkerAdminApi),
     ),
     modifiers(&SecurityAddon, &ShareTokenPaths),

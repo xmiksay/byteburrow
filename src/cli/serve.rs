@@ -1,5 +1,6 @@
 //! `byteburrow serve` (the default command): migrations, then the web
-//! server, the inotify reconciler and the task runner.
+//! server, the inotify reconciler, the task runner and — when
+//! `BYTEBURROW__FTP_ADDR` is set — the FTP drop server.
 
 use crate::{inotify::InotifyHandler, job::TaskRunner, migration::Migrator};
 use anyhow::Context;
@@ -11,7 +12,7 @@ pub async fn run(config: crate::config::Config) -> anyhow::Result<()> {
     tracing_subscriber::registry()
         .with(
             tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| {
-                "byteburrow=debug,tower_http=debug,sea_orm=info,sqlx=warn".into()
+                "byteburrow=debug,tower_http=debug,sea_orm=info,sqlx=warn,libunftp=info".into()
             }),
         )
         .with(tracing_subscriber::fmt::layer())
@@ -62,6 +63,23 @@ pub async fn run(config: crate::config::Config) -> anyhow::Result<()> {
     // Chunked uploads abandoned while the server was down or idle.
     crate::web::nextcloud::chunk_dir::spawn_sweep(db.clone());
 
+    // FTP drops (ADR 0018, #96): bound before anything else starts, so a
+    // taken port is a startup error.
+    let ftp = match config.ftp()? {
+        Some((addr, settings)) => Some((crate::ftp::bind(&addr).await?, settings)),
+        None => None,
+    };
+    let ftp_db = db.clone();
+    let ftp_server = async move {
+        match ftp {
+            Some((listener, settings)) => {
+                let limiter = crate::web::rate_limit::auth_failure_limiter();
+                crate::ftp::serve(listener, settings, ftp_db, limiter).await
+            }
+            None => std::future::pending().await,
+        }
+    };
+
     let notify_reload = Arc::new(tokio::sync::Notify::new());
     let inotify_handler = InotifyHandler::new(db.clone(), notify_reload.clone());
 
@@ -78,8 +96,8 @@ pub async fn run(config: crate::config::Config) -> anyhow::Result<()> {
     .spawn()
     .await?;
 
-    // The main tokio runtime handles only the web server and inotify
-    // watcher, keeping request handling at normal OS priority. Any arm
+    // The main tokio runtime handles only the web server, the inotify
+    // watcher and the FTP server, keeping request handling at normal OS priority. Any arm
     // ending — the runner thread dying included — is a failure, so a
     // supervisor (procd respawn, Restart=on-failure) restarts the server.
     tokio::select! {
@@ -88,6 +106,10 @@ pub async fn run(config: crate::config::Config) -> anyhow::Result<()> {
             anyhow::bail!("task runner exited: {cause}")
         }
         _ = inotify_handler.run() => anyhow::bail!("inotify handler exited"),
+        res = ftp_server => {
+            res.context("FTP server failed")?;
+            anyhow::bail!("FTP server exited")
+        }
         res = crate::web::run(config, db, notify_reload) => {
             res.context("web server failed")?;
             anyhow::bail!("web server exited")

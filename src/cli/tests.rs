@@ -85,6 +85,7 @@ fn every_destructive_command_is_gated_at_the_top() {
         &["migrate", "refresh"],
         &["migrate", "reset"],
         &["worker", "revoke", "gpu-box"],
+        &["ftp", "revoke", "printer"],
     ] {
         assert_eq!(gated(args), Some(false), "{args:?} must be gated");
         let with_yes: Vec<&str> = args.iter().copied().chain(["--yes"]).collect();
@@ -103,6 +104,18 @@ fn every_destructive_command_is_gated_at_the_top() {
         &["photo", "geocode"],
         &["worker", "list"],
         &["worker", "add", "gpu-box"],
+        &["ftp", "list"],
+        &[
+            "ftp",
+            "add",
+            "printer",
+            "--user",
+            "u",
+            "--storage",
+            "s",
+            "--folder",
+            "/scans",
+        ],
     ] {
         assert_eq!(gated(args), None, "{args:?} must not be gated");
     }
@@ -123,6 +136,29 @@ fn worker_subcommands_parse() {
     ));
     // The token is never an argument: `add` takes only the name.
     assert!(parse(&["worker", "add", "n", "--token", "bbwrk_x"]).is_err());
+}
+
+#[test]
+fn ftp_add_takes_owner_storage_and_folder_but_never_a_password() {
+    use super::ftp::FtpCommand;
+    let args = [
+        "ftp",
+        "add",
+        "printer",
+        "--user",
+        "alice",
+        "--storage",
+        "home",
+    ];
+    assert!(parse(&args).is_err(), "--folder is required");
+    let full: Vec<&str> = args.iter().copied().chain(["--folder", "scans"]).collect();
+    assert!(matches!(
+        command(&full),
+        Command::Ftp { command: FtpCommand::Add { name, user, storage, folder } }
+            if name == "printer" && user == "alice" && storage == "home" && folder == "scans"
+    ));
+    let with_password: Vec<&str> = full.iter().copied().chain(["--password", "x"]).collect();
+    assert!(parse(&with_password).is_err());
 }
 
 #[test]

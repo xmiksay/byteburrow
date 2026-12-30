@@ -112,6 +112,17 @@ pub struct Config {
     /// otherwise at least [`MIN_WORKER_GRACE_SECS`].
     #[serde(default = "defaults::worker_grace_secs")]
     pub worker_grace_secs: u64,
+    /// Listen address of the FTP drop server (ADR 0018, #96), e.g.
+    /// `0.0.0.0:2121`; unset or empty = no FTP server ([`Self::ftp`]).
+    #[serde(default)]
+    pub ftp_addr: Option<String>,
+    /// Passive data ports, `FIRST-LAST` (default `50000-50009`).
+    #[serde(default = "defaults::ftp_passive_ports")]
+    pub ftp_passive_ports: String,
+    /// Address announced in `PASV` replies (IPv4 or DNS name); unset = the
+    /// one the client reached the control connection on.
+    #[serde(default)]
+    pub ftp_passive_host: Option<String>,
 }
 
 mod defaults {
@@ -163,6 +174,9 @@ mod defaults {
     }
     pub fn worker_grace_secs() -> u64 {
         120
+    }
+    pub fn ftp_passive_ports() -> String {
+        "50000-50009".to_string()
     }
 }
 
@@ -254,7 +268,37 @@ impl Config {
                 self.worker_grace_secs
             );
         }
+        self.ftp()?;
         Ok(())
+    }
+
+    /// The FTP server's listen address and settings; `None` while
+    /// `ftp_addr` is unset or empty (FTP off).
+    pub fn ftp(&self) -> anyhow::Result<Option<(String, crate::ftp::FtpSettings)>> {
+        let Some(addr) = self
+            .ftp_addr
+            .as_deref()
+            .map(str::trim)
+            .filter(|a| !a.is_empty())
+        else {
+            return Ok(None);
+        };
+        let passive_ports = crate::ftp::parse_port_range(&self.ftp_passive_ports)
+            .context("invalid configuration: ftp_passive_ports")?;
+        let passive_host = self
+            .ftp_passive_host
+            .as_deref()
+            .map(str::trim)
+            .filter(|h| !h.is_empty())
+            .map(str::to_string);
+        Ok(Some((
+            addr.to_string(),
+            crate::ftp::FtpSettings {
+                passive_ports,
+                passive_host,
+                max_upload_bytes: self.max_upload_bytes,
+            },
+        )))
     }
 
     /// The task runner's own pool: one connection per concurrent task plus

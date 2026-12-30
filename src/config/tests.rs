@@ -202,3 +202,38 @@ fn face_settings_take_a_model_extra_models_and_overrides() {
         assert!(Config::from_vars(vars).is_err(), "{key}={value}");
     }
 }
+
+#[test]
+fn ftp_is_off_by_default_and_configured_by_address_ports_and_host() {
+    assert!(config_with(&[]).ftp().expect("valid").is_none());
+    assert!(
+        config_with(&[("BYTEBURROW__FTP_ADDR", " ")])
+            .ftp()
+            .expect("valid")
+            .is_none()
+    );
+    let (addr, settings) = config_with(&[("BYTEBURROW__FTP_ADDR", "0.0.0.0:2121")])
+        .ftp()
+        .expect("valid")
+        .expect("enabled");
+    assert_eq!(addr, "0.0.0.0:2121");
+    assert_eq!(settings.passive_ports, 50000..=50009);
+    assert_eq!(settings.passive_host, None);
+    let (_, settings) = config_with(&[
+        ("BYTEBURROW__FTP_ADDR", "0.0.0.0:2121"),
+        ("BYTEBURROW__FTP_PASSIVE_PORTS", "40000-40003"),
+        ("BYTEBURROW__FTP_PASSIVE_HOST", "192.168.1.1"),
+    ])
+    .ftp()
+    .expect("valid")
+    .expect("enabled");
+    assert_eq!(settings.passive_ports, 40000..=40003);
+    assert_eq!(settings.passive_host.as_deref(), Some("192.168.1.1"));
+    assert!(
+        config_error(&[
+            ("BYTEBURROW__FTP_ADDR", "0.0.0.0:2121"),
+            ("BYTEBURROW__FTP_PASSIVE_PORTS", "50009-50000"),
+        ])
+        .contains("ftp_passive_ports")
+    );
+}

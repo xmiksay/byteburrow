@@ -19,6 +19,8 @@ mod face_cluster_scope_integration;
 mod face_management_integration;
 mod face_matching_integration;
 mod face_worker_integration;
+mod ftp_drop_access_integration;
+mod ftp_drop_integration;
 mod inotify_integration;
 mod job_metadata_integration;
 mod listing_scope_integration;

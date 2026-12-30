@@ -9,7 +9,7 @@ use tokio::fs;
 use super::Storage;
 use super::gc::{gc_hashes, remove_thumbnails};
 use super::rows::{lock_path_row, norm, parent_of};
-use super::temp::is_temp_name;
+use super::temp::{is_temp_name, rename_noreplace};
 use super::write::{WriteError, invalid, remove_fs};
 use crate::entity::entry;
 use crate::job::queue;
@@ -86,7 +86,13 @@ impl Storage {
                 remove_fs(&dst_full).await?;
             }
         }
-        fs::rename(&src_full, &dst_full).await?;
+        if overwrite {
+            fs::rename(&src_full, &dst_full).await?;
+        } else {
+            // Nothing was at `to` under the lock; something created there
+            // outside ByteBurrow since is never replaced (FTP `RNTO`, ADR 0018).
+            rename_noreplace(&src_full, &dst_full).await?;
+        }
         txn.commit().await?;
         remove_thumbnails(db, &orphans).await;
         if row_missing && src_stat.is_dir() {
