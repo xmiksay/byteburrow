@@ -136,7 +136,7 @@ Phase 2 is complete.
    managed in the SPA (*FTP Drops* in the user menu), at `/api/user/me/ftp-drops` and with
    `byteburrow ftp`. ADR 0018 stays Proposed until the printer test of
    `docs/ftp-scan.md` passes; FTPS is #128.
-4. #97 **S3 storage backend** (new ADR; credentials encrypted per ADR 0009).
+4. #97 **S3 storage backend** — done (ADR 0021, credentials encrypted per ADR 0009 with associated data); ADR stays Proposed until the manual MinIO/Garage test of `docs/s3-storage.md`.
 5. #98 **S3 API export** of a storage (new ADR).
 6. #99 **UPnP/DLNA** media access (new ADR).
 
@@ -150,4 +150,3 @@ Phase 2 is complete.
 - Validate a client-supplied `x-request-id` (length/charset).
 - `Auth::hash_password` in `web/user.rs` runs Argon2 on async threads — move to `spawn_blocking`.
 - Bearer app-password failures without a client IP are not counted.
-- AEAD without associated data (bind ciphertext to row/column when S3 credentials arrive).

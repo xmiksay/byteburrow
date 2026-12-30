@@ -1,0 +1,99 @@
+# S3 storages (MinIO, Garage)
+
+A storage can keep its files in a bucket on a self-hosted S3 server instead
+of a local directory (ADR [0021](adr/0021-s3-storage-backend.md), #97). Every
+door — the SPA, raw downloads, the index, public links, WebDAV, the
+Nextcloud app, FTP drops and the processing worker — serves it like a local
+storage. ByteBurrow must be the **only writer** of the bucket prefix: files
+added there by other tools are not picked up (no scan, no inotify).
+
+## What ByteBurrow stores in the bucket
+
+| Storage path | Object key |
+|---|---|
+| file `photos/a.jpg` | `<prefix>/photos/a.jpg` |
+| directory `photos` | empty marker `<prefix>/photos/` |
+| a Nextcloud chunked upload in progress | `<prefix>/.byteburrow-upload-nc-{user}-{id}/…` (swept after 24 h) |
+
+The database is the source of truth for the tree: an object without an
+`entry` row is ignored. A move or copy is a server-side copy per object
+(not atomic); a crash can leave stray objects behind, never a file without
+its bytes.
+
+## Server setup
+
+**Garage** (`garage.toml` with `s3_region = "garage"`, the default region
+ByteBurrow uses):
+
+```sh
+garage bucket create byteburrow
+garage key create byteburrow-key          # prints the key id and secret
+garage bucket allow --read --write --owner byteburrow --key byteburrow-key
+```
+
+**MinIO**:
+
+```sh
+mc alias set nas http://nas.lan:9000 ADMIN PASSWORD
+mc mb nas/byteburrow
+mc admin user add nas byteburrow 'a-long-secret'
+mc admin policy attach nas readwrite --user byteburrow
+```
+
+Incomplete multipart uploads: ByteBurrow aborts its own on every failure,
+but one cut by a crash or power loss stays on the server. Make sure the
+provider cleans those up (MinIO expires stale uploads on its own by
+default; otherwise set an `AbortIncompleteMultipartUpload` lifecycle rule
+or abort them periodically with the provider's tools).
+
+## Creating the storage
+
+- **SPA**: *Storages → New*, backend *S3*: endpoint (`http://nas.lan:3900`),
+  bucket, prefix (optional), region (empty = `garage`), access key id,
+  secret access key.
+- **CLI** (the secret is asked for, or read as one line from stdin):
+
+  ```sh
+  echo "$SECRET" | byteburrow storage add Photos --user alice --group family \
+      --endpoint http://nas.lan:3900 --bucket byteburrow --prefix photos \
+      --access-key-id GK1234…
+  byteburrow storage list
+  ```
+
+Before the storage is saved, ByteBurrow lists one key under the prefix. An
+unreachable endpoint, refused credentials, a wrong region or a missing
+bucket is refused with 422 and the reason. The secret access key is
+encrypted in the database (ADR 0009, bound to the storage row) and never
+shown again; editing the storage keeps it unless a new one is entered.
+Rotating `BYTEBURROW__SECRET_KEY` makes it unreadable — re-enter it.
+
+## Manual test checklist (to move ADR 0021 to Validated)
+
+Run against a real Garage and a real MinIO, the server on the Omnia:
+
+1. Create the storage in the SPA with a wrong secret → 422 "refused the
+   access key …"; wrong bucket → 422 "bucket does not exist"; stopped
+   server → 422 "unreachable". Then with the right settings → created.
+2. Upload a small file and a 1 GiB video in the SPA; download both, seek in
+   the video in the browser (Range); check the objects with `mc ls` /
+   `garage bucket info`.
+3. Create a folder (marker object appears), rename it, move a file into it,
+   copy the folder, delete the copy — the bucket mirrors every step and no
+   old keys remain.
+4. WebDAV: mount the storage (davfs2 or a file manager), copy files in and
+   out, rename a folder.
+5. Nextcloud app: auto-upload photos and a video larger than one chunk to
+   the S3 storage; during the upload `<prefix>/.byteburrow-upload-nc-…`
+   holds the chunks, afterwards it is gone.
+6. FTP: scan to an FTP drop on the S3 storage.
+7. Public link to a folder: index and file download work logged out.
+8. Thumbnails and EXIF appear (worker connected, and once with no worker
+   for core's own EXIF fallback).
+9. **RSS on the Omnia** (`scripts/measure-rss.sh`): while uploading the
+   1 GiB video over WebDAV and while two clients download it, RSS stays
+   within a few tens of MiB above idle (parts of 5 MiB, at most two in
+   flight); note the numbers in `docs/deployment-omnia.md`.
+10. Kill the server mid-upload: no object appears, no row; the bucket's
+    lifecycle rule removes the incomplete upload.
+
+Record the results (date, versions, RSS) in ADR 0021's *Validated by* line.

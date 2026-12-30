@@ -104,3 +104,18 @@ The at-rest encryption is now covered only by the `src/crypto.rs` unit tests
 `decrypt_rejects_wrong_key_tampering_and_plaintext`,
 `pre_upgrade_token_hash_and_ciphertext_still_match`) until the S3 backend
 stores credentials again.
+
+## Amendment (2026-12-30, #97, ADR 0021): associated data
+
+The first column to use the cipher since #87 is
+`storage.s3_secret_access_key`. Ciphertexts are now bound to where they are
+stored: `Keys::encrypt(plaintext, aad)` / `decrypt(stored, aad)` with
+`aad = crypto::column_aad(table, column, row id)`
+(`storage.s3_secret_access_key:{id}`), format **`v2:`** + base64(nonce ‖
+ciphertext). A ciphertext copied to another row or read as another column
+fails to authenticate. `v1:` (no associated data) is no longer accepted —
+no column held one. Covered by `src/crypto.rs`
+(`ciphertext_is_bound_to_row_and_column`, `v1_ciphertext_is_refused`,
+`golden_token_hash_and_ciphertext_still_match`),
+`src/storage/s3/settings.rs` (`stored_secret_round_trips_only_on_its_own_row`)
+and `tests/integration/s3_admin_integration.rs`.

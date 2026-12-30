@@ -26,7 +26,7 @@ A modern, high-performance personal cloud storage and file management system bui
 - **Robust Auth**: Secure authentication system using Bearer tokens and JWT-like functionality.
 - **Role-Based Access**: Granular permissions with separate logic for Admin and regular users.
 - **User & Group Management**: Comprehensive tools for managing users and organizational groups.
-- **Storage Administration**: Define and manage multiple storage locations with specific owner/group defaults.
+- **Storage Administration**: Define and manage multiple storage locations with specific owner/group defaults — local directories or S3 buckets on a self-hosted MinIO/Garage (connection checked on create, secret stored encrypted; see [docs/s3-storage.md](docs/s3-storage.md)).
 
 ### 🧠 Photo Metadata
 New and changed photos are processed in the background:
@@ -202,7 +202,7 @@ All endpoints are grouped by resource tags:
 | `user` | User management (login, CRUD, password change, per-device app passwords) |
 | `group` | Group management (CRUD) |
 | `tag` | Tag management (CRUD) |
-| `storage` | Storage CRUD |
+| `storage` | Storage CRUD (local or S3) |
 | `file` | File content operations (view, download, update) |
 | `entry` | Entry management (create, rename, remove, list directory) |
 | `share` | Sharing (create, list, update, delete, share-based file access) |
@@ -214,7 +214,7 @@ All endpoints are grouped by resource tags:
 
 The system is designed with a clear separation of concerns:
 - **`src/web/`**: Axum routers and handlers for users, groups, and storage.
-- **`src/storage/`**: Core logic for filesystem interaction, including `StorageWrapper` for atomic operations.
+- **`src/storage/`**: Core storage logic — the single write path and read API over local directories and S3 buckets (`src/storage/s3/`).
 - **`src/entity/`**: Database models and shared types.
 - **`src/job/`**: durable task queue and core's background runner — hashing, reverse geocoding, face re-match and clustering, and EXIF extraction while no worker is connected.
 - **`src/face/`**: faces on pgvector — storing worker results, SQL matching, re-match, unknown-face clustering (ADR 0020).

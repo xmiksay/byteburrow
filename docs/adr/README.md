@@ -44,3 +44,4 @@ ADRs are judged through one lens: **is it good design for the deployment target,
 | [0018](0018-ftp-for-scanners.md) | FTP access for scan-to-FTP devices | Proposed |
 | [0019](0019-postgresql-with-pgvector.md) | PostgreSQL with pgvector, reachable over the network | Proposed |
 | [0020](0020-face-recognition-cycle.md) | Face recognition cycle: worker extracts, core decides, pgvector searches | Validated |
+| [0021](0021-s3-storage-backend.md) | S3 storage backend (MinIO, Garage): DB rows as the tree, objects as the bytes | Proposed |
