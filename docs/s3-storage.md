@@ -59,6 +59,15 @@ upload in flight) — size `MAX_UPLOAD_BYTES` to the host's memory. Moving or co
 (`UploadPartCopy`); moves and copies take the size from the entry, so a
 copy is one request per object.
 
+**Timeouts**: 10 s to connect; the answer to a request within 60 s plus
+1 s per 16 KiB sent (a slow uplink still gets a large part through) and,
+for a server-side copy (`CopyObject`, `UploadPartCopy`), 1 s per 16 MiB
+copied — a 5 GiB `CopyObject` waits up to 380 s, a 1 GiB part copy 124 s;
+then at most 60 s between two chunks of the answer. A server slower than
+16 MiB/s at copying (a NAS on spinning disks) may time out on very large
+moves; the copy is retried three times, then the move fails and rolls
+back.
+
 **Rotating `SECRET_KEY`** makes the stored secret access keys
 undecryptable: the storage stops working, and an edit that keeps the
 secret is refused (422, *send s3.secret_access_key again*). Re-enter the

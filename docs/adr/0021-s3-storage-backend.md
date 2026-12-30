@@ -305,15 +305,23 @@ the S3 XML anyway. So:
      region. Keys are sent exactly: every byte but `A-Za-z0-9-._~` and `/`
      percent-encoded once, a trailing `/` kept — markers are ordinary
      `PutObject`s now. Request bodies are in memory (an upload goes part
-     by part, each part hashed for SigV4); answers stream. Timeouts: 10 s
-     connect, the answer's head within 60 s + 1 s per 16 KiB sent, 60 s
-     between body chunks; a transport error, 429, 5xx or `<Error>` in a
+     by part, each part hashed once per request for SigV4 — with `ring`,
+     on the blocking pool from 1 MiB, never per retry; the payload stays
+     signed, no `UNSIGNED-PAYLOAD`); answers stream. Timeouts: 10 s
+     connect, the answer's head within 60 s + 1 s per 16 KiB sent + 1 s
+     per 16 MiB a server-side copy copies (`copy_object` takes the
+     source's size), 60 s between body chunks; a transport error, 429, 5xx or `<Error>` in a
      200 answer (CopyObject, UploadPartCopy, CompleteMultipartUpload) is
      retried three times (200/400/800 ms) — every request, since every
      body is in memory. A replay may meet its own effect when only the
      answer was lost: a conditional `PUT` its own object (412, see 4); a
      `CompleteMultipartUpload` the finished upload (404 `NoSuchUpload`),
-     taken as success when a `HeadObject` finds the object. A ranged
+     taken as success when a `HeadObject` finds an object of the parts'
+     total size (`CompletedPart::size`, the check core makes too).
+     `DeleteObjects` keys are written with tab, line feed and carriage
+     return as character references (an XML parser would normalise them
+     into another key); a key with a control character XML 1.0 cannot
+     carry at all is deleted alone with `DeleteObject`. A ranged
      `GET` answered 200 (the range ignored) is an error.
    - `memory::MemoryS3` (feature `memory`) — one bucket in a map, for
      tests (core's `storage::s3::upload` unit tests use it); as strict as
@@ -321,7 +329,12 @@ the S3 XML anyway. So:
      `EntityTooSmall`; a completion without parts: 400).
    - `fake::serve` (feature `fake`) — the in-process `s3s` + `s3s-fs`
      server of the HTTP tests, here and in core; it URL-encodes listings
-     as AWS does (`s3s-fs` echoes `encoding-type=url` but sends keys raw).
+     as AWS does (`s3s-fs` echoes `encoding-type=url` but sends keys raw),
+     answers an unknown multipart upload with 404 `NoSuchUpload` like AWS
+     (`s3s-fs`: 403 `AccessDenied` — its uploads belong to an access key,
+     and the fake has one) and refuses part number 0 (400, `s3s-fs`
+     accepts it); `serve_with` + `Faults` lose completion answers so the
+     replayed completion is tested over HTTP.
 2. **One contract suite, two targets** (`s3/src/contract_tests.rs`): every
    case runs against `MemoryS3` and against `HttpS3` talking to an
    in-process `s3s` + `s3s-fs` server (which verifies SigV4). No MinIO or
@@ -332,7 +345,9 @@ the S3 XML anyway. So:
    `UploadPartCopy`, so `MAX_UPLOAD_BYTES` is the only limit of an S3
    storage — also for a Nextcloud chunked upload to one — up to S3's own
    5 TiB per object (a larger `MAX_UPLOAD_BYTES` is capped there, a larger
-   body refused as too large, 413). An upload is at most 10 000 parts of
+   body refused as too large, 413 — a Nextcloud chunked upload to an S3
+   storage already at the chunk that announces or exceeds it, not only at
+   assembly). An upload is at most 10 000 parts of
    `max(5 MiB, MAX_UPLOAD_BYTES / 10000)` (at most ~524 MiB, which a
    32-bit `usize` holds); up to three are in memory, so a limit over about
    48 GiB costs RAM per upload in flight — the operator sizes it.
@@ -347,7 +362,10 @@ the S3 XML anyway. So:
    targets). A retry after a lost answer can also meet its own object
    (412): the unconditional completion then finds the upload gone
    (`NoSuchUpload`) and `Staged::commit` takes the object at the key as its
-   own when its size is the upload's. A server answering `501
+   own when its size is the upload's — only after a completion of that
+   upload was sent before; a `NoSuchUpload` at the first completion (the
+   upload aborted by a lifecycle rule or an operator) fails the write,
+   whatever object is at the key. A server answering `501
    NotImplemented` to the condition (not retried) gets the write again
    without it, logged. A multipart copy aborts its upload on failure, not
    when its future is dropped; like a lost `CreateMultipartUpload` answer
