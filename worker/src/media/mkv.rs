@@ -112,9 +112,7 @@ fn read_vint<R: Read>(r: &mut R, keep_marker: bool) -> Option<u64> {
 }
 
 fn read_payload<R: Read>(r: &mut R, size: u64) -> Option<Vec<u8>> {
-    let mut data = vec![0u8; usize::try_from(size).ok()?];
-    r.read_exact(&mut data).ok()?;
-    Some(data)
+    super::read_exact_grow(r, size)
 }
 
 /// The child elements of `data`: `(id, payload)`.

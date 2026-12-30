@@ -87,6 +87,8 @@ pub struct DlnaServer {
     pub thumbnail_dir: PathBuf,
     /// `http://announce-ip:port`, for a request without a usable `Host`.
     pub base: String,
+    /// The HTTP listener's port, for a `Host` that names none.
+    pub port: u16,
     /// `SystemUpdateID`: the start time, so a restart invalidates a
     /// client's cache (the tree itself sends no events).
     pub update_id: u32,
@@ -106,6 +108,7 @@ impl DlnaServer {
             uuid: device_uuid(name, base.port()),
             thumbnail_dir,
             base: format!("http://{base}"),
+            port: base.port(),
             update_id: u32::try_from(now.rem_euclid(i64::from(u32::MAX))).unwrap_or(1),
         }
     }
@@ -197,6 +200,7 @@ pub async fn serve(
     let app = router(server);
     tokio::try_join!(
         async {
+            let app = app.into_make_service_with_connect_info::<SocketAddr>();
             axum::serve(bound.http, app)
                 .await
                 .context("DLNA HTTP server")

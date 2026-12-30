@@ -465,7 +465,9 @@ fn descriptions_connection_manager_and_a_real_listener() {
         let server = DlnaServer::new(db, "Living Room", PathBuf::from(thumbnail_dir()), addr);
         let uuid = server.uuid;
         let app = router(Arc::new(server));
-        let served = app.clone();
+        let served = app
+            .clone()
+            .into_make_service_with_connect_info::<std::net::SocketAddr>();
         tokio::spawn(async move { axum::serve(listener, served).await });
 
         let mut tcp = tokio::net::TcpStream::connect(addr).await.expect("connect");
@@ -564,6 +566,22 @@ fn descriptions_connection_manager_and_a_real_listener() {
             .uri("/anything")
             .body(Body::empty())
             .expect("req");
-        assert_eq!(send(app, req).await.0, StatusCode::NOT_FOUND);
+        assert_eq!(send(app.clone(), req).await.0, StatusCode::NOT_FOUND);
+        // Peers outside the LAN are refused like on SSDP; LAN peers served.
+        for (peer, expected) in [
+            ("8.8.8.8:5000", StatusCode::FORBIDDEN),
+            ("[2001:db8::1]:5000", StatusCode::FORBIDDEN),
+            ("192.168.1.20:5000", StatusCode::OK),
+            ("[fd00::20]:5000", StatusCode::OK),
+        ] {
+            let mut req = Request::builder()
+                .uri("/description.xml")
+                .body(Body::empty())
+                .expect("req");
+            let peer: std::net::SocketAddr = peer.parse().expect("peer");
+            req.extensions_mut()
+                .insert(axum::extract::ConnectInfo(peer));
+            assert_eq!(send(app.clone(), req).await.0, expected, "{peer}");
+        }
     });
 }

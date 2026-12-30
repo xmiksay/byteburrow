@@ -68,5 +68,14 @@ fn in_range(mut v: VideoInfo) -> VideoInfo {
     v
 }
 
+/// Exactly `len` bytes of `r`, or `None` when it ends first. The buffer
+/// grows as bytes arrive instead of being allocated at the size a (possibly
+/// crafted) header declares, so a truncated file costs only its own bytes.
+fn read_exact_grow<R: Read>(r: &mut R, len: u64) -> Option<Vec<u8>> {
+    let mut data = Vec::new();
+    r.take(len).read_to_end(&mut data).ok()?;
+    (data.len() as u64 == len).then_some(data)
+}
+
 #[cfg(test)]
 mod tests;

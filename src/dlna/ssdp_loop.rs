@@ -4,7 +4,8 @@
 //! (byebye then alive at start, alive again every [`ANNOUNCE_EVERY`], each
 //! burst sent twice against UDP loss, byebye when it stops — the future
 //! dropped on shutdown included) and answers `M-SEARCH` requests from LAN
-//! addresses ([`is_lan`]) by unicast after a random delay within `MX`.
+//! addresses ([`is_lan`]) by unicast after a random delay within `MX` — at
+//! most [`MAX_PENDING`] per [`MIN_HOLD`], whatever `MX` says.
 
 use std::net::{IpAddr, Ipv4Addr, SocketAddr, SocketAddrV4};
 use std::sync::Arc;
@@ -24,19 +25,33 @@ const MAX_DELAY: Duration = Duration::from_secs(3);
 /// Answers waiting for their delay at once; more searches are dropped (a
 /// flood never piles up tasks).
 const MAX_PENDING: usize = 32;
+/// How long an answer holds its slot at least: with `MX: 0` the slots would
+/// come back at once, so this caps the answers at [`MAX_PENDING`] per
+/// second — no LAN host can turn the server into a fast reflector.
+const MIN_HOLD: Duration = Duration::from_secs(1);
 /// Multicast hops: the LAN only.
 const TTL: u32 = 2;
 /// The gap between the two copies of an announcement burst.
 const REPEAT_AFTER: Duration = Duration::from_millis(200);
 
-/// Whether `ip` is a LAN address: private, link-local or loopback. Only
+/// Whether `ip` is a LAN address: private, link-local or loopback (IPv6:
+/// unique local, link-local or loopback). Only
 /// these are announced on or answered — a search from anywhere else (the
 /// WAN side of a router, a spoofed source) gets nothing, so the server
 /// never amplifies traffic towards the internet.
 pub fn is_lan(ip: IpAddr) -> bool {
     match ip {
         IpAddr::V4(ip) => ip.is_private() || ip.is_link_local() || ip.is_loopback(),
-        IpAddr::V6(_) => false,
+        // Unique local (fc00::/7) and link-local (fe80::/10); a v4-mapped
+        // address is judged as IPv4.
+        IpAddr::V6(ip) => match ip.to_ipv4_mapped() {
+            Some(v4) => is_lan(IpAddr::V4(v4)),
+            None => {
+                ip.is_loopback()
+                    || (ip.segments()[0] & 0xfe00) == 0xfc00
+                    || (ip.segments()[0] & 0xffc0) == 0xfe80
+            }
+        },
     }
 }
 
@@ -63,6 +78,13 @@ pub fn bind(interface: Ipv4Addr) -> anyhow::Result<UdpSocket> {
     socket
         .set_multicast_loop_v4(true)
         .context("IP_MULTICAST_LOOP")?;
+    // Only the groups joined on this socket — on the announce interface —
+    // reach it, not searches multicast on another (e.g. a WAN with private
+    // upstream addressing).
+    #[cfg(target_os = "linux")]
+    socket
+        .set_multicast_all_v4(false)
+        .context("IP_MULTICAST_ALL")?;
     socket
         .set_nonblocking(true)
         .context("non-blocking SSDP socket")?;
@@ -149,8 +171,10 @@ pub async fn run(socket: UdpSocket, device: Device) -> anyhow::Result<()> {
                 }
                 let socket = socket.clone();
                 tokio::spawn(async move {
+                    let held_until = tokio::time::Instant::now() + MIN_HOLD;
                     tokio::time::sleep(jitter(search.mx.min(MAX_DELAY))).await;
                     send_all(&socket, answers, from).await;
+                    tokio::time::sleep_until(held_until).await;
                     drop(permit);
                 });
             }
@@ -178,6 +202,10 @@ mod tests {
             "172.16.5.5",
             "169.254.1.1",
             "127.0.0.1",
+            "::1",
+            "fe80::1",
+            "fd12:3456::1",
+            "::ffff:192.168.1.2",
         ] {
             assert!(is_lan(lan.parse().unwrap()), "{lan}");
         }
@@ -186,8 +214,10 @@ mod tests {
             "100.64.0.1",
             "172.32.0.1",
             "0.0.0.0",
-            "::1",
-            "fe80::1",
+            "2001:db8::1",
+            "2a00:1450::1",
+            "::",
+            "::ffff:8.8.8.8",
         ] {
             assert!(!is_lan(other.parse().unwrap()), "{other}");
         }

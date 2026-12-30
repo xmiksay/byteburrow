@@ -706,7 +706,9 @@ For the UPnP/DLNA Music and Movies libraries (ADR 0022).
 6. **Backfill**: `audio_meta_backfill`, a one-off core task queued at
    `serve` start (`queue::enqueue_backfill`, like `analyze_backfill`, which
    now shares `job::backfill::enqueue_missing`), queues `audio_meta` for
-   every referenced audio or video hash that has none.
+   every referenced audio or video hash that has none, and `thumbnails`
+   (the embedded cover art) for every audio hash that has none — audio
+   stored before #99 was not thumbnailable, so it never got that task.
 
 Validated by (#99): `worker/src/api/audio_meta.rs` (text cleaning,
 validation, media types), `worker/src/media/tests.rs` and
@@ -721,7 +723,8 @@ serving it, independently of `metadata`),
 `tests/integration/audio_meta_integration.rs` (queued with cover-art
 thumbnails for audio, never `analyze`; core's run on a local file and on an
 S3 object; the video row; GC of both rows; a worker result validated, a
-foreign kind refused, stored once and fenced; the backfill re-queues;
+foreign kind refused, stored once and fenced; the backfill re-queues
+both `audio_meta` and the cover-art `thumbnails`;
 core runs it only while no worker serving it is alive) and
 `tests/integration/schema_baseline_integration.rs` (the new tables follow
 the naming conventions).

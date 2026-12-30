@@ -107,8 +107,14 @@ How the code realizes each decision:
      (`max-age` 1800; each alive burst is sent twice, 200 ms apart, against
      UDP loss), and answers each `M-SEARCH` after a delay of up to
      `min(MX, 3)` seconds — only from LAN sources (private, link-local or
-     loopback IPv4), so a search from the WAN side or a spoofed source gets
-     nothing and the server never amplifies traffic. Byebye is sent again
+     loopback; for IPv6 unique local, link-local or loopback), so a search
+     from the WAN side or a spoofed source gets nothing and the server
+     never amplifies traffic. At most 32 answers are pending at once and
+     each holds its slot for at least a second, so even `MX: 0` searches
+     get at most 32 answers a second. On Linux the socket sets
+     `IP_MULTICAST_ALL=0`, so only searches multicast on the joined
+     (announce) interface reach it, not those on a WAN with private
+     upstream addressing. Byebye is sent again
      when the SSDP loop stops (a drop guard), which `serve` does on
      SIGTERM/SIGINT — its clean-stop arm —, so TVs drop the server at once
      instead of after `max-age`.
@@ -124,7 +130,13 @@ How the code realizes each decision:
      `/thumbnail/{hash}/{size}`). `SUBSCRIBE` on `/evt/*` is accepted with a
      SID so that control points that insist on subscribing keep working,
      but no event is ever sent: `SystemUpdateID` is the server's start
-     time.
+     time. It does not change while files are added or tagged, so a
+     control point that caches by it shows a stale tree until the server
+     restarts. Kept deliberately: there is no cheap, complete change
+     marker — `remove`, `mkdir`, renames and worker results do not pass a
+     common hook, and a marker derived from the tables (`max(entry.id)`,
+     row counts) misses renames and re-tags while costing scans on the
+     Omnia.
    - `didl.rs` writes DIDL-Lite: containers with `childCount`, items with
      `upnp:class` by media kind, the music tags, `res` with `size`,
      `duration`, `resolution` and `protocolInfo`, and `upnp:albumArtURI`.
@@ -135,7 +147,18 @@ How the code realizes each decision:
      for audio and video, `Interactive` for images; a requested mode is
      echoed when it fits).
    - URLs in the DIDL-Lite answers are built from the `Host` of the
-     request, so a client gets addresses it can reach.
+     request, so a client gets addresses it can reach; a `Host` without a
+     port gets the listener's port (some clients leave it out).
+   - The HTTP side serves only LAN peers, by the same rule as SSDP
+     (`ConnectInfo`, else `403`), so "LAN only" does not rest on the
+     firewall alone — a forwarded port or a global IPv6 address on a `[::]`
+     bind is refused.
+   - An item has one canonical parent, its folder: listed in a library
+     container (`music/tracks`, a year of Photos) its `parentID` is that
+     container, but `BrowseMetadata` of the same `i:<entry id>` reports the
+     folder (`d:`/`s:`). One id per file keeps the grammar small and
+     bookmarks stable; most control points never re-browse an item's
+     parent, and a strict one lands in the folder view.
 2. **Exposure.**
    - Config: `BYTEBURROW__DLNA_ADDR` (unset or empty = off),
      `BYTEBURROW__DLNA_NAME` (friendly name, default `ByteBurrow`) and
@@ -215,14 +238,17 @@ Validated in code by: see the ADR 0010 amendment of 2026-12-30 for
   the parser (methods, headers, `MX`, targets that are not ours);
 - `src/dlna/soap.rs`, `didl.rs` and `objects.rs` unit tests: envelope
   parsing, faults, escaping, object id round trips and refusals;
-- `src/dlna/ssdp_loop.rs` unit tests: only LAN sources are answered;
+- `src/dlna/ssdp_loop.rs` unit tests: only LAN sources are answered (IPv4
+  and IPv6);
+- `src/dlna/http.rs` unit tests: a `Host` without a port gets the
+  listener's;
 - `tests/integration/dlna_integration.rs`: the in-process server on an
   ephemeral port with a scratch database — the description and SCPDs,
   `Browse` of every root container and every library level, paging,
   `BrowseMetadata`, unknown ids, a storage that is not flagged invisible
   everywhere, a media URL of a storage that is not flagged `404`, `Range`
-  streaming with the DLNA headers, refused write actions, and the
-  ConnectionManager actions;
+  streaming with the DLNA headers, refused write actions, the
+  ConnectionManager actions, and peers outside the LAN refused with `403`;
 - `tests/integration/dlna_library_integration.rs`: Music by album artist
   (a compilation, two albums of one name, the one unknown album), and an
   S3 storage browsed and streamed with `Range` and the DLNA headers.

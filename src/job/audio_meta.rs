@@ -4,7 +4,8 @@
 //! ([`run`]) only while no worker serving it was seen within
 //! `WORKER_GRACE_SECS`, with the same extraction (`byteburrow_worker::media`).
 //!
-//! [`backfill`] queues it for the audio and video stored before it existed.
+//! [`backfill`] queues it for the audio and video stored before it existed,
+//! and `thumbnails` (the embedded cover art) for the audio among them.
 
 use std::io;
 use std::ops::Range;
@@ -25,10 +26,18 @@ use crate::storage::Storage;
 /// The content types the backfill queues `audio_meta` for (`is_media`).
 const MEDIA_PATTERNS: [&str; 2] = ["audio/%", "video/%"];
 
+/// The content types the backfill queues cover-art `thumbnails` for
+/// (`has_cover_art`): audio stored before #99 never got that task.
+const COVER_PATTERNS: [&str; 1] = ["audio/%"];
+
 /// Queue `audio_meta` for every referenced audio or video hash that has
-/// none; returns how many hashes were visited.
+/// none, and `thumbnails` for every audio hash that has none; returns how
+/// many hashes were visited.
 pub async fn backfill(db: &DatabaseConnection) -> anyhow::Result<usize> {
-    super::backfill::enqueue_missing(db, queue::KIND_AUDIO_META, &MEDIA_PATTERNS).await
+    let meta = super::backfill::enqueue_missing(db, queue::KIND_AUDIO_META, &MEDIA_PATTERNS);
+    let meta = meta.await?;
+    let covers = super::backfill::enqueue_missing(db, queue::KIND_THUMBNAILS, &COVER_PATTERNS);
+    Ok(meta + covers.await?)
 }
 
 /// Core's own run (no worker alive): the content `hash` is located, probed

@@ -48,8 +48,7 @@ pub(super) fn probe<R: Read + Seek>(r: &mut R) -> Option<VideoInfo> {
                 if len > MAX_MOOV {
                     return None;
                 }
-                let mut moov = vec![0u8; usize::try_from(len).ok()?];
-                r.read_exact(&mut moov).ok()?;
+                let moov = super::read_exact_grow(r, len)?;
                 return Some(parse_moov(&moov, container));
             }
             _ => {}

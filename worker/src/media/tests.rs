@@ -180,3 +180,20 @@ fn out_of_range_values_are_dropped() {
         (None, None, None, None)
     );
 }
+
+#[test]
+fn a_declared_length_past_the_end_reads_only_what_is_there() {
+    let mut short = Cursor::new(vec![7u8; 10]);
+    assert_eq!(read_exact_grow(&mut short, 32 << 20), None);
+    let mut exact = Cursor::new(vec![7u8; 10]);
+    assert_eq!(read_exact_grow(&mut exact, 4), Some(vec![7u8; 4]));
+    // A crafted MP4 whose `moov` claims 30 MiB but holds 8 bytes.
+    let mut crafted = Vec::new();
+    crafted.extend_from_slice(&(30u32 << 20).to_be_bytes());
+    crafted.extend_from_slice(b"moov");
+    crafted.extend_from_slice(&[0u8; 8]);
+    assert_eq!(
+        probe(Cursor::new(crafted), "video/mp4"),
+        AudioMetaResult::default()
+    );
+}

@@ -29,7 +29,8 @@ Music and Movies use the audio tags and video properties of the
 `audio_meta` task (ADR 0010 amendment 2026-12-30): a processing worker
 extracts them, or core does when no worker is connected. Content stored
 before the feature existed is processed once after the upgrade
-(`audio_meta_backfill`). Until then, its files are listed by file name
+(`audio_meta_backfill`, which also queues the cover-art thumbnails of
+older audio files). Until then, its files are listed by file name
 under *Unknown artist*. The same file stored twice appears once in a
 library and twice in the folder tree.
 
@@ -55,8 +56,11 @@ The announce address must be a LAN address (private `10/8`,
 fails. On the **Omnia** (and any router) the route to the SSDP group is
 often the WAN default route, so set `BYTEBURROW__DLNA_ANNOUNCE_IP` (or a
 concrete `BYTEBURROW__DLNA_ADDR`, e.g. `192.168.1.1:8200`) to the router's
-LAN address. Searches (`M-SEARCH`) are answered only when they come from a
-LAN address, whatever the firewall lets through.
+LAN address. Searches (`M-SEARCH`) and HTTP requests (browsing, media)
+are answered only when they come from a LAN address (IPv4 private,
+link-local or loopback; IPv6 unique local `fc00::/7`, link-local or
+loopback) — others get nothing or `403`, whatever the firewall lets
+through. Answers to searches are capped at 32 a second.
 
 Restart `byteburrow serve`. The log shows `DLNA server listening` and
 `DLNA server announced over SSDP`. If the port is taken, or the SSDP socket
@@ -164,7 +168,11 @@ VLC:
    while the TV streams a movie of a few GB and VLC browses *All tracks* of
    a large library. The server's RSS stays flat (the stream goes through
    the read API in chunks; a browse answers at most 500 objects). Note the
-   numbers in the PR or issue.
+   numbers in the PR or issue. Also time a `BrowseDirectChildren` of
+   *Music* and of *Music → Artists* on a library of tens of thousands of
+   tracks (each counts or groups the whole audio family for `childCount`;
+   if it takes seconds, cache the group lists per family or drop
+   `childCount` there) and note the timings.
 9. From a laptop, check that nothing writes: a SOAP `DestroyObject` or
    `CreateObject` to `/ctl/ContentDirectory` is fault `401`, and `PUT` or
    `DELETE` on a media URL is `405`.

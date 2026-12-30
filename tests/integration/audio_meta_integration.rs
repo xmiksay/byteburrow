@@ -257,19 +257,20 @@ fn a_worker_result_is_validated_and_stored_once() {
 }
 
 #[test]
-fn the_backfill_queues_audio_meta_for_media_without_it() {
+fn the_backfill_queues_audio_meta_and_cover_art_for_media_without_them() {
     runtime().block_on(async {
         let db = test_db().await;
         let (storage, root) = local(db).await;
         let bytes = song(&format!("B {}", uniq()));
         let hash = Sha256::digest(&bytes).to_vec();
         storage.put_bytes(db, "b.mp3", &bytes).await.expect("put");
+        // As stored before #99: neither the tags nor the cover-art task.
         task::Entity::delete_many()
             .filter(task::Column::Hash.eq(hash.clone()))
-            .filter(task::Column::Kind.eq(queue::KIND_AUDIO_META))
+            .filter(task::Column::Kind.is_in([queue::KIND_AUDIO_META, queue::KIND_THUMBNAILS]))
             .exec(db)
             .await
-            .expect("forget the task");
+            .expect("forget the tasks");
         // A done backfill of an earlier run stays done; start it over.
         let kind = queue::KIND_AUDIO_META_BACKFILL;
         let rearm = queue::OnExisting::Rearm;
@@ -280,6 +281,10 @@ fn the_backfill_queues_audio_meta_for_media_without_it() {
         assert!(
             task_of(db, &hash, queue::KIND_AUDIO_META).await.is_some(),
             "re-queued"
+        );
+        assert!(
+            task_of(db, &hash, queue::KIND_THUMBNAILS).await.is_some(),
+            "cover art queued"
         );
         let _ = std::fs::remove_dir_all(root);
     });
