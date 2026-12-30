@@ -78,8 +78,8 @@ impl S3Client for Quirky {
     async fn delete_objects(&self, keys: &[String]) -> byteburrow_s3::Result<()> {
         self.mem.delete_objects(keys).await
     }
-    async fn copy_object(&self, from: &str, to: &str) -> byteburrow_s3::Result<()> {
-        self.mem.copy_object(from, to).await
+    async fn copy_object(&self, from: &str, to: &str, size: u64) -> byteburrow_s3::Result<()> {
+        self.mem.copy_object(from, to, size).await
     }
     async fn create_multipart(&self, key: &str) -> byteburrow_s3::Result<String> {
         self.mem.create_multipart(key).await
@@ -284,4 +284,27 @@ async fn copies_and_deletes_go_through_the_client() {
         .await
         .expect_err("missing");
     assert_eq!(err.kind(), io::ErrorKind::NotFound);
+}
+
+#[tokio::test]
+async fn an_upload_aborted_on_the_server_fails_even_over_an_object_of_its_size() {
+    let (mem, client) = client("");
+    let len = 6 * MIB;
+    let mut staged = stage(&client, client.key("k"), body(len, MIB), 1 << 30)
+        .await
+        .expect("stage");
+    let Pending::Multipart(upload) = &staged.pending else {
+        panic!("multipart");
+    };
+    let id = upload.id.clone().expect("open upload");
+    mem.abort_multipart("k", &id).await.expect("abort");
+    mem.put_object("k", bytes::Bytes::from(vec![0u8; len]), false)
+        .await
+        .expect("an older object of the same size");
+    let err = staged
+        .commit(&client, true)
+        .await
+        .expect_err("never completed");
+    assert_eq!(err.kind(), io::ErrorKind::NotFound, "{err}");
+    assert_eq!(mem.object("k").expect("kept"), vec![0u8; len]);
 }

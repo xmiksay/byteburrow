@@ -204,6 +204,18 @@ fn total_length(headers: &HeaderMap) -> Result<Option<u64>, ApiError> {
         .transpose()
 }
 
+/// `MAX_UPLOAD_BYTES`, for an S3 target at most S3's own object size: a
+/// larger total is refused before its chunks cross the uplink, not only
+/// when the assembly streams them into S3.
+fn upload_limit(state: &AppState, target: &storage::Model) -> u64 {
+    let max = state.config.max_upload_bytes;
+    if target.is_s3() {
+        max.min(crate::storage::s3::MAX_OBJECT)
+    } else {
+        max
+    }
+}
+
 fn too_large(max: u64) -> ApiError {
     ApiError::TooLarge {
         msg: format!("upload exceeds {max} bytes"),
@@ -221,7 +233,9 @@ async fn put_chunk(
 ) -> Result<Response, ApiError> {
     let dest = destination(auth, state, user, headers).await?;
     let (storage, dir) = locate(auth, state, id, dest.as_ref().map(|(m, _)| m)).await?;
-    let max = state.config.max_upload_bytes;
+    // The target's limit; without a Destination the chunks' storage is the
+    // best guess (the Nextcloud app keeps them on the target).
+    let max = upload_limit(state, dest.as_ref().map_or(&storage, |(m, _)| &m.storage));
     // `destination` checked the write access to its own storage; when the
     // chunks lie elsewhere (no Destination, or the upload lives on another
     // storage) the caller must still be able to write somewhere there, or a
@@ -290,7 +304,7 @@ async fn assemble(
         return Err(bad_request("The upload has no chunks"));
     }
     let sum: u64 = chunks.iter().map(|c| c.size).sum();
-    let max = state.config.max_upload_bytes;
+    let max = upload_limit(state, &mount.storage);
     if sum > max {
         return Err(too_large(max));
     }

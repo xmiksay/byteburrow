@@ -89,10 +89,17 @@ impl S3Client for HttpS3 {
     }
 
     async fn delete_objects(&self, keys: &[String]) -> Result<()> {
-        if keys.is_empty() {
+        // A key XML 1.0 cannot carry (a control character, even as a
+        // reference) goes alone, in the URL.
+        let (batch, alone): (Vec<&String>, Vec<&String>) =
+            keys.iter().partition(|k| xml::xml_safe(k));
+        for key in alone {
+            self.delete_object(key).await?;
+        }
+        if batch.is_empty() {
             return Ok(());
         }
-        let body = xml_body(&Delete::quiet(keys))?;
+        let body = Bytes::from(Delete::quiet(batch.iter().map(|k| k.as_str())).to_xml());
         let md5 = base64::engine::general_purpose::STANDARD.encode(Md5::digest(&body));
         let call = Call::new(Method::POST, None)
             .query("delete", "")
@@ -101,19 +108,13 @@ impl S3Client for HttpS3 {
             .body(body);
         let (_, answer) = self.send_read(call).await?;
         let result: DeleteResult = parse(&answer, "DeleteObjects")?;
-        match result.errors.into_iter().find(|e| e.code != "NoSuchKey") {
-            Some(e) => Err(Error::service(
-                500,
-                &e.code,
-                format!("{}: {}", e.key, e.message),
-            )),
-            None => Ok(()),
-        }
+        result.into_result()
     }
 
-    async fn copy_object(&self, from: &str, to: &str) -> Result<()> {
-        let call =
-            Call::new(Method::PUT, Some(to)).header("x-amz-copy-source", self.copy_source(from));
+    async fn copy_object(&self, from: &str, to: &str, size: u64) -> Result<()> {
+        let call = Call::new(Method::PUT, Some(to))
+            .header("x-amz-copy-source", self.copy_source(from))
+            .copying(size);
         self.send_read(call).await.map(drop)
     }
 
@@ -153,7 +154,8 @@ impl S3Client for HttpS3 {
             .query("partNumber", number.to_string())
             .query("uploadId", upload_id)
             .header("x-amz-copy-source", self.copy_source(from))
-            .header("x-amz-copy-source-range", range_header(&range));
+            .header("x-amz-copy-source-range", range_header(&range))
+            .copying(range.end.saturating_sub(range.start));
         let (_, body) = self.send_read(call).await?;
         let result: CopyResult = parse(&body, "UploadPartCopy")?;
         Ok(result.etag)
@@ -166,6 +168,7 @@ impl S3Client for HttpS3 {
         parts: &[CompletedPart],
         if_none_match: bool,
     ) -> Result<()> {
+        let total: u64 = parts.iter().map(|p| p.size).sum();
         let parts = parts
             .iter()
             .map(|p| Part {
@@ -182,8 +185,12 @@ impl S3Client for HttpS3 {
         }
         match self.send_read_retried(call).await {
             // A retry after the completion's answer was lost: the upload is
-            // gone because it became the object.
-            (Err(e), true) if e.code() == "NoSuchUpload" && self.head_object(key).await.is_ok() => {
+            // gone because it became the object — the object of its size
+            // (core checks the same).
+            (Err(e), true)
+                if e.code() == "NoSuchUpload"
+                    && self.head_object(key).await.is_ok_and(|m| m.size == total) =>
+            {
                 tracing::debug!(key, "S3 multipart upload completed by an earlier attempt");
                 Ok(())
             }

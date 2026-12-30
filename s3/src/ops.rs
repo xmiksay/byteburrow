@@ -4,7 +4,7 @@
 use bytes::Bytes;
 use futures_util::StreamExt;
 
-use crate::{ByteStream, CompletedPart, ListRequest, ObjectMeta, Result, S3Client};
+use crate::{ByteStream, CompletedPart, Error, ListRequest, ObjectMeta, Result, S3Client};
 
 /// The largest object one `CopyObject` copies (S3's limit); larger ones
 /// are copied part by part with `UploadPartCopy`.
@@ -29,7 +29,7 @@ pub async fn list_all(client: &dyn S3Client, prefix: &str) -> Result<Vec<ObjectM
             })
             .await?;
         out.extend(page.objects);
-        match page.next_token {
+        match next_token(token.as_deref(), page.next_token)? {
             Some(next) => token = Some(next),
             None => return Ok(out),
         }
@@ -54,10 +54,21 @@ pub async fn list_dirs(client: &dyn S3Client, prefix: &str) -> Result<Vec<String
             let name = p.strip_prefix(prefix)?.strip_suffix('/')?;
             (!name.is_empty()).then(|| name.to_string())
         }));
-        match page.next_token {
+        match next_token(token.as_deref(), page.next_token)? {
             Some(next) => token = Some(next),
             None => return Ok(out),
         }
+    }
+}
+
+/// The token for a listing's next page: a server that sends back the
+/// token it was just given would make the listing loop forever.
+fn next_token(sent: Option<&str>, next: Option<String>) -> Result<Option<String>> {
+    match next {
+        Some(next) if sent == Some(next.as_str()) => Err(Error::transport(
+            "S3 listing repeated its continuation token",
+        )),
+        next => Ok(next),
     }
 }
 
@@ -80,7 +91,7 @@ pub async fn copy(client: &dyn S3Client, from: &str, to: &str) -> Result<()> {
 /// `CopyObject` up to [`MAX_COPY_OBJECT`], a multipart copy above.
 pub async fn copy_sized(client: &dyn S3Client, from: &str, to: &str, size: u64) -> Result<()> {
     if size <= MAX_COPY_OBJECT {
-        return client.copy_object(from, to).await;
+        return client.copy_object(from, to, size).await;
     }
     copy_in_parts(client, from, to, size, copy_part(size)).await
 }
@@ -108,7 +119,11 @@ pub(crate) async fn copy_in_parts(
             let etag = client
                 .upload_part_copy(to, &upload_id, number, from, start..end)
                 .await?;
-            parts.push(CompletedPart { number, etag });
+            parts.push(CompletedPart {
+                number,
+                etag,
+                size: end - start,
+            });
             start = end;
         }
         client
@@ -140,5 +155,19 @@ mod tests {
         let gib = 1024 * 1024 * 1024;
         assert_eq!(super::copy_part(6 * gib), gib);
         assert_eq!(super::copy_part(20_000 * gib), 2 * gib);
+    }
+
+    #[test]
+    fn a_repeated_continuation_token_ends_the_listing_with_an_error() {
+        use super::next_token;
+        assert_eq!(next_token(None, None), Ok(None));
+        assert_eq!(next_token(None, Some("a".into())), Ok(Some("a".into())));
+        assert_eq!(
+            next_token(Some("a"), Some("b".into())),
+            Ok(Some("b".into()))
+        );
+        assert_eq!(next_token(Some("a"), None), Ok(None));
+        let err = next_token(Some("a"), Some("a".into())).expect_err("loop");
+        assert_eq!(err.status(), None, "{err}");
     }
 }

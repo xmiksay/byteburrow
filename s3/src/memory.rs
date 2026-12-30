@@ -43,6 +43,8 @@ pub struct MemoryS3 {
 
 /// S3's smallest part but the last.
 const MIN_PART: u64 = 5 * 1024 * 1024;
+/// S3's highest part number.
+const MAX_PART_NUMBER: u32 = 10_000;
 
 fn no_such_key() -> Error {
     Error::service(404, "NoSuchKey", "The specified key does not exist.")
@@ -101,15 +103,30 @@ impl MemoryS3 {
     }
 }
 
-fn slice(data: &Bytes, range: &Range<u64>) -> Result<Bytes> {
-    if range.start >= range.end || range.end > data.len() as u64 {
-        return Err(Error::service(
-            416,
-            "InvalidRange",
-            "The requested range is not satisfiable.",
-        ));
+fn invalid_range() -> Error {
+    Error::service(
+        416,
+        "InvalidRange",
+        "The requested range is not satisfiable.",
+    )
+}
+
+/// The bytes of a `GetObject` range: like S3, an end past the object is
+/// clamped to it, only a start at or past the end is unsatisfiable.
+fn read_range(data: &Bytes, range: &Range<u64>) -> Result<Bytes> {
+    let end = range.end.min(data.len() as u64);
+    if range.start >= end {
+        return Err(invalid_range());
     }
-    Ok(data.slice(range.start as usize..range.end as usize))
+    Ok(data.slice(range.start as usize..end as usize))
+}
+
+/// The bytes of an `UploadPartCopy` range, which must lie in the source.
+fn copy_range(data: &Bytes, range: &Range<u64>) -> Result<Bytes> {
+    if range.end > data.len() as u64 {
+        return Err(invalid_range());
+    }
+    read_range(data, range)
 }
 
 fn once(data: Bytes) -> ByteStream {
@@ -129,7 +146,7 @@ impl S3Client for MemoryS3 {
     async fn get_object(&self, key: &str, range: Option<Range<u64>>) -> Result<GetObject> {
         let object = self.get(key)?;
         let data = match &range {
-            Some(range) => slice(&object.data, range)?,
+            Some(range) => read_range(&object.data, range)?,
             None => object.data.clone(),
         };
         Ok(GetObject {
@@ -161,7 +178,7 @@ impl S3Client for MemoryS3 {
         Ok(())
     }
 
-    async fn copy_object(&self, from: &str, to: &str) -> Result<()> {
+    async fn copy_object(&self, from: &str, to: &str, _size: u64) -> Result<()> {
         let object = self.get(from)?;
         self.store(to, object.data, false)
     }
@@ -185,6 +202,13 @@ impl S3Client for MemoryS3 {
         number: u32,
         body: Bytes,
     ) -> Result<String> {
+        if !(1..=MAX_PART_NUMBER).contains(&number) {
+            return Err(Error::service(
+                400,
+                "InvalidArgument",
+                "Part number must be an integer between 1 and 10000, inclusive.",
+            ));
+        }
         let mut state = self.state();
         let upload = state
             .uploads
@@ -204,7 +228,7 @@ impl S3Client for MemoryS3 {
         from: &str,
         range: Range<u64>,
     ) -> Result<String> {
-        let data = slice(&self.get(from)?.data, &range)?;
+        let data = copy_range(&self.get(from)?.data, &range)?;
         self.upload_part(key, upload_id, number, data).await
     }
 
@@ -268,8 +292,12 @@ impl S3Client for MemoryS3 {
         Ok(())
     }
 
-    async fn abort_multipart(&self, _key: &str, upload_id: &str) -> Result<()> {
-        self.state().uploads.remove(upload_id);
+    async fn abort_multipart(&self, key: &str, upload_id: &str) -> Result<()> {
+        let mut state = self.state();
+        if !state.uploads.get(upload_id).is_some_and(|u| u.key == key) {
+            return Err(no_such_upload());
+        }
+        state.uploads.remove(upload_id);
         Ok(())
     }
 

@@ -44,15 +44,32 @@ fn requests_serialize_as_s3_expects() {
         "{xml}"
     );
     assert!(xml.contains("<Part><PartNumber>1</PartNumber><ETag>\"a\"</ETag></Part><Part><PartNumber>2</PartNumber>"), "{xml}");
-    let xml = to_string(&Delete::quiet(&["a<b".into(), "c/".into()])).expect("xml");
+    let delete = Delete::quiet(["a<b", "c/", "t\tn\nr\r 'q\"&>"]);
+    let xml = delete.to_xml();
+    assert!(
+        xml.starts_with("<Delete xmlns=\"http://s3.amazonaws.com/doc/2006-03-01/\">"),
+        "{xml}"
+    );
     assert!(
         xml.contains(
             "<Quiet>true</Quiet><Object><Key>a&lt;b</Key></Object><Object><Key>c/</Key></Object>"
         ),
         "{xml}"
     );
+    assert!(
+        xml.contains("<Key>t&#9;n&#10;r&#13; &apos;q&quot;&amp;&gt;</Key>"),
+        "{xml}"
+    );
     let back: Delete = from_slice(xml.as_bytes()).expect("round trip");
-    assert_eq!(back.objects[0].key, "a<b");
+    assert_eq!(back, delete, "every key comes back exactly");
+}
+
+#[test]
+fn only_characters_xml_can_carry_are_xml_safe() {
+    assert!(xml_safe("a b\tc\nd\re é 😀"));
+    for bad in ["\0", "a\u{1}b", "\u{b}", "\u{1f}", "\u{FFFE}", "\u{FFFF}"] {
+        assert!(!xml_safe(bad), "{bad:?}");
+    }
 }
 
 #[test]
@@ -79,6 +96,20 @@ fn error_bodies_and_their_root_are_recognized() {
     .expect("parse");
     assert_eq!(deleted.errors.len(), 1);
     assert_eq!(deleted.errors[0].code, "AccessDenied");
+    let refused = deleted.into_result().expect_err("refused key");
+    assert_eq!(
+        (refused.status(), refused.code()),
+        (Some(200), "AccessDenied")
+    );
+    assert!(!refused.is_retryable(), "{refused}");
+    let absent = DeleteResult {
+        errors: vec![DeleteError {
+            key: "gone".into(),
+            code: "NoSuchKey".into(),
+            message: String::new(),
+        }],
+    };
+    assert_eq!(absent.into_result(), Ok(()));
     let up: InitiateMultipartUploadResult = from_slice(
         b"<InitiateMultipartUploadResult><Bucket>b</Bucket><Key>k</Key><UploadId>u-1</UploadId></InitiateMultipartUploadResult>",
     )

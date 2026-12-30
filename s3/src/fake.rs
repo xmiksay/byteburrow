@@ -5,7 +5,12 @@
 //! `s3s-fs` echoes `encoding-type=url` in a listing but sends the keys raw;
 //! the wrapper encodes them as AWS does (space as `+`, everything but
 //! `A-Za-z0-9-._~` and `/` percent-encoded), so the client's decoding is
-//! exercised over HTTP like against a real server.
+//! exercised over HTTP like against a real server. Two more answers are
+//! made AWS's: `s3s-fs` refuses an unknown multipart upload with 403
+//! `AccessDenied` (its uploads are owned by an access key; the fake has only
+//! one, so it can only mean the upload is gone), AWS with 404 `NoSuchUpload`;
+//! and it accepts part number 0, which AWS refuses (400 `InvalidArgument`).
+//! [`Faults`] lose answers on purpose (the client's retries).
 
 use hyper_util::rt::{TokioExecutor, TokioIo};
 use hyper_util::server::conn::auto::Builder as ConnBuilder;
@@ -15,6 +20,8 @@ use s3s::dto::*;
 use s3s::service::S3ServiceBuilder;
 use s3s::{S3, S3Request, S3Response, S3Result};
 use std::path::Path;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU32, Ordering};
 
 /// What AWS leaves unencoded in a `encoding-type=url` listing.
 const KEY_SET: &AsciiSet = &NON_ALPHANUMERIC
@@ -30,8 +37,27 @@ fn url_encode(key: &str) -> String {
         .replace("%20", "+")
 }
 
-/// `s3s-fs` with listings URL-encoded when asked.
-struct UrlListing(s3s_fs::FileSystem);
+/// Faults the fake injects.
+#[derive(Debug, Default)]
+pub struct Faults {
+    /// This many `CompleteMultipartUpload`s take effect but answer 500, as
+    /// when the answer was lost.
+    pub lost_completions: AtomicU32,
+}
+
+/// AWS's answer for an upload `s3s-fs` refuses as not the caller's: with
+/// one access key, the upload does not exist.
+fn no_such_upload(e: s3s::S3Error) -> s3s::S3Error {
+    match e.code() {
+        s3s::S3ErrorCode::AccessDenied => {
+            s3s::s3_error!(NoSuchUpload, "The specified upload does not exist.")
+        }
+        _ => e,
+    }
+}
+
+/// `s3s-fs` with listings URL-encoded when asked, and [`Faults`].
+struct UrlListing(s3s_fs::FileSystem, Arc<Faults>);
 
 macro_rules! fake_s3 {
     ($($op:ident($input:ident) -> $output:ident;)*) => {
@@ -64,6 +90,52 @@ macro_rules! fake_s3 {
                 }
                 Ok(response)
             }
+
+            async fn upload_part(
+                &self,
+                req: S3Request<UploadPartInput>,
+            ) -> S3Result<S3Response<UploadPartOutput>> {
+                if req.input.part_number < 1 {
+                    return Err(s3s::s3_error!(
+                        InvalidArgument,
+                        "Part number must be an integer between 1 and 10000, inclusive"
+                    ));
+                }
+                self.0.upload_part(req).await.map_err(no_such_upload)
+            }
+
+            async fn upload_part_copy(
+                &self,
+                req: S3Request<UploadPartCopyInput>,
+            ) -> S3Result<S3Response<UploadPartCopyOutput>> {
+                self.0.upload_part_copy(req).await.map_err(no_such_upload)
+            }
+
+            async fn abort_multipart_upload(
+                &self,
+                req: S3Request<AbortMultipartUploadInput>,
+            ) -> S3Result<S3Response<AbortMultipartUploadOutput>> {
+                self.0.abort_multipart_upload(req).await.map_err(no_such_upload)
+            }
+
+            async fn complete_multipart_upload(
+                &self,
+                req: S3Request<CompleteMultipartUploadInput>,
+            ) -> S3Result<S3Response<CompleteMultipartUploadOutput>> {
+                let response = self
+                    .0
+                    .complete_multipart_upload(req)
+                    .await
+                    .map_err(no_such_upload)?;
+                let lost = &self.1.lost_completions;
+                if lost
+                    .try_update(Ordering::SeqCst, Ordering::SeqCst, |n| n.checked_sub(1))
+                    .is_ok()
+                {
+                    return Err(s3s::s3_error!(InternalError, "the answer was lost"));
+                }
+                Ok(response)
+            }
         }
     };
 }
@@ -77,10 +149,6 @@ fake_s3! {
     delete_objects(DeleteObjectsInput) -> DeleteObjectsOutput;
     copy_object(CopyObjectInput) -> CopyObjectOutput;
     create_multipart_upload(CreateMultipartUploadInput) -> CreateMultipartUploadOutput;
-    upload_part(UploadPartInput) -> UploadPartOutput;
-    upload_part_copy(UploadPartCopyInput) -> UploadPartCopyOutput;
-    complete_multipart_upload(CompleteMultipartUploadInput) -> CompleteMultipartUploadOutput;
-    abort_multipart_upload(AbortMultipartUploadInput) -> AbortMultipartUploadOutput;
 }
 
 /// Serve the buckets under `root` (one directory each) on a free local
@@ -90,8 +158,18 @@ pub async fn serve(
     access_key: &str,
     secret_key: &str,
 ) -> (String, tokio::task::JoinHandle<()>) {
+    serve_with(root, access_key, secret_key, Arc::default()).await
+}
+
+/// [`serve`] with `faults`.
+pub async fn serve_with(
+    root: &Path,
+    access_key: &str,
+    secret_key: &str,
+    faults: Arc<Faults>,
+) -> (String, tokio::task::JoinHandle<()>) {
     let fs = s3s_fs::FileSystem::new(root).expect("s3s-fs root");
-    let mut builder = S3ServiceBuilder::new(UrlListing(fs));
+    let mut builder = S3ServiceBuilder::new(UrlListing(fs, faults));
     builder.set_auth(SimpleAuth::from_single(access_key, secret_key));
     let service = builder.build();
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0")

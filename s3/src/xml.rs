@@ -118,6 +118,23 @@ pub struct DeleteError {
     pub message: String,
 }
 
+impl DeleteResult {
+    /// The first key the server refused (an absent key is not refused).
+    /// It came in a 200 answer and is reported with that status, so it is
+    /// never retried or logged as a server failure; its code says why
+    /// (e.g. `AccessDenied`).
+    pub fn into_result(self) -> crate::Result<()> {
+        match self.errors.into_iter().find(|e| e.code != "NoSuchKey") {
+            Some(e) => Err(crate::Error::service(
+                200,
+                &e.code,
+                format!("{}: {}", e.key, e.message),
+            )),
+            None => Ok(()),
+        }
+    }
+}
+
 impl CompleteMultipartUpload {
     pub fn new(parts: Vec<Part>) -> Self {
         Self {
@@ -128,11 +145,59 @@ impl CompleteMultipartUpload {
 }
 
 impl Delete {
-    pub fn quiet(keys: &[String]) -> Self {
+    pub fn quiet<'a>(keys: impl IntoIterator<Item = &'a str>) -> Self {
         Self {
             xmlns: NS.into(),
             quiet: true,
-            objects: keys.iter().map(|k| ObjectId { key: k.clone() }).collect(),
+            objects: keys
+                .into_iter()
+                .map(|k| ObjectId { key: k.to_string() })
+                .collect(),
+        }
+    }
+
+    /// The request body, written by hand: besides `& < > " '`, a key's
+    /// tab, line feed and carriage return go as character references — as
+    /// literal text an XML parser normalises them (`\r` to `\n`) and the
+    /// server would delete another key. Every key must be [`xml_safe`].
+    pub fn to_xml(&self) -> String {
+        let mut out = format!(
+            "<Delete xmlns=\"{}\"><Quiet>{}</Quiet>",
+            self.xmlns, self.quiet
+        );
+        for object in &self.objects {
+            out.push_str("<Object><Key>");
+            escape_into(&mut out, &object.key);
+            out.push_str("</Key></Object>");
+        }
+        out.push_str("</Delete>");
+        out
+    }
+}
+
+/// Whether XML 1.0 can carry `text` at all: it has no other control
+/// character than tab, line feed and carriage return (not even as a
+/// character reference), nor U+FFFE/U+FFFF.
+pub fn xml_safe(text: &str) -> bool {
+    text.chars().all(|c| {
+        matches!(c, '\t' | '\n' | '\r') || (c >= ' ' && !matches!(c, '\u{FFFE}' | '\u{FFFF}'))
+    })
+}
+
+/// Append `text` as XML character data, whitespace other than a space as
+/// character references.
+fn escape_into(out: &mut String, text: &str) {
+    for c in text.chars() {
+        match c {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            '"' => out.push_str("&quot;"),
+            '\'' => out.push_str("&apos;"),
+            '\t' => out.push_str("&#9;"),
+            '\n' => out.push_str("&#10;"),
+            '\r' => out.push_str("&#13;"),
+            c => out.push(c),
         }
     }
 }

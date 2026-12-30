@@ -7,7 +7,7 @@
 use chrono::{DateTime, Utc};
 use hmac::{Hmac, KeyInit, Mac};
 use percent_encoding::{AsciiSet, NON_ALPHANUMERIC, utf8_percent_encode};
-use sha2::{Digest, Sha256};
+use sha2::Sha256;
 
 pub const ALGORITHM: &str = "AWS4-HMAC-SHA256";
 /// SHA-256 of an empty payload.
@@ -29,8 +29,10 @@ pub fn uri_encode(input: &str, keep_slash: bool) -> String {
     utf8_percent_encode(input, set).to_string()
 }
 
+/// Hex SHA-256 of `data` (ring's assembly implementation: a payload of a
+/// multipart part is several MiB).
 pub fn hex_sha256(data: &[u8]) -> String {
-    hex::encode(Sha256::digest(data))
+    hex::encode(ring::digest::digest(&ring::digest::SHA256, data))
 }
 
 /// The parts of a request that are signed.

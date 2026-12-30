@@ -1,4 +1,6 @@
+use super::call::head_timeout;
 use super::*;
+use http::Method;
 
 fn config(endpoint: &str) -> HttpConfig {
     HttpConfig {
@@ -40,7 +42,8 @@ fn requests_carry_signed_headers_and_the_sorted_query() {
         .query("partNumber", "2")
         .header("if-none-match", "*")
         .body(Bytes::from_static(b"x"));
-    let request = s3.request(&call).expect("request");
+    let payload = sigv4::hex_sha256(b"x");
+    let request = s3.request(&call, &payload).expect("request");
     assert_eq!(
         request.uri().to_string(),
         "http://nas.lan:3900/photos/a%20b?partNumber=2&uploadId=u%201"
@@ -64,11 +67,18 @@ fn requests_carry_signed_headers_and_the_sorted_query() {
 
 #[test]
 fn timeouts_retries_and_ranges() {
-    assert_eq!(head_timeout(0), READ_TIMEOUT);
+    assert_eq!(head_timeout(0, 0), READ_TIMEOUT);
     assert_eq!(
-        head_timeout(64 << 20),
+        head_timeout(64 << 20, 0),
         READ_TIMEOUT + Duration::from_secs(4096)
     );
+    // A server-side copy of 5 GiB gets 320 s more.
+    assert_eq!(
+        head_timeout(0, 5 << 30),
+        READ_TIMEOUT + Duration::from_secs(320)
+    );
+    let copy = Call::new(Method::PUT, Some("k")).copying(5 << 30);
+    assert_eq!(copy.head_timeout(), head_timeout(0, 5 << 30));
     let delays: Vec<_> = (0..5).map(retry_delay).collect();
     assert_eq!(
         delays,
@@ -166,4 +176,23 @@ async fn a_trickling_answer_lives_while_each_pause_is_short() {
         .await
         .expect_err("one pause too long");
     assert!(err.to_string().contains("timed out"), "{err}");
+}
+
+#[tokio::test]
+async fn payloads_are_hashed_inline_or_on_the_blocking_pool_alike() {
+    use sha2::Digest;
+    let x = Bytes::from_static(b"x");
+    assert_eq!(
+        payload_hash(&x).await.expect("hash"),
+        "2d711642b726b04401627ca9fbac32f5c8530fb1903cc4db02258717921a4881"
+    );
+    let large = Bytes::from(vec![7u8; 3 << 20]);
+    assert_eq!(
+        payload_hash(&large).await.expect("hash"),
+        hex::encode(sha2::Sha256::digest(&large))
+    );
+    assert_eq!(
+        payload_hash(&Bytes::new()).await.expect("hash"),
+        sigv4::EMPTY_SHA256
+    );
 }

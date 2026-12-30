@@ -36,6 +36,10 @@ impl Drop for Fake {
 
 impl Fake {
     async fn start() -> Self {
+        Self::start_with(Default::default()).await
+    }
+
+    async fn start_with(faults: std::sync::Arc<crate::fake::Faults>) -> Self {
         static N: AtomicU64 = AtomicU64::new(0);
         let id = format!(
             "{}-{}",
@@ -46,7 +50,8 @@ impl Fake {
             .expect("test binary path")
             .with_file_name(format!("s3-contract-{id}"));
         std::fs::create_dir_all(root.join(BUCKET)).expect("bucket dir");
-        let (endpoint, server) = crate::fake::serve(&root, ACCESS_KEY, SECRET_KEY).await;
+        let (endpoint, server) =
+            crate::fake::serve_with(&root, ACCESS_KEY, SECRET_KEY, faults).await;
         Self {
             root,
             endpoint,
@@ -99,17 +104,27 @@ contract!(
     listings_paginate_and_group_by_delimiter,
     copies_are_server_side,
     multipart_uploads_appear_only_when_completed,
+    part_numbers_run_from_one_to_ten_thousand,
     multipart_completion_can_be_conditional,
     multipart_completion_needs_parts_of_five_mib_but_the_last,
     multipart_completion_needs_ascending_parts,
     copies_in_parts_concatenate_ranges,
     batch_deletes_ignore_absent_keys,
+    batch_deletes_carry_any_key,
 );
 
 async fn read(c: &dyn S3Client, key: &str) -> Bytes {
     collect(c.get_object(key, None).await.expect("get").body)
         .await
         .expect("body")
+}
+
+fn part(number: u32, etag: &str, size: usize) -> crate::CompletedPart {
+    crate::CompletedPart {
+        number,
+        etag: etag.to_string(),
+        size: size as u64,
+    }
 }
 
 fn data(len: usize, seed: u8) -> Bytes {
@@ -151,6 +166,13 @@ async fn ranges_read_a_slice_and_report_the_whole_size(c: &dyn S3Client) {
     assert_eq!(collect(got.body).await.expect("body"), "234");
     let got = c.get_object("r", Some(9..10)).await.expect("last byte");
     assert_eq!(collect(got.body).await.expect("body"), "9");
+    // An end past the object is clamped (core's read path then sees the
+    // short answer), a start past it is unsatisfiable.
+    let got = c.get_object("r", Some(8..20)).await.expect("clamped");
+    assert_eq!(got.size, 10);
+    assert_eq!(collect(got.body).await.expect("body"), "89");
+    let err = c.get_object("r", Some(10..20)).await.err().expect("past");
+    assert_eq!(err.status(), Some(416), "{err}");
 }
 
 async fn if_none_match_refuses_an_existing_key(c: &dyn S3Client) {
@@ -223,6 +245,11 @@ async fn listed_keys_keep_whitespace_and_control_characters(c: &dyn S3Client) {
     let mut want = keys.map(String::from).to_vec();
     want.sort();
     assert_eq!(listed, want);
+    // A key in an XML body (`DeleteObjects`) or a copy source header
+    // keeps its whitespace too.
+    copy(c, "w/trail ", "w/copy ").await.expect("copy");
+    assert_eq!(read(c, "w/copy ").await, "x");
+    c.delete_object("w/copy ").await.expect("delete");
     let mut dirs = list_dirs(c, "w/").await.expect("dirs");
     dirs.sort();
     assert_eq!(dirs, ["dir "]);
@@ -309,7 +336,7 @@ async fn copies_are_server_side(c: &dyn S3Client) {
     c.put_object("src", Bytes::from("payload"), false)
         .await
         .expect("put");
-    c.copy_object("src", "dst/copy").await.expect("copy");
+    c.copy_object("src", "dst/copy", 7).await.expect("copy");
     assert_eq!(read(c, "dst/copy").await, "payload");
     assert_eq!(read(c, "src").await, "payload");
     let err = copy(c, "missing", "dst/x").await.expect_err("no source");
@@ -331,16 +358,7 @@ async fn multipart_uploads_appear_only_when_completed(c: &dyn S3Client) {
         c.head_object("big").await.is_err(),
         "invisible until complete"
     );
-    let parts = [
-        crate::CompletedPart {
-            number: 1,
-            etag: e1,
-        },
-        crate::CompletedPart {
-            number: 2,
-            etag: e2,
-        },
-    ];
+    let parts = [part(1, &e1, one.len()), part(2, &e2, two.len())];
     c.complete_multipart("big", &id, &parts, false)
         .await
         .expect("complete");
@@ -354,13 +372,33 @@ async fn multipart_uploads_appear_only_when_completed(c: &dyn S3Client) {
         .await
         .expect("part");
     c.abort_multipart("aborted", &id).await.expect("abort");
-    let parts = [crate::CompletedPart { number: 1, etag }];
+    let parts = [part(1, &etag, 1)];
     assert!(
         c.complete_multipart("aborted", &id, &parts, false)
             .await
             .is_err()
     );
     assert!(c.head_object("aborted").await.is_err());
+    let err = c
+        .abort_multipart("aborted", &id)
+        .await
+        .expect_err("aborted already");
+    assert_eq!((err.status(), err.code()), (Some(404), "NoSuchUpload"));
+}
+
+async fn part_numbers_run_from_one_to_ten_thousand(c: &dyn S3Client) {
+    let id = c.create_multipart("numbers").await.expect("create");
+    for number in [0, 10_001] {
+        let err = c
+            .upload_part("numbers", &id, number, Bytes::from("x"))
+            .await
+            .expect_err("out of range");
+        assert_eq!(err.status(), Some(400), "{number}: {err}");
+    }
+    c.upload_part("numbers", &id, 10_000, Bytes::from("x"))
+        .await
+        .expect("the last number");
+    c.abort_multipart("numbers", &id).await.expect("abort");
 }
 
 async fn multipart_completion_can_be_conditional(c: &dyn S3Client) {
@@ -372,7 +410,7 @@ async fn multipart_completion_can_be_conditional(c: &dyn S3Client) {
         .upload_part("taken", &id, 1, Bytes::from("new"))
         .await
         .expect("part");
-    let parts = [crate::CompletedPart { number: 1, etag }];
+    let parts = [part(1, &etag, 3)];
     let err = c
         .complete_multipart("taken", &id, &parts, true)
         .await
@@ -397,16 +435,7 @@ async fn multipart_completion_needs_parts_of_five_mib_but_the_last(c: &dyn S3Cli
         .upload_part("parts", &id, 2, Bytes::from("last"))
         .await
         .expect("part 2");
-    let parts = [
-        crate::CompletedPart {
-            number: 1,
-            etag: small,
-        },
-        crate::CompletedPart {
-            number: 2,
-            etag: last,
-        },
-    ];
+    let parts = [part(1, &small, 5), part(2, &last, 4)];
     let err = c
         .complete_multipart("parts", &id, &parts, false)
         .await
@@ -431,12 +460,9 @@ async fn multipart_completion_needs_ascending_parts(c: &dyn S3Client) {
         .upload_part("order", &id, 2, Bytes::from("last"))
         .await
         .expect("part 2");
-    let part = |number, etag: &String| crate::CompletedPart {
-        number,
-        etag: etag.clone(),
-    };
+    let (first, last) = (part(1, &first, 5 * MIB), part(2, &last, 4));
     let err = c
-        .complete_multipart("order", &id, &[part(2, &last), part(1, &first)], false)
+        .complete_multipart("order", &id, &[last.clone(), first.clone()], false)
         .await
         .expect_err("descending");
     // AWS (and `MemoryS3`) name it `InvalidPartOrder`, s3s-fs `InvalidRequest`.
@@ -446,7 +472,7 @@ async fn multipart_completion_needs_ascending_parts(c: &dyn S3Client) {
         "{err}"
     );
     assert!(c.head_object("order").await.is_err());
-    c.complete_multipart("order", &id, &[part(1, &first), part(2, &last)], false)
+    c.complete_multipart("order", &id, &[first, last], false)
         .await
         .expect("ascending");
     assert_eq!(
@@ -471,13 +497,62 @@ async fn copies_in_parts_concatenate_ranges(c: &dyn S3Client) {
     assert!(c.head_object("never").await.is_err());
 }
 
+/// A carriage return in an XML body would arrive as a line feed (another
+/// key); a control character XML cannot carry at all is deleted alone.
+async fn batch_deletes_carry_any_key(c: &dyn S3Client) {
+    let gone = ["x/cr\r", "x/lf\n", "x/tab\t", "x/ctl\u{1}"];
+    for key in gone.into_iter().chain(["x/cr\n", "x/ctl"]) {
+        c.put_object(key, Bytes::from("x"), false)
+            .await
+            .unwrap_or_else(|e| panic!("{key:?}: {e}"));
+    }
+    delete_many(c, &gone.map(String::from))
+        .await
+        .expect("delete");
+    let mut left: Vec<_> = list_all(c, "x/")
+        .await
+        .expect("list")
+        .into_iter()
+        .map(|o| o.key)
+        .collect();
+    left.sort();
+    assert_eq!(left, ["x/cr\n", "x/ctl"]);
+}
+
+/// A completion whose answer was lost is retried, finds the upload gone
+/// and takes the object as its own only when it has the parts' size.
+#[tokio::test]
+async fn a_lost_completion_answer_is_taken_only_for_an_object_of_its_size() {
+    let faults = std::sync::Arc::new(crate::fake::Faults::default());
+    let fake = Fake::start_with(faults.clone()).await;
+    let c = fake.client(BUCKET, SECRET_KEY);
+    for (key, claimed, ok) in [("lost", 3, true), ("lost-other", 4, false)] {
+        let id = c.create_multipart(key).await.expect("create");
+        let etag = c
+            .upload_part(key, &id, 1, Bytes::from("abc"))
+            .await
+            .expect("part");
+        faults.lost_completions.store(1, Ordering::SeqCst);
+        let got = c
+            .complete_multipart(key, &id, &[part(1, &etag, claimed)], false)
+            .await;
+        assert_eq!(got.is_ok(), ok, "{key}: {got:?}");
+        assert_eq!(read(&c, key).await, "abc", "{key}");
+    }
+}
+
 async fn batch_deletes_ignore_absent_keys(c: &dyn S3Client) {
-    for key in ["d/1", "d/2 x", "d/3"] {
+    let all = [
+        "d/1", "d/2 x", "d/3", "d/ lead", "d/lead", "d/trail ", "d/trail",
+    ];
+    for key in all {
         c.put_object(key, Bytes::from("x"), false)
             .await
             .expect("put");
     }
-    let keys: Vec<String> = ["d/1", "d/2 x", "d/absent"].map(String::from).to_vec();
+    let keys: Vec<String> = ["d/1", "d/2 x", "d/absent", "d/ lead", "d/trail "]
+        .map(String::from)
+        .to_vec();
     delete_many(c, &keys).await.expect("delete");
     let left: Vec<_> = list_all(c, "d/")
         .await
@@ -485,7 +560,7 @@ async fn batch_deletes_ignore_absent_keys(c: &dyn S3Client) {
         .into_iter()
         .map(|o| o.key)
         .collect();
-    assert_eq!(left, ["d/3"]);
+    assert_eq!(left, ["d/3", "d/lead", "d/trail"]);
     delete_many(c, &[]).await.expect("nothing to delete");
 }
 

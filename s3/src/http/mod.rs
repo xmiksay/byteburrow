@@ -1,12 +1,14 @@
 //! The HTTP implementation of [`crate::S3Client`]: hyper-util's pooled
 //! client over rustls (`ring`, the provider core uses), path-style
 //! addressing (`{endpoint}/{bucket}/{key}`, what MinIO and Garage serve),
-//! every request signed with SigV4 and its payload hashed. Request bodies
+//! every request signed with SigV4 and its payload hashed (once per call,
+//! a large one on the blocking pool). Request bodies
 //! are in memory (an upload is sent part by part, each part buffered);
 //! response bodies stream.
 //!
 //! Timeouts: 10 s to connect; the answer's head within 60 s plus 1 s per
-//! 16 KiB sent (a slow uplink still gets a large part through); 60 s
+//! 16 KiB sent (a slow uplink still gets a large part through) and 1 s per
+//! 16 MiB a server-side copy copies (`CopyObject`, `UploadPartCopy`); 60 s
 //! between two chunks of an answer's body. A transport error, 429, 5xx
 //! (but 501) or `<Error>` in a 200 answer is retried three times (200, 400, 800 ms
 //! apart) — every body is in memory, so every request can be replayed. A
@@ -16,13 +18,14 @@
 //! `NoSuchUpload`, taken as success when the object is there; a conditional
 //! one may answer 412 first, which core's caller handles the same way).
 
+mod call;
 mod ops;
 mod tls;
 
 use bytes::Bytes;
 use chrono::Utc;
 use futures_util::StreamExt;
-use http::{Method, Request, Response};
+use http::{Request, Response};
 use http_body_util::{BodyExt, Full};
 use hyper::body::Incoming;
 use hyper_util::client::legacy::Client;
@@ -33,11 +36,9 @@ use std::time::{Duration, SystemTime};
 
 use crate::sigv4::{self, Credentials, uri_encode};
 use crate::{ByteStream, Error, Result, xml};
+use call::{Call, READ_TIMEOUT, payload_hash};
 
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
-const READ_TIMEOUT: Duration = Duration::from_secs(60);
-/// The slowest uplink a request body is given time for.
-const MIN_UPLOAD_BYTES_PER_SEC: u64 = 16 * 1024;
 const RETRIES: u32 = 3;
 
 /// Where and as whom one bucket is reached. No `Serialize`; `Debug`
@@ -87,43 +88,6 @@ impl std::fmt::Debug for HttpS3 {
             .field("bucket_path", &self.bucket_path)
             .field("region", &self.region)
             .finish_non_exhaustive()
-    }
-}
-
-/// One S3 request before signing.
-struct Call<'a> {
-    method: Method,
-    /// `None`: a bucket-level request.
-    key: Option<&'a str>,
-    query: Vec<(String, String)>,
-    headers: Vec<(&'static str, String)>,
-    body: Bytes,
-}
-
-impl<'a> Call<'a> {
-    fn new(method: Method, key: Option<&'a str>) -> Self {
-        Self {
-            method,
-            key,
-            query: Vec::new(),
-            headers: Vec::new(),
-            body: Bytes::new(),
-        }
-    }
-
-    fn query(mut self, key: &str, value: impl Into<String>) -> Self {
-        self.query.push((key.to_string(), value.into()));
-        self
-    }
-
-    fn header(mut self, name: &'static str, value: impl Into<String>) -> Self {
-        self.headers.push((name, value.into()));
-        self
-    }
-
-    fn body(mut self, body: Bytes) -> Self {
-        self.body = body;
-        self
     }
 }
 
@@ -182,14 +146,14 @@ impl HttpS3 {
         )
     }
 
-    fn request(&self, call: &Call<'_>) -> Result<Request<Full<Bytes>>> {
+    /// `call` signed, its body's hash `payload` ([`payload_hash`]).
+    fn request(&self, call: &Call<'_>, payload: &str) -> Result<Request<Full<Bytes>>> {
         let now = Utc::now();
         let path = self.path(call.key);
         let query = sigv4::canonical_query(&call.query);
-        let payload = sigv4::hex_sha256(&call.body);
         let mut headers: Vec<(String, String)> = vec![
             ("host".into(), self.host.clone()),
-            ("x-amz-content-sha256".into(), payload.clone()),
+            ("x-amz-content-sha256".into(), payload.to_string()),
             ("x-amz-date".into(), sigv4::amz_date(now)),
         ];
         headers.extend(call.headers.iter().map(|(n, v)| (n.to_string(), v.clone())));
@@ -198,7 +162,7 @@ impl HttpS3 {
             canonical_uri: &path,
             query: &call.query,
             headers: &headers,
-            payload_hash: &payload,
+            payload_hash: payload,
         };
         let creds = Credentials {
             access_key_id: &self.access_key_id,
@@ -224,13 +188,13 @@ impl HttpS3 {
     /// Send `call` (retried as the module says); a non-2xx answer is an
     /// [`Error::Service`].
     async fn send(&self, call: Call<'_>) -> Result<Response<Incoming>> {
-        retrying(|| self.attempt(&call)).await.0
+        let payload = payload_hash(&call.body).await?;
+        retrying(|| self.attempt(&call, &payload)).await.0
     }
 
-    async fn attempt(&self, call: &Call<'_>) -> Result<Response<Incoming>> {
-        let request = self.request(call)?;
-        let wait = head_timeout(call.body.len() as u64);
-        let response = tokio::time::timeout(wait, self.client.request(request))
+    async fn attempt(&self, call: &Call<'_>, payload: &str) -> Result<Response<Incoming>> {
+        let request = self.request(call, payload)?;
+        let response = tokio::time::timeout(call.head_timeout(), self.client.request(request))
             .await
             .map_err(|_| Error::transport("timed out waiting for the S3 answer"))?
             .map_err(Error::transport)?;
@@ -250,8 +214,12 @@ impl HttpS3 {
 
     /// [`Self::send_read`], and whether the request was sent more than once.
     async fn send_read_retried(&self, call: Call<'_>) -> (Result<(http::HeaderMap, Bytes)>, bool) {
+        let payload = match payload_hash(&call.body).await {
+            Ok(payload) => payload,
+            Err(e) => return (Err(e), false),
+        };
         retrying(|| async {
-            let response = self.attempt(&call).await?;
+            let response = self.attempt(&call, &payload).await?;
             let headers = response.headers().clone();
             let body = read_body(response).await?;
             error_in_ok(&body)?;
@@ -302,11 +270,6 @@ fn error_in_ok(body: &[u8]) -> Result<()> {
         Some("Error") => Err(service_error(http::StatusCode::INTERNAL_SERVER_ERROR, body)),
         _ => Ok(()),
     }
-}
-
-/// How long the answer's head may take after sending `body_len` bytes.
-fn head_timeout(body_len: u64) -> Duration {
-    READ_TIMEOUT + Duration::from_secs(body_len / MIN_UPLOAD_BYTES_PER_SEC)
 }
 
 /// The wait before retry `attempt` (from 0); `None` once they are spent.

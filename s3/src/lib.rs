@@ -79,6 +79,10 @@ pub struct ListRequest<'a> {
 pub struct CompletedPart {
     pub number: u32,
     pub etag: String,
+    /// The part's length (not sent): a completion whose answer was lost
+    /// takes the object at its key as its own only when it is the parts'
+    /// total size.
+    pub size: u64,
 }
 
 /// The S3 operations ByteBurrow uses, on one bucket. Errors with status
@@ -107,8 +111,9 @@ pub trait S3Client: Send + Sync {
     async fn delete_objects(&self, keys: &[String]) -> Result<()>;
 
     /// `CopyObject` (server side, at most [`MAX_COPY_OBJECT`] bytes — use
-    /// [`copy`] for any size).
-    async fn copy_object(&self, from: &str, to: &str) -> Result<()>;
+    /// [`copy`] for any size) of `from`, of `size` bytes (it sizes the wait
+    /// for the answer).
+    async fn copy_object(&self, from: &str, to: &str, size: u64) -> Result<()>;
 
     /// `CreateMultipartUpload`; returns the upload id.
     async fn create_multipart(&self, key: &str) -> Result<String>;
@@ -133,7 +138,9 @@ pub trait S3Client: Send + Sync {
     ) -> Result<String>;
 
     /// `CompleteMultipartUpload`; with `if_none_match`, only when no object
-    /// is at `key`.
+    /// is at `key`. A retry after a lost answer that finds the upload gone
+    /// (`NoSuchUpload`) succeeds when an object of the parts' total size is
+    /// at `key`.
     async fn complete_multipart(
         &self,
         key: &str,

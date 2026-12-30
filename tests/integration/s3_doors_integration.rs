@@ -428,7 +428,8 @@ fn the_worker_content_endpoint_reads_s3_content() {
 /// A chunked upload to an S3 storage is capped by `MAX_UPLOAD_BYTES` only
 /// (#131 lifted the 5 GiB object cap): an `OC-Total-Length` beyond it is
 /// refused (413) with the first chunk, before any byte is stored, and one
-/// over 5 GiB within it is taken.
+/// over 5 GiB within it is taken. A limit over S3's own 5 TiB per object
+/// is capped there, also before any byte is stored.
 #[test]
 fn a_chunked_upload_to_s3_is_capped_by_max_upload_bytes_only() {
     runtime().block_on(async {
@@ -437,11 +438,14 @@ fn a_chunked_upload_to_s3_is_capped_by_max_upload_bytes_only() {
         let user = make_user(db, "s3big", "pw").await;
         let stor = s3.make_storage(db, &user, "big").await;
         let auth = app_password_basic(db, &user).await;
-        let mut state = std::sync::Arc::try_unwrap(make_state(db.clone()))
-            .ok()
-            .expect("sole owner");
-        state.config.max_upload_bytes = 8 << 30;
-        let app = byteburrow::web::routes().with_state(std::sync::Arc::new(state));
+        let app_with = |max: u64| {
+            let mut state = std::sync::Arc::try_unwrap(make_state(db.clone()))
+                .ok()
+                .expect("sole owner");
+            state.config.max_upload_bytes = max;
+            byteburrow::web::routes().with_state(std::sync::Arc::new(state))
+        };
+        let app = app_with(8 << 30);
         let uploads = format!("/remote.php/dav/uploads/{}/big1", user.username);
         let dest = format!(
             "http://localhost:3000/remote.php/dav/files/{}/{}/huge.mp4",
@@ -455,9 +459,11 @@ fn a_chunked_upload_to_s3_is_capped_by_max_upload_bytes_only() {
             Body::empty(),
         );
         assert_eq!(send(app.clone(), mk).await.0, StatusCode::CREATED);
-        for (total, want) in [
-            ((8u64 << 30) + 1, StatusCode::PAYLOAD_TOO_LARGE),
-            ((5u64 << 30) + 1, StatusCode::CREATED),
+        let over_s3 = app_with(6 << 40);
+        for (app, total, want) in [
+            (&app, (8u64 << 30) + 1, StatusCode::PAYLOAD_TOO_LARGE),
+            (&over_s3, (5u64 << 40) + 1, StatusCode::PAYLOAD_TOO_LARGE),
+            (&app, (5u64 << 30) + 1, StatusCode::CREATED),
         ] {
             let total = total.to_string();
             let put = nc_request(

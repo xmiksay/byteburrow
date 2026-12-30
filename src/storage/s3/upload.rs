@@ -67,6 +67,9 @@ struct Upload {
     /// `None` once completed (or never created).
     id: Option<String>,
     parts: Vec<CompletedPart>,
+    /// A completion was sent before: only then may a `NoSuchUpload` mean
+    /// that one of them made the object.
+    sent: bool,
 }
 
 impl Drop for Upload {
@@ -130,6 +133,7 @@ impl Staged {
                     .clone()
                     .ok_or_else(|| io::Error::other("upload already completed"))?;
                 let s3 = client.s3();
+                let sent_before = std::mem::replace(&mut upload.sent, true);
                 match s3
                     .complete_multipart(&self.key, &id, &upload.parts, if_none_match)
                     .await
@@ -138,8 +142,12 @@ impl Staged {
                     // An earlier completion whose answer was lost made the
                     // upload the object (its replay may have answered 412
                     // first, sending `commit` here again unconditionally).
+                    // Without an earlier completion the upload was aborted
+                    // (a lifecycle rule, an operator): an error, whatever
+                    // object is at the key.
                     Err(e)
-                        if e.code() == "NoSuchUpload"
+                        if sent_before
+                            && e.code() == "NoSuchUpload"
                             && s3
                                 .head_object(&self.key)
                                 .await
@@ -187,6 +195,7 @@ where
         key: key.clone(),
         id: None,
         parts: Vec::new(),
+        sent: false,
     };
     // Dropped on any early return: the running parts are cancelled (and
     // `upload` aborts the multipart upload).
@@ -252,9 +261,10 @@ fn spawn_part(
         .clone()
         .ok_or_else(|| io::Error::other("no upload"))?;
     let (s3, key) = (upload.s3.clone(), upload.key.clone());
+    let size = bytes.len() as u64;
     in_flight.spawn(async move {
         let etag = s3.upload_part(&key, &id, number, bytes).await?;
-        Ok(CompletedPart { number, etag })
+        Ok(CompletedPart { number, etag, size })
     });
     Ok(())
 }
