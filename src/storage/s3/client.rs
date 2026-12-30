@@ -1,61 +1,36 @@
-//! The S3 client of one storage (ADR 0021): `object_store`'s `AmazonS3`
-//! for objects, plus the two requests it cannot express — directory marker
-//! objects (a key ending in `/`; its `Path` strips the slash) and the
-//! one-key connection check — signed with its own `AwsAuthorizer` and sent
-//! through its own `HttpClient`. Clients are cached per storage and rebuilt
-//! when the row's settings change.
+//! The S3 client of one storage (ADR 0021, #131): a [`byteburrow_s3`]
+//! client for the storage's bucket plus its key prefix. Keys are the
+//! storage paths under the prefix, exact — a directory marker is the key
+//! of the directory with a trailing `/`. Clients are cached per storage and
+//! rebuilt when the row's settings change.
 
-use object_store::aws::{AmazonS3, AmazonS3Builder, AwsAuthorizer, AwsCredential};
-use object_store::client::{
-    ClientOptions, HttpClient, HttpConnector, HttpRequestBody, ReqwestConnector,
-};
-use object_store::path::Path as ObjectPath;
-use object_store::{BackoffConfig, RetryConfig};
-use percent_encoding::{AsciiSet, NON_ALPHANUMERIC, utf8_percent_encode};
-use secrecy::ExposeSecret;
+use byteburrow_s3::{HttpConfig, HttpS3, ListRequest, S3Client};
+use bytes::Bytes;
 use std::collections::HashMap;
 use std::hash::{Hash, Hasher};
 use std::io;
 use std::sync::{Arc, LazyLock, Mutex};
-use std::time::Duration;
 use uuid::Uuid;
 
 use super::settings::S3Settings;
 use crate::entity::storage;
 
-/// S3's URI encoding of a key (SigV4: everything but `A-Za-z0-9-._~`), the
-/// `/` between segments kept — what `object_store` signs its own keys with.
-const KEY_ENCODE: &AsciiSet = &NON_ALPHANUMERIC
-    .remove(b'-')
-    .remove(b'.')
-    .remove(b'_')
-    .remove(b'~')
-    .remove(b'/');
-/// The same for a query value (`/` encoded too).
-const QUERY_ENCODE: &AsciiSet = &NON_ALPHANUMERIC
-    .remove(b'-')
-    .remove(b'.')
-    .remove(b'_')
-    .remove(b'~');
-
-/// One storage's S3 connection. No `Debug` derive: it holds the plaintext
-/// secret (inside `credential`) for request signing.
+/// One storage's S3 connection. No `Debug` derive: the client holds the
+/// secret for request signing.
 pub(crate) struct Client {
-    store: AmazonS3,
-    http: HttpClient,
-    credential: AwsCredential,
-    region: String,
-    /// `{endpoint}/{bucket}`: path-style addressing.
-    bucket_url: String,
-    /// The storage's key prefix, split into segments.
-    prefix: Vec<String>,
+    s3: Arc<dyn S3Client>,
+    /// Where the bucket is, for logs.
+    location: String,
+    /// The storage's key prefix (no leading/trailing `/`; empty = the
+    /// whole bucket).
+    prefix: String,
 }
 
 impl std::fmt::Debug for Client {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("Client")
-            .field("bucket_url", &self.bucket_url)
-            .field("region", &self.region)
+            .field("location", &self.location)
+            .field("prefix", &self.prefix)
             .finish_non_exhaustive()
     }
 }
@@ -88,181 +63,101 @@ impl std::fmt::Display for CheckError {
 }
 
 impl Client {
-    /// Build a client (no request is made). Installs `ring` as the process
-    /// rustls provider first: reqwest is built without one (ADR 0021).
+    /// Build a client (no request is made).
     pub(crate) fn new(s: &S3Settings) -> io::Result<Self> {
-        // `ring` (deprecated in rustls 0.23.48 only for lacking post-quantum
-        // key exchange) keeps the S3 client off aws-lc-rs (ADR 0021).
-        #[allow(deprecated)]
-        let _ = rustls::crypto::ring::default_provider().install_default();
-        let options = ClientOptions::new()
-            .with_allow_http(s.endpoint.to_ascii_lowercase().starts_with("http://"))
-            .with_connect_timeout(Duration::from_secs(10))
-            // No whole-request timeout: a download streams as long as the
-            // reader takes; a stalled connection hits the read timeout.
-            .with_timeout_disabled()
-            .with_read_timeout(Duration::from_secs(60));
-        let retry = RetryConfig {
-            backoff: BackoffConfig::default(),
-            max_retries: 3,
-            retry_timeout: Duration::from_secs(30),
-        };
-        let store = AmazonS3Builder::new()
-            .with_endpoint(&s.endpoint)
-            .with_bucket_name(&s.bucket)
-            .with_region(&s.region)
-            .with_access_key_id(&s.access_key_id)
-            .with_secret_access_key(s.secret_access_key.expose_secret())
-            .with_virtual_hosted_style_request(false)
-            .with_disable_tagging(true)
-            .with_client_options(options.clone())
-            .with_retry(retry)
-            .build()
-            .map_err(|e| io::Error::other(format!("S3 client: {e}")))?;
-        let http = ReqwestConnector::default()
-            .connect(&options.with_timeout(Duration::from_secs(15)))
-            .map_err(|e| io::Error::other(format!("S3 client: {e}")))?;
-        Ok(Self {
-            store,
-            http,
-            credential: AwsCredential {
-                key_id: s.access_key_id.clone(),
-                secret_key: s.secret_access_key.expose_secret().to_string(),
-                token: None,
-            },
+        let http = HttpS3::new(&HttpConfig {
+            endpoint: s.endpoint.clone(),
+            bucket: s.bucket.clone(),
             region: s.region.clone(),
-            bucket_url: format!("{}/{}", s.endpoint, s.bucket),
-            prefix: s
-                .prefix
-                .split('/')
-                .filter(|p| !p.is_empty())
-                .map(str::to_string)
-                .collect(),
-        })
+            access_key_id: s.access_key_id.clone(),
+            secret_access_key: s.secret_access_key.clone(),
+        })?;
+        Ok(Self::with(
+            Arc::new(http),
+            format!("{}/{}", s.endpoint, s.bucket),
+            &s.prefix,
+        ))
     }
 
-    pub(crate) fn store(&self) -> &AmazonS3 {
-        &self.store
+    /// A client over any [`S3Client`] (the in-memory one in tests).
+    pub(crate) fn with(s3: Arc<dyn S3Client>, location: String, prefix: &str) -> Self {
+        let prefix = prefix
+            .split('/')
+            .filter(|p| !p.is_empty())
+            .collect::<Vec<_>>()
+            .join("/");
+        Self {
+            s3,
+            location,
+            prefix,
+        }
     }
 
-    /// The object key of storage path `rel` (`object_store` encodes each
-    /// segment).
-    pub(crate) fn path(&self, rel: &str) -> ObjectPath {
-        ObjectPath::from_iter(
-            self.prefix
-                .iter()
-                .map(String::as_str)
-                .chain(rel.split('/'))
-                .filter(|p| !p.is_empty()),
-        )
+    pub(crate) fn s3(&self) -> &dyn S3Client {
+        self.s3.as_ref()
+    }
+
+    /// The S3 client, for a task that outlives the borrow.
+    pub(crate) fn shared(&self) -> Arc<dyn S3Client> {
+        self.s3.clone()
+    }
+
+    /// The object key of storage path `rel` (empty segments dropped).
+    pub(crate) fn key(&self, rel: &str) -> String {
+        self.prefix
+            .split('/')
+            .chain(rel.split('/'))
+            .filter(|p| !p.is_empty())
+            .collect::<Vec<_>>()
+            .join("/")
+    }
+
+    /// The listing prefix of everything below directory `rel`: its key and
+    /// `/`, or `""` for the root of a storage without prefix.
+    pub(crate) fn dir_prefix(&self, rel: &str) -> String {
+        match self.key(rel) {
+            key if key.is_empty() => key,
+            key => format!("{key}/"),
+        }
     }
 
     /// Write the empty marker object `<key of dir>/`.
     pub(crate) async fn put_marker(&self, dir: &str) -> io::Result<()> {
-        let url = format!("{}/{}/", self.bucket_url, encode_key(&self.path(dir)));
-        self.raw(http::Method::PUT, &url).await.map(drop)
+        let key = self.dir_prefix(dir);
+        Ok(self.s3.put_object(&key, Bytes::new(), false).await?)
     }
 
     /// Delete the marker object of `dir` (absent is fine).
     pub(crate) async fn delete_marker(&self, dir: &str) -> io::Result<()> {
-        let url = format!("{}/{}/", self.bucket_url, encode_key(&self.path(dir)));
-        self.raw(http::Method::DELETE, &url).await.map(drop)
+        Ok(self.s3.delete_object(&self.dir_prefix(dir)).await?)
     }
 
     /// One `ListObjectsV2` with `max-keys=1` under the prefix: proves the
     /// endpoint answers, the credentials are accepted and the bucket exists.
     pub(crate) async fn check(&self) -> Result<(), CheckError> {
-        let prefix = match self.prefix.is_empty() {
-            true => String::new(),
-            false => format!("{}/", self.path("")),
+        let prefix = self.dir_prefix("");
+        let request = ListRequest {
+            prefix: &prefix,
+            max_keys: Some(1),
+            ..Default::default()
         };
-        let url = format!(
-            "{}?list-type=2&max-keys=1&prefix={}",
-            self.bucket_url,
-            utf8_percent_encode(&prefix, QUERY_ENCODE)
-        );
-        let response = match self.send(http::Method::GET, &url).await {
-            Ok(r) => r,
+        match self.s3.list_objects_v2(request).await {
+            Ok(_) => Ok(()),
+            Err(byteburrow_s3::Error::Transport(e)) => {
+                tracing::warn!(endpoint = %self.location, error = %e, "S3 check: no answer");
+                Err(CheckError::Unreachable)
+            }
             Err(e) => {
-                tracing::warn!(endpoint = %self.bucket_url, error = %e, "S3 check: no answer");
-                return Err(CheckError::Unreachable);
+                tracing::warn!(endpoint = %self.location, error = %e, "S3 check refused");
+                Err(classify(e.status().unwrap_or(0), e.code()))
             }
-        };
-        let status = response.status();
-        if status.is_success() {
-            return Ok(());
-        }
-        let body = response.into_body().bytes().await.unwrap_or_default();
-        let body = String::from_utf8_lossy(&body);
-        tracing::warn!(endpoint = %self.bucket_url, %status, body = %body, "S3 check refused");
-        Err(classify(status.as_u16(), &body))
-    }
-
-    /// Send a signed body-less request; a non-2xx answer is an error. A
-    /// transport error, 429 or 5xx is retried (as `object_store` retries its
-    /// own requests), so one hiccup on a marker never fails a write.
-    async fn raw(&self, method: http::Method, url: &str) -> io::Result<()> {
-        let mut attempt = 0;
-        loop {
-            let err = match self.send(method.clone(), url).await {
-                Ok(response) if response.status().is_success() => return Ok(()),
-                Ok(response) => {
-                    let status = response.status();
-                    let body = response.into_body().bytes().await.unwrap_or_default();
-                    let err = io::Error::other(format!(
-                        "S3 request failed: HTTP {status}: {}",
-                        String::from_utf8_lossy(&body)
-                    ));
-                    if !retryable(status.as_u16()) {
-                        return Err(err);
-                    }
-                    err
-                }
-                Err(e) => e,
-            };
-            match retry_delay(attempt) {
-                Some(delay) => tokio::time::sleep(delay).await,
-                None => return Err(err),
-            }
-            attempt += 1;
         }
     }
-
-    async fn send(
-        &self,
-        method: http::Method,
-        url: &str,
-    ) -> io::Result<object_store::client::HttpResponse> {
-        let mut request = http::Request::builder()
-            .method(method)
-            .uri(url)
-            .body(HttpRequestBody::empty())
-            .map_err(io::Error::other)?;
-        AwsAuthorizer::new(&self.credential, "s3", &self.region)
-            .try_authorize(&mut request, None)
-            .map_err(|e| io::Error::other(format!("signing S3 request: {e}")))?;
-        self.http.execute(request).await.map_err(io::Error::other)
-    }
-}
-
-/// Whether a marker request answered `status` is worth another try.
-fn retryable(status: u16) -> bool {
-    status == 429 || status >= 500
-}
-
-/// The wait before retry `attempt` (from 0) of a marker request; `None`
-/// once its 3 retries are spent.
-fn retry_delay(attempt: u32) -> Option<Duration> {
-    (attempt < 3).then(|| Duration::from_millis(200 << attempt))
-}
-
-fn encode_key(path: &ObjectPath) -> String {
-    utf8_percent_encode(path.as_ref(), KEY_ENCODE).to_string()
 }
 
 /// The reason of a refused check from its status and S3 error code.
-pub(crate) fn classify(status: u16, body: &str) -> CheckError {
-    let code = |c: &str| body.contains(&format!("<Code>{c}</Code>"));
+pub(crate) fn classify(status: u16, code: &str) -> CheckError {
+    let code = |c: &str| code == c;
     if code("AuthorizationHeaderMalformed") || code("InvalidRegion") {
         return CheckError::WrongRegion;
     }
@@ -323,56 +218,31 @@ fn fingerprint(m: &storage::Model) -> u64 {
     h.finish()
 }
 
-/// An `object_store` error as an I/O error (`NotFound` kept).
-pub(crate) fn io_err(e: object_store::Error) -> io::Error {
-    io::Error::from(e)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
     fn check_failures_are_classified_by_status_and_code() {
-        let err = |c: &str| format!("<Error><Code>{c}</Code></Error>");
+        assert_eq!(classify(404, "NoSuchBucket"), CheckError::NoSuchBucket);
         assert_eq!(
-            classify(404, &err("NoSuchBucket")),
-            CheckError::NoSuchBucket
-        );
-        assert_eq!(
-            classify(403, &err("SignatureDoesNotMatch")),
+            classify(403, "SignatureDoesNotMatch"),
             CheckError::AccessDenied
         );
         assert_eq!(
-            classify(403, &err("InvalidAccessKeyId")),
+            classify(403, "InvalidAccessKeyId"),
             CheckError::AccessDenied
         );
         assert_eq!(
-            classify(400, &err("AuthorizationHeaderMalformed")),
+            classify(400, "AuthorizationHeaderMalformed"),
             CheckError::WrongRegion
         );
+        assert_eq!(classify(400, "NoSuchBucket"), CheckError::NoSuchBucket);
         assert_eq!(classify(500, ""), CheckError::Unexpected(500));
     }
 
     #[test]
-    fn marker_requests_retry_transient_failures_three_times_with_backoff() {
-        assert!(retryable(503) && retryable(500) && retryable(429));
-        assert!(!retryable(403) && !retryable(404));
-        let delays: Vec<_> = (0..5).map(retry_delay).collect();
-        assert_eq!(
-            delays,
-            [
-                Some(Duration::from_millis(200)),
-                Some(Duration::from_millis(400)),
-                Some(Duration::from_millis(800)),
-                None,
-                None
-            ]
-        );
-    }
-
-    #[test]
-    fn keys_join_prefix_and_path_and_encode_like_object_store() {
+    fn keys_join_prefix_and_path_exactly() {
         let settings = S3Settings {
             endpoint: "http://127.0.0.1:9".into(),
             bucket: "bucket".into(),
@@ -382,12 +252,18 @@ mod tests {
             secret_access_key: "s".into(),
         };
         let client = Client::new(&settings).expect("client");
-        assert_eq!(client.path("a/b c.jpg").as_ref(), "fam/ily/a/b c.jpg");
-        assert_eq!(client.path("").as_ref(), "fam/ily");
-        assert_eq!(
-            encode_key(&client.path("a/b c#.jpg")),
-            "fam/ily/a/b%20c%2523.jpg"
-        );
+        assert_eq!(client.key("a/b c#%.jpg"), "fam/ily/a/b c#%.jpg");
+        assert_eq!(client.key(""), "fam/ily");
+        assert_eq!(client.dir_prefix("a"), "fam/ily/a/");
+        assert_eq!(client.dir_prefix(""), "fam/ily/");
         assert!(!format!("{client:?}").contains("\"s\""));
+        let bare = Client::with(
+            Arc::new(byteburrow_s3::memory::MemoryS3::new()),
+            "mem".into(),
+            "",
+        );
+        assert_eq!(bare.key("x/y"), "x/y");
+        assert_eq!(bare.dir_prefix(""), "");
+        assert_eq!(bare.dir_prefix("x"), "x/");
     }
 }

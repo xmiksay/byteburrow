@@ -61,10 +61,10 @@ impl Aside {
         format!("{}/{path}", self.root)
     }
 
-    fn backups(&self, client: &Client) -> Vec<object_store::path::Path> {
+    fn backups(&self, client: &Client) -> Vec<String> {
         self.files
             .iter()
-            .map(|f| client.path(&self.backup(f)))
+            .map(|f| client.key(&self.backup(f)))
             .collect()
     }
 }
@@ -85,8 +85,8 @@ impl Storage {
                 .collect(),
         );
         for file in dest.iter().filter(|d| !d.is_dir()) {
-            let backup = client.path(&aside.backup(&file.path));
-            match copy(client, &client.path(&file.path), &backup).await {
+            let backup = client.key(&aside.backup(&file.path));
+            match copy(client, &client.key(&file.path), &backup).await {
                 Ok(()) => aside.files.push(file.path.clone()),
                 // A row without its object: nothing to keep.
                 Err(e) if e.kind() == io::ErrorKind::NotFound => {}
@@ -96,7 +96,7 @@ impl Storage {
                 }
             }
         }
-        let originals = aside.files.iter().map(|f| client.path(f)).collect();
+        let originals = aside.files.iter().map(|f| client.key(f)).collect();
         let cleared = async {
             delete_all(client, originals).await?;
             for dir in aside.dirs.iter().rev() {
@@ -121,7 +121,7 @@ impl Storage {
             let files = targets
                 .iter()
                 .filter(|(dir, _)| !dir)
-                .map(|(_, p)| client.path(p))
+                .map(|(_, p)| client.key(p))
                 .collect();
             delete_all(client, files).await?;
             for (_, dir) in targets.iter().filter(|(dir, _)| *dir).rev() {
@@ -148,12 +148,7 @@ impl Storage {
                 client.put_marker(dir).await?;
             }
             for file in &aside.files {
-                copy(
-                    client,
-                    &client.path(&aside.backup(file)),
-                    &client.path(file),
-                )
-                .await?;
+                copy(client, &client.key(&aside.backup(file)), &client.key(file)).await?;
             }
             io::Result::Ok(())
         }

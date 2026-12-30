@@ -425,11 +425,12 @@ fn the_worker_content_endpoint_reads_s3_content() {
     });
 }
 
-/// A chunked upload to an S3 storage is capped at one S3 object (5 GiB)
-/// even when `MAX_UPLOAD_BYTES` allows more: an `OC-Total-Length` beyond it
-/// is refused (413) with the first chunk, before any byte is stored.
+/// A chunked upload to an S3 storage is capped by `MAX_UPLOAD_BYTES` only
+/// (#131 lifted the 5 GiB object cap): an `OC-Total-Length` beyond it is
+/// refused (413) with the first chunk, before any byte is stored, and one
+/// over 5 GiB within it is taken.
 #[test]
-fn a_chunked_upload_to_s3_is_refused_beyond_5_gib_up_front() {
+fn a_chunked_upload_to_s3_is_capped_by_max_upload_bytes_only() {
     runtime().block_on(async {
         let db = test_db().await;
         let s3 = FakeS3::start().await;
@@ -454,10 +455,9 @@ fn a_chunked_upload_to_s3_is_refused_beyond_5_gib_up_front() {
             Body::empty(),
         );
         assert_eq!(send(app.clone(), mk).await.0, StatusCode::CREATED);
-        let five_gib: u64 = 5 << 30;
         for (total, want) in [
-            (five_gib + 1, StatusCode::PAYLOAD_TOO_LARGE),
-            (five_gib, StatusCode::CREATED),
+            ((8u64 << 30) + 1, StatusCode::PAYLOAD_TOO_LARGE),
+            ((5u64 << 30) + 1, StatusCode::CREATED),
         ] {
             let total = total.to_string();
             let put = nc_request(

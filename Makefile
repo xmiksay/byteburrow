@@ -107,7 +107,7 @@ frontend-typecheck: frontend-install ## Type-check the frontend (vue-tsc --noEmi
 frontend-lint: frontend-install ## Lint the frontend (ESLint, flat config)
 	cd frontend && . "$$NVM_DIR/nvm.sh" && nvm use && npm run lint
 
-file-size-check: ## Fail on a source file over 400 lines (src/, worker/src/, frontend/src/; exemptions in the script)
+file-size-check: ## Fail on a source file over 400 lines (src/, worker/src/, s3/src/, frontend/src/; exemptions in the script)
 	scripts/check-file-size.sh
 
 lint: fmt-check clippy file-size-check openapi-check frontend-typecheck frontend-lint ## fmt-check + clippy + file-size cap + openapi drift check + frontend typecheck + frontend lint

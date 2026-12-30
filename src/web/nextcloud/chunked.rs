@@ -204,17 +204,6 @@ fn total_length(headers: &HeaderMap) -> Result<Option<u64>, ApiError> {
         .transpose()
 }
 
-/// The largest upload `storage` takes: `MAX_UPLOAD_BYTES`, and at most
-/// one S3 object (5 GiB) on an S3 storage — refused up front, before any
-/// chunk crosses the uplink.
-fn upload_limit(state: &AppState, storage: &storage::Model) -> u64 {
-    let max = state.config.max_upload_bytes;
-    match storage.is_s3() {
-        true => max.min(crate::storage::s3::MAX_OBJECT),
-        false => max,
-    }
-}
-
 fn too_large(max: u64) -> ApiError {
     ApiError::TooLarge {
         msg: format!("upload exceeds {max} bytes"),
@@ -232,7 +221,7 @@ async fn put_chunk(
 ) -> Result<Response, ApiError> {
     let dest = destination(auth, state, user, headers).await?;
     let (storage, dir) = locate(auth, state, id, dest.as_ref().map(|(m, _)| m)).await?;
-    let max = upload_limit(state, &storage);
+    let max = state.config.max_upload_bytes;
     // `destination` checked the write access to its own storage; when the
     // chunks lie elsewhere (no Destination, or the upload lives on another
     // storage) the caller must still be able to write somewhere there, or a
@@ -301,7 +290,7 @@ async fn assemble(
         return Err(bad_request("The upload has no chunks"));
     }
     let sum: u64 = chunks.iter().map(|c| c.size).sum();
-    let max = upload_limit(state, &mount.storage);
+    let max = state.config.max_upload_bytes;
     if sum > max {
         return Err(too_large(max));
     }

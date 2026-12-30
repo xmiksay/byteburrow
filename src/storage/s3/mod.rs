@@ -14,11 +14,11 @@ mod write;
 
 pub use client::CheckError;
 pub use client::forget_client;
-pub(crate) use client::{Client, client_for, io_err};
+pub(crate) use client::{Client, client_for};
 pub(crate) use read::lexical;
 pub use recover::spawn_recover;
 pub use settings::{DEFAULT_REGION, S3Settings, secret_aad};
-pub(crate) use upload::{MAX_OBJECT, Staged, delete_all, stage};
+pub(crate) use upload::{Staged, delete_all, stage};
 
 use sea_orm::DatabaseConnection;
 use std::io;

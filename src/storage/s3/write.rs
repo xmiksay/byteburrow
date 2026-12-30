@@ -10,7 +10,7 @@ use sea_orm::{
 };
 use std::io;
 
-use super::{MAX_OBJECT, Staged, delete_all, stage};
+use super::{Staged, delete_all, stage};
 use crate::entity::entry::{self, EntryType};
 use crate::job::queue;
 use crate::storage::gc::{gc_hashes, remove_thumbnails};
@@ -39,8 +39,9 @@ pub(super) fn now() -> DateTime<Utc> {
 impl Storage {
     /// [`Storage::put`] / `put_new` of an S3 storage: the body is staged
     /// (multipart upload, hashed while streaming), then the rows are written
-    /// and the upload completed in one transaction. A body is capped at
-    /// [`MAX_OBJECT`] (5 GiB) whatever `max_bytes` allows.
+    /// and the upload completed in one transaction. `put_new` (`!replace`)
+    /// completes it with `If-None-Match: *` besides the path lock: an object
+    /// already at the key (even one no row claims) refuses it.
     pub(crate) async fn s3_write_file<S, B, E>(
         &self,
         db: &DatabaseConnection,
@@ -70,8 +71,7 @@ impl Storage {
         }
         self.s3_require_dirs(db, &rel).await?;
         let client = self.s3_client()?;
-        let max_bytes = max_bytes.min(MAX_OBJECT);
-        let staged = stage(client, client.path(&rel), body, max_bytes).await?;
+        let staged = stage(client, client.key(&rel), body, max_bytes).await?;
         self.detached(db, |s, db| async move {
             s.s3_commit_put(&db, &rel, staged, replace).await
         })
@@ -82,7 +82,7 @@ impl Storage {
         &self,
         db: &DatabaseConnection,
         rel: &str,
-        staged: Staged,
+        mut staged: Staged,
         replace: bool,
     ) -> Result<entry::Model, WriteError> {
         let content_type = detect(rel, &staged.header);
@@ -131,7 +131,7 @@ impl Storage {
         // (ADR 0021 Consequences: no scan repairs it).
         let client = self.s3_client()?;
         self.s3_markers(&created).await?;
-        staged.finish(client).await?;
+        s3_finish(client, &mut staged, rel, replace).await?;
         txn.commit().await?;
         remove_thumbnails(db, &orphans).await;
         queue::wake();
@@ -265,7 +265,7 @@ impl Storage {
         let files = gone
             .clone()
             .filter(|(dir, _)| !dir)
-            .map(|(_, p)| client.path(p))
+            .map(|(_, p)| client.key(p))
             .collect();
         delete_all(client, files).await?;
         // Deepest first: a store backed by directories removes empty ones.
@@ -313,6 +313,26 @@ impl Storage {
             Some(_) => Err(io::Error::from(io::ErrorKind::NotADirectory).into()),
             None => Ok(()),
         }
+    }
+}
+
+/// Complete `staged` at `rel`'s key. A `put_new` (`!replace`) completes it
+/// with `If-None-Match: *` on top of the path lock it holds; since that lock
+/// found no row, an object the server still has at the key is one no entry
+/// claims (a cleanup that failed) and is replaced, as before #131 — logged.
+async fn s3_finish(
+    client: &super::Client,
+    staged: &mut Staged,
+    rel: &str,
+    replace: bool,
+) -> io::Result<()> {
+    match staged.finish(client, !replace).await {
+        Err(e) if !replace && e.kind() == io::ErrorKind::AlreadyExists => {
+            tracing::warn!(key = %client.key(rel),
+                "An S3 object no entry claims was at the key of a new file; replacing it");
+            staged.finish(client, false).await
+        }
+        other => other,
     }
 }
 

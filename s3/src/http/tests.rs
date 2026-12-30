@@ -1,0 +1,119 @@
+use super::*;
+
+fn config(endpoint: &str) -> HttpConfig {
+    HttpConfig {
+        endpoint: endpoint.into(),
+        bucket: "photos".into(),
+        region: "garage".into(),
+        access_key_id: "GK1".into(),
+        secret_access_key: SecretString::from("very-secret-key"),
+    }
+}
+
+#[test]
+fn paths_are_path_style_with_keys_encoded_once() {
+    let s3 = HttpS3::new(&config("http://nas.lan:3900")).expect("client");
+    assert_eq!(s3.origin, "http://nas.lan:3900");
+    assert_eq!(s3.host, "nas.lan:3900");
+    assert_eq!(s3.path(None), "/photos");
+    assert_eq!(s3.path(Some("a b/c#d%.jpg")), "/photos/a%20b/c%23d%25.jpg");
+    assert_eq!(s3.path(Some("dir/")), "/photos/dir/");
+    assert_eq!(s3.copy_source("x/ü"), "/photos/x/%C3%BC");
+    let s3 = HttpS3::new(&config("https://host/s3/")).expect("client");
+    assert_eq!(s3.path(Some("k")), "/s3/photos/k");
+    assert!(HttpS3::new(&config("nas.lan")).is_err());
+}
+
+#[test]
+fn nothing_prints_the_secret() {
+    let c = config("http://nas.lan:3900");
+    assert!(!format!("{c:?}").contains("very-secret-key"));
+    let s3 = HttpS3::new(&c).expect("client");
+    assert!(!format!("{s3:?}").contains("very-secret-key"));
+}
+
+#[test]
+fn requests_carry_signed_headers_and_the_sorted_query() {
+    let s3 = HttpS3::new(&config("http://nas.lan:3900")).expect("client");
+    let call = Call::new(Method::PUT, Some("a b"))
+        .query("uploadId", "u 1")
+        .query("partNumber", "2")
+        .header("if-none-match", "*")
+        .body(Bytes::from_static(b"x"));
+    let request = s3.request(&call).expect("request");
+    assert_eq!(
+        request.uri().to_string(),
+        "http://nas.lan:3900/photos/a%20b?partNumber=2&uploadId=u%201"
+    );
+    let auth = request.headers()["authorization"].to_str().expect("ascii");
+    assert!(
+        auth.starts_with("AWS4-HMAC-SHA256 Credential=GK1/"),
+        "{auth}"
+    );
+    assert!(auth.contains("/garage/s3/aws4_request"), "{auth}");
+    assert!(
+        auth.contains("SignedHeaders=host;if-none-match;x-amz-content-sha256;x-amz-date,"),
+        "{auth}"
+    );
+    assert!(!auth.contains("very-secret-key"));
+    assert_eq!(
+        request.headers()["x-amz-content-sha256"],
+        sigv4::hex_sha256(b"x").as_str()
+    );
+}
+
+#[test]
+fn timeouts_retries_and_ranges() {
+    assert_eq!(head_timeout(0), READ_TIMEOUT);
+    assert_eq!(
+        head_timeout(64 << 20),
+        READ_TIMEOUT + Duration::from_secs(4096)
+    );
+    let delays: Vec<_> = (0..5).map(retry_delay).collect();
+    assert_eq!(
+        delays,
+        [
+            Some(Duration::from_millis(200)),
+            Some(Duration::from_millis(400)),
+            Some(Duration::from_millis(800)),
+            None,
+            None
+        ]
+    );
+    assert_eq!(range_total("bytes 0-9/100"), Some(100));
+    assert_eq!(range_total("bytes */100"), Some(100));
+    assert_eq!(range_total("100"), None);
+}
+
+#[test]
+fn error_answers_keep_code_and_message() {
+    let e = service_error(
+        http::StatusCode::FORBIDDEN,
+        b"<Error><Code>SignatureDoesNotMatch</Code><Message>bad</Message></Error>",
+    );
+    assert_eq!(e, Error::service(403, "SignatureDoesNotMatch", "bad"));
+    let e = service_error(http::StatusCode::NOT_FOUND, b"");
+    assert_eq!((e.status(), e.code()), (Some(404), "Not Found"));
+    assert!(error_in_ok(b"<CopyObjectResult><ETag>x</ETag></CopyObjectResult>").is_ok());
+    let e = error_in_ok(b"<Error><Code>InternalError</Code><Message>m</Message></Error>")
+        .expect_err("error in a 200");
+    assert_eq!(e.code(), "InternalError");
+    assert!(e.is_retryable());
+}
+
+#[test]
+fn http_dates_parse() {
+    let mut headers = http::HeaderMap::new();
+    headers.insert(
+        "last-modified",
+        "Wed, 30 Dec 2026 10:00:00 GMT".parse().expect("value"),
+    );
+    headers.insert("content-length", "12".parse().expect("value"));
+    let t = last_modified(&headers).expect("date");
+    assert_eq!(
+        chrono::DateTime::<Utc>::from(t).to_rfc3339(),
+        "2026-12-30T10:00:00+00:00"
+    );
+    assert_eq!(content_length(&headers).expect("length"), 12);
+    assert!(last_modified(&http::HeaderMap::new()).is_err());
+}
