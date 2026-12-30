@@ -13,6 +13,7 @@ const storage = (n: number): Storage => ({
   default_user: uuid(900),
   default_group: uuid(901),
   ignore_patterns: '',
+  backend: 'local',
 })
 
 const drop = (n: number, name: string): FtpDrop => ({

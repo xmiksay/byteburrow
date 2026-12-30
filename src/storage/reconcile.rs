@@ -230,6 +230,7 @@ impl Storage {
         db: &DatabaseConnection,
         path: &str,
     ) -> Result<ScanSummary, WriteError> {
+        self.refuse_s3(super::S3_NO_SCAN)?;
         let patterns = crate::ignore::parse_patterns(&self.model.ignore_patterns);
         let skip = |p: &str| crate::ignore::is_ignored(p, &patterns) || is_temp_name(p);
         let mut summary = ScanSummary::default();
@@ -381,6 +382,7 @@ impl Storage {
         sub_path: &str,
         notify: bool,
     ) -> Result<Uuid, WriteError> {
+        self.refuse_s3(super::S3_NO_WATCH)?;
         let row = self.ensure_entry(db, sub_path).await?;
         entry::Entity::update_many()
             .col_expr(

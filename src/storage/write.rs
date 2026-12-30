@@ -15,7 +15,7 @@ use std::io;
 use std::path::Path;
 
 use futures_util::{Stream, StreamExt};
-use sea_orm::{DatabaseConnection, DbErr, TransactionTrait};
+use sea_orm::{DatabaseConnection, TransactionTrait};
 use sha2::{Digest, Sha256};
 use tokio::fs;
 use tokio::io::AsyncWriteExt;
@@ -24,45 +24,9 @@ use super::Storage;
 use super::gc::{gc_hashes, remove_thumbnails};
 use super::rows::{NewRow, find_row, lock_path_row, norm, parent_of};
 use super::temp::{TempGuard, is_temp_name, rename_noreplace, temp_path};
+pub use super::write_error::WriteError;
 use crate::entity::entry::{self, EntryType};
 use crate::job::queue;
-
-/// A failed write: filesystem (mapped to 4xx/5xx by the caller) or database.
-#[derive(Debug)]
-pub enum WriteError {
-    Io(io::Error),
-    Db(DbErr),
-}
-
-impl std::fmt::Display for WriteError {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Self::Io(e) => write!(f, "{e}"),
-            Self::Db(e) => write!(f, "{e}"),
-        }
-    }
-}
-
-impl std::error::Error for WriteError {
-    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
-        match self {
-            Self::Io(e) => Some(e),
-            Self::Db(e) => Some(e),
-        }
-    }
-}
-
-impl From<io::Error> for WriteError {
-    fn from(e: io::Error) -> Self {
-        Self::Io(e)
-    }
-}
-
-impl From<DbErr> for WriteError {
-    fn from(e: DbErr) -> Self {
-        Self::Db(e)
-    }
-}
 
 pub(super) fn invalid(msg: &str) -> WriteError {
     WriteError::Io(io::Error::new(io::ErrorKind::InvalidInput, msg.to_string()))
@@ -164,6 +128,9 @@ impl Storage {
         B: AsRef<[u8]>,
         E: Into<Box<dyn std::error::Error + Send + Sync>>,
     {
+        if self.is_s3() {
+            return self.s3_write_file(db, path, body, max_bytes, replace).await;
+        }
         let rel = norm(path);
         if rel.is_empty() || is_temp_name(rel) {
             return Err(invalid("not a writable file path"));
@@ -275,6 +242,9 @@ impl Storage {
         db: &DatabaseConnection,
         path: &str,
     ) -> Result<entry::Model, WriteError> {
+        if self.is_s3() {
+            return self.s3_mkdir(db, path).await;
+        }
         let rel = norm(path);
         if rel.is_empty() {
             return Err(invalid("cannot create the storage root"));
@@ -323,6 +293,9 @@ impl Storage {
     }
 
     async fn remove_now(&self, db: &DatabaseConnection, path: &str) -> Result<(), WriteError> {
+        if self.is_s3() {
+            return self.s3_remove(db, path).await;
+        }
         let rel = norm(path);
         if rel.is_empty() {
             return Err(invalid("cannot remove the storage root"));
@@ -380,7 +353,7 @@ async fn exists_on_disk(full: &Path) -> bool {
     fs::symlink_metadata(full).await.is_ok()
 }
 
-fn already_exists() -> WriteError {
+pub(super) fn already_exists() -> WriteError {
     io::Error::new(io::ErrorKind::AlreadyExists, "destination exists").into()
 }
 

@@ -6,10 +6,13 @@
 
 use uuid::Uuid;
 mod crud;
+mod dto;
 mod lookup;
 mod maintenance;
+pub mod s3;
 
 pub use crud::*;
+pub use dto::*;
 pub use lookup::*;
 pub use maintenance::*;
 

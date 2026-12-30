@@ -327,6 +327,7 @@ mod tests {
                 default_user: Uuid::from_u128(1),
                 default_group: Uuid::from_u128(1),
                 ignore_patterns: String::new(),
+                ..Default::default()
             }),
             kind: Kind::Token {
                 share: shared::Model {

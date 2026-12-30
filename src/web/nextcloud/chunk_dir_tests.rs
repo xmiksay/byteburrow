@@ -98,6 +98,7 @@ fn upload_dirs_are_temp_named() {
         default_user: Uuid::from_u128(1),
         default_group: Uuid::from_u128(1),
         ignore_patterns: String::new(),
+        ..Default::default()
     };
     let dir = dir_in(&s, Uuid::from_u128(2), "abc");
     let name = dir

@@ -4,7 +4,7 @@
 //! Each command loads only the configuration it needs: `openapi` none at
 //! all (it runs in the frontend build), `migrate`, `db`, `user` and
 //! `fixtures` only `BYTEBURROW__DATABASE_URL`, `serve`, `face`, `photo`,
-//! `worker` and `ftp` the full [`crate::config::Config`].
+//! `worker`, `ftp` and `storage` the full [`crate::config::Config`].
 
 use anyhow::Context;
 use clap::{Parser, Subcommand};
@@ -16,6 +16,7 @@ mod ftp;
 mod migrate;
 mod photo;
 mod serve;
+mod storage;
 mod user;
 mod worker;
 
@@ -68,6 +69,11 @@ pub enum Command {
         #[command(subcommand)]
         command: ftp::FtpCommand,
     },
+    /// Storages: a local directory or an S3 bucket (ADR 0021)
+    Storage {
+        #[command(subcommand)]
+        command: storage::StorageCommand,
+    },
     /// Database checks
     Db {
         #[command(subcommand)]
@@ -118,6 +124,7 @@ async fn run(command: Command) -> anyhow::Result<()> {
         Command::Photo { command } => photo::run(command).await,
         Command::Worker { command } => worker::run(command).await,
         Command::Ftp { command } => ftp::run(command).await,
+        Command::Storage { command } => storage::run(command).await,
         Command::Db { command } => db::run(command).await,
         Command::Openapi => {
             println!("{}", crate::web::openapi_json());

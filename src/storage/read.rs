@@ -1,10 +1,9 @@
 //! Backend-independent read API (ADR 0016, issue #90): `stat` + ranged byte
 //! stream. The file-byte responses — raw downloads, the browsable index,
 //! public share links and DAV GET — go through these two calls and never
-//! touch a local filesystem path. Not covered yet, and so further obligations
-//! of a non-local backend (S3, #97): `read_file` (CalDAV/CardDAV REPORT),
-//! `stat_entry` (PROPFIND) and `list_directory_fs` (DAV REPORT, and every
-//! listing via [`Storage::list_visible`]).
+//! touch a local filesystem path. Each method dispatches to the S3 backend
+//! (`s3/read.rs`, ADR 0021) for an S3 storage, as do `read_file`,
+//! `stat_entry` and `list_directory_fs`.
 //!
 //! The local backend keeps its rules here: paths resolve canonically inside
 //! the storage root (a symlink leaving it is refused), and only regular files
@@ -82,6 +81,9 @@ impl Storage {
     }
 
     async fn stat_typed(&self, path: &str, row: Option<entry::Model>) -> io::Result<ObjectStat> {
+        if self.is_s3() {
+            return self.s3_stat(path).await;
+        }
         let (_, stat) = self.resolve_entry(path).await?;
         let stored = row
             .filter(|row| super::rows::same_stat(row, &stat))
@@ -108,6 +110,9 @@ impl Storage {
     /// `range.end` (it shrank since the caller's `stat`), so a response
     /// planned from that stat is never cut short mid-body.
     pub async fn read_range(&self, path: &str, range: Range<u64>) -> io::Result<ByteStream> {
+        if self.is_s3() {
+            return self.s3_read_range(path, range).await;
+        }
         let full_path = self.resolve_safe_path(path).await?;
         // Checked before opening: opening a FIFO blocks until a writer comes.
         if !tokio::fs::metadata(&full_path).await?.is_file() {
@@ -136,7 +141,7 @@ impl Storage {
     /// The kind of `path` (following symlinks inside the root) without
     /// sniffing its content: the cheap check before a listing.
     pub async fn kind(&self, path: &str) -> io::Result<EntryType> {
-        Ok(self.resolve_entry(path).await?.1.entry_type)
+        Ok(self.stat_entry(path).await?.entry_type)
     }
 
     /// The listing a reader is shown: [`Self::list_directory_fs`] without
@@ -150,6 +155,16 @@ impl Storage {
     pub async fn list_visible(&self, path: &str, within: &str) -> io::Result<Vec<DirectoryEntry>> {
         let share_bounded = !within.is_empty();
         let patterns = crate::ignore::parse_patterns(&self.model.ignore_patterns);
+        if self.is_s3() {
+            // No symlinks: the listing itself, minus temps and ignored names.
+            let mut listed = self.s3_list(path).await?;
+            listed.retain(|e| {
+                let name = e.path.rsplit('/').next().unwrap_or_default();
+                !is_temp_name(name)
+                    && !(share_bounded && crate::ignore::is_ignored(name, &patterns))
+            });
+            return Ok(listed);
+        }
         let bound = self.resolve_safe_path(within).await?;
         let mut visible = Vec::new();
         for mut e in self.list_directory_fs(path).await? {
@@ -179,6 +194,9 @@ impl Storage {
     /// existing ancestor. Confines a share token to its subtree even when a
     /// symlink inside the share points elsewhere in the storage.
     pub async fn resolves_within(&self, root: &str, path: &str) -> io::Result<bool> {
+        if self.is_s3() {
+            return Ok(super::s3::lexical(path).starts_with(super::s3::lexical(root)));
+        }
         let bound = self.resolve_safe_path(root).await?;
         self.resolves_under(&bound, path).await
     }
@@ -188,6 +206,9 @@ impl Storage {
     /// not exist or resolves outside the storage — a share that reaches
     /// nothing. Other I/O errors (EIO, EACCES) are returned.
     pub async fn share_bound(&self, root: &str) -> io::Result<Option<PathBuf>> {
+        if self.is_s3() {
+            return self.s3_share_bound(root).await;
+        }
         let gone = |e: &io::Error| {
             matches!(
                 e.kind(),
@@ -210,6 +231,9 @@ impl Storage {
     /// from [`Self::share_bound`]), so a caller checking many paths resolves
     /// the root once.
     pub async fn resolves_under(&self, bound: &Path, path: &str) -> io::Result<bool> {
+        if self.is_s3() {
+            return Ok(super::s3::lexical(path).starts_with(bound));
+        }
         let mut probe = path.trim_matches('/');
         loop {
             match self.resolve_safe_path(probe).await {

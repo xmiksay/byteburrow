@@ -4,15 +4,15 @@
 //! [`Keys::from_master`]: HKDF-SHA256 expands it into two independent
 //! subkeys — one keys the HMAC that hashes session tokens and app passwords
 //! at rest, the
-//! other the ChaCha20-Poly1305 cipher that encrypts secrets stored in the DB.
-//! No column uses the cipher since the Nextcloud backend was removed (#87);
-//! it stays for the planned S3 backend's credentials (ADR 0009). Distinct
-//! info labels keep the subkeys independent, so neither use can leak
-//! material useful to the other.
+//! other the ChaCha20-Poly1305 cipher that encrypts secrets stored in the DB
+//! (today `storage.s3_secret_access_key`, ADR 0021). Every ciphertext is
+//! bound by associated data to its row and column ([`column_aad`]), so one
+//! copied elsewhere fails to decrypt. Distinct info labels keep the subkeys
+//! independent, so neither use can leak material useful to the other.
 
 use anyhow::{Context, Result, anyhow, bail};
 use base64::Engine;
-use chacha20poly1305::aead::{Aead, KeyInit};
+use chacha20poly1305::aead::{Aead, KeyInit, Payload};
 use chacha20poly1305::{ChaCha20Poly1305, Nonce};
 use hkdf::Hkdf;
 use hmac::{Hmac, Mac};
@@ -26,8 +26,10 @@ pub const MASTER_KEY_LEN: usize = 32;
 const TOKEN_KEY_INFO: &[u8] = b"byteburrow/v1/token-hmac";
 const ENCRYPTION_KEY_INFO: &[u8] = b"byteburrow/v1/at-rest-encryption";
 
-/// Prefix of the at-rest ciphertext format, bumped if the scheme changes.
-const CIPHERTEXT_V1: &str = "v1:";
+/// Prefix of the at-rest ciphertext format, bumped if the scheme changes:
+/// `v2:` is bound to associated data; `v1:` (none, #87 and earlier) was
+/// never stored by any live column and is no longer accepted.
+const CIPHERTEXT_V2: &str = "v2:";
 const NONCE_LEN: usize = 12;
 
 const INVALID_KEY_MSG: &str = "BYTEBURROW__SECRET_KEY must be 32 random bytes, base64-encoded \
@@ -89,28 +91,34 @@ impl Keys {
         hex::encode(mac.finalize().into_bytes())
     }
 
-    /// Encrypt a secret for storage: `v1:` + base64(nonce || ciphertext),
-    /// with a fresh random 96-bit nonce per call.
-    pub fn encrypt(&self, plaintext: &SecretString) -> Result<String> {
+    /// Encrypt a secret for storage: `v2:` + base64(nonce || ciphertext),
+    /// with a fresh random 96-bit nonce per call, authenticated together
+    /// with `aad` (where the value is stored: [`column_aad`]).
+    pub fn encrypt(&self, plaintext: &SecretString, aad: &[u8]) -> Result<String> {
         let mut nonce = Nonce::default();
         getrandom::fill(nonce.as_mut_slice()).map_err(|_| anyhow!("generating nonce failed"))?;
+        let payload = Payload {
+            msg: plaintext.expose_secret().as_bytes(),
+            aad,
+        };
         let ciphertext = self
             .cipher
-            .encrypt(&nonce, plaintext.expose_secret().as_bytes())
+            .encrypt(&nonce, payload)
             .map_err(|_| anyhow!("encrypting secret failed"))?;
         let mut blob = nonce.to_vec();
         blob.extend_from_slice(&ciphertext);
         Ok(format!(
-            "{CIPHERTEXT_V1}{}",
+            "{CIPHERTEXT_V2}{}",
             base64::engine::general_purpose::STANDARD.encode(blob)
         ))
     }
 
-    /// Decrypt a value produced by [`Self::encrypt`]. Fails (without echoing
-    /// the input) on an unknown format, a wrong key or tampered ciphertext.
-    pub fn decrypt(&self, stored: &str) -> Result<SecretString> {
-        let Some(encoded) = stored.strip_prefix(CIPHERTEXT_V1) else {
-            bail!("stored secret has an unknown format (expected `{CIPHERTEXT_V1}` prefix)");
+    /// Decrypt a value produced by [`Self::encrypt`] with the same `aad`.
+    /// Fails (without echoing the input) on an unknown format, a wrong key,
+    /// tampered ciphertext or another row's/column's associated data.
+    pub fn decrypt(&self, stored: &str, aad: &[u8]) -> Result<SecretString> {
+        let Some(encoded) = stored.strip_prefix(CIPHERTEXT_V2) else {
+            bail!("stored secret has an unknown format (expected `{CIPHERTEXT_V2}` prefix)");
         };
         let blob = base64::engine::general_purpose::STANDARD
             .decode(encoded)
@@ -122,12 +130,26 @@ impl Keys {
         let nonce = Nonce::try_from(nonce).map_err(|_| anyhow!("stored secret is truncated"))?;
         let plaintext = Zeroizing::new(
             self.cipher
-                .decrypt(&nonce, ciphertext)
-                .map_err(|_| anyhow!("decrypting stored secret failed (wrong SECRET_KEY?)"))?,
+                .decrypt(
+                    &nonce,
+                    Payload {
+                        msg: ciphertext,
+                        aad,
+                    },
+                )
+                .map_err(|_| {
+                    anyhow!("decrypting stored secret failed (wrong SECRET_KEY, or not this row's)")
+                })?,
         );
         let text = std::str::from_utf8(&plaintext).context("stored secret is not UTF-8")?;
         Ok(SecretString::from(text))
     }
+}
+
+/// Associated data binding a ciphertext to the `column` of row `id` in
+/// `table` (ADR 0009 amendment, ADR 0021).
+pub fn column_aad(table: &str, column: &str, id: uuid::Uuid) -> Vec<u8> {
+    format!("{table}.{column}:{id}").into_bytes()
 }
 
 impl<'de> serde::Deserialize<'de> for Keys {
@@ -174,24 +196,34 @@ mod tests {
         assert_eq!(k.hash_token("hello").len(), 64);
     }
 
+    fn aad(n: u128) -> Vec<u8> {
+        column_aad("storage", "s3_secret_access_key", uuid::Uuid::from_u128(n))
+    }
+
     #[test]
     fn encrypt_roundtrips_with_fresh_nonce() {
         let k = keys(3);
         let secret = SecretString::from("app-password");
-        let a = k.encrypt(&secret).unwrap();
-        let b = k.encrypt(&secret).unwrap();
-        assert!(a.starts_with("v1:"));
+        let a = k.encrypt(&secret, &aad(1)).unwrap();
+        let b = k.encrypt(&secret, &aad(1)).unwrap();
+        assert!(a.starts_with("v2:"));
         assert_ne!(a, b, "nonce must be random per value");
         assert!(!a.contains("app-password"));
-        assert_eq!(k.decrypt(&a).unwrap().expose_secret(), "app-password");
-        assert_eq!(k.decrypt(&b).unwrap().expose_secret(), "app-password");
+        assert_eq!(
+            k.decrypt(&a, &aad(1)).unwrap().expose_secret(),
+            "app-password"
+        );
+        assert_eq!(
+            k.decrypt(&b, &aad(1)).unwrap().expose_secret(),
+            "app-password"
+        );
     }
 
     #[test]
     fn decrypt_rejects_wrong_key_tampering_and_plaintext() {
         let k = keys(4);
-        let stored = k.encrypt(&SecretString::from("pw")).unwrap();
-        assert!(keys(5).decrypt(&stored).is_err());
+        let stored = k.encrypt(&SecretString::from("pw"), &aad(1)).unwrap();
+        assert!(keys(5).decrypt(&stored, &aad(1)).is_err());
 
         let mut blob = base64::engine::general_purpose::STANDARD
             .decode(&stored[3..])
@@ -199,26 +231,52 @@ mod tests {
         let last = blob.len() - 1;
         blob[last] ^= 1;
         let tampered = format!(
-            "v1:{}",
+            "v2:{}",
             base64::engine::general_purpose::STANDARD.encode(blob)
         );
-        assert!(k.decrypt(&tampered).is_err());
+        assert!(k.decrypt(&tampered, &aad(1)).is_err());
 
-        assert!(k.decrypt("pw").is_err());
-        assert!(k.decrypt("v1:AAAA").is_err());
+        assert!(k.decrypt("pw", &aad(1)).is_err());
+        assert!(k.decrypt("v2:AAAA", &aad(1)).is_err());
     }
 
-    /// Values produced before the RustCrypto 0.10→0.11 / 0.12→0.13 upgrade:
-    /// stored token hashes and `v1:` ciphertexts must stay valid across it.
+    /// The associated data binds a ciphertext to its row and column: copied
+    /// to another row, or read as another column, it does not decrypt.
     #[test]
-    fn pre_upgrade_token_hash_and_ciphertext_still_match() {
+    fn ciphertext_is_bound_to_row_and_column() {
+        let k = keys(6);
+        let stored = k
+            .encrypt(&SecretString::from("s3-secret"), &aad(1))
+            .unwrap();
+        let err = k.decrypt(&stored, &aad(2)).expect_err("another row");
+        assert!(!format!("{err:#}").contains("s3-secret"));
+        let other_column = column_aad("storage", "s3_access_key", uuid::Uuid::from_u128(1));
+        assert!(k.decrypt(&stored, &other_column).is_err());
+        assert!(k.decrypt(&stored, b"").is_err());
+    }
+
+    /// `v1:` values (no associated data) are no longer accepted.
+    #[test]
+    fn v1_ciphertext_is_refused() {
+        let stored = "v1:h0zhmZbxOifw/EE5jJD3eLxkKm5UevPe0+g9o5ZH7dWMTsdhxWKHmgU=";
+        assert!(keys(9).decrypt(stored, b"").is_err());
+    }
+
+    /// Values computed independently (HKDF-SHA256 + ChaCha20-Poly1305 with
+    /// this associated data): stored token hashes and `v2:` ciphertexts must
+    /// stay valid across crate upgrades.
+    #[test]
+    fn golden_token_hash_and_ciphertext_still_match() {
         let k = keys(9);
         assert_eq!(
             k.hash_token("golden-token"),
             "c0a559434abae7dee27c653f498940fcbf1155a10c24bce42b2c173c6a11af66"
         );
-        let stored = "v1:h0zhmZbxOifw/EE5jJD3eLxkKm5UevPe0+g9o5ZH7dWMTsdhxWKHmgU=";
-        assert_eq!(k.decrypt(stored).unwrap().expose_secret(), "golden-secret");
+        let stored = "v2:AAECAwQFBgcICQoLn3C+Z/zQX8AzX2a8+dA7sxM3p9427khxKuuWFPg=";
+        assert_eq!(
+            k.decrypt(stored, &aad(9)).unwrap().expose_secret(),
+            "golden-secret"
+        );
     }
 
     #[test]

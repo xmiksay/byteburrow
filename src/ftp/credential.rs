@@ -106,7 +106,7 @@ pub async fn authorize(
         .await?
         .ok_or_else(|| not_found("Storage", storage_id))?;
     storage_path_access(&Auth::new(owner), &model, folder, true, db).await?;
-    let storage = Storage::new(model);
+    let storage = Storage::open(model, db);
     match storage.stat_entry(folder).await {
         Ok(stat) if stat.is_dir() => Ok(storage),
         Ok(_) => Err(bad_request("The folder is not a directory")),

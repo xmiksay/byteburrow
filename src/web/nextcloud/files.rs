@@ -125,7 +125,7 @@ async fn serve(
             not_found_msg(format!("No such folder: {name}"))
         });
     };
-    let mount = found.dav(user_root);
+    let mount = found.dav(user_root, &state.db);
     let mut storage_path = mount.storage_path(below);
     if trailing_slash {
         storage_path.push('/');

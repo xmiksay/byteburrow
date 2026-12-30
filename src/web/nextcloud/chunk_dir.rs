@@ -5,12 +5,13 @@
 //! RAM-backed `/tmp` — and assembly reads them from the same disk. The name
 //! starts with the write path's temp prefix, so the reconcilers (inotify,
 //! scan) skip it and listings hide it; a directory untouched for 24 h is
-//! stale and swept ([`sweep_stale`]: at `serve` startup, at most hourly on
-//! `MKCOL`, and by the scan's temp sweep).
+//! stale and swept (`chunk_store::sweep_stale`: at `serve` startup, at most
+//! hourly on `MKCOL`, and by the scan's temp sweep). This module is the
+//! local-disk side; an S3 storage keeps the same directory as a key prefix
+//! in its bucket (`chunk_s3`), and `chunk_store` picks between the two.
 
 use axum::body::{Body, Bytes};
 use futures_util::{Stream, StreamExt, TryStreamExt};
-use sea_orm::{DatabaseConnection, DbErr, EntityTrait};
 use std::io;
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
@@ -30,7 +31,7 @@ pub fn dir_prefix() -> String {
 
 /// The file in an upload directory that records the `OC-Total-Length`
 /// announced with the chunks.
-const TOTAL_LENGTH: &str = ".total-length";
+pub(super) const TOTAL_LENGTH: &str = ".total-length";
 
 /// Read size of the assembly stream: what one chunk of it holds in memory.
 pub const READ_CHUNK: usize = 64 * 1024;
@@ -73,7 +74,7 @@ pub fn admits(stored: &[Chunk], number: u64) -> bool {
 
 /// Every name chunk `number` may be stored under: its zero-paddings up to
 /// [`MAX_CHUNK_NAME`] digits (`1`, `01`, … `0000000001`).
-fn spellings(number: u64) -> impl Iterator<Item = String> {
+pub(super) fn spellings(number: u64) -> impl Iterator<Item = String> {
     let digits = number.to_string().len();
     (digits..=MAX_CHUNK_NAME).map(move |width| format!("{number:0width$}"))
 }
@@ -83,51 +84,24 @@ pub fn dir_in(storage: &storage::Model, user_id: Uuid, id: &str) -> PathBuf {
     Path::new(&storage.path).join(format!("{}{user_id}-{id}", dir_prefix()))
 }
 
-/// Every existing directory of upload `id` of `user_id`, newest first (one,
-/// normally: `MKCOL` removes the others).
-pub async fn find(
-    db: &DatabaseConnection,
-    user_id: Uuid,
-    id: &str,
-) -> Result<Vec<(storage::Model, PathBuf)>, DbErr> {
-    let mut found = Vec::new();
-    for s in storage::Entity::find().all(db).await? {
-        let dir = dir_in(&s, user_id, id);
-        if let Ok(meta) = fs::metadata(&dir).await
-            && meta.is_dir()
-        {
-            found.push((meta.modified().ok(), s, dir));
-        }
-    }
-    found.sort_by_key(|a| std::cmp::Reverse(a.0));
-    Ok(found.into_iter().map(|(_, s, d)| (s, d)).collect())
-}
-
-/// How many uploads of `user_id` other than `id` are pending, in every
-/// storage root (an unreadable root counts none). Reads every storage root
-/// on each `MKCOL` — accepted for now: storages are few and `MKCOL` comes
-/// once per upload, not per chunk.
-pub async fn pending_others(
-    db: &DatabaseConnection,
-    user_id: Uuid,
-    id: &str,
-) -> Result<usize, DbErr> {
-    let prefix = format!("{}{user_id}-", dir_prefix());
+/// How many upload directories of `user_prefix` other than `own` are in
+/// the storage root `root` (an unreadable root counts none).
+pub(super) async fn local_pending(root: &Path, user_prefix: &str, own: &str) -> usize {
+    let Ok(mut rd) = fs::read_dir(root).await else {
+        return 0;
+    };
     let mut count = 0;
-    for s in storage::Entity::find().all(db).await? {
-        let Ok(mut rd) = fs::read_dir(&s.path).await else {
-            continue;
-        };
-        while let Ok(Some(e)) = rd.next_entry().await {
-            let name = e.file_name().to_string_lossy().into_owned();
-            if name.strip_prefix(&prefix).is_some_and(|rest| rest != id)
-                && e.file_type().await.is_ok_and(|t| t.is_dir())
-            {
-                count += 1;
-            }
+    while let Ok(Some(e)) = rd.next_entry().await {
+        let name = e.file_name().to_string_lossy().into_owned();
+        if name
+            .strip_prefix(user_prefix)
+            .is_some_and(|rest| rest != own)
+            && e.file_type().await.is_ok_and(|t| t.is_dir())
+        {
+            count += 1;
         }
     }
-    Ok(count)
+    count
 }
 
 /// One stored chunk.
@@ -137,6 +111,7 @@ pub struct Chunk {
     pub name: String,
     pub size: u64,
     pub modified: SystemTime,
+    /// The chunk file (a local storage; empty for an S3 one).
     pub path: PathBuf,
 }
 
@@ -241,10 +216,7 @@ pub async fn total(dir: &Path) -> Option<u64> {
 /// checked against — else it ends with [`io::ErrorKind::InvalidData`], so a
 /// chunk replaced during the assembly fails it instead of committing a file
 /// of another size.
-pub fn concat(
-    paths: Vec<PathBuf>,
-    expected: u64,
-) -> Pin<Box<dyn Stream<Item = io::Result<Bytes>> + Send>> {
+pub fn concat(paths: Vec<PathBuf>, expected: u64) -> ByteStream {
     let bytes = futures_util::stream::iter(paths)
         .then(|p| async move {
             fs::File::open(p)
@@ -252,6 +224,18 @@ pub fn concat(
                 .map(|f| ReaderStream::with_capacity(f, READ_CHUNK))
         })
         .try_flatten();
+    checked(bytes, expected)
+}
+
+/// The concatenated chunks of an upload.
+pub type ByteStream = Pin<Box<dyn Stream<Item = io::Result<Bytes>> + Send>>;
+
+/// `bytes`, ending in [`io::ErrorKind::InvalidData`] unless it holds exactly
+/// `expected` bytes.
+pub fn checked(
+    bytes: impl Stream<Item = io::Result<Bytes>> + Send + 'static,
+    expected: u64,
+) -> ByteStream {
     let changed = move |n: u64| {
         io::Error::new(
             io::ErrorKind::InvalidData,
@@ -286,48 +270,27 @@ pub fn concat(
     ))
 }
 
-/// Run [`sweep_stale`] in the background (at `serve` startup and, at most
-/// hourly, on `MKCOL`), logging a failure.
-pub fn spawn_sweep(db: DatabaseConnection) {
-    tokio::spawn(async move {
-        match sweep_stale(&db, SystemTime::now()).await {
-            Ok(0) => {}
-            Ok(n) => tracing::info!(removed = n, "Swept stale chunked uploads"),
-            Err(e) => tracing::warn!(error = %e, "Sweeping stale uploads failed"),
-        }
-    });
-}
-
-/// Remove the upload directories in every storage root that were not
-/// touched for 24 h; returns how many. A storage root that cannot be read is
-/// skipped (logged).
-pub async fn sweep_stale(db: &DatabaseConnection, now: SystemTime) -> Result<usize, DbErr> {
+/// Remove the upload directories in the storage root `root` that were not
+/// touched for 24 h; returns how many.
+pub(super) async fn local_sweep(root: &Path, now: SystemTime) -> io::Result<usize> {
     let prefix = dir_prefix();
     let mut removed = 0;
-    for s in storage::Entity::find().all(db).await? {
-        let mut rd = match fs::read_dir(&s.path).await {
-            Ok(rd) => rd,
-            Err(e) => {
-                tracing::warn!(storage = %s.id, error = %e, "cannot sweep upload directories");
-                continue;
-            }
-        };
-        while let Ok(Some(e)) = rd.next_entry().await {
-            if !e.file_name().to_string_lossy().starts_with(&prefix) {
-                continue;
-            }
-            let stale = e
-                .metadata()
-                .await
-                .ok()
-                .filter(|m| m.is_dir())
-                .and_then(|m| m.modified().ok())
-                .is_some_and(|m| is_stale(m, now));
-            if stale {
-                tracing::info!(path = %e.path().display(), "Removing stale chunked upload");
-                if fs::remove_dir_all(e.path()).await.is_ok() {
-                    removed += 1;
-                }
+    let mut rd = fs::read_dir(root).await?;
+    while let Ok(Some(e)) = rd.next_entry().await {
+        if !e.file_name().to_string_lossy().starts_with(&prefix) {
+            continue;
+        }
+        let stale = e
+            .metadata()
+            .await
+            .ok()
+            .filter(|m| m.is_dir())
+            .and_then(|m| m.modified().ok())
+            .is_some_and(|m| is_stale(m, now));
+        if stale {
+            tracing::info!(path = %e.path().display(), "Removing stale chunked upload");
+            if fs::remove_dir_all(e.path()).await.is_ok() {
+                removed += 1;
             }
         }
     }

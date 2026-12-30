@@ -24,6 +24,18 @@ pub fn read_new_password() -> Result<SecretString> {
     }
 }
 
+/// Read a secret that is pasted, not invented (an S3 secret access key): a
+/// hidden prompt asked once on a TTY, otherwise one line from stdin.
+pub fn read_secret(prompt: &str) -> Result<SecretString> {
+    if std::io::stdin().is_terminal() {
+        validate(SecretString::from(
+            rpassword::prompt_password(prompt).context("reading secret")?,
+        ))
+    } else {
+        read_password_line(std::io::stdin().lock())
+    }
+}
+
 /// Read one line (trailing `\n`/`\r\n` stripped) as the password.
 pub fn read_password_line(mut input: impl BufRead) -> Result<SecretString> {
     let mut line = zeroize::Zeroizing::new(String::new());

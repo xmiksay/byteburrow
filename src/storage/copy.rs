@@ -44,6 +44,9 @@ impl Storage {
         to: &str,
         overwrite: bool,
     ) -> Result<(), WriteError> {
+        if self.is_s3() {
+            return self.s3_copy(db, from, to, overwrite).await;
+        }
         let (from, to) = (norm(from), norm(to));
         check_pair(from, to)?;
         if from == to {

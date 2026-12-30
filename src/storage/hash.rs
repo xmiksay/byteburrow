@@ -87,6 +87,17 @@ impl Storage {
     pub(crate) async fn hash_file(&self, path: &str) -> io::Result<Vec<u8>> {
         use tokio::io::AsyncReadExt;
 
+        if self.is_s3() {
+            use futures_util::StreamExt;
+            let size = self.stat_entry(path).await?.size;
+            let mut stream = self.read_range(path, 0..size).await?;
+            let mut hasher = Sha256::new();
+            while let Some(chunk) = stream.next().await {
+                hasher.update(&chunk?);
+            }
+            return Ok(hasher.finalize().to_vec());
+        }
+
         let full_path = self.resolve_safe_path(path).await?;
         let mut file = tokio::fs::File::open(&full_path).await?;
         let mut hasher = Sha256::new();

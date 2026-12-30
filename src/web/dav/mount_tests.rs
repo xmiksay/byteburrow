@@ -13,6 +13,7 @@ fn store() -> Storage {
         default_user: Uuid::from_u128(1),
         default_group: Uuid::from_u128(1),
         ignore_patterns: String::new(),
+        ..Default::default()
     })
 }
 

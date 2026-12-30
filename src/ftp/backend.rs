@@ -111,6 +111,9 @@ impl DropBackend {
 /// itself must resolve inside the storage). A path not created yet is judged
 /// by its existing part.
 async fn no_symlink_below(storage: &Storage, folder: &str, rel: &str) -> io::Result<bool> {
+    if storage.is_s3() {
+        return Ok(true); // a bucket has no symlinks (and no local path to probe)
+    }
     let Some(mut probe) = storage.share_bound(folder).await? else {
         return Err(io::ErrorKind::NotFound.into());
     };

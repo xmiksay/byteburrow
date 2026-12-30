@@ -4,10 +4,10 @@
 use super::storage_lookup_err;
 use crate::auth::Auth;
 use crate::job::queue;
-use crate::storage::Storage as StorageWrapper;
+use crate::storage::{S3_NO_SCAN, Storage as StorageWrapper};
 use crate::web::entries::write_err;
 use crate::web::{
-    ApiError, AppState, ErrorResponse, MessageResponse, message, require_admin,
+    ApiError, AppState, ErrorResponse, MessageResponse, bad_request, message, require_admin,
     require_storage_path_write_access, safe_path,
 };
 use axum::{
@@ -138,6 +138,7 @@ pub struct ScanResponse {
     params(("id" = Uuid, Path, description = "Storage ID")),
     responses(
         (status = 200, description = "Scan finished; summary of what was done", body = ScanResponse),
+        (status = 400, description = "An S3 storage cannot be scanned", body = ErrorResponse),
         (status = 401, description = "Authentication required", body = ErrorResponse),
         (status = 403, description = "Write access denied to this storage", body = ErrorResponse),
         (status = 404, description = "Storage not found", body = ErrorResponse),
@@ -159,6 +160,9 @@ pub(super) async fn scan_storage_handler(
     // (owner / default-group member / admin) — not with the listing-purpose
     // `require_storage_access`, which a read-only share also satisfies.
     require_storage_path_write_access(&auth, &storage.model, "", &state.db).await?;
+    if storage.is_s3() {
+        return Err(bad_request(S3_NO_SCAN));
+    }
 
     let summary = storage.scan(&state.db, "").await.map_err(write_err)?;
 

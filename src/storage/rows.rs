@@ -108,6 +108,22 @@ pub(crate) async fn find_row<C: ConnectionTrait>(
         .await
 }
 
+/// A row [`Storage::delete_subtree`] deleted.
+#[derive(Debug, FromQueryResult)]
+pub(crate) struct Deleted {
+    pub id: Uuid,
+    pub path: String,
+    /// `file`, `directory` or `symlink`.
+    pub kind: String,
+    pub hash: Option<Vec<u8>>,
+}
+
+impl Deleted {
+    pub(crate) fn is_dir(&self) -> bool {
+        self.kind == "directory"
+    }
+}
+
 /// A row to upsert at one path.
 pub(crate) struct NewRow<'a> {
     pub path: &'a str,
@@ -118,7 +134,7 @@ pub(crate) struct NewRow<'a> {
     pub hash: Option<Vec<u8>>,
     /// The detected content type ([`super::detect`]); `None` with an
     /// unknown hash keeps the existing row's, like the hash.
-    pub content_type: Option<&'static str>,
+    pub content_type: Option<&'a str>,
 }
 
 impl Storage {
@@ -186,26 +202,44 @@ impl Storage {
         db: &C,
         path: &str,
     ) -> Result<Option<Uuid>, DbErr> {
+        Ok(self.ensure_ancestors_created(db, path).await?.0)
+    }
+
+    /// [`Self::ensure_ancestors`], also returning the ancestors whose rows
+    /// it created (an S3 storage writes their marker objects).
+    pub(crate) async fn ensure_ancestors_created<C: ConnectionTrait>(
+        &self,
+        db: &C,
+        path: &str,
+    ) -> Result<(Option<Uuid>, Vec<String>), DbErr> {
         let mut parent_id = None;
+        let mut created = Vec::new();
         let Some(parent) = parent_of(path) else {
-            return Ok(None);
+            return Ok((None, created));
         };
         let mut end = 0;
         for segment in parent.split('/') {
             end += segment.len();
             let dir = &parent[..end];
             end += 1;
-            let modified_at = self
-                .stat_entry(dir)
-                .await
-                .map(|s| s.modified_at)
-                .unwrap_or_else(|_| Utc::now());
+            // An S3 storage's stat reads the rows through the pool: not from
+            // inside this transaction (a second connection per writer).
+            let modified_at = match self.is_s3() {
+                true => Utc::now(),
+                false => self
+                    .stat_entry(dir)
+                    .await
+                    .map(|s| s.modified_at)
+                    .unwrap_or_else(|_| Utc::now()),
+            };
             // A concurrent delete of the ancestor can commit between the
             // insert (a no-op: the row still existed) and the lock (which
             // then finds nothing): insert again.
             let mut row = None;
             for _ in 0..3 {
-                self.insert_dir_row(db, dir, parent_id, modified_at).await?;
+                if self.insert_dir_row(db, dir, parent_id, modified_at).await? {
+                    created.push(dir.to_string());
+                }
                 row = entry::Model::find_by_statement(Statement::from_sql_and_values(
                     DbBackend::Postgres,
                     "SELECT * FROM entry WHERE storage_id = $1 AND path = $2 FOR KEY SHARE",
@@ -221,36 +255,37 @@ impl Storage {
                 row.ok_or_else(|| DbErr::RecordNotFound(format!("ancestor {dir} vanished")))?;
             parent_id = Some(row.id);
         }
-        Ok(parent_id)
+        Ok((parent_id, created))
     }
 
-    /// Insert a directory row at `dir` unless one exists.
+    /// Insert a directory row at `dir` unless one exists; whether it did.
     async fn insert_dir_row<C: ConnectionTrait>(
         &self,
         db: &C,
         dir: &str,
         parent_id: Option<Uuid>,
         modified_at: DateTime<Utc>,
-    ) -> Result<(), DbErr> {
-        db.execute_raw(Statement::from_sql_and_values(
-            DbBackend::Postgres,
-            "INSERT INTO entry (id, storage_id, user_id, group_id, parent_id, path, \
+    ) -> Result<bool, DbErr> {
+        let done = db
+            .execute_raw(Statement::from_sql_and_values(
+                DbBackend::Postgres,
+                "INSERT INTO entry (id, storage_id, user_id, group_id, parent_id, path, \
                  entry_type, notify, size, modified_at, created_at) \
              VALUES ($8, $1, $2, $3, $4, $5, 'directory', false, 0, $6, $7) \
              ON CONFLICT (storage_id, path) DO NOTHING",
-            [
-                self.model.id.into(),
-                self.model.default_user.into(),
-                self.model.default_group.into(),
-                parent_id.into(),
-                dir.into(),
-                modified_at.into(),
-                Utc::now().into(),
-                crate::entity::new_id().into(),
-            ],
-        ))
-        .await?;
-        Ok(())
+                [
+                    self.model.id.into(),
+                    self.model.default_user.into(),
+                    self.model.default_group.into(),
+                    parent_id.into(),
+                    dir.into(),
+                    modified_at.into(),
+                    Utc::now().into(),
+                    crate::entity::new_id().into(),
+                ],
+            ))
+            .await?;
+        Ok(done.rows_affected() > 0)
     }
 
     /// Delete the row at `path` and every descendant, with their pending
@@ -261,11 +296,16 @@ impl Storage {
         db: &C,
         path: &str,
     ) -> Result<Vec<Vec<u8>>, DbErr> {
-        #[derive(FromQueryResult)]
-        struct Deleted {
-            id: Uuid,
-            hash: Option<Vec<u8>>,
-        }
+        let rows = self.delete_subtree(db, path).await?;
+        Ok(rows.into_iter().filter_map(|r| r.hash).collect())
+    }
+
+    /// [`Self::delete_rows`] returning the deleted rows' paths and kinds too.
+    pub(crate) async fn delete_subtree<C: ConnectionTrait>(
+        &self,
+        db: &C,
+        path: &str,
+    ) -> Result<Vec<Deleted>, DbErr> {
         // Lock the subtree parent-first (a path sorts before its
         // descendants) — the order writers inside it take their
         // `ensure_ancestors` locks in. A bare DELETE locks in scan order and
@@ -286,7 +326,7 @@ impl Storage {
             DbBackend::Postgres,
             "DELETE FROM entry WHERE storage_id = $1 \
                  AND (path = $2 OR path LIKE $3 ESCAPE '\\') \
-             RETURNING id, hash",
+             RETURNING id, path, entry_type::text AS kind, hash",
             [
                 self.model.id.into(),
                 path.into(),
@@ -297,7 +337,7 @@ impl Storage {
         .await?;
         let ids: Vec<Uuid> = rows.iter().map(|r| r.id).collect();
         crate::job::queue::delete_rehash_tasks(db, &ids).await?;
-        Ok(rows.into_iter().filter_map(|r| r.hash).collect())
+        Ok(rows)
     }
 
     /// Move the row `id` to `to` (under `parent_id`) and rewrite the paths of
@@ -334,55 +374,5 @@ impl Storage {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn descendants_pattern_escapes_like_wildcards() {
-        assert_eq!(descendants_pattern("a/b"), "a/b/%");
-        assert_eq!(descendants_pattern("100%_done"), "100\\%\\_done/%");
-        assert_eq!(descendants_pattern("back\\slash"), "back\\\\slash/%");
-    }
-
-    #[test]
-    fn parent_and_norm() {
-        assert_eq!(norm("/a/b/"), "a/b");
-        assert_eq!(parent_of("a/b/c"), Some("a/b"));
-        assert_eq!(parent_of("a"), None);
-    }
-
-    #[test]
-    fn same_stat_tolerates_db_microsecond_rounding_only() {
-        let now = Utc::now();
-        let row = entry::Model {
-            id: Uuid::from_u128(1),
-            storage_id: Uuid::from_u128(1),
-            user_id: Uuid::from_u128(1),
-            group_id: Uuid::from_u128(1),
-            parent_id: None,
-            path: "f".into(),
-            hash: None,
-            entry_type: EntryType::File,
-            notify: false,
-            size: 10,
-            modified_at: now,
-            created_at: now,
-            content_type: None,
-        };
-        let stat = EntryStat {
-            entry_type: EntryType::File,
-            size: 10,
-            modified_at: now + chrono::Duration::nanoseconds(400),
-            created_at: None,
-        };
-        assert!(same_stat(&row, &stat));
-        assert!(!same_stat(&row, &EntryStat { size: 11, ..stat }));
-        assert!(!same_stat(
-            &row,
-            &EntryStat {
-                modified_at: now + chrono::Duration::milliseconds(3),
-                ..stat
-            }
-        ));
-    }
-}
+#[path = "rows_tests.rs"]
+mod tests;

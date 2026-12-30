@@ -31,10 +31,7 @@ pub(super) async fn list(
         crate::web::index::encode_segment(user),
         id
     );
-    let modified = tokio::fs::metadata(&dir)
-        .await
-        .and_then(|m| m.modified())
-        .unwrap_or(SystemTime::UNIX_EPOCH);
+    let modified = dir.modified().await.unwrap_or(SystemTime::UNIX_EPOCH);
     let mut responses = vec![item(&pf, format!("{base}/"), true, 0, modified)];
     if parse_depth(headers) >= 1 {
         for c in read_chunks(&dir).await? {

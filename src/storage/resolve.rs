@@ -38,6 +38,7 @@ impl Storage {
     /// source), so no door serves one.
     #[instrument]
     pub async fn resolve_safe_path(&self, sub_path: &str) -> io::Result<PathBuf> {
+        self.local_only()?;
         if is_temp_name(sub_path) {
             return Err(io::Error::new(
                 io::ErrorKind::NotFound,
@@ -78,6 +79,7 @@ impl Storage {
     /// canonicalized to confirm containment.
     #[instrument]
     pub async fn resolve_safe_path_lexical(&self, sub_path: &str) -> io::Result<PathBuf> {
+        self.local_only()?;
         let root = tokio::fs::canonicalize(&self.model.path)
             .await
             .map_err(|e| {
@@ -118,6 +120,27 @@ impl Storage {
         }
 
         Ok(candidate)
+    }
+
+    /// An S3 storage has no local paths: every filesystem helper refuses it,
+    /// so a code path that missed the S3 dispatch fails instead of touching
+    /// the server's disk.
+    pub(super) fn local_only(&self) -> io::Result<()> {
+        match self.is_s3() {
+            true => Err(io::Error::new(
+                io::ErrorKind::Unsupported,
+                "an S3 storage has no local paths",
+            )),
+            false => Ok(()),
+        }
+    }
+
+    /// [`Self::local_only`] for the write path: `msg` (400) for S3.
+    pub(super) fn refuse_s3(&self, msg: &str) -> Result<(), super::WriteError> {
+        match self.is_s3() {
+            true => Err(super::write::invalid(msg)),
+            false => Ok(()),
+        }
     }
 
     /// Join a sub-path onto a given base, stripping a leading slash.

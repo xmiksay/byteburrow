@@ -1,6 +1,10 @@
-//! Storage CRUD handlers and their request/response bodies.
+//! Storage CRUD handlers (bodies in `dto.rs`, S3 settings in `s3.rs`).
 
+use super::dto::*;
+use super::s3;
 use crate::auth::Auth;
+use crate::config::Config;
+use crate::entity::storage::StorageBackend;
 use crate::entity::{entry, storage};
 use crate::storage::validate_storage_path;
 use crate::web::{
@@ -13,62 +17,12 @@ use axum::{
     extract::{Path as AxumPath, Query, State},
 };
 use sea_orm::{
-    ActiveModelTrait, ColumnTrait, EntityTrait, PaginatorTrait, QueryFilter, QueryOrder, Set,
+    ActiveModelTrait, ColumnTrait, DatabaseConnection, EntityTrait, PaginatorTrait, QueryFilter,
+    QueryOrder, Set,
 };
-use serde::Deserialize;
 use std::sync::Arc;
 use tracing::instrument;
 use uuid::Uuid;
-/// Storage response
-#[derive(Debug, serde::Serialize, utoipa::ToSchema)]
-pub struct StorageResponse {
-    pub id: Uuid,
-    pub name: String,
-    pub description: Option<String>,
-    /// Filesystem root of the storage.
-    pub path: String,
-    pub default_user: Uuid,
-    pub default_group: Uuid,
-    pub ignore_patterns: String,
-}
-
-impl From<storage::Model> for StorageResponse {
-    fn from(storage: storage::Model) -> Self {
-        Self {
-            id: storage.id,
-            name: storage.name,
-            description: storage.description,
-            path: storage.path,
-            default_user: storage.default_user,
-            default_group: storage.default_group,
-            ignore_patterns: storage.ignore_patterns,
-        }
-    }
-}
-
-/// Create storage request
-#[derive(Debug, Deserialize, utoipa::ToSchema)]
-pub struct CreateStorageRequest {
-    pub name: String,
-    pub description: Option<String>,
-    /// Filesystem directory path.
-    pub path: String,
-    pub default_user: Uuid,
-    pub default_group: Uuid,
-    pub ignore_patterns: Option<String>,
-}
-
-/// Update storage request (all fields optional)
-#[derive(Debug, Deserialize, utoipa::ToSchema)]
-pub struct UpdateStorageRequest {
-    pub name: Option<String>,
-    pub description: Option<String>,
-    pub path: Option<String>,
-    pub default_user: Option<Uuid>,
-    pub default_group: Option<Uuid>,
-    pub ignore_patterns: Option<String>,
-}
-
 // ---------------------------------------------------------------------------
 // Storage CRUD
 // ---------------------------------------------------------------------------
@@ -82,9 +36,10 @@ pub struct UpdateStorageRequest {
     request_body = CreateStorageRequest,
     responses(
         (status = 200, description = "Storage created", body = StorageResponse),
-        (status = 400, description = "Invalid path", body = ErrorResponse),
+        (status = 400, description = "Invalid path or S3 settings", body = ErrorResponse),
         (status = 403, description = "Admin access required", body = ErrorResponse),
         (status = 409, description = "Storage already exists", body = ErrorResponse),
+        (status = 422, description = "The S3 connection check failed", body = ErrorResponse),
     ),
     security(("bearer" = []))
 )]
@@ -94,21 +49,48 @@ pub(super) async fn create_storage_handler(
     Json(payload): Json<CreateStorageRequest>,
 ) -> Result<Json<StorageResponse>, ApiError> {
     require_admin(&auth)?;
+    let created = create(&state.db, &state.config, payload).await?;
+    Ok(Json(StorageResponse::new(created, true)))
+}
 
-    // The directory must exist and be readable.
-    validate_storage_path(&payload.path)
-        .await
-        .map_err(|e| bad_request(e.to_string()))?;
-    let canonical_path = payload.path;
-
-    // DRY-2: uniqueness checks
-    if storage_path_taken(&state.db, &canonical_path).await? {
-        return Err(conflict(format!(
-            "Storage with path '{}' already exists",
-            canonical_path
-        )));
-    }
-    if storage_name_taken(&state.db, &payload.name).await? {
+/// Create a storage from `payload` (the API handler's and `byteburrow
+/// storage add`'s logic): every check — an S3 storage's connection check
+/// last — then the row, an S3 secret encrypted to it.
+pub async fn create(
+    db: &DatabaseConnection,
+    config: &Config,
+    payload: CreateStorageRequest,
+) -> Result<storage::Model, ApiError> {
+    let s3_settings = match (payload.backend, payload.s3) {
+        (StorageBackend::Local, None) => {
+            // The directory must exist and be readable.
+            validate_storage_path(&payload.path)
+                .await
+                .map_err(|e| bad_request(e.to_string()))?;
+            if storage_path_taken(db, &payload.path).await? {
+                return Err(conflict(format!(
+                    "Storage with path '{}' already exists",
+                    payload.path
+                )));
+            }
+            None
+        }
+        (StorageBackend::Local, Some(_)) => {
+            return Err(bad_request("S3 settings need backend \"s3\""));
+        }
+        (StorageBackend::S3, None) => {
+            return Err(bad_request("An S3 storage needs its s3 settings"));
+        }
+        (StorageBackend::S3, Some(_)) if !payload.path.is_empty() => {
+            return Err(bad_request("An S3 storage has no path"));
+        }
+        (StorageBackend::S3, Some(req)) => {
+            let settings = s3::settings(req, None)?;
+            s3::ensure_unique(db, &settings, None).await?;
+            Some(settings)
+        }
+    };
+    if storage_name_taken(db, &payload.name).await? {
         return Err(conflict(format!(
             "Storage with name '{}' already exists",
             payload.name
@@ -116,26 +98,31 @@ pub(super) async fn create_storage_handler(
     }
 
     // Verify default_user and default_group exist
-    require_user_exists(payload.default_user, &state.db).await?;
-    require_group_exists(payload.default_group, &state.db).await?;
+    require_user_exists(payload.default_user, db).await?;
+    require_group_exists(payload.default_group, db).await?;
 
     let ignore_patterns = payload
         .ignore_patterns
-        .unwrap_or_else(|| crate::config::Config::get().ignore_patterns.join(","));
+        .unwrap_or_else(|| config.ignore_patterns.join(","));
 
-    let new_storage = storage::ActiveModel {
+    let id = crate::entity::new_id();
+    let mut new_storage = storage::ActiveModel {
+        id: Set(id),
         name: Set(payload.name),
         description: Set(payload.description),
-        path: Set(canonical_path),
+        path: Set(payload.path),
         default_user: Set(payload.default_user),
         default_group: Set(payload.default_group),
         ignore_patterns: Set(ignore_patterns),
         ..Default::default()
     };
+    if let Some(settings) = &s3_settings {
+        // The network check last, after every cheap one.
+        s3::check(settings).await?;
+        s3::apply(&mut new_storage, id, settings, &config.secret_key)?;
+    }
 
-    let created_storage = new_storage.insert(&state.db).await?;
-
-    Ok(Json(StorageResponse::from(created_storage)))
+    Ok(new_storage.insert(db).await?)
 }
 
 /// Get storage by ID
@@ -165,7 +152,7 @@ pub(super) async fn get_storage_handler(
 
     require_storage_access(&auth, &storage, &state.db).await?;
 
-    Ok(Json(StorageResponse::from(storage)))
+    Ok(Json(StorageResponse::new(storage, auth.user.admin)))
 }
 
 /// Update storage
@@ -178,10 +165,11 @@ pub(super) async fn get_storage_handler(
     request_body = UpdateStorageRequest,
     responses(
         (status = 200, description = "Storage updated", body = StorageResponse),
-        (status = 400, description = "Invalid path", body = ErrorResponse),
+        (status = 400, description = "Invalid path or S3 settings", body = ErrorResponse),
         (status = 403, description = "Admin access required", body = ErrorResponse),
         (status = 404, description = "Storage not found", body = ErrorResponse),
         (status = 409, description = "Storage path/name already exists", body = ErrorResponse),
+        (status = 422, description = "The S3 connection check failed", body = ErrorResponse),
     ),
     security(("bearer" = []))
 )]
@@ -199,6 +187,23 @@ pub(super) async fn update_storage_handler(
         .await?
         .ok_or_else(|| not_found("Storage", storage_id))?;
 
+    let s3_settings = match (storage.is_s3(), payload.s3) {
+        (false, Some(_)) => return Err(bad_request("A local storage has no S3 settings")),
+        (true, _) if payload.path.as_deref().is_some_and(|p| !p.is_empty()) => {
+            return Err(bad_request("An S3 storage has no path"));
+        }
+        (true, Some(req)) => {
+            let kept = match req.secret_access_key {
+                Some(_) => None,
+                None => Some(s3::stored_secret(&storage, &state.config.secret_key)?),
+            };
+            let settings = s3::settings(req, kept)?;
+            s3::ensure_unique(&state.db, &settings, Some(storage.id)).await?;
+            Some(settings)
+        }
+        (_, None) => None,
+    };
+
     // Validate + derive the effective canonical path.
     let current_path_changed = payload.path.as_deref() != Some(storage.path.as_str());
     let effective_path = if let Some(ref new_path) = payload.path {
@@ -207,14 +212,17 @@ pub(super) async fn update_storage_handler(
         storage.path.clone()
     };
 
-    if current_path_changed {
+    if current_path_changed && !storage.is_s3() {
         validate_storage_path(&effective_path)
             .await
             .map_err(|e| bad_request(e.to_string()))?;
     }
     let canonical_path = effective_path;
 
-    if canonical_path != storage.path && storage_path_taken(&state.db, &canonical_path).await? {
+    if !storage.is_s3()
+        && canonical_path != storage.path
+        && storage_path_taken(&state.db, &canonical_path).await?
+    {
         return Err(conflict(format!(
             "Storage with path '{}' already exists",
             canonical_path
@@ -245,6 +253,7 @@ pub(super) async fn update_storage_handler(
     // Capture before `storage.into()` consumes the model (compared below to
     // decide whether `path` is being written at all).
     let storage_path_before = storage.path.clone();
+    let storage_was_s3 = storage.is_s3();
     let mut active_storage: storage::ActiveModel = storage.into();
 
     if let Some(name) = payload.name {
@@ -253,7 +262,7 @@ pub(super) async fn update_storage_handler(
     if let Some(description) = payload.description {
         active_storage.description = Set(Some(description));
     }
-    if canonical_path != storage_path_before {
+    if canonical_path != storage_path_before && !storage_was_s3 {
         active_storage.path = Set(canonical_path);
     }
     if let Some(default_user) = payload.default_user {
@@ -265,10 +274,19 @@ pub(super) async fn update_storage_handler(
     if let Some(ignore_patterns) = payload.ignore_patterns {
         active_storage.ignore_patterns = Set(ignore_patterns);
     }
+    if let Some(settings) = &s3_settings {
+        s3::check(settings).await?;
+        s3::apply(
+            &mut active_storage,
+            storage_id,
+            settings,
+            &state.config.secret_key,
+        )?;
+    }
 
     let updated_storage = save_or_err(active_storage, &state.db).await?;
 
-    Ok(Json(StorageResponse::from(updated_storage)))
+    Ok(Json(StorageResponse::new(updated_storage, true)))
 }
 
 /// Delete storage
@@ -353,7 +371,7 @@ pub(super) async fn list_storages_handler(
             .await
             .is_ok()
         {
-            accessible.push(StorageResponse::from(storage));
+            accessible.push(StorageResponse::new(storage, auth.user.admin));
         }
     }
 

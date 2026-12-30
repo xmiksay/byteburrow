@@ -23,6 +23,7 @@ async fn temp_storage() -> Storage {
         default_user: Uuid::from_u128(1),
         default_group: Uuid::from_u128(1),
         ignore_patterns: String::new(),
+        ..Default::default()
     })
 }
 
@@ -133,6 +134,7 @@ async fn temp_storage_with_tree_id(storage_id: Uuid) -> Storage {
         default_user: Uuid::from_u128(1),
         default_group: Uuid::from_u128(1),
         ignore_patterns: String::new(),
+        ..Default::default()
     })
 }
 

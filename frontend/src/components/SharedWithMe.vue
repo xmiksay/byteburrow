@@ -87,7 +87,8 @@ const shareStorage = computed<Storage>(() => ({
   path: '',
   default_user: '',
   default_group: '',
-  ignore_patterns: ''
+  ignore_patterns: '',
+  backend: 'local'
 }))
 
 // Route and breadcrumbs are relative to the share root (utils/share.ts).
