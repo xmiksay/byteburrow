@@ -2,10 +2,11 @@
 //! server-side copies, not atomic. Inside the transaction — rows written,
 //! locks held — every object of the source subtree is copied to its new
 //! key; the transaction commits; a move then deletes the old keys
-//! ([`Storage::s3_cleanup`]). A failure before commit leaves the old state
-//! (the stray copies are cleaned up best-effort, and a retry overwrites
-//! them). `overwrite` removes the destination first, as its own operation,
-//! so copies never land on live objects.
+//! ([`Storage::s3_cleanup`]). A failure before commit leaves the old state:
+//! the copies are deleted while the locks are still held, and a retry
+//! starts over. `overwrite` deletes the destination's rows in the same
+//! transaction and sets its objects aside first (`aside.rs`), restored on
+//! failure — the copies never land on live objects.
 
 use sea_orm::{DatabaseConnection, DbBackend, Statement, TransactionTrait};
 use std::collections::HashMap;
@@ -13,11 +14,14 @@ use std::io;
 use uuid::Uuid;
 
 use super::upload::copy;
-use super::write::now;
+use super::write::{check_segments, now};
 use crate::entity::entry::{self, EntryType};
 use crate::job::queue;
+use crate::storage::gc::{gc_hashes, remove_thumbnails};
 use crate::storage::rename::check_pair;
-use crate::storage::rows::{NewRow, descendants_pattern, find_row, lock_path_row, norm, parent_of};
+use crate::storage::rows::{
+    Deleted, NewRow, descendants_pattern, find_row, lock_path_row, norm, parent_of,
+};
 use crate::storage::write::{WriteError, already_exists};
 use crate::storage::{SNIFF_LEN, Storage, detect, same_extension};
 use sea_orm::FromQueryResult;
@@ -37,32 +41,40 @@ impl Storage {
     ) -> Result<(), WriteError> {
         let (from, to) = (norm(from), norm(to));
         check_pair(from, to)?;
+        check_segments(from)?;
+        check_segments(to)?;
         if from == to {
             return Ok(());
         }
-        self.s3_free_destination(db, from, to, overwrite).await?;
+        self.s3_precheck_pair(db, from, to, overwrite).await?;
         let txn = db.begin().await?;
         let (parent_id, created) = self.ensure_ancestors_created(&txn, to).await?;
         self.s3_require_dirs(&txn, to).await?;
         let row = self.lock_pair(&txn, from, to).await?;
         let row = row.ok_or_else(|| WriteError::Io(io::ErrorKind::NotFound.into()))?;
-        if find_row(&txn, self.model.id, to).await?.is_some() {
-            return Err(already_exists());
-        }
-        let subtree = subtree(&txn, self.model.id, from).await?;
+        let dest = self.s3_take_destination(&txn, to, overwrite).await?;
+        let stale: Vec<Vec<u8>> = dest.iter().filter_map(|d| d.hash.clone()).collect();
+        let subtree = subtree(&txn, self.model.id, from, "").await?;
         self.move_rows(&txn, row.id, from, to, parent_id).await?;
-        let queued = self.retype_moved(&txn, &row, &[], to, from).await?;
+        let queued = self.retype_moved(&txn, &row, &stale, to, from).await?;
+        let orphans = gc_hashes(&txn, stale).await?;
         let targets: Vec<(bool, String)> = subtree
             .iter()
             .map(|r| (r.is_directory(), moved(&r.path, from, to)))
             .collect();
+        let aside = self.s3_set_aside(&dest).await?;
         if let Err(e) = self.s3_copy_objects(&subtree, from, to, &created).await {
-            // Releases the `to` locks before cleanup takes them again.
-            let _ = txn.rollback().await;
-            self.s3_cleanup(db, targets).await;
+            self.s3_undo(&targets, aside).await;
             return Err(e.into());
         }
-        txn.commit().await?;
+        if let Err(e) = txn.commit().await {
+            self.s3_keep_aside(aside);
+            return Err(e.into());
+        }
+        if let Some(aside) = &aside {
+            self.s3_drop_aside(aside).await;
+        }
+        remove_thumbnails(db, &orphans).await;
         let old = subtree
             .into_iter()
             .map(|r| (r.is_directory(), r.path))
@@ -83,21 +95,26 @@ impl Storage {
     ) -> Result<(), WriteError> {
         let (from, to) = (norm(from), norm(to));
         check_pair(from, to)?;
+        check_segments(from)?;
+        check_segments(to)?;
         if from == to {
             return Ok(());
         }
-        self.s3_free_destination(db, from, to, overwrite).await?;
+        self.s3_precheck_pair(db, from, to, overwrite).await?;
         let txn = db.begin().await?;
         let (top_parent, created) = self.ensure_ancestors_created(&txn, to).await?;
         self.s3_require_dirs(&txn, to).await?;
-        if lock_path_row(&txn, self.model.id, to).await?.is_some() {
-            return Err(already_exists());
-        }
-        let source = subtree(&txn, self.model.id, from).await?;
+        lock_path_row(&txn, self.model.id, to).await?;
+        let dest = self.s3_take_destination(&txn, to, overwrite).await?;
+        // FOR SHARE: a put replacing a source file meanwhile commits first,
+        // and its new row (hash, size) is what the object copy will carry.
+        let source = subtree(&txn, self.model.id, from, " FOR SHARE").await?;
         if source.is_empty() {
             return Err(io::Error::from(io::ErrorKind::NotFound).into());
         }
-        let hashes: Vec<&[u8]> = source.iter().filter_map(|r| r.hash.as_deref()).collect();
+        let stale: Vec<Vec<u8>> = dest.iter().filter_map(|d| d.hash.clone()).collect();
+        let mut hashes: Vec<&[u8]> = source.iter().filter_map(|r| r.hash.as_deref()).collect();
+        hashes.extend(stale.iter().map(Vec::as_slice));
         queue::lock_hashes(&txn, &hashes).await?;
         let mut ids: HashMap<String, Uuid> = HashMap::new();
         let mut targets = Vec::with_capacity(source.len());
@@ -139,21 +156,27 @@ impl Storage {
             targets.push((src.is_directory(), dst.clone()));
             ids.insert(dst, row.id);
         }
+        let orphans = gc_hashes(&txn, stale).await?;
+        let aside = self.s3_set_aside(&dest).await?;
         if let Err(e) = self.s3_copy_objects(&source, from, to, &created).await {
-            // Releases the `to` locks before cleanup takes them again.
-            let _ = txn.rollback().await;
-            self.s3_cleanup(db, targets).await;
+            self.s3_undo(&targets, aside).await;
             return Err(e.into());
         }
-        txn.commit().await?;
+        if let Err(e) = txn.commit().await {
+            self.s3_keep_aside(aside);
+            return Err(e.into());
+        }
+        if let Some(aside) = &aside {
+            self.s3_drop_aside(aside).await;
+        }
+        remove_thumbnails(db, &orphans).await;
         queue::wake();
         Ok(())
     }
 
-    /// The source must exist; with `overwrite` an existing destination is
-    /// removed first (its own transaction), else it is `AlreadyExists`
-    /// (checked again under the lock).
-    async fn s3_free_destination(
+    /// Fail early, without locks: the source must exist, and an existing
+    /// destination needs `overwrite` (both checked again under the lock).
+    async fn s3_precheck_pair(
         &self,
         db: &DatabaseConnection,
         from: &str,
@@ -163,16 +186,28 @@ impl Storage {
         if find_row(db, self.model.id, from).await?.is_none() {
             return Err(io::Error::from(io::ErrorKind::NotFound).into());
         }
-        if find_row(db, self.model.id, to).await?.is_none() {
-            return Ok(());
+        if !overwrite && find_row(db, self.model.id, to).await?.is_some() {
+            return Err(already_exists());
+        }
+        Ok(())
+    }
+
+    /// Under the destination's lock: an existing destination is
+    /// `AlreadyExists` unless `overwrite`, which deletes its rows in the
+    /// move's transaction (its objects are set aside by the caller).
+    async fn s3_take_destination<C: sea_orm::ConnectionTrait>(
+        &self,
+        txn: &C,
+        to: &str,
+        overwrite: bool,
+    ) -> Result<Vec<Deleted>, WriteError> {
+        if find_row(txn, self.model.id, to).await?.is_none() {
+            return Ok(Vec::new());
         }
         if !overwrite {
             return Err(already_exists());
         }
-        match self.s3_remove(db, to).await {
-            Err(WriteError::Io(e)) if e.kind() == io::ErrorKind::NotFound => Ok(()),
-            other => other,
-        }
+        Ok(self.delete_subtree(txn, to).await?)
     }
 
     /// Copy the objects of `subtree` (rows under `from`) to their keys under
@@ -200,17 +235,22 @@ impl Storage {
     }
 }
 
-/// The rows at `path` and below, parents first.
+/// The rows at `path` and below, parents first; `lock` is appended (a
+/// row-locking clause or nothing).
 async fn subtree<C: sea_orm::ConnectionTrait>(
     db: &C,
     storage_id: Uuid,
     path: &str,
+    lock: &'static str,
 ) -> Result<Vec<entry::Model>, sea_orm::DbErr> {
-    entry::Model::find_by_statement(Statement::from_sql_and_values(
-        DbBackend::Postgres,
+    let sql = format!(
         "SELECT * FROM entry WHERE storage_id = $1 \
              AND (path = $2 OR path LIKE $3 ESCAPE '\\') \
-         ORDER BY path COLLATE \"C\"",
+         ORDER BY path COLLATE \"C\"{lock}"
+    );
+    entry::Model::find_by_statement(Statement::from_sql_and_values(
+        DbBackend::Postgres,
+        sql,
         [
             storage_id.into(),
             path.into(),

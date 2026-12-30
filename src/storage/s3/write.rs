@@ -14,12 +14,22 @@ use super::{MAX_OBJECT, Staged, delete_all, stage};
 use crate::entity::entry::{self, EntryType};
 use crate::job::queue;
 use crate::storage::gc::{gc_hashes, remove_thumbnails};
-use crate::storage::rows::{NewRow, lock_path_row, norm, parent_of};
+use crate::storage::rows::{NewRow, find_row, lock_path_row, norm, parent_of};
 use crate::storage::write::{WriteError, already_exists, invalid};
 use crate::storage::{Storage, detect, is_temp_name};
 
 /// Paths cleaned up per transaction (each holds one advisory lock).
 const CLEANUP_BATCH: usize = 256;
+
+/// `a//b` would name the same object key as `a/b` (empty segments are
+/// dropped from keys), so an S3 storage refuses such paths: two rows must
+/// never share an object.
+pub(super) fn check_segments(rel: &str) -> Result<(), WriteError> {
+    if !rel.is_empty() && rel.split('/').any(str::is_empty) {
+        return Err(invalid("empty path segment"));
+    }
+    Ok(())
+}
 
 /// Now, at the DB's microsecond precision.
 pub(super) fn now() -> DateTime<Utc> {
@@ -48,9 +58,17 @@ impl Storage {
         if rel.is_empty() || is_temp_name(&rel) {
             return Err(invalid("not a writable file path"));
         }
-        if !replace && self.entry_exists(&rel).await {
-            return Err(already_exists());
+        check_segments(&rel)?;
+        // Cheap checks before the body crosses the uplink; the
+        // authoritative ones run again under the lock.
+        match find_row(db, self.model.id, &rel).await? {
+            Some(o) if o.entry_type == EntryType::Directory => {
+                return Err(io::Error::from(io::ErrorKind::IsADirectory).into());
+            }
+            Some(_) if !replace => return Err(already_exists()),
+            _ => {}
         }
+        self.s3_require_dirs(db, &rel).await?;
         let client = self.s3_client()?;
         let max_bytes = max_bytes.min(MAX_OBJECT);
         let staged = stage(client, client.path(&rel), body, max_bytes).await?;
@@ -107,8 +125,10 @@ impl Storage {
         let orphans = gc_hashes(&txn, stale).await?;
         queue::enqueue_content(&txn, &hash, content_type).await?;
         // The backend last: markers, then the object appears at its key. A
-        // replace whose commit fails after `finish` leaves the new bytes
-        // under the old row (ADR 0021 Consequences: no scan repairs it).
+        // replace whose commit fails after `finish` — or whose `finish`
+        // succeeded on the server while its response was lost, so the
+        // transaction rolls back — leaves the new bytes under the old row
+        // (ADR 0021 Consequences: no scan repairs it).
         let client = self.s3_client()?;
         self.s3_markers(&created).await?;
         staged.finish(client).await?;
@@ -131,6 +151,7 @@ impl Storage {
         if is_temp_name(rel) {
             return Err(invalid("reserved file name"));
         }
+        check_segments(rel)?;
         let txn = db.begin().await?;
         let (parent_id, mut created) = self.ensure_ancestors_created(&txn, rel).await?;
         self.s3_require_dirs(&txn, rel).await?;
@@ -313,6 +334,17 @@ fn lock_paths(paths: &[String]) -> Vec<&str> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn interior_empty_segments_are_refused() {
+        assert!(super::check_segments("a//b").is_err());
+        assert!(super::check_segments("a/b").is_ok());
+        assert!(super::check_segments("a").is_ok());
+        assert!(
+            super::check_segments("").is_ok(),
+            "the root is checked elsewhere"
+        );
+    }
+
     #[test]
     fn cleanup_locks_each_path_and_its_ancestors_once_in_byte_order() {
         let paths = ["x/a/b".to_string(), "x/a/c".into(), "x-y".into()];

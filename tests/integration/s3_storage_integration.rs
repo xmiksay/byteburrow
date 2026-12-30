@@ -355,7 +355,7 @@ fn rename_moves_objects_keeps_row_ids_and_retries_after_a_failure() {
             s3.keys()
         );
 
-        // Overwrite: the destination goes first, then the move.
+        // Overwrite: the destination is replaced (failures: s3_overwrite).
         storage
             .put_bytes(db, "target.txt", b"old")
             .await

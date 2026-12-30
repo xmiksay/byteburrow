@@ -3,6 +3,7 @@
 //! (`<prefix>/<path>`) plus empty directory markers (`<prefix>/<dir>/`).
 //! The `Storage` methods dispatch here when the storage's backend is S3.
 
+mod aside;
 mod client;
 mod moves;
 mod read;
