@@ -72,15 +72,20 @@ FTP, worker content).
      keys are deleted best-effort and replaced on a retry); a failure after
      commit leaves stray old objects, invisible because no row points at
      them. `Overwrite` of an existing destination (WebDAV `Overwrite: T`)
-     first removes the destination as its own operation, then moves into
-     the free name — the copies never overwrite live content, so a failed
-     move cannot leave the destination half-replaced. **Deviation from the
-     #97 decision** "a failure before commit leaves the old state": with
-     `Overwrite: T` the destination is already gone when the move or copy
-     fails (on a local storage a failed move keeps it). Copying into the
-     destination's keys inside the transaction that deletes its rows would
-     overwrite live objects before commit, so the trade-off stays — pending
-     the owner's confirmation. Single `CopyObject` requests limit an object
+     happens in the same transaction: the destination's rows are deleted
+     with the move's other statements, and before any copy its objects are
+     *set aside* — copied under the hidden prefix
+     `<prefix>/.byteburrow-upload-ow-{uuid}/`, then deleted from their keys
+     — so the copies never land on (or next to) live objects. A failure
+     before commit deletes the copies written so far and puts the set-aside
+     objects back while the locks are still held, then rolls back: the
+     destination is kept, as on a local storage, and a retry starts over.
+     After commit the set-aside copies are deleted. A restore that fails
+     keeps them (logged with their prefix) rather than losing the
+     destination; a commit that fails keeps them too, since whether it took
+     effect is unknown. Cost: two extra copies and a delete per replaced
+     object, and reads of the destination fail (404) while the move runs.
+     Single `CopyObject` requests limit an object
      to 5 GiB, so an S3 storage takes no file over 5 GiB (a larger upload is
      413 whatever `MAX_UPLOAD_BYTES` allows): every file it holds can be
      moved and copied.
@@ -160,8 +165,14 @@ FTP, worker content).
   bytes. Reads then fail with an unexpected EOF or serve bytes that do not
   match the row's hash, and — no scan on S3 — nothing repairs it until the
   file is written again (re-upload or delete). On a local storage the same
-  window exists but a scan or inotify repairs it. Accepted: the commit is
-  the last step and rarely fails once the statements before it succeeded. A sweep that
+  window exists but a scan or inotify repairs it. The same state follows
+  an **ambiguous completion**: `CompleteMultipartUpload` (or the single
+  `PUT` of a small body) succeeds on the server but the client sees an
+  error (a timeout, a dropped response); the transaction rolls back, so a
+  replace leaves the new bytes under the old row, and a `put_new` leaves an
+  object without a row (invisible garbage, replaced by the next write of
+  that path). Accepted: the commit and the completion are the last steps
+  and rarely fail once the statements before them succeeded. A sweep that
   deletes objects without a row is a possible follow-up. An abandoned
   multipart upload (crash mid-upload) is left to the bucket's lifecycle rule
   (`AbortIncompleteMultipartUpload`, docs/s3-storage.md).
@@ -181,7 +192,8 @@ FTP, worker content).
   while streaming into a multipart upload, `Staged::finish` completes it,
   dropping it aborts it), `read.rs` (stat, listings, ranged `GET`s from the
   rows), `write.rs` (put, mkdir, remove, the post-commit `s3_cleanup` under
-  path locks), `moves.rs` (rename, copy). `Storage` holds the S3 handle
+  path locks), `moves.rs` (rename, copy), `aside.rs` (the destination of an overwriting
+  rename/copy set aside and restored on failure). `Storage` holds the S3 handle
   (`Storage::open(model, db)`: the client and the pool its tree is read
   from; `find_by_id` opens); every public `Storage` method dispatches on
   `is_s3()`, and the local filesystem helpers (`resolve_safe_path` …)
@@ -205,7 +217,11 @@ FTP, worker content).
   (read API incl. Range, markers, put_new, multipart streaming — parts reach
   the server while the body is still open — and abort on a failing body,
   rename/move incl. a failed copy rolled back and retried, copy, remove and
-  GC), `s3_doors_integration.rs` (REST raw + download + Range + 304, DAV
+  GC), `s3_overwrite_integration.rs` (a failed overwriting move or copy
+  keeps the destination — rows and objects — and a retry replaces it, a
+  directory replacing a file, a copy waiting for a concurrent replace of
+  its source, `a//b` refused, a misplaced put refused before its body is
+  read), `s3_doors_integration.rs` (REST raw + download + Range + 304, DAV
   MKCOL/PUT/GET/MOVE/PROPFIND, public link, Nextcloud PUT and chunked upload
   with the chunks in the bucket, FTP `STOR` without overwrite, worker
   content), `s3_admin_integration.rs` (422 for wrong secret / missing bucket

@@ -20,12 +20,17 @@ The database is the source of truth for the tree: an object without an
 (not atomic); a crash can leave stray objects behind, never a file without
 its bytes. Two rarer cases (ADR 0021):
 
-- A replacing upload whose final DB commit fails leaves the new bytes under
-  the old entry (old hash and size); reads of that file fail or mismatch
-  until it is uploaded again or deleted — there is no scan to repair it.
-- A WebDAV `MOVE`/`COPY` with `Overwrite: T` deletes the destination first;
-  if the copy then fails, the destination is gone (a local storage keeps
-  it).
+- A replacing upload whose final DB commit fails — or whose completion
+  succeeds on the server while ByteBurrow sees an error (a timeout, a lost
+  response) — leaves the new bytes under the old entry (old hash and size);
+  reads of that file fail or mismatch until it is uploaded again or
+  deleted — there is no scan to repair it. A new file in the same situation
+  leaves only an invisible object without an entry.
+- A WebDAV `MOVE`/`COPY` with `Overwrite: T` sets the destination's objects
+  aside under `<prefix>/.byteburrow-upload-ow-{uuid}/` while it runs (reads
+  of the destination fail meanwhile) and puts them back when it fails. If
+  even that fails, the log names the prefix that still holds them —
+  restore by copying them back with the provider's tools.
 
 **Files over 5 GiB** are refused (413) on an S3 storage, even when
 `BYTEBURROW__MAX_UPLOAD_BYTES` is larger: a move or copy is one
