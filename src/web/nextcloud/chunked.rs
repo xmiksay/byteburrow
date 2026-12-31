@@ -61,7 +61,8 @@ pub async fn upload(
             chunk_list::list(&auth.0, &state, &user, &id, &parts.headers, &body).await
         }
         "DELETE" => {
-            let found = chunk_store::find(&auth.0, &state.db, &id).await?;
+            let storages = chunk_store::user_storages(&auth.0, &state.db).await?;
+            let found = chunk_store::find(&storages, &state.db, auth.0.user.id, &id).await;
             if found.is_empty() {
                 return Err(not_found_msg("No such upload"));
             }
@@ -145,7 +146,10 @@ async fn mkcol(
         .ok_or_else(|| bad_request("MKCOL of an upload needs a Destination header"))?;
     // Checked before the create, so concurrent MKCOLs may pass it together:
     // a few more pending uploads at worst, until the sweep.
-    if chunk_store::pending_others(auth, &state.db, id).await? >= chunk_dir::MAX_PENDING {
+    let storages = chunk_store::user_storages(auth, &state.db).await?;
+    if chunk_store::pending_others(&storages, &state.db, auth.user.id, id).await
+        >= chunk_dir::MAX_PENDING
+    {
         let msg = format!(
             "{} uploads are already pending; finish or cancel one first",
             chunk_dir::MAX_PENDING
@@ -155,7 +159,7 @@ async fn mkcol(
     let target = ChunkDir::of(&mount.storage, &state.db, auth.user.id, id);
     // A restarted upload of the same file to another storage: the old
     // chunks are of no use.
-    for (_, dir) in chunk_store::find(auth, &state.db, id).await? {
+    for (_, dir) in chunk_store::find(&storages, &state.db, auth.user.id, id).await {
         if !dir.same(&target) {
             dir.remove().await;
         }
@@ -185,8 +189,9 @@ pub(super) async fn locate(
             return Ok((m.storage.clone(), dir));
         }
     }
-    chunk_store::find(auth, &state.db, id)
-        .await?
+    let storages = chunk_store::user_storages(auth, &state.db).await?;
+    chunk_store::find(&storages, &state.db, auth.user.id, id)
+        .await
         .into_iter()
         .next()
         .ok_or_else(|| not_found_msg("No such upload; MKCOL it first"))
