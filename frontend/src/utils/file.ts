@@ -3,7 +3,7 @@ import { thumbnailUrl } from './url'
 
 /** Icon categories, one bundled icon each (`/icons/{category}.svg`, #119). */
 export const FILE_CATEGORIES = [
-    'image', 'video', 'audio', 'pdf', 'text', 'archive', 'document', 'file', 'folder',
+    'image', 'video', 'audio', 'pdf', 'text', 'archive', 'document', 'model', 'file', 'folder',
 ] as const
 export type FileCategory = (typeof FILE_CATEGORIES)[number]
 
@@ -25,6 +25,8 @@ export const fileCategory = (contentType: string | null | undefined, isDir = fal
     const kind = slash < 0 ? contentType : contentType.slice(0, slash)
     const sub = slash < 0 ? '' : contentType.slice(slash + 1)
     if (kind === 'image' || kind === 'video' || kind === 'audio' || kind === 'text') return kind
+    // 3D models (#124: STL; `model/*` is the IANA top-level type).
+    if (kind === 'model') return 'model'
     if (sub === 'pdf') return 'pdf'
     if (ARCHIVES.includes(sub)) return 'archive'
     if (

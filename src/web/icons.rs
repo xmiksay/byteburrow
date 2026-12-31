@@ -20,8 +20,8 @@ use rust_embed::Embed;
 struct Icons;
 
 /// Every icon category (`/icons/{category}.svg`).
-pub const CATEGORIES: [&str; 9] = [
-    "image", "video", "audio", "pdf", "text", "archive", "document", "file", "folder",
+pub const CATEGORIES: [&str; 10] = [
+    "image", "video", "audio", "pdf", "text", "archive", "document", "model", "file", "folder",
 ];
 
 /// The icon category of a file of `content_type` (or of a directory).
@@ -38,6 +38,8 @@ pub fn category(content_type: Option<&str>, is_dir: bool) -> &'static str {
         "video" => "video",
         "audio" => "audio",
         "text" => "text",
+        // 3D models (#124: STL; `model/*` is the IANA top-level type).
+        "model" => "model",
         _ if sub == "pdf" => "pdf",
         _ if ARCHIVES.contains(&sub) => "archive",
         _ if sub.starts_with("vnd.openxmlformats-officedocument")

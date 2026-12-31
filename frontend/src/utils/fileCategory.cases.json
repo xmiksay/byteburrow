@@ -9,6 +9,8 @@
   ["application/json", "text"],
   ["application/ld+json", "text"],
   ["image/svg+xml", "image"],
+  ["model/stl", "model"],
+  ["model/gltf+json", "model"],
   ["application/zip", "archive"],
   ["application/x-7z-compressed", "archive"],
   ["application/vnd.openxmlformats-officedocument.wordprocessingml.document", "document"],
