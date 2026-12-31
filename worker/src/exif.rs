@@ -1,5 +1,5 @@
 //! EXIF extraction shared by core's fallback path and the worker's
-//! `metadata` op (ADR 0010 amendment, #118): one parser, so both produce
+//! `metadata` op (ADR 0010, #118): one parser, so both produce
 //! identical results. Moved here from core's `job::exif` (issue #20).
 
 use std::io::{BufRead, BufReader, Seek};

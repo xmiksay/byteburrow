@@ -1,4 +1,4 @@
-//! FTP connection limits (#129, ADR 0018 amendment): one logged-in session
+//! FTP connection limits (#129, ADR 0018): one logged-in session
 //! per drop (a second login is `421` and closes its connection, #142), its
 //! slot given back however the session ends, and at most `MAX_CONNECTIONS`
 //! control connections, logged in or not.

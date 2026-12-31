@@ -147,7 +147,7 @@ impl Keys {
 }
 
 /// Associated data binding a ciphertext to the `column` of row `id` in
-/// `table` (ADR 0009 amendment, ADR 0021).
+/// `table` (ADR 0009, ADR 0021).
 pub fn column_aad(table: &str, column: &str, id: uuid::Uuid) -> Vec<u8> {
     format!("{table}.{column}:{id}").into_bytes()
 }

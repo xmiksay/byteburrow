@@ -1,4 +1,4 @@
-//! The wire protocol of our own FTP drop server (#142, ADR 0018 amendment)
+//! The wire protocol of our own FTP drop server (#142, ADR 0018)
 //! over raw control connections: replies of the session-free commands,
 //! `502` for everything outside the drop's command set (active mode
 //! included), a bounded command line, the passive data connection taken

@@ -1,4 +1,4 @@
-//! The storage-row lock on a local storage (#133, ADR 0021 amendment
+//! The storage-row lock on a local storage (#133, ADR 0021
 //! 2026-12-31): a `path` change over REST (`PUT /api/storage/{id}`) waits
 //! for a write in flight, a write that starts while the change holds the
 //! row is refused with 409, and deleting a storage locks its row before its

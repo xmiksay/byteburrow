@@ -96,7 +96,7 @@ impl TaskRunner {
     }
 
     /// Leave `metadata` to the workers while one was seen within `grace`
-    /// (`BYTEBURROW__WORKER_GRACE_SECS`, ADR 0010 amendment).
+    /// (`BYTEBURROW__WORKER_GRACE_SECS`, ADR 0010).
     pub fn worker_grace(mut self, grace: Duration) -> Self {
         self.worker_grace = grace;
         self

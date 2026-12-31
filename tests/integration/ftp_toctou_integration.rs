@@ -1,5 +1,5 @@
 //! `DELE`/`RNTO` of a session's own upload against a concurrent replace
-//! (#129, ADR 0018 amendment): the check of the session's (row id, hash)
+//! (#129, ADR 0018): the check of the session's (row id, hash)
 //! and the remove or rename run under one row lock
 //! (`Storage::remove_expected`/`rename_expected`). The test holds the
 //! upload's row lock, lets the FTP command run into it (proven with

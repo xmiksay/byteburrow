@@ -17,16 +17,14 @@ added there by other tools are not picked up (no scan, no inotify).
 | the destination of a running overwriting move | `<prefix>/.byteburrow-upload-ow-{uuid}/…` (restored at startup after a crash) |
 
 Keys are the storage paths exactly (no escaping: a file `100%.txt` is the
-object `<prefix>/100%.txt`). Objects written before #131 under a name with
-`%`, `#`, `?` or another character `object_store` escaped are not found
-under their new keys — re-upload such files.
+object `<prefix>/100%.txt`).
 
 The database is the source of truth for the tree: an object without an
 `entry` row is ignored. A folder is only an entry (#133): an empty folder
 made in ByteBurrow works everywhere in ByteBurrow but is invisible to
 other S3 tools (`mc ls` shows a folder only once it holds a file).
-Directory marker objects (keys ending in `/`) are never written; ones an
-older version or another tool left are ignored and never deleted —
+Directory marker objects (keys ending in `/`) are never written; ones another
+tool left are ignored and never deleted —
 remove them with the provider's tools if they bother you. A move or copy is a server-side copy per object
 (not atomic); a crash can leave stray objects behind, and a file without
 its bytes only in the overwrite case below, which startup repairs. Two

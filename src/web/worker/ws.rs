@@ -1,4 +1,4 @@
-//! `GET /api/worker/ws`: a worker's control channel (ADR 0010 amendment).
+//! `GET /api/worker/ws`: a worker's control channel (ADR 0010).
 //!
 //! After the worker's hello, core pushes work: it claims due tasks of the
 //! kinds the worker runs (the queue's `SKIP LOCKED` claim, recorded with the

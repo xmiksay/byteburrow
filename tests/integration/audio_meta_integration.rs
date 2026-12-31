@@ -299,7 +299,7 @@ async fn status(db: &DatabaseConnection, id: uuid::Uuid) -> String {
         .status
 }
 
-/// Like `metadata` (ADR 0010 amendment): the runner leaves `audio_meta` to
+/// Like `metadata` (ADR 0010): the runner leaves `audio_meta` to
 /// a live worker serving it and runs it itself otherwise.
 #[test]
 fn core_runs_audio_meta_only_while_no_worker_serving_it_is_alive() {

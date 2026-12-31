@@ -52,7 +52,7 @@ Two things share the router's RAM: the `byteburrow` process and PostgreSQL.
   **Editing a storage** (`PUT /api/storage/{id}`, any field) waits in an
   open transaction — holding one of the web pool's 2 connections, no
   `lock_timeout` — until every write in flight on that storage commits
-  (ADR 0021 amendment 2026-12-31). Behind a long write (an S3 move copying
+  (ADR 0021). Behind a long write (an S3 move copying
   large objects, which holds the other connection) no connection is left
   for any other request until that write ends: don't edit a storage while
   big moves or copies run on it, or raise `DB_MAX_CONNECTIONS`.

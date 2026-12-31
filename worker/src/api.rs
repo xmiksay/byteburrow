@@ -1,4 +1,4 @@
-//! The worker contract (ADR 0010 amendment, #118): the messages on the
+//! The worker contract (ADR 0010, #118): the messages on the
 //! control WebSocket and the result bodies of the HTTP data requests. Core
 //! and the worker both compile this module, so the two sides cannot drift.
 //!
