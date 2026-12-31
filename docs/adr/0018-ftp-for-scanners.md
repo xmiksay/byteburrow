@@ -341,7 +341,10 @@ Owner decisions (#142):
    `LIST` (Unix `ls -l` format), `NLST`, `PASV`, `EPSV`, `NOOP`, `QUIT`.
    Everything else — `MLSD`, `MLST`, `SIZE`, `MDTM`, `RETR`, `APPE`,
    `REST`, `RMD`, `PORT`, `EPRT`, `STOU`, `SITE`, `ABOR`, … — is `502`;
-   `RETR` never reads data.
+   `RETR` never reads data. Addition: `MODE S` and `STRU F` (`200`) and
+   `ALLO` (`202`) are accepted as no-ops (the RFC 1123 minimum; embedded
+   clients send them before `STOR`), other modes and structures
+   (`MODE B`/`C`, `STRU R`/`P`) are `504`.
 3. **A second login of a drop with a live session → `421` and the control
    connection closes**, freeing its place in the cap of 8; a connection
    over the cap → `421` and close (unchanged).
@@ -364,7 +367,8 @@ How the code realizes them:
   empty → `500`; any other verb → `Unsupported`, `502`). The `USER` and
   `PASS` arguments are `SecretString`s, so no `Debug` of a command shows
   them, and a line not shaped like a verb (a password sent on its own
-  line) is kept as `?`. Only the verb is logged (`debug`). `Reply` formats
+  line) is kept as `?` — so is a verb-shaped one that is not on the fixed
+  list of known FTP verbs (`KNOWN_VERBS`: a short all-letter password). Only the verb is logged (`debug`). `Reply` formats
   single- and multi-line replies (`FEAT`: `211-…`, indented middle lines,
   `211 End`), any CR/LF in a text replaced so a path can never forge a
   reply line; `257` quotes paths with `"` doubled; `pasv_reply`/
@@ -385,7 +389,9 @@ How the code realizes them:
   `DropSession` — upload set and slot — lives in the connection's state,
   so the slot is given back whenever the connection ends. `TYPE` accepts
   `A`, `A N`, `I` and `L 8`; data are stored as sent in every type (no
-  ASCII line-end conversion). `RNTO` must directly follow its `RNFR`
+  ASCII line-end conversion). `MODE S`/`STRU F` (`200`) and `ALLO`
+  (`202`, any arguments) are logged-in no-ops that keep a pending `PASV`;
+  other modes and structures are `504`. `RNTO` must directly follow its `RNFR`
   (`503` otherwise). The connection is generic over its stream
   (`AsyncRead + AsyncWrite`), so FTPS can hand in a TLS stream. Replies
   (the `150` of a transfer too) are written within the idle timeout: a
@@ -399,7 +405,10 @@ How the code realizes them:
   at each `PASV` within 3 s) or that address (`425` on an IPv6 control
   connection — use `EPSV` — or a name not resolved in time); `EPSV ALL`
   is `200` and refuses `PASV` (`503`) for the rest of the connection
-  (RFC 2428). `STOR`, `LIST` and `NLST` take the listener (one transfer
+  (RFC 2428); `EPSV <n>` opens a port only for the control connection's
+  network protocol (`1` IPv4, IPv4-mapped included, `2` IPv6), any other
+  number is `522 Network protocol not supported, use (1)` (or `(2)`), no
+  number `501` — both drop a pending listener. `STOR`, `LIST` and `NLST` take the listener (one transfer
   per `PASV`, also when the command is refused, and so does every refused
   command — a `502`, a `501`, an unparsable line —, so a stale data
   connection never serves a later transfer), check the target first, then
@@ -420,8 +429,10 @@ How the code realizes them:
   an existing name, `552` over `MAX_UPLOAD_BYTES`, `426` for a reset or
   stalled data connection, `450` for a moved storage), `MKD` → `mkdir`,
   `DELE`/`RNFR`/`RNTO` only on the session's unchanged upload under the
-  path lock (`remove_expected`/`rename_expected`), listings skip symlinks
-  and temp names. `LIST`/`NLST` of a file list that one file.
+  path lock (`remove_expected`/`rename_expected`), listings skip symlinks,
+  temp names and names with a control character (`path::has_control`:
+  names are written unescaped, a CR/LF would forge listing lines;
+  `path::resolve` refuses such names anyway). `LIST`/`NLST` of a file list that one file.
 - **Limits** (`src/ftp/listen.rs`, unchanged): at most `MAX_CONNECTIONS`
   (8) control connections, one more answered `421` and closed, refusals
   logged once a minute; the stalled-upload timeout (`src/ftp/stall.rs`) is
@@ -443,7 +454,10 @@ Validated in code by:
 
 - `src/ftp/proto_tests.rs`: command parsing (case, arguments kept as sent,
   aliases, missing arguments, unsupported verbs, non-UTF-8, a password on
-  its own line), no credential in a command's `Debug` or verb, the
+  its own line, an unknown verb-shaped word such as `abcd` kept as `?`,
+  `MODE`/`STRU`/`ALLO`), the `EPSV` argument (`ALL`, the matching and
+  the other protocol number on IPv4, IPv6 and IPv4-mapped addresses,
+  `522`/`501`), no credential in a command's `Debug` or verb, the
   pre-login command set, `LIST` option skipping, single- and multi-line
   replies and reply-line injection, `257` quoting, the `227`/`229`
   replies and the `ls -l` line format (recent and old dates).
@@ -463,7 +477,12 @@ Validated in code by:
   `PASV`, the `227`/`229` replies, `PWD`/`MKD`/`CWD`/`CDUP` with a
   space in the name and `550` above the folder; an over-long line answered
   `500` and closed; a data connection from 127.0.0.2 racing the client to
-  the passive port dropped while the client's upload is stored; `LIST`
+  the passive port dropped while the client's upload is stored; `MODE S`,
+  `STRU F` `200` and `ALLO` `202` keeping a pending `PASV` for the next
+  `STOR`, `MODE B`/`C` and `STRU R`/`P` `504`, all three `530` before
+  login; `EPSV 2` on IPv4 `522 … use (1)`, `EPSV x` `501`, `EPSV 1`
+  opening a port, a refused `EPSV` dropping the pending one; names with
+  CR/LF or a tab left out of `LIST` and `NLST`; `LIST`
   lines parsed by suppaftp's `ls -l` parser (name, size, type) and `LIST`
   of one file; the pre-login idle timeout (`421`, closed); a refused
   second session's `421` freeing its place in a full cap; `PASV` refused
@@ -473,7 +492,8 @@ Validated in code by:
   the session going on and the one-port range free for the next `EPSV`.
 - `tests/integration/ftp_logs_integration.rs`: a server logging at
   `trace` into a capturing subscriber, driven through a failed login, the
-  password typed as the username, lines that are the password, and a
+  password typed as the username, lines that are the password (also a
+  short all-letter one, logged as `?`), and a
   refused second session (`421`): neither the drop name nor a password
   appears in the captured log.
 - `tests/integration/ftp_limits_integration.rs`: a second session of a

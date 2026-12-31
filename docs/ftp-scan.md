@@ -21,11 +21,11 @@ anything above it.
 | `STOR` (upload) | yes, but **never over an existing name**: an existing file, folder or link gives `550`. Nothing is overwritten or renamed automatically. |
 | `MKD` | yes, below the folder (`550` if the name exists) |
 | `CWD`, `CDUP`, `PWD`, `LIST` (Unix `ls -l` lines), `NLST` | yes, inside the folder |
-| `USER`, `PASS`, `SYST`, `FEAT`, `OPTS UTF8 ON`, `TYPE` (`A`, `I`; data are stored as sent), `NOOP`, `QUIT` | yes |
+| `USER`, `PASS`, `SYST`, `FEAT`, `OPTS UTF8 ON`, `TYPE` (`A`, `I`; data are stored as sent), `MODE S`, `STRU F`, `ALLO` (accepted, nothing to do), `NOOP`, `QUIT` | yes (all but `USER`, `PASS`, `SYST`, `FEAT`, `OPTS`, `NOOP`, `QUIT` need a login, `530` before). Other modes and structures (`MODE B`/`C`, `STRU R`/`P`) give `504`. |
 | `DELE`, `RNFR`/`RNTO` | only on files **this FTP session** uploaded and nobody replaced since (a printer's retry or rename-after-upload). Anything else gives `550`, and so does `RNTO` onto an existing name — also one created outside ByteBurrow in the meantime (the move is atomic, never replacing). A file replaced while the `DELE`/`RNTO` runs is never removed or moved: the check and the action happen under one lock. |
 | `RETR` (download), `APPE`, `REST` (resume), `RMD`, `SIZE`, `MDTM`, `MLSD`, `MLST`, `STOU`, `SITE`, `ABOR` and any other command | no (`502`, nothing is read or touched) |
-| `..` above the folder, a path through a symlink | no (`550`). Symlinks are not listed. |
-| Active mode (`PORT`/`EPRT`) | no (`502`). Passive mode only (`PASV`/`EPSV`). The data connection is accepted only from the address of the control connection, within 30 seconds (`425` after). |
+| `..` above the folder, a path through a symlink | no (`550`). Symlinks are not listed, nor are names with a control character (a line break in a name made outside ByteBurrow). |
+| Active mode (`PORT`/`EPRT`) | no (`502`). Passive mode only (`PASV`/`EPSV`; `EPSV 2` on an IPv4 connection or `EPSV 1` on an IPv6 one gives `522`). The data connection is accepted only from the address of the control connection, within 30 seconds (`425` after). |
 
 - **Login.** The FTP username is the drop's name. The password is generated
   and shown once when you create the drop. Account passwords and app
@@ -189,7 +189,7 @@ whole default filter, so keep the other targets you need.
 The raw FTP username and the password never appear in the log: a printer
 or a person may type a password into the user field. ByteBurrow logs a
 login with the drop's name only when such a drop exists, and of a command
-only its verb.
+only its verb — and only a known FTP verb: any other word is logged as `?`.
 
 A `425` on `STOR` or `LIST` means the data connection did not arrive:
 check that the passive range is open in the firewall, that passive mode is
