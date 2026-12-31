@@ -106,6 +106,19 @@ impl DavMount {
         href
     }
 
+    /// The storage path an href of this mount names (a CalDAV/CardDAV
+    /// multiget asks for objects by href): an absolute URI or path,
+    /// percent-decoded and validated like a request path. `None` when it is
+    /// malformed or lies outside the mount.
+    pub fn path_of_href(&self, href: &str) -> Option<String> {
+        let path = safe_path::destination_path(href.as_bytes()).ok()?;
+        let rest = path.strip_prefix(self.root.as_str())?;
+        if !(rest.is_empty() || rest.starts_with('/')) {
+            return None;
+        }
+        Some(self.storage_path(rest))
+    }
+
     /// The storage path the `Destination` header (COPY/MOVE) names; it
     /// must lie in this mount.
     pub fn destination(&self, headers: &HeaderMap) -> Result<String, ApiError> {

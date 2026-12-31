@@ -15,7 +15,7 @@
 use crate::auth::Auth;
 use crate::entity::entry::{self, EntryType};
 use crate::entity::shared;
-use crate::storage::{DirectoryEntry, Storage};
+use crate::storage::{DirectoryEntry, PathAccess, Storage};
 use crate::web::content::read_err;
 use crate::web::storage::storage_lookup_err;
 use crate::web::{
@@ -187,26 +187,25 @@ impl Scope {
         Ok(self.read_bounded(client, db).await?.0)
     }
 
-    /// [`Self::read`], plus the storage path a listing of it must stay
-    /// within: the share root when access comes only from a share (token or
-    /// recipient), else the storage root.
+    /// [`Self::read`], plus how the caller reaches it — what a listing of it
+    /// is bounded by: the share when access comes only from a share (token or
+    /// recipient), else the whole storage.
     pub async fn read_bounded(
         &self,
         client: &str,
         db: &DatabaseConnection,
-    ) -> Result<(String, String), ApiError> {
+    ) -> Result<(String, PathAccess), ApiError> {
         let path = self.storage_path(client)?;
-        let within = match &self.kind {
-            Kind::User(auth) => storage_path_access(auth, &self.storage.model, &path, false, db)
-                .await?
-                .within()
-                .to_string(),
+        let access = match &self.kind {
+            Kind::User(auth) => {
+                storage_path_access(auth, &self.storage.model, &path, false, db).await?
+            }
             Kind::Token { root, .. } => {
                 self.confine(&path).await?;
-                root.clone()
+                PathAccess::Share(root.clone())
             }
         };
-        Ok((path, within))
+        Ok((path, access))
     }
 
     /// Authorize writing `client` and return its storage path.

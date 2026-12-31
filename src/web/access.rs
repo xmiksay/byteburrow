@@ -59,7 +59,7 @@ pub fn received_shares(user_id: Uuid, groups: &[Uuid]) -> Select<shared::Entity>
 }
 
 /// Storages `user_id` (in `groups`) reaches whole: owner or default group.
-fn whole_storages(user_id: Uuid, groups: &[Uuid]) -> Condition {
+pub(crate) fn whole_storages(user_id: Uuid, groups: &[Uuid]) -> Condition {
     Condition::any()
         .add(storage::Column::DefaultUser.eq(user_id))
         .add(storage::Column::DefaultGroup.is_in(groups.to_vec()))

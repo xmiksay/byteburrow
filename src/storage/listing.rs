@@ -52,17 +52,17 @@ impl Storage {
         Ok(entries.into_iter().map(DirectoryEntry::from).collect())
     }
 
-    /// [`Self::list_visible`] (bounded by storage path `within`) merged with
+    /// [`Self::list_visible`] (bounded by how the caller reaches it) merged with
     /// the entries' DB rows (ids, hash, owner) and thumbnail presence (one
     /// query for the whole listing).
     pub async fn list_directory(
         &self,
         db: &sea_orm::DatabaseConnection,
         sub_path: &str,
-        within: &str,
+        access: &super::PathAccess,
     ) -> Result<Vec<DirectoryEntry>, sea_orm::DbErr> {
         let fs_entries = self
-            .list_visible(sub_path, within)
+            .list_visible(sub_path, access)
             .await
             .map_err(|e| sea_orm::DbErr::Custom(format!("Filesystem error: {}", e)))?;
         self.with_rows(db, sub_path, fs_entries).await

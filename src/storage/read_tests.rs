@@ -136,7 +136,11 @@ async fn listing_hides_temp_files_ignored_names_when_share_bounded_and_resolves_
         n.sort_by(|a, b| a.0.cmp(&b.0));
         n
     };
-    let in_share = names(s.list_visible("share", "share").await.expect("list"));
+    let in_share = names(
+        s.list_visible("share", &PathAccess::Share("share".into()))
+            .await
+            .expect("list"),
+    );
     assert_eq!(
         in_share,
         [
@@ -146,7 +150,11 @@ async fn listing_hides_temp_files_ignored_names_when_share_bounded_and_resolves_
     );
     // Bounded by the storage root (an owner), the symlink to `other` is a
     // directory and the ignored `.git` is listed; the temp file never is.
-    let in_storage = names(s.list_visible("share", "").await.expect("list"));
+    let in_storage = names(
+        s.list_visible("share", &PathAccess::Storage)
+            .await
+            .expect("list"),
+    );
     assert_eq!(
         in_storage,
         [
@@ -156,8 +164,27 @@ async fn listing_hides_temp_files_ignored_names_when_share_bounded_and_resolves_
             ("share/out".to_string(), EntryType::Directory),
         ]
     );
+    // A share of the storage root (`""`) is still a share: the access kind,
+    // not the root, decides — its recipient never sees the ignored `.git`.
+    let root_share = names(
+        s.list_visible("share", &PathAccess::Share(String::new()))
+            .await
+            .expect("list"),
+    );
+    assert_eq!(
+        root_share,
+        [
+            ("share/a.txt".to_string(), EntryType::File),
+            ("share/inside".to_string(), EntryType::File),
+            ("share/out".to_string(), EntryType::Directory),
+        ]
+    );
     // A listing through a symlinked directory keeps the requested path.
-    let through = names(s.list_visible("share/out", "").await.expect("list"));
+    let through = names(
+        s.list_visible("share/out", &PathAccess::Storage)
+            .await
+            .expect("list"),
+    );
     assert_eq!(
         through,
         [("share/out/secret.txt".to_string(), EntryType::File)]

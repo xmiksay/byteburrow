@@ -52,7 +52,7 @@ pub(super) async fn get_handler(
         if !trailing_slash && path != mount.prefix() {
             return redirect_to_collection(mount, path);
         }
-        return dav_listing(state, storage, path, access.within()).await;
+        return dav_listing(state, storage, path, &access).await;
     }
 
     // The shared read API response (Range, ETag, conditional GET; HEAD
@@ -284,10 +284,8 @@ pub(super) async fn proppatch_handler(
     // source of truth for the live ones we expose. Per RFC 4918 §15 we must
     // still return a 207 acknowledging the request.
     let resp = DavResponse {
-        href: mount.href(path, false),
-        props: vec![],
         status: Some(StatusCode::OK),
-        missing: Vec::new(),
+        ..DavResponse::at(mount, path, false)
     };
     let (_, hdrs, xml) = multistatus(&[resp]);
     Ok((StatusCode::MULTI_STATUS, hdrs, xml).into_response())

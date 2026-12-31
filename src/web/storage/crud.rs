@@ -9,9 +9,9 @@ use crate::entity::storage::StorageBackend;
 use crate::entity::{entry, storage};
 use crate::storage::validate_storage_path;
 use crate::web::{
-    ApiError, AppState, ErrorResponse, MessageResponse, Page, Pagination, bad_request, conflict,
-    message, not_found, require_admin, require_group_exists, require_storage_access,
-    require_user_exists, storage_name_taken, storage_path_taken,
+    ApiError, AppState, ErrorResponse, MessageResponse, Page, Pagination, accessible_storage_ids,
+    bad_request, conflict, message, not_found, require_admin, require_group_exists,
+    require_storage_access, require_user_exists, storage_name_taken, storage_path_taken,
 };
 use axum::{
     Json,
@@ -233,22 +233,16 @@ pub(super) async fn list_storages_handler(
     Query(pagination): Query<Pagination>,
     State(state): State<Arc<AppState>>,
 ) -> Result<Json<Page<StorageResponse>>, ApiError> {
-    let storages = storage::Entity::find()
-        .order_by_asc(storage::Column::Id)
-        .all(&state.db)
-        .await?;
-
-    // Access is enforced per-row in Rust (mirrors `require_storage_access`),
-    // so pagination is applied to the filtered set rather than at the SQL layer.
-    let mut accessible = Vec::with_capacity(storages.len());
-    for storage in storages {
-        if require_storage_access(&auth, &storage, &state.db)
-            .await
-            .is_ok()
-        {
-            accessible.push(StorageResponse::new(storage, auth.user.admin));
-        }
+    let mut find = storage::Entity::find().order_by_asc(storage::Column::Id);
+    if let Some(ids) = accessible_storage_ids(&auth, &state.db).await? {
+        find = find.filter(storage::Column::Id.is_in(ids));
     }
+    let accessible: Vec<StorageResponse> = find
+        .all(&state.db)
+        .await?
+        .into_iter()
+        .map(|s| StorageResponse::new(s, auth.user.admin))
+        .collect();
 
     let total = accessible.len() as u64;
     let start = (pagination.page_index() * pagination.per_page()) as usize;

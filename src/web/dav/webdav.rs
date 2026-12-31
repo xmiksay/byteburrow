@@ -153,7 +153,7 @@ pub(crate) async fn dispatch_mount(
             super::caldav::mkcalendar(auth, state, storage, path).await
         }
         "REPORT" if !mount.is_nextcloud() => {
-            super::caldav::report_dispatcher(auth, state, storage, path, body.as_ref()).await
+            super::caldav::report_dispatcher(auth, state, mount, path, body.as_ref()).await
         }
         _ => Err(bad_request(format!("Unsupported DAV method: {method}"))),
     }

@@ -32,7 +32,7 @@ pub(crate) use content_type::{SNIFF_LEN, display_type, same_extension};
 pub use expected::Expected;
 pub use gc::purge_storage;
 pub use lock::{StorageMoved, is_storage_moved};
-pub use read::{ByteStream, ObjectStat, etag};
+pub use read::{ByteStream, ObjectStat, PathAccess, etag};
 pub use reconcile::{Reconciled, ScanSummary};
 pub use temp::{TMP_PREFIX, is_temp_name};
 pub(crate) use temp::{TempGuard, is_stale};

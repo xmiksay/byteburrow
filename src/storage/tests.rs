@@ -274,7 +274,7 @@ fn list_directory_merges_fs_and_db() {
             .expect("ensure file_a");
 
         let entries = storage
-            .list_directory(db, "", "")
+            .list_directory(db, "", &super::PathAccess::Storage)
             .await
             .expect("list_directory");
 

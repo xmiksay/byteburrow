@@ -20,6 +20,29 @@ use std::path::{Path, PathBuf};
 use std::pin::Pin;
 use tokio::io::{AsyncReadExt, AsyncSeekExt};
 
+/// How a caller reaches a storage path — and so what a listing of it is
+/// bounded by ([`Storage::list_visible`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PathAccess {
+    /// Admin, storage owner or default-group member: the whole storage.
+    Storage,
+    /// Only through the share rooted at this storage path (a recipient or a
+    /// token holder; `""` = a share of the storage root); the path also
+    /// resolves (following symlinks) inside it.
+    Share(String),
+}
+
+impl PathAccess {
+    /// The storage path a listing must stay within: a symlink resolving
+    /// outside it is not shown.
+    pub fn within(&self) -> &str {
+        match self {
+            Self::Storage => "",
+            Self::Share(root) => root,
+        }
+    }
+}
+
 /// A stream of file bytes; never buffers the whole file.
 pub type ByteStream = Pin<Box<dyn Stream<Item = io::Result<Bytes>> + Send>>;
 
@@ -147,13 +170,17 @@ impl Storage {
     /// The listing a reader is shown: [`Self::list_directory_fs`] without
     /// in-progress upload temp files, with each symlink reported as its
     /// target's kind, size and times — and dropped when it is broken or
-    /// resolves outside `within` (a storage path: `""` for the storage root,
-    /// else a share's root). A share-bounded listing (`within` not empty:
-    /// token holders, share-only recipients) also hides names matching the
-    /// storage's ignore patterns; owners and storage-wide users see them
-    /// (`.git` for a DAV sync client).
-    pub async fn list_visible(&self, path: &str, within: &str) -> io::Result<Vec<DirectoryEntry>> {
-        let share_bounded = !within.is_empty();
+    /// resolves outside `access.within()` (the storage root, or the share's
+    /// root). A share-bounded listing ([`PathAccess::Share`]: token holders,
+    /// share-only recipients — also of a share at the storage root) hides
+    /// names matching the storage's ignore patterns too; owners and
+    /// storage-wide users see them (`.git` for a DAV sync client).
+    pub async fn list_visible(
+        &self,
+        path: &str,
+        access: &PathAccess,
+    ) -> io::Result<Vec<DirectoryEntry>> {
+        let share_bounded = matches!(access, PathAccess::Share(_));
         let patterns = crate::ignore::parse_patterns(&self.model.ignore_patterns);
         if self.is_s3() {
             // No symlinks: the listing itself, minus temps and ignored names.
@@ -165,7 +192,7 @@ impl Storage {
             });
             return Ok(listed);
         }
-        let bound = self.resolve_safe_path(within).await?;
+        let bound = self.resolve_safe_path(access.within()).await?;
         let mut visible = Vec::new();
         for mut e in self.list_directory_fs(path).await? {
             let name = e.path.rsplit('/').next().unwrap_or_default();

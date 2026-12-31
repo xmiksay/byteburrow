@@ -85,6 +85,43 @@ pub async fn require_storage_access(
     Err(forbidden("Access denied to this storage"))
 }
 
+/// The storages the caller can access — the same rule as
+/// [`require_storage_access`] for every storage at once: `None` for an
+/// admin (all of them), else the ids, in one query whatever the number of
+/// storages (the share branch is a `SELECT DISTINCT entry.storage_id` over
+/// the received shares joined to their entries).
+pub async fn accessible_storage_ids(
+    auth: &Auth,
+    db: &DatabaseConnection,
+) -> Result<Option<Vec<Uuid>>, ApiError> {
+    use crate::entity::{entry, storage};
+    use sea_orm::sea_query::Condition;
+    use sea_orm::{ColumnTrait, EntityTrait, QueryFilter, QuerySelect, QueryTrait};
+
+    if auth.user.admin {
+        return Ok(None);
+    }
+    let user_id = auth.user.id;
+    let groups = user_group_ids(db, user_id).await?;
+    let shared = access::received_shares(user_id, &groups)
+        .select_only()
+        .column(entry::Column::StorageId)
+        .distinct()
+        .into_query();
+    let ids = storage::Entity::find()
+        .select_only()
+        .column(storage::Column::Id)
+        .filter(
+            Condition::any()
+                .add(access::whole_storages(user_id, &groups))
+                .add(storage::Column::Id.in_subquery(shared)),
+        )
+        .into_tuple()
+        .all(db)
+        .await?;
+    Ok(Some(ids))
+}
+
 /// The user is the storage's default owner.
 fn is_owner(storage: &crate::entity::storage::Model, user_id: Uuid) -> bool {
     storage.default_user == user_id
@@ -110,26 +147,7 @@ async fn has_share_for_storage(
     Ok(found.is_some())
 }
 
-/// How a caller reaches a storage path.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum PathAccess {
-    /// Admin, storage owner or default-group member: the whole storage.
-    Storage,
-    /// Only through the share rooted at this storage path; the path also
-    /// resolves (following symlinks) inside it.
-    Share(String),
-}
-
-impl PathAccess {
-    /// The storage path a listing must stay within: a symlink resolving
-    /// outside it is not shown.
-    pub fn within(&self) -> &str {
-        match self {
-            Self::Storage => "",
-            Self::Share(root) => root,
-        }
-    }
-}
+pub use crate::storage::PathAccess;
 
 /// Authorization check for accessing a specific path within a storage
 /// (read: browsing/downloading). Unlike [`require_storage_access`], a
