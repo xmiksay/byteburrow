@@ -9,7 +9,7 @@ use tokio::net::TcpStream;
 
 use super::control::{Conn, not_logged_in};
 use super::passive;
-use super::proto::{self, Reply};
+use super::proto::{self, EpsvRequest, Reply};
 
 type Outcome = Result<Reply, Reply>;
 
@@ -46,9 +46,23 @@ where
         Ok(proto::pasv_reply(ip, port))
     }
 
-    pub(super) async fn epsv(&mut self) -> Outcome {
-        let port = self.open_passive().await?;
-        Ok(proto::epsv_reply(port))
+    /// `EPSV`, `EPSV ALL` or `EPSV <protocol>`; a refused one drops the
+    /// pending passive listener like any refused command.
+    pub(super) async fn epsv(&mut self, arg: Option<&str>) -> Outcome {
+        match proto::epsv_request(arg, self.local.ip()) {
+            Ok(EpsvRequest::All) => {
+                self.epsv_all = true;
+                Ok(Reply::new(200, "EPSV ALL ok"))
+            }
+            Ok(EpsvRequest::Open) => {
+                let port = self.open_passive().await?;
+                Ok(proto::epsv_reply(port))
+            }
+            Err(reply) => {
+                self.passive = None;
+                Err(reply)
+            }
+        }
     }
 
     /// The client's data connection on the passive listener (taken: one

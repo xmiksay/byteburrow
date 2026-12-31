@@ -265,6 +265,17 @@ where
                 "I" | "L 8" | "A" | "A N" => Reply::new(200, "Type set"),
                 _ => Reply::new(504, "Type not supported"),
             },
+            // Data are stored as sent: stream mode and file structure are
+            // all there is (RFC 1123 minimum), `ALLO` reserves nothing.
+            Command::Mode(m) if m.trim().eq_ignore_ascii_case("S") => {
+                Reply::new(200, "Mode set to S")
+            }
+            Command::Mode(_) => Reply::new(504, "Only stream mode (S) is supported"),
+            Command::Stru(s) if s.trim().eq_ignore_ascii_case("F") => {
+                Reply::new(200, "Structure set to F")
+            }
+            Command::Stru(_) => Reply::new(504, "Only file structure (F) is supported"),
+            Command::Allo => Reply::new(202, "No storage allocation necessary"),
             Command::Pwd => Reply::new(
                 257,
                 format!(
@@ -304,11 +315,7 @@ where
                 Reply::new(250, "Renamed")
             }
             Command::Pasv => self.pasv().await?,
-            Command::Epsv(Some(arg)) if arg.trim().eq_ignore_ascii_case("ALL") => {
-                self.epsv_all = true;
-                Reply::new(200, "EPSV ALL ok")
-            }
-            Command::Epsv(_) => self.epsv().await?,
+            Command::Epsv(arg) => self.epsv(arg.as_deref()).await?,
             Command::Stor(arg) => self.stor(&arg).await?,
             Command::List(arg) => self.list(arg.as_deref(), false).await?,
             Command::Nlst(arg) => self.list(arg.as_deref(), true).await?,

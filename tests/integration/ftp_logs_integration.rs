@@ -86,7 +86,9 @@ fn no_username_or_password_reaches_the_log() {
         assert!(failed[1].starts_with("530 "), "{failed:?}");
         let (_, swapped) = session(addr, &[&format!("USER {pass}"), &format!("PASS {pass}")]).await;
         assert!(swapped[1].starts_with("530 "), "{swapped:?}");
-        let (_, stray) = session(addr, &[&pass, &format!("{pass} {user}"), "XYZ"]).await;
+        // A short all-letter "password" on its own line is verb-shaped.
+        let short = "Qzwx";
+        let (_, stray) = session(addr, &[&pass, &format!("{pass} {user}"), "XYZ", short]).await;
         assert!(stray.iter().all(|r| r.starts_with("502 ")), "{stray:?}");
 
         let (first_conn, first) =
@@ -105,7 +107,7 @@ fn no_username_or_password_reaches_the_log() {
         let logged = capture.text();
         assert!(logged.contains("FTP command"), "nothing captured: {logged}");
         assert!(logged.contains("PASS"), "{logged}");
-        for secret in [pass.as_str(), wrong] {
+        for secret in [pass.as_str(), wrong, short, "QZWX"] {
             assert!(!logged.contains(secret), "{secret:?} logged:\n{logged}");
         }
         // The drop's name is logged as `ftp_drop` once such a drop exists

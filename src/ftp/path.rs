@@ -17,7 +17,7 @@ pub fn resolve(cwd: &str, arg: &str) -> Option<String> {
                 segments.pop()?;
             }
             name => {
-                if name.chars().any(|c| c.is_control() || c == '\\') {
+                if has_control(name) || name.contains('\\') {
                     return None;
                 }
                 segments.push(name);
@@ -26,6 +26,12 @@ pub fn resolve(cwd: &str, arg: &str) -> Option<String> {
     }
     let rel = segments.join("/");
     (!crate::storage::is_temp_name(&rel)).then_some(rel)
+}
+
+/// Whether `name` holds a control character (`CR`, `LF`, …): never a
+/// valid argument, never listed — a listing line could not carry it.
+pub fn has_control(name: &str) -> bool {
+    name.chars().any(char::is_control)
 }
 
 /// The storage path of `rel` below `folder`.
@@ -74,6 +80,8 @@ mod tests {
         assert_eq!(rel("/a\nb"), None);
         assert_eq!(rel("/a\\..\\b"), None);
         assert_eq!(rel("/.byteburrow-upload-1"), None);
+        assert!(has_control("a\r\n226 x") && has_control("tab\t"));
+        assert!(!has_control("scan 1.pdf"));
     }
 
     #[test]

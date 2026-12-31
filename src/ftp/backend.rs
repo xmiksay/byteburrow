@@ -192,7 +192,8 @@ impl DropBackend {
             .filter(|e| e.entry_type != EntryType::Symlink)
             .filter_map(|e| {
                 let name = path::file_name(&e.path).to_owned();
-                (!is_temp_name(&name)).then(|| Listed {
+                // A name with a CR/LF would forge listing lines.
+                (!is_temp_name(&name) && !path::has_control(&name)).then(|| Listed {
                     name,
                     dir: e.entry_type == EntryType::Directory,
                     size: u64::try_from(e.size).unwrap_or(0),

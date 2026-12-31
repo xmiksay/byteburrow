@@ -20,13 +20,20 @@ fn commands_parse_case_insensitively_with_their_argument() {
     assert!(matches!(cmd("EPSV ALL\r\n"), Command::Epsv(Some(a)) if a == "ALL"));
     assert!(matches!(cmd("OPTS UTF8 ON\r\n"), Command::Opts(a) if a == "UTF8 ON"));
     assert!(matches!(cmd("TYPE I\r\n"), Command::Type(a) if a == "I"));
+    assert!(matches!(cmd("mode S\r\n"), Command::Mode(a) if a == "S"));
+    assert!(matches!(cmd("STRU F\r\n"), Command::Stru(a) if a == "F"));
+    assert!(matches!(cmd("ALLO 1234 R 512\r\n"), Command::Allo));
+    assert!(matches!(cmd("ALLO\r\n"), Command::Allo));
+    assert!(matches!(cmd("MODE\r\n"), Command::MissingArgument("MODE")));
     assert!(matches!(cmd("quit\r\n"), Command::Quit));
 }
 
 #[test]
 fn unsupported_and_malformed_commands() {
     for verb in [
-        "RETR", "PORT", "EPRT", "SIZE", "MDTM", "MLSD", "MLST", "APPE", "REST", "RMD",
+        "RETR", "PORT", "EPRT", "SIZE", "MDTM", "MLSD", "MLST", "APPE", "REST", "RMD", "XRMD",
+        "STOU", "SITE", "ABOR", "ACCT", "REIN", "SMNT", "HELP", "STAT", "AUTH", "PBSZ", "PROT",
+        "CCC", "LANG", "HOST", "CLNT",
     ] {
         assert!(
             matches!(cmd(&format!("{verb} x\r\n")), Command::Unsupported(v) if v == verb),
@@ -38,6 +45,10 @@ fn unsupported_and_malformed_commands() {
     // Not verb-shaped (a password on its own line): kept out of the logs.
     let odd = cmd("hunter2!\r\n");
     assert_eq!(odd.verb(), "?");
+    // Verb-shaped but no known verb (a short all-letter password): `?`.
+    for line in ["abcd\r\n", "Abc x\r\n", "XYZ\r\n"] {
+        assert!(matches!(cmd(line), Command::Unsupported("?")), "{line:?}");
+    }
     assert!(parse(b"\r\n").is_none());
     assert!(parse(b"STOR \xff\r\n").is_none(), "not UTF-8");
 }
@@ -67,7 +78,8 @@ fn only_session_free_commands_work_before_login() {
         assert!(cmd(line).before_login(), "{line}");
     }
     for line in [
-        "PWD", "CWD a", "STOR a", "LIST", "PASV", "EPSV", "TYPE I", "MKD a",
+        "PWD", "CWD a", "STOR a", "LIST", "PASV", "EPSV", "TYPE I", "MKD a", "MODE S", "STRU F",
+        "ALLO 10",
     ] {
         assert!(!cmd(line).before_login(), "{line}");
     }
@@ -110,6 +122,32 @@ fn passive_replies_announce_address_and_port() {
         epsv_reply(50009).to_wire(),
         "229 Entering Extended Passive Mode (|||50009|)\r\n"
     );
+}
+
+#[test]
+fn epsv_takes_only_the_control_connections_protocol() {
+    let v4: IpAddr = Ipv4Addr::LOCALHOST.into();
+    let v6: IpAddr = "::1".parse().expect("v6");
+    let mapped: IpAddr = "::ffff:192.168.1.1".parse().expect("mapped");
+    let code = |arg, local| epsv_request(Some(arg), local).map_err(|r| r.code);
+    assert_eq!(epsv_request(None, v4), Ok(EpsvRequest::Open));
+    assert_eq!(code("ALL", v6), Ok(EpsvRequest::All));
+    assert_eq!(code(" all ", v4), Ok(EpsvRequest::All));
+    assert_eq!(code("1", v4), Ok(EpsvRequest::Open));
+    assert_eq!(code("1", mapped), Ok(EpsvRequest::Open));
+    assert_eq!(code("2", v6), Ok(EpsvRequest::Open));
+    assert_eq!(code("2", v4), Err(522));
+    assert_eq!(code("1", v6), Err(522));
+    assert_eq!(code("99999999999999999999999", v4), Err(522));
+    assert_eq!(code("x", v4), Err(501));
+    assert_eq!(code("+1", v4), Err(501));
+    let wrong = epsv_request(Some("2"), v4).expect_err("522");
+    assert_eq!(
+        wrong.to_wire(),
+        "522 Network protocol not supported, use (1)\r\n"
+    );
+    let wrong = epsv_request(Some("1"), v6).expect_err("522");
+    assert!(wrong.to_wire().ends_with("use (2)\r\n"));
 }
 
 #[test]

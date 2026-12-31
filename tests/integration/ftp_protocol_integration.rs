@@ -112,7 +112,17 @@ fn session_free_commands_and_the_unsupported_ones() {
         assert!(raw.ask("OPTS UTF8 ON").await.starts_with("200 "));
         assert!(raw.ask("OPTS MLST type").await.starts_with("501 "));
         assert!(raw.ask("NOOP").await.starts_with("200 "));
-        for before_login in ["PWD", "CWD /", "PASV", "STOR a.pdf", "LIST", "TYPE I"] {
+        for before_login in [
+            "PWD",
+            "CWD /",
+            "PASV",
+            "STOR a.pdf",
+            "LIST",
+            "TYPE I",
+            "MODE S",
+            "STRU F",
+            "ALLO 10",
+        ] {
             let reply = raw.ask(before_login).await;
             assert!(reply.starts_with("530 "), "{before_login}: {reply:?}");
         }
@@ -390,6 +400,97 @@ fn a_data_connection_that_never_comes_times_out_with_425() {
             std::fs::read(root.join("late.pdf")).expect("stored"),
             b"%PDF-1.4 late"
         );
+        let _ = std::fs::remove_dir_all(root);
+    });
+}
+
+/// `MODE S`, `STRU F` and `ALLO` are accepted no-ops (RFC 1123 minimum)
+/// that keep a pending `PASV`, other modes and structures `504`; `EPSV`
+/// takes only the control connection's network protocol (RFC 2428).
+#[test]
+fn transfer_parameters_and_epsv_arguments() {
+    runtime().block_on(async {
+        let db = test_db().await;
+        let owner = make_user(db, "ftp_params", "account-pass").await;
+        let (stor, root) = make_storage(db, &owner).await;
+        let (user, pass) = make_drop(db, &owner, &stor, "").await;
+        let addr = start(db).await;
+        let mut raw = Raw::login(addr, &user, &pass).await;
+
+        let mut data = epsv_connect(&mut raw).await;
+        for (line, code) in [
+            ("MODE S", "200 "),
+            ("mode s", "200 "),
+            ("STRU F", "200 "),
+            ("ALLO 1024", "202 "),
+            ("ALLO 1024 R 512", "202 "),
+            ("ALLO", "202 "),
+            ("MODE B", "504 "),
+            ("MODE C", "504 "),
+            ("STRU R", "504 "),
+            ("STRU P", "504 "),
+        ] {
+            let reply = raw.ask(line).await;
+            assert!(reply.starts_with(code), "{line}: {reply:?}");
+        }
+        assert!(
+            raw.ask("STOR kept.pdf").await.starts_with("150 "),
+            "PASV kept"
+        );
+        data.write_all(b"%PDF-1.4 kept").await.expect("data");
+        data.shutdown().await.expect("shutdown");
+        assert!(raw.line().await.starts_with("226 "));
+        assert!(raw.ask("MODE").await.starts_with("501 "));
+
+        assert_eq!(
+            raw.ask("EPSV 2").await,
+            "522 Network protocol not supported, use (1)\r\n"
+        );
+        assert!(raw.ask("EPSV x").await.starts_with("501 "));
+        let port = epsv_port(&raw.ask("EPSV 1").await);
+        let mut data = TcpStream::connect(SocketAddr::from(([127, 0, 0, 1], port)))
+            .await
+            .expect("data connection");
+        assert!(raw.ask("STOR one.pdf").await.starts_with("150 "));
+        data.write_all(b"%PDF-1.4 one").await.expect("data");
+        data.shutdown().await.expect("shutdown");
+        assert!(raw.line().await.starts_with("226 "));
+        // A refused `EPSV` drops the pending one.
+        let stale = epsv_connect(&mut raw).await;
+        assert!(raw.ask("EPSV 2").await.starts_with("522 "));
+        drop(stale);
+        assert!(raw.ask("STOR stale.pdf").await.starts_with("425 "));
+        assert!(raw.ask("EPSV ALL").await.starts_with("200 "));
+        assert!(raw.ask("EPSV 1").await.starts_with("229 "));
+        assert_eq!(
+            std::fs::read(root.join("kept.pdf")).expect("kept"),
+            b"%PDF-1.4 kept"
+        );
+        assert!(root.join("one.pdf").is_file() && !root.join("stale.pdf").exists());
+        let _ = std::fs::remove_dir_all(root);
+    });
+}
+
+/// A name with a control character (made outside ByteBurrow) is left out
+/// of `LIST` and `NLST`: written unescaped, its `CRLF` would forge lines.
+#[test]
+fn names_with_control_characters_are_not_listed() {
+    runtime().block_on(async {
+        let db = test_db().await;
+        let owner = make_user(db, "ftp_ctrl_names", "account-pass").await;
+        let (stor, root) = make_storage(db, &owner).await;
+        let (user, pass) = make_drop(db, &owner, &stor, "").await;
+        std::fs::write(root.join("evil\r\n-rw-r--r-- 1 ftp ftp 1 forged.pdf"), b"x")
+            .expect("CRLF name");
+        std::fs::write(root.join("tab\tname.pdf"), b"x").expect("tab name");
+        std::fs::write(root.join("fine.pdf"), b"%PDF-1.4").expect("plain name");
+        let mut ftp = login(start(db).await, &user, &pass).await.expect("login");
+
+        let names = ftp.nlst(None).await.expect("NLST");
+        assert_eq!(names, vec!["fine.pdf".to_owned()]);
+        let lines = ftp.list(None).await.expect("LIST");
+        assert_eq!(lines.len(), 1, "{lines:?}");
+        assert!(lines[0].ends_with(" fine.pdf"), "{lines:?}");
         let _ = std::fs::remove_dir_all(root);
     });
 }

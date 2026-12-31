@@ -3,7 +3,7 @@
 //! replies. Pure functions, no I/O.
 
 use std::fmt::Write;
-use std::net::Ipv4Addr;
+use std::net::{IpAddr, Ipv4Addr};
 
 use chrono::{DateTime, Datelike, Utc};
 use secrecy::SecretString;
@@ -12,6 +12,17 @@ use secrecy::SecretString;
 /// longer one closes the connection (no unbounded buffering). Ample for a
 /// verb and a path.
 pub const MAX_LINE: usize = 2048;
+
+/// The FTP verbs a log may name: the drop's own and the common ones it
+/// refuses. Any other verb-shaped line is logged as `?` — a short
+/// all-letter password sent on its own line must never reach a log.
+const KNOWN_VERBS: &[&str] = &[
+    "USER", "PASS", "SYST", "FEAT", "OPTS", "TYPE", "MODE", "STRU", "ALLO", "PWD", "XPWD", "CWD",
+    "XCWD", "CDUP", "XCUP", "MKD", "XMKD", "STOR", "DELE", "RNFR", "RNTO", "LIST", "NLST", "PASV",
+    "EPSV", "NOOP", "QUIT", "RETR", "PORT", "EPRT", "SIZE", "MDTM", "MLSD", "MLST", "APPE", "REST",
+    "RMD", "XRMD", "STOU", "SITE", "ABOR", "ACCT", "REIN", "SMNT", "HELP", "STAT", "AUTH", "PBSZ",
+    "PROT", "CCC", "LANG", "HOST", "CLNT",
+];
 
 /// One parsed command line. The `USER` and `PASS` arguments are
 /// [`SecretString`]s: a password typed into the username field must never
@@ -24,6 +35,10 @@ pub enum Command {
     Feat,
     Opts(String),
     Type(String),
+    Mode(String),
+    Stru(String),
+    /// `ALLO`, whatever its arguments: nothing to reserve.
+    Allo,
     Pwd,
     Cwd(String),
     Cdup,
@@ -39,8 +54,9 @@ pub enum Command {
     Noop,
     Quit,
     /// A command the drop server does not implement (`RETR`, `PORT`,
-    /// `SIZE`, …): `502`, nothing read or touched. Holds the verb only.
-    Unsupported(String),
+    /// `SIZE`, …): `502`, nothing read or touched. Holds the verb when it
+    /// is a known one ([`KNOWN_VERBS`]), else `?`.
+    Unsupported(&'static str),
     /// A command that needs an argument and came without one: `501`.
     MissingArgument(&'static str),
 }
@@ -55,6 +71,9 @@ impl Command {
             Self::Feat => "FEAT",
             Self::Opts(_) => "OPTS",
             Self::Type(_) => "TYPE",
+            Self::Mode(_) => "MODE",
+            Self::Stru(_) => "STRU",
+            Self::Allo => "ALLO",
             Self::Pwd => "PWD",
             Self::Cwd(_) => "CWD",
             Self::Cdup => "CDUP",
@@ -109,7 +128,7 @@ pub fn parse(line: &[u8]) -> Option<Command> {
     if verb.len() > 4 || !verb.chars().all(|c| c.is_ascii_alphabetic()) {
         // Not shaped like a verb — maybe a password sent on its own line:
         // never kept, so never logged.
-        return Some(Command::Unsupported("?".to_owned()));
+        return Some(Command::Unsupported("?"));
     }
     let verb = verb.to_ascii_uppercase();
     let arg = arg.filter(|a| !a.is_empty());
@@ -129,6 +148,9 @@ pub fn parse(line: &[u8]) -> Option<Command> {
         "FEAT" => Command::Feat,
         "OPTS" => needs!("OPTS", Command::Opts),
         "TYPE" => needs!("TYPE", Command::Type),
+        "MODE" => needs!("MODE", Command::Mode),
+        "STRU" => needs!("STRU", Command::Stru),
+        "ALLO" => Command::Allo,
         "PWD" | "XPWD" => Command::Pwd,
         "CWD" | "XCWD" => needs!("CWD", Command::Cwd),
         "CDUP" | "XCUP" => Command::Cdup,
@@ -143,7 +165,7 @@ pub fn parse(line: &[u8]) -> Option<Command> {
         "EPSV" => Command::Epsv(arg.map(str::to_owned)),
         "NOOP" => Command::Noop,
         "QUIT" => Command::Quit,
-        _ => Command::Unsupported(verb),
+        _ => Command::Unsupported(KNOWN_VERBS.iter().find(|v| **v == verb).map_or("?", |v| v)),
     })
 }
 
@@ -222,6 +244,39 @@ pub fn pasv_reply(ip: Ipv4Addr, port: u16) -> Reply {
 /// The `229` reply announcing `port` on the control connection's address.
 pub fn epsv_reply(port: u16) -> Reply {
     Reply::new(229, format!("Entering Extended Passive Mode (|||{port}|)"))
+}
+
+/// What an `EPSV` asks for (RFC 2428).
+#[derive(Debug, PartialEq, Eq)]
+pub enum EpsvRequest {
+    /// Open a passive port: bare `EPSV` or the control connection's
+    /// network protocol (`1` IPv4, `2` IPv6).
+    Open,
+    /// `EPSV ALL`: from now on only `EPSV` opens a data port.
+    All,
+}
+
+/// The `EPSV` argument checked against the control connection's local
+/// address: `522` for the other network protocol, `501` for no number.
+pub fn epsv_request(arg: Option<&str>, local: IpAddr) -> Result<EpsvRequest, Reply> {
+    let Some(arg) = arg.map(str::trim).filter(|a| !a.is_empty()) else {
+        return Ok(EpsvRequest::Open);
+    };
+    if arg.eq_ignore_ascii_case("ALL") {
+        return Ok(EpsvRequest::All);
+    }
+    if !arg.bytes().all(|b| b.is_ascii_digit()) {
+        return Err(Reply::new(501, "Syntax error in arguments"));
+    }
+    let ours = if local.to_canonical().is_ipv4() { 1 } else { 2 };
+    if arg.parse::<u64>().ok() == Some(ours) {
+        Ok(EpsvRequest::Open)
+    } else {
+        Err(Reply::new(
+            522,
+            format!("Network protocol not supported, use ({ours})"),
+        ))
+    }
 }
 
 /// One `LIST` line in the Unix `ls -l` format most clients parse: mode,
