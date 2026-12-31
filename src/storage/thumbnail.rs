@@ -204,9 +204,7 @@ mod tests {
 
     #[tokio::test]
     async fn staging_writes_a_temp_and_discard_removes_it() {
-        let dir = std::env::current_exe()
-            .expect("exe")
-            .with_file_name(format!("thumb-write-{}", Uuid::new_v4()));
+        let dir = crate::test_support::scratch_dir("thumb-write");
         let path = get_thumbnail_path(&dir, HASH, "mini");
         let tmp = stage(&path, b"one").await.expect("stage");
         assert_eq!(tmp.parent(), path.parent());
@@ -229,9 +227,7 @@ mod tests {
         use crate::test_support::{runtime, test_db};
         runtime().block_on(async {
             let db = test_db().await;
-            let dir = std::env::current_exe()
-                .expect("exe")
-                .with_file_name(format!("thumb-place-{}", Uuid::new_v4()));
+            let dir = crate::test_support::scratch_dir("thumb-place");
             let parts = SIZES.map(|size| (size, format!("webp-{size}").into_bytes()));
             for existed in [false, true] {
                 let hash = [*Uuid::new_v4().as_bytes(), *Uuid::new_v4().as_bytes()].concat();

@@ -49,9 +49,7 @@ impl FakeS3 {
     /// Start a server with one bucket, [`FakeS3::bucket`].
     pub async fn start() -> Self {
         let id = uniq().replace('_', "-");
-        let root = std::env::current_exe()
-            .expect("test binary path")
-            .with_file_name(format!("integration-s3-{id}"));
+        let root = super::scratch_dir("integration-s3");
         let bucket = format!("photos-{id}");
         std::fs::create_dir_all(root.join(&bucket)).expect("bucket dir");
         let faults = Arc::<Faults>::default();

@@ -84,7 +84,7 @@ async fn setup_share(db: &DatabaseConnection) -> (String, std::path::PathBuf) {
     let owner = make_user(db, "owner").await;
     let grp = make_group(db).await;
 
-    let test_dir = std::env::temp_dir().join(format!("byteburrow_share_traversal_{}", uniq()));
+    let test_dir = common::scratch_dir("byteburrow_share_traversal");
     let storage_root = test_dir.join("root");
     let shared_dir = storage_root.join("shared");
     std::fs::create_dir_all(&shared_dir).expect("create shared dir");

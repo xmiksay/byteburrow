@@ -21,10 +21,7 @@ pub const HOST: &str = "tv.test:8200";
 pub async fn storage_of(db: &DatabaseConnection, dlna: bool) -> (Storage, PathBuf) {
     let owner = make_user(db, "dlna", "pw").await;
     let grp = make_group(db).await;
-    let root = std::env::current_exe()
-        .expect("test binary")
-        .with_file_name(format!("integration-dlna-{}", uniq()));
-    std::fs::create_dir_all(&root).expect("storage root");
+    let root = super::scratch_dir("integration-dlna");
     let row = storage::ActiveModel {
         name: Set(format!("dlna_{dlna}_{}", uniq())),
         path: Set(root.to_string_lossy().into_owned()),

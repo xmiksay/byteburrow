@@ -8,13 +8,7 @@ use std::path::{Path, PathBuf};
 const SID: Uuid = Uuid::from_u128(7);
 
 fn scratch(tag: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!(
-        "byteburrow_rootcache_{tag}_{}_{}",
-        std::process::id(),
-        chrono::Utc::now().timestamp_micros()
-    ));
-    std::fs::create_dir_all(&dir).expect("mkdir");
-    dir
+    crate::test_support::scratch_dir(&format!("byteburrow_rootcache_{tag}"))
 }
 
 /// A cache already holding the local storage `SID` at `base`, so no query

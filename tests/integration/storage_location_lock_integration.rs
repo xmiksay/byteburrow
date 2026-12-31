@@ -6,7 +6,7 @@
 //! it. Waits are proven with `pg_blocking_pids` (`common::locks`).
 
 use crate::common::locks::{backend_pid, own_pool, wait_blocked_by};
-use crate::common::{bearer, full_app, make_storage, make_user, runtime, send, uniq};
+use crate::common::{bearer, full_app, make_storage, make_user, runtime, send};
 use crate::s3_admin_integration::{admin, call};
 use axum::body::Body;
 use axum::http::{Method, Request, StatusCode, header};
@@ -39,9 +39,7 @@ async fn path_of(db: &DatabaseConnection, id: uuid::Uuid) -> String {
 
 /// A fresh empty directory to move a storage to.
 fn new_dir() -> PathBuf {
-    let dir = std::env::temp_dir().join(format!("byteburrow_loc_{}", uniq()));
-    std::fs::create_dir_all(&dir).expect("create dir");
-    dir
+    crate::common::scratch_dir("byteburrow_loc")
 }
 
 /// A transaction holding the write path's advisory lock of `path`.

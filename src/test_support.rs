@@ -13,6 +13,7 @@
 //!   });
 //!   ```
 
+pub use crate::test_scratch::scratch_dir;
 use sea_orm::DatabaseConnection;
 use sea_orm_migration::MigratorTrait;
 use std::sync::OnceLock;

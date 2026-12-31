@@ -56,12 +56,7 @@ async fn make_storage(db: &DatabaseConnection) -> (Storage, std::path::PathBuf) 
     let owner = make_user(db).await;
     let grp = make_group(db).await;
 
-    let root = std::env::temp_dir().join(format!(
-        "byteburrow_hash_test_{}_{}",
-        std::process::id(),
-        uniq()
-    ));
-    tokio::fs::create_dir_all(&root).await.unwrap();
+    let root = common::scratch_dir("byteburrow_hash_test");
     tokio::fs::write(root.join("data.txt"), b"hello byteburrow")
         .await
         .unwrap();

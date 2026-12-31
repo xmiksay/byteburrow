@@ -4,7 +4,7 @@ use super::read_at;
 use byteburrow_worker::media::{BUDGET, RangeReader};
 
 fn temp_file(name: &str) -> (std::path::PathBuf, std::fs::File) {
-    let path = std::env::temp_dir().join(format!("bb_{name}_{}", uuid::Uuid::new_v4()));
+    let path = crate::test_support::scratch_dir(&format!("bb_{name}")).join("file");
     let file = std::fs::File::options()
         .create_new(true)
         .read(true)
@@ -28,7 +28,7 @@ fn a_local_file_is_read_by_ranges() {
     let mut all = Vec::new();
     r.read_to_end(&mut all).expect("read");
     assert_eq!(all, data);
-    let _ = std::fs::remove_file(path);
+    let _ = std::fs::remove_dir_all(path.parent().expect("scratch dir"));
 }
 
 #[test]
@@ -40,5 +40,5 @@ fn a_local_file_read_stops_at_the_budget() {
     let mut r = RangeReader::new(size, read_at(file));
     let err = std::io::copy(&mut r, &mut std::io::sink()).expect_err("over budget");
     assert!(err.to_string().contains("budget"), "{err}");
-    let _ = std::fs::remove_file(path);
+    let _ = std::fs::remove_dir_all(path.parent().expect("scratch dir"));
 }

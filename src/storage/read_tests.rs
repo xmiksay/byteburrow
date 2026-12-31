@@ -19,13 +19,7 @@ fn local(root: &std::path::Path) -> Storage {
 }
 
 fn scratch(tag: &str) -> std::path::PathBuf {
-    let dir = std::env::temp_dir().join(format!(
-        "byteburrow_read_{tag}_{}_{}",
-        std::process::id(),
-        Utc::now().timestamp_micros()
-    ));
-    std::fs::create_dir_all(&dir).expect("mkdir");
-    dir
+    crate::test_support::scratch_dir(&format!("byteburrow_read_{tag}"))
 }
 
 async fn collect(s: ByteStream) -> Vec<u8> {

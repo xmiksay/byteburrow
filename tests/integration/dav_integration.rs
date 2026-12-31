@@ -78,12 +78,7 @@ async fn create_test_storage(
     group_id: uuid::Uuid,
     label: &str,
 ) -> storage::Model {
-    let unique = SystemTime::now()
-        .duration_since(SystemTime::UNIX_EPOCH)
-        .unwrap()
-        .as_nanos();
-    let root = std::env::temp_dir().join(format!("byteburrow_dav_it_{label}_{unique}"));
-    tokio::fs::create_dir_all(&root).await.unwrap();
+    let root = common::scratch_dir(&format!("byteburrow_dav_it_{label}"));
     storage::ActiveModel {
         name: Set(format!("dav_it_{label}")),
         description: Set(None),

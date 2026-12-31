@@ -94,7 +94,7 @@ async fn setup_storage_with_scoped_share(
     let recipient = make_user(db, "recipient").await;
     let owner_grp = make_group(db).await;
 
-    let storage_root = std::env::temp_dir().join(format!("byteburrow_share_scope_{}", uniq()));
+    let storage_root = common::scratch_dir("byteburrow_share_scope");
     let shared_dir = storage_root.join("shared");
     let other_dir = storage_root.join("other");
     std::fs::create_dir_all(&shared_dir).expect("create shared dir");

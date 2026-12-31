@@ -9,6 +9,9 @@ use uuid::Uuid;
 #[path = "../../../src/test_db_guard.rs"]
 mod test_db_guard;
 pub use test_db_guard::test_database_url;
+#[path = "../../../src/test_scratch.rs"]
+mod test_scratch;
+pub use test_scratch::scratch_dir;
 
 use axum::Router;
 use axum::body::Body;
@@ -76,14 +79,17 @@ pub fn ensure_config() {
     });
 }
 
-/// Where the suites' thumbnails go: next to the test binary (never `/tmp`),
-/// keyed by content hash like everything else, so suites share it safely.
+/// Where the suites' thumbnails go: one scratch dir of this run (never
+/// `/tmp`), keyed by content hash like everything else, so suites share it
+/// safely; the next run sweeps it.
 pub fn thumbnail_dir() -> String {
-    std::env::current_exe()
-        .expect("test binary path")
-        .with_file_name("integration-thumbnails")
-        .to_string_lossy()
-        .into_owned()
+    static DIR: OnceLock<String> = OnceLock::new();
+    DIR.get_or_init(|| {
+        scratch_dir("integration-thumbnails")
+            .to_string_lossy()
+            .into_owned()
+    })
+    .clone()
 }
 
 pub async fn test_db() -> &'static DatabaseConnection {
@@ -150,14 +156,13 @@ pub async fn make_group(db: &DatabaseConnection) -> group::Model {
     .expect("insert group")
 }
 
-/// A local storage rooted in a fresh temp dir, owned by `owner`.
+/// A local storage rooted in a fresh scratch dir, owned by `owner`.
 pub async fn make_storage(
     db: &DatabaseConnection,
     owner: &user::Model,
 ) -> (storage::Model, std::path::PathBuf) {
     let grp = make_group(db).await;
-    let root = std::env::temp_dir().join(format!("byteburrow_sec_{}", uniq()));
-    std::fs::create_dir_all(&root).expect("create storage root");
+    let root = scratch_dir("byteburrow_sec");
     let stor = storage::ActiveModel {
         name: Set(format!("sec_storage_{}", uniq())),
         description: Set(None),
@@ -173,15 +178,14 @@ pub async fn make_storage(
     (stor, root)
 }
 
-/// A storage owned by `owner` with `default_group`, rooted in a fresh temp
+/// A storage owned by `owner` with `default_group`, rooted in a fresh scratch
 /// dir (share access resolves paths inside the root, so it must exist).
 pub async fn storage_for(
     db: &DatabaseConnection,
     owner: Uuid,
     default_group: Uuid,
 ) -> storage::Model {
-    let root = std::env::temp_dir().join(format!("byteburrow_it_{}", uniq()));
-    std::fs::create_dir_all(&root).expect("create storage root");
+    let root = scratch_dir("byteburrow_it");
     storage::ActiveModel {
         name: Set(format!("it_storage_{}", uniq())),
         description: Set(None),

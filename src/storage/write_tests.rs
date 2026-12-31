@@ -2,8 +2,7 @@ use super::*;
 
 #[tokio::test]
 async fn write_hashed_streams_chunks_and_hashes_them() {
-    let dir = std::env::temp_dir().join(format!("bb_write_hashed_{}", uuid::Uuid::new_v4()));
-    fs::create_dir_all(&dir).await.unwrap();
+    let dir = crate::test_support::scratch_dir("bb_write_hashed");
     let tmp = dir.join("t");
     let chunks = || -> Vec<Result<&[u8], io::Error>> { vec![Ok(b"hello "), Ok(b"world")] };
     let hash = write_hashed(&tmp, futures_util::stream::iter(chunks()), 11)
