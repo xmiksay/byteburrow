@@ -22,9 +22,9 @@ Date: 2026-12-27
 
 ## Context
 
-Today the job runner detects faces and computes embeddings in-process
-(plugins, ADR 0006/0007), stores them as `bytea` in `face_reference`, and
-matches them in Rust (`src/face_match.rs`: best exemplar per contact,
+The job runner detected faces and computed embeddings in-process
+(plugins, ADR 0006/0007), stored them as `bytea` in `face_reference`, and
+matched them in Rust (`src/face_match.rs`: best exemplar per contact,
 threshold + margin, same model only). With ADR 0010 the extraction moves to a
 stateless worker that pulls tasks from core, and ADR 0019 makes `pgvector`
 available. Who decides which person a face belongs to — and where its data
@@ -33,16 +33,15 @@ lives — must be fixed so the worker stays context-free.
 ## Decision
 
 1. **Worker extracts, core decides.** The worker returns, per image, faces
-   `{bbox, embedding, model_id, model_version, dim}` (plus colours and
-   keywords for the same task). It never sees contacts, confirmations or
-   other faces. Assigning a face to a person needs that context and therefore
-   happens only in core.
-   *Note (2026-12-29, #121):* colours and keywords are not part of the
-   `faces` task; they come from the separate worker-only `analyze` task
-   (ADR 0010 amendment, #121).
+   `{bbox, embedding, model_id, model_version, dim}`. It never sees
+   contacts, confirmations or other faces. Assigning a face to a person
+   needs that context and therefore happens only in core. Colours and
+   keywords are not part of the `faces` task; they come from the separate
+   worker-only `analyze` task (ADR 0010, #121).
 2. **Typed results, no plugin blob.** Core validates the result and stores it
    in typed tables in one transaction: faces in `face` (unique
-   `(hash, face_index)`, upsert) and `face_embedding` (decision 3), keywords and colours in `meta`. A worker
+   `(hash, face_index)`, upsert) and `face_embedding` (decision 3); the
+   `analyze` task's colours and keywords go to `meta` the same way. A worker
    result is not written as opaque "plugin data"; a new op that core must not
    interpret gets its own ADR (and, if needed, a generic `analysis(hash, kind,
    model, data jsonb)` table then — not before).

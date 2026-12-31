@@ -1,7 +1,7 @@
 # 0016. Storage API with the path as a query; shares as an auth scope
 
 Status: Validated
-Validated by: #90 (branch 90-storage-api-share-scope) — one handler per
+Validated by: one handler per
 operation behind `Scope` (`src/web/scope.rs`, `entries.rs`; no `share_*`
 handler remains): `tests/integration/share_token_integration.rs` (token holder sees
 share-relative paths only, never the share's storage path; cannot leave the
@@ -46,7 +46,8 @@ shows its recipient neither the index nor the storage); unit tests in `src/web/c
 `src/web/safe_path.rs`, `src/web/rate_limit.rs`, `src/storage/read_tests.rs` and `frontend/src/utils/url.test.ts`, `frontend/src/utils/shareExpiry.test.ts`
 Date: 2026-12-27
 
-Supersedes ADR 0004 decision 5. Amends ADR 0005 (surface 2: share-token access).
+Where the API carries a path is decided here (ADR 0004 defers to it); what a
+share grants is ADR 0005's rule, which the token scope below enforces.
 
 ## Context
 
@@ -79,21 +80,20 @@ else: the browsable index (relative links, Kodi), raw file bytes (`<img>`,
 1. **JSON API takes the path as a query parameter**, encoded once with
    `URLSearchParams`; no verb segments, no root twins:
 
-   | Before | After |
+   | Operation | Route |
    |---|---|
-   | GET `/{id}/list[/{*path}]` | GET `/api/storage/{id}/entries?path=` |
-   | POST `/{id}/create/{*path}` | POST `/api/storage/{id}/entries` `{path, entry_type, notify}` |
-   | POST `/{id}/rename/{*path}` | PATCH `/api/storage/{id}/entries?path=old` `{path: new}` |
-   | DELETE `/{id}/remove/{*path}` | DELETE `/api/storage/{id}/entries?path=` |
-   | PUT `/{id}/tags/{*path}` | PUT `/api/storage/{id}/entries/tags?path=` |
-   | POST `/{id}/hash/{*path}?mode` | POST `/api/storage/{id}/hash?path=&mode=` |
-   | GET/POST `/{id}/share/{*path}` | GET/POST `/api/storage/{id}/shares?path=` |
-   | GET `/share`, `/share/with-me` | GET `/api/shares`, `/api/shares/with-me` |
-   | GET/PUT/DELETE `/share/{id}` | `/api/shares/{id}` (numeric, login required) |
+   | list | GET `/api/storage/{id}/entries?path=` |
+   | create | POST `/api/storage/{id}/entries` `{path, entry_type, notify}` |
+   | rename | PATCH `/api/storage/{id}/entries?path=old` `{path: new}` |
+   | remove | DELETE `/api/storage/{id}/entries?path=` |
+   | tags | PUT `/api/storage/{id}/entries/tags?path=` |
+   | hash | POST `/api/storage/{id}/hash?path=&mode=` |
+   | shares of an entry | GET/POST `/api/storage/{id}/shares?path=` |
+   | my shares, shared with me | GET `/api/shares`, `/api/shares/with-me` |
+   | one share (its owner, login required) | GET/PUT/DELETE `/api/shares/{id}` |
 
 2. **Raw bytes keep the path**: GET/PUT `/api/storage/{id}/raw/{*path}`
-   (`?download=1` sets `Content-Disposition: attachment`); `show` is merged
-   into `raw`.
+   (`?download=1` sets `Content-Disposition: attachment`).
 
 3. **Shares are an auth scope, not a route family.** A `Scope` extractor
    resolves either *(principal, storage id)* or *(share token → share root,
@@ -105,37 +105,37 @@ else: the browsable index (relative links, Kodi), raw file bytes (`<img>`,
    token in the **`X-Share-Token` header** (no cookie, so no CSRF surface):
    GET `/api/share` (info), GET `/api/share/entries?path=`, GET/PUT
    `/api/share/raw/{*path}`, and the entry mutations for writable shares.
-4. **Share-by-id routes are removed.** `with-me` returns the storage id and
+4. **No share-by-id browsing routes.** `with-me` returns the storage id and
    root path; recipients use the `/api/storage/{sid}/…` routes.
+   `/api/shares/{id}` is share management for the entry's owner only.
 5. **Path-in-URL remains** for: the index GET `/api/storage/{id}/index[/{*path}]`,
    public links GET `/s/{token}/[{*path}]` (HTML index or file bytes,
-   rate-limited) and `/dav/…` (RFC 4918).
-   *Amended (#90):* for now `/s/{token}/` is the **plain server-rendered
-   HTML index** — the same renderer as the storage index, relative links,
-   no JavaScript (Kodi, wget) — and it links the base stylesheet the SPA
-   shares (`/base.css`). A SPA view of public shares follows on its own URL
-   (#107), built on the `/api/share/…` JSON API.
+   rate-limited) and `/dav/…` (RFC 4918). `/s/{token}/` is the **plain
+   server-rendered HTML index** — the same renderer as the storage index,
+   relative links, no JavaScript (Kodi, wget) — and it links the base
+   stylesheet the SPA shares (`/base.css`). A SPA view of public shares
+   follows on its own URL (#107), built on the `/api/share/…` JSON API.
 6. **Index auth**: Basic with an app password **or** the web session cookie
    (ADR 0015); a cookie-authenticated index is GET-only.
 7. Every path — query, wildcard or body — passes `safe_path` (ADR 0005)
    before authorization.
-8. **The share token is a share identifier, not a secret** (amended #90):
+8. **The share token is a share identifier, not a secret**:
    a capability link the owner hands out and can revoke at any time. It is
    stored plain (`shared.token`, unique, plain equality lookup — the keyed
-   hash of ADR 0009 stays for session tokens and app passwords), returned to
+   hash of ADR 0009 is for session tokens and app passwords), returned to
    the entry's owner on every share read so the link can be copied at any
    time (recipients see only `has_public_link`; an app password gets
-   `token: null` — ADR 0014 decision 6), and it may appear in request logs. Its 122 random bits keep it unguessable; token access stays
-   rate-limited against guessing and router load.
-9. Entry ids (`/api/entries/{id}`) are **not** introduced now; they may follow
-   for entry-keyed metadata (tags, hash) once ADR 0011 makes entry rows
-   reliable.
+   `token: null` — ADR 0014 decision 6), and it may appear in request logs.
+   Its 122 random bits keep it unguessable; token access is rate-limited
+   against guessing and router load.
+9. There are no entry-id routes (`/api/entries/{id}`); they may follow for
+   entry-keyed metadata (tags, hash).
 
 ## To validate in code before accepting
 
-- One handler per operation; no `share_*` twin remains in `src/web/storage.rs`.
-- ADR 0005's traversal and scope tests pass, retargeted to the new routes,
-  including a token holder never seeing the share's storage path.
+- One handler per operation; no `share_*` handler twin.
+- ADR 0005's traversal and scope tests pass on these routes, including a
+  token holder never seeing the share's storage path.
 - Share tokens are stored plain and read back by the owner; access that
   comes only from a share — token *or* logged-in recipient — cannot follow a
   symlink out of the share.
@@ -143,17 +143,16 @@ else: the browsable index (relative links, Kodi), raw file bytes (`<img>`,
   components); file names with `#`, `?`, `%`, spaces round-trip.
 - Download and public-link bugs fixed with tests.
 
-## Implementation notes (#90)
+## Implementation (#90)
 
 - The file-byte responses — raw, index, `/s/` and DAV GET — go through the
   backend-independent read API (`Storage::stat` + `Storage::read_range`,
   `src/storage/read.rs`) and one response builder (`src/web/content.rs`,
   `Cache-Control: private, no-cache`; `/s/` uses `no-cache`); none uses
-  `ServeFile`. Not covered yet, so further obligations of the S3 backend
-  (#97): `read_file` (CalDAV/CardDAV REPORT), `stat_entry` (PROPFIND),
-  `kind` (the JSON listing's kind-only directory check, no content
-  sniffing) and `list_directory_fs` (DAV REPORT and, through `list_visible`,
-  every listing).
+  `ServeFile`. The other reads — `read_file` (CalDAV/CardDAV REPORT),
+  `stat_entry` (PROPFIND), `kind` (the JSON listing's kind-only directory
+  check, no content sniffing) and `list_directory_fs` (DAV REPORT and,
+  through `list_visible`, every listing) — serve both backends (ADR 0021).
 - Path authz (`storage_path_access`, `src/web/authz.rs`) returns
   `PathAccess::Share(root)` when a logged-in caller's access comes only from
   a share; the path must then resolve inside that root (like a token's
@@ -173,8 +172,8 @@ else: the browsable index (relative links, Kodi), raw file bytes (`<img>`,
   (`shared::Model::is_expired`) — nor lists its storage
   (`has_share_for_storage`, one join per storage, no entry-id list).
 - Content reached by hash — photos, faces, meta — follows the same scope
-  (#109, ADR 0005 amendment): `web::access::ContentAccess`. Thumbnails are
-  public by content hash since #119 (ADR 0010 decision 8).
+  (#109, ADR 0005): `web::access::ContentAccess`. Thumbnails are public by
+  content hash (ADR 0010 decision 8).
   A logged-in recipient sees, inside the share, everything (photos, EXIF,
   place, tags, faces with contact names) and, on a writable share, may change
   tags and label/confirm faces; a token holder gets files only.
@@ -216,18 +215,15 @@ Known limitations (accepted for now):
 
 ## Consequences
 
-- About half the storage handlers disappear; ADR 0011's single write path has
-  half as many call sites to port.
-- Breaking change for the frontend and any script — acceptable, nothing is
-  deployed.
-- Public links change shape (`/s/{token}/`); old links do not exist yet.
-- The plain-token migration (`m20220101_000028_share_token_plain`) clears
-  every stored token, which **ends every existing public link** (the shares
-  themselves stay; the owner turns the link off and on for a new one). Its
-  `down` clears the plain tokens again.
+- One handler per operation for owners, recipients and token holders: half
+  as many storage handlers, and ADR 0011's single write path has half as many
+  call sites.
+- `shared.token` is a plain unique column (`uq_shared_token`, baseline
+  migration `src/migration/m20261228_000001_baseline.rs`); share ids, like
+  every row id, are UUIDv7.
 - A share token in a URL is in browser history, proxy and server logs; that
   is accepted — revoking the share (or turning its link off and on) is the
-  remedy, not secrecy. Rotating `SECRET_KEY` no longer ends public links.
+  remedy, not secrecy. Rotating `SECRET_KEY` does not end public links.
 - The share rate limit applies only to token lookups, not to logged-in
   recipients, and counts only failed ones (unknown/expired), so Kodi,
   `wget -r` or a seeking video player over a valid link is never throttled.
@@ -238,11 +234,3 @@ Known limitations (accepted for now):
   PDF, `application/octet-stream`) carries `Content-Security-Policy: sandbox`
   — HTML, SVG and every XML/XSLT type included — so it never runs as the
   app. A separate user-content origin may follow.
-
-## Note (2026-12-28): migrations squashed
-
-#93 folded every migration, `m20220101_000028_share_token_plain` included,
-into one baseline (`src/migration/m20261228_000001_baseline.rs`), which
-creates `shared.token` as a plain unique column (`uq_shared_token`); there is
-no upgrade path from an older database. Share ids, like every row id, are now
-UUIDv7 strings, not integers.

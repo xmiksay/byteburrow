@@ -47,15 +47,14 @@ apps) is unnecessary for photo sync.
    user can access (own, group, admin-granted; share recipients see the
    shared subtree) as a top-level folder named after the storage (names made
    unique and path-safe; the mapping is stable). The root itself is
-   read-only: PUT/MKCOL/MOVE/DELETE at the top level → 403. Everything below a
-   storage folder is that storage, with the usual ADR 0005 authorization.
-   *Amended 2026-12-29, approved by the user:* `MKCOL` of a top-level folder
-   that **exists** is 405 ("already exists", RFC 4918's answer for an
-   existing collection) — the app creates every segment of its upload path
-   with `MKCOL` and takes 405 as "exists, go on", while a 403 would abort
-   the upload. Nothing is created, so the root stays read-only; every other
-   write at the top level (incl. `MKCOL` of a folder that does not exist)
-   stays 403.
+   read-only: PUT/MKCOL/MOVE/DELETE at the top level → 403, except that
+   `MKCOL` of a top-level folder that **exists** is 405 ("already exists",
+   RFC 4918's answer for an existing collection) — the app creates every
+   segment of its upload path with `MKCOL` and takes 405 as "exists, go
+   on", while a 403 would abort the upload. Nothing is created, so the root
+   stays read-only; every other write at the top level (incl. `MKCOL` of a
+   folder that does not exist) is 403. Everything below a storage folder is
+   that storage, with the usual ADR 0005 authorization.
    The app's upload folder must therefore be chosen once inside a storage
    (e.g. `/Family/Photos`); the default `/InstantUpload` fails with a clear
    403 and the setup docs say so. No per-user configuration.
@@ -93,7 +92,7 @@ it there to place the upload directory on the target storage and answers
   an OCS "not found" (status code 998, HTTP 404) in the requested format,
   and any other path under `/remote.php/` or `/index.php/` a JSON 404 —
   never the SPA's HTML.
-- **No forked DAV code.** The WebDAV handlers now run on a `DavMount`
+- **No forked DAV code.** The WebDAV handlers run on a `DavMount`
   (`src/web/dav/mount.rs`): a storage, or a subtree of it, mounted at a URL
   path. The `/dav/storage/{id}` gateway is one mount; each top-level folder
   of the virtual root is another (`dav::dispatch_mount`). The mount renders
@@ -104,8 +103,8 @@ it there to place the upload directory on the target storage and answers
   properties when asked by name (`dav/nc_props.rs`), uploads return
   `OC-ETag` / `OC-FileId`, and every explicitly requested property the
   resource lacks gets a `404` propstat (both mounts, RFC 4918 §9.1).
-  **Gateway change:** the `/dav/storage/{id}` gateway (WebDAV, CalDAV,
-  CardDAV) now answers those 404 propstats too, and a `DAV:` property is
+  The `/dav/storage/{id}` gateway (WebDAV, CalDAV, CardDAV) answers those
+  404 propstats too, and a `DAV:` property is
   matched by namespace — a prop with no namespace counts as `DAV:`
   (lenient clients), a same-named prop in another namespace is not served
   but reported missing — so a property is either served or 404, never both.
@@ -138,8 +137,7 @@ it there to place the upload directory on the target storage and answers
   top level — and a write into a top-level folder that does not exist,
   like the app's default `/InstantUpload` — are 403 with a message saying
   to pick a folder inside a storage; `MKCOL` of a top-level folder that
-  exists is 405 ("already exists", like any collection), as decision 4's
-  2026-12-29 amendment records.
+  exists is 405 ("already exists", like any collection, decision 4).
 - **Login Flow v2**: pending logins live in memory (`LoginFlows`: 20-minute
   TTL, at most 256, starts limited to 10 per client network and minute — an
   IPv4 address, an IPv6 /64 —, at most 3 flows still at the sign-in step

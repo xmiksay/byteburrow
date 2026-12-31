@@ -4,13 +4,12 @@ Status: Proposed
 Validated by: —
 Date: 2026-12-27
 
-Supersedes ADR 0012 in part: the database no longer has to run next to the
-core, and it must have the `pgvector` extension. ADR 0012's "PostgreSQL only,
-no SQLite" and the small pool stand.
+Where the database runs and which extension it needs; "PostgreSQL only" and
+the connection budget are [0012](0012-postgresql-on-the-router.md).
 
 ## Context
 
-ADR 0012 assumed PostgreSQL runs on the router next to the core. Face
+PostgreSQL would otherwise run on the router next to the core. Face
 recognition (ADR 0020) needs nearest-neighbour search over embeddings —
 matching a new face against known people and clustering unknown faces across
 the whole library. Brute force in core means loading embeddings into core's
@@ -19,10 +18,16 @@ cannot afford. `pgvector` does it in SQL with an HNSW index.
 
 ## Decision
 
-1. **`pgvector` ≥ 0.8 is required.** A migration runs `CREATE EXTENSION IF
-   NOT EXISTS vector`; startup fails with a clear error if it is missing.
-   0.8 brings `hnsw.iterative_scan`, which the face matching and clustering
-   (#120) rely on to search an index past filtered-out rows.
+1. **`pgvector` ≥ 0.8 is required.** The baseline migration
+   (`src/migration/m20261228_000001_baseline.rs`) runs `CREATE EXTENSION IF
+   NOT EXISTS vector` first and fails the migration (and so `serve`, which
+   migrates on start) with "could not create the pgvector extension (ADR
+   0019)" when it is not installed or the role may not create it; its `down`
+   keeps the extension. 0.8 brings `hnsw.iterative_scan`, which the face
+   matching and clustering (#120) rely on to search an index past
+   filtered-out rows. The vector column is `face_embedding.embedding
+   halfvec` (migration `m20261228_000005_face`, ADR 0020), with a partial
+   HNSW index per model identity.
 2. **One code path**: vector search is always SQL; no in-core brute-force
    fallback, no runtime detection.
 3. **The database is a network service.** The core reaches it only through
@@ -33,7 +38,9 @@ cannot afford. `pgvector` does it in SQL with an HNSW index.
    round-trip may cross the network; TLS (`sslmode=require`) when the link is
    not trusted; the URL stays a `SecretString` (ADR 0009).
 5. Tests and CI run against PostgreSQL with `pgvector` (local Postgres with
-   the extension installed; CI image `pgvector/pgvector`).
+   the extension installed; CI image `pgvector/pgvector:pg18`).
+   `tests/integration/schema_baseline_integration.rs` checks the extension
+   exists after `up` on an empty database.
 
 ## Consequences
 
@@ -43,16 +50,3 @@ cannot afford. `pgvector` does it in SQL with an HNSW index.
   (unlike the worker, whose absence only delays processing).
 - A DB host needs `pgvector` from its distribution or built for it.
 - Developers need `pgvector` in their local Postgres.
-
-## Note (2026-12-28): extension in the baseline
-
-#93 implemented decisions 1 and 5: the baseline migration
-(`src/migration/m20261228_000001_baseline.rs`) runs `CREATE EXTENSION IF NOT
-EXISTS vector` first and fails the migration (and so `serve`, which migrates
-on start) with "could not create the pgvector extension (ADR 0019)" when it
-is not installed or the role may not create it; its `down` keeps the extension. CI runs on
-`pgvector/pgvector:pg18`. The first vector column came with #120:
-`face_embedding.embedding halfvec` (migration `m20261228_000005_face`, ADR
-0020), with a partial HNSW index per model identity. Validated by
-`tests/integration/schema_baseline_integration.rs` (the extension exists
-after `up` on an empty database).

@@ -60,8 +60,7 @@ which ByteBurrow has had no metadata so far.
    - **Movies**: all video files by name, and by date.
    - Thumbnails and album art come from the existing public thumbnail
      route (`upnp:albumArtURI`) when a thumbnail exists.
-4. **Audio and video metadata: a new worker op `audio_meta`** (ADR 0010
-   amendment 2026-12-30). For audio it returns title, artist, album, album
+4. **Audio and video metadata: a worker op `audio_meta`** (ADR 0010). For audio it returns title, artist, album, album
    artist, track and disc number, genre, year, duration and whether there
    is embedded cover art. For video it runs a light container probe for
    duration and resolution. Core stores the results in **dedicated tables**
@@ -69,7 +68,8 @@ which ByteBurrow has had no metadata so far.
    the indexes the Music and Movies queries need, and garbage-collects
    them with the content. Like EXIF `metadata`, core runs the op itself
    while no worker serving it was seen within `WORKER_GRACE_SECS`. A
-   one-off core task backfills content stored before the op existed.
+   one-off core task (`audio_meta_backfill`) queues it for content that has
+   no result yet.
 
 ## Consequences
 
@@ -248,11 +248,10 @@ How the code realizes each decision:
    - Album art and thumbnails: the public thumbnail handler is also
      mounted on the DLNA listener (`/thumbnail/{hash}/{size}`), so the
      `albumArtURI` uses the address the client already reaches.
-4. **`audio_meta`**: see the ADR 0010 amendment of 2026-12-30 for the op,
-   the tables, the fallback, the backfill and the cover art.
+4. **`audio_meta`**: ADR 0010 (section "Implementation: audio tags and video probe") records the op, the tables, the fallback, the
+   backfill and the cover art.
 
-Validated in code by: see the ADR 0010 amendment of 2026-12-30 for
-`audio_meta`, and
+Validated in code by: the `audio_meta` tests listed in ADR 0010 (section "Implementation: audio tags and video probe"), and
 
 - `src/dlna/ssdp.rs` unit tests: every `NOTIFY` and `M-SEARCH` answer, and
   the parser (methods, headers, `MX`, targets that are not ours);

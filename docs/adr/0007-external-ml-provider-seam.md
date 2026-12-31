@@ -1,6 +1,6 @@
 # 0007. External ML provider seam lives at the plugin level
 
-Status: Deprecated (pending 0010 — see Review)
+Status: Deprecated — replaced by 0010; becomes `Superseded by 0010` when 0010 is accepted
 Date: 2026-09-18
 
 ## Context
@@ -74,18 +74,15 @@ client for embedding, and the FFI contract stays untouched.
   cross-model vectors (issue #28), so the two backends — which implement
   bit-identical preprocessing — produce interchangeable, auditable vectors.
 
-## Review — 2026-12
+## Why deprecated
 
 The seam sits in the wrong place. Moving only the inference call behind HTTP
-left the expensive parts on the host: the host still loads the plugins (not
-possible on static musl, see 0006 Review), reads every file fully into memory
-(`needs_file_data`), and decodes it in face-detector, face-embedder and
+left the expensive parts on the host: the host still loaded the plugins (not
+possible on static musl, see 0006), read every file fully into memory
+(`needs_file_data`), and decoded it in face-detector, face-embedder and
 color-classifier, plus three decodes for thumbnails — ~6 full decodes per
 image, each ~100 MB for a 24 MP photo. Face detection and colour
-classification have no remote backend at all. The model-identity discipline
-(`model_id`/`model_version`/`dim`) is sound and carries over to ADR 0010.
-Deprecated; becomes `Superseded by 0010` when 0010 is accepted.
-
-**Review — 2026-12-27:** the plugins implementing this seam were removed in
-#88; the face-embed HTTP service survives as `services/face-embed/` for the
-worker (ADR 0010). Status stays Deprecated until ADR 0010 is accepted.
+classification had no remote backend at all. The model-identity discipline
+(`model_id`/`model_version`/`dim`) is sound and carries over to ADR 0010 and
+ADR 0020. The plugins implementing this seam were removed in #88; faces run in
+the processing worker (`worker/src/ops/faces/`, ADR 0020).

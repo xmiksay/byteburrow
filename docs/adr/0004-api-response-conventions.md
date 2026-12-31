@@ -1,4 +1,4 @@
-# 0004. API response conventions: envelopes, pagination, RPC naming
+# 0004. API response conventions: envelopes, pagination, error bodies
 
 Status: Accepted
 Date: 2026-07-22
@@ -18,7 +18,8 @@ An API-consistency audit (issue #35 / H2) found the JSON HTTP surface had drifte
   listings; the server ignored it.
 - **RPC-style verb paths.** Content/entry routes use verb segments
   (`/show/`, `/raw/`, `/update/`, `/create/`, `/rename/`, `/remove/`,
-  `/hash/`) and `rename` is a `POST`, rather than REST resource nouns.
+  `/hash/`) and `rename` is a `POST`, rather than REST resource nouns
+  (resolved by ADR 0016).
 
 This coordinates with the generated-client work (H1): a predictable, typed
 surface is what makes a generated client worth having.
@@ -28,31 +29,33 @@ surface is what makes a generated client worth having.
 1. **One acknowledgement envelope.** Endpoints whose only useful response is a
    confirmation return `MessageResponse { message: String }`, built with the
    `web::message(..)` helper. This replaces every ad-hoc
-   `Json(json!({"message": ...}))`. `regenerate_thumbnail` now returns
-   `202` **with** a `MessageResponse` body.
+   `Json(json!({"message": ...}))`; a `202` carries a `MessageResponse`
+   body too.
 
 2. **Everything is typed.** The remaining ad-hoc object literals became named,
    `ToSchema`-derived structs: `MeResponse`, `HealthResponse`,
    `VersionResponse`, `DirectoryListingResponse`, `ShareInfoResponse`. No
-   handler emits an untyped `json!` object any more. `/api/health` and
-   `/api/version` are now part of the OpenAPI document.
+   handler emits an untyped `json!` object. `/api/health` and
+   `/api/version` are part of the OpenAPI document.
 
 3. **Uniform pagination envelope.** List endpoints accept `?page` (1-based)
    and `?per_page`, parsed by the shared `Pagination` extractor
    (default `per_page` = 50, hard cap 200 — the guard against unbounded
    payloads), and return `Page<T> { items, page, per_page, total,
-   total_pages }`. Adopted first by the flat DB-backed admin lists — users,
-   groups, tags, storages — where SeaORM's `paginate()` maps cleanly.
+   total_pages }`. Used by the DB-backed lists — users, groups, tags,
+   storages, app passwords, FTP drops, workers, faces, face clusters and the
+   photo search.
 
-4. **Dead param removed.** The frontend no longer sends `?format=json`.
+4. **No dead parameters.** The frontend sends no `?format=json` (the
+   server never read it).
 
-5. **RPC naming is retained intentionally — for now.** The verb-segment paths
-   are load-bearing: they are also consumed by the Kodi-compatible directory
-   index, WebDAV/CalDAV/CardDAV siblings, and share links. A REST rename is a
-   breaking change across the frontend and those protocol surfaces and is out
-   of scope here; it should ride with the H1 generated-client cutover behind a
-   versioned path prefix. Until then the RPC style is the documented
-   convention, not an accident.
+5. **Where a path goes** (query parameter, body or URL) is decided by
+   [0016](0016-storage-api-shares-as-auth-scope.md).
+
+6. **Internal errors carry no detail.** A 500 body is the same
+   `ErrorResponse` with only `"Internal server error"`; the detail is logged
+   in the request span tagged with the `x-request-id` header every response
+   carries (`src/web/error.rs`, `src/web/request_id.rs`).
 
 ## Consequences
 
@@ -60,29 +63,11 @@ surface is what makes a generated client worth having.
   (`MessageResponse`), and one list shape (`Page<T>`) — far friendlier to a
   generated client and to hand-written callers.
 - List responses are bounded per request. The Vue services keep their plain
-  `T[]` surface via an `api.getAll()` helper that transparently walks pages;
-  purpose-built pagination UI (infinite scroll, page controls) is deferred.
-- **Deferred, tracked here to avoid the appearance of full coverage:** photo
-  lists (grouped by date, gallery-style consumption) and share/directory
-  listings (filesystem-backed, their own response types) are *not* yet
-  paginated; the REST rename is *not* done. These are follow-ups, not
-  regressions — the conventions and machinery (`Pagination`, `Page<T>`,
-  `MessageResponse`) are now in place for them to adopt.
-
-## Review — 2026-12
-
-Code matches: `MessageResponse`, typed responses and `Page<T>` are in use
-(users, groups, tags, storages, face lists). Still unpaginated, as this ADR
-states: photo lists and filesystem directory/share listings. Good design for
-the target — bounded payloads matter more on the router than elsewhere.
-Internal-error bodies are not yet covered by the convention: `ApiError::Internal`
-returns raw DB/I/O error text to clients (`src/web/error.rs`); the fix (generic
-message + `x-request-id`, details only in logs) extends this ADR's single
-error shape.
-
-## Review (2026-12-27)
-
-Decision 5 (RPC verb-segment paths with the full path after the verb) is
-superseded by ADR 0016: the JSON API takes the path as a query parameter and
-shares become an auth scope; path-in-URL stays only for the browsable index,
-raw file bytes, public share links and DAV. Decisions 1–4 stand.
+  `T[]` surface via a `getAllPages()` helper (`frontend/src/utils/api.ts`)
+  that walks pages; purpose-built pagination UI (infinite scroll, page
+  controls) is deferred.
+- **Not paginated, to avoid the appearance of full coverage:** the photo
+  listings of one date bucket (gallery-style consumption) and directory
+  listings (filesystem-backed, their own response types). They are
+  follow-ups; `Pagination`, `Page<T>` and `MessageResponse` are in place for
+  them to adopt. Bounded payloads matter most on the router.
