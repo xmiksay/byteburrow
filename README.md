@@ -82,7 +82,7 @@ Common commands are wrapped in the root `Makefile` (`make help` for the full lis
 | `make coverage` | HTML code coverage report (`cargo-llvm-cov`) into `coverage/` |
 | `make install-hooks` | Wire up `.githooks/` (adds a `pre-push` hook that runs `test-unit`) |
 | `make migrate-up` / `make migrate-down` | Apply / roll back database migrations |
-| `make build-musl` / `make build-armv7` | Static x86_64 / ARMv7 (Turris Omnia) musl release binary via `cross` (docker), frontend embedded |
+| `make build-musl` / `make build-armv7` / `make build-aarch64` | Static x86_64 / ARMv7 (Turris Omnia) / aarch64 (ARM64 NAS) musl release binary via `cross` (docker), frontend embedded |
 | `make cross-build TARGET=<triple>` | The same for any target, using an already built `frontend/dist` |
 | `make worker-build` / `make worker-run` / `make worker-test` | Build (release) / run (debug) / unit-test the processing worker `byteburrow-worker` (`worker/`) |
 | `make s3-test` | Unit + contract tests of the S3 client crate `byteburrow-s3` (`s3/`) |
@@ -100,7 +100,7 @@ The `frontend-*` and `test-frontend` targets handle the frontend's `nvm use` ste
 - **Scratch files** of tests never go to `/tmp` (RAM on the dev machine, #151): fixture directories come from `scratch_dir(prefix)` (`src/test_scratch.rs` — `test_support::scratch_dir` in unit tests, `common::scratch_dir` in the integration harness), a fresh directory under `<test binary dir>/test-scratch/<pid>/`; each test removes its own, and the next run sweeps the roots of finished processes. `make no-tmp-check` (part of `make lint`) fails on `temp_dir()`/`tempfile` anywhere else.
 - **Frontend tests** use [Vitest](https://vitest.dev/) + `@vue/test-utils` and live next to the code they cover as `*.test.ts` (e.g. `frontend/src/utils/file.test.ts`, `frontend/src/composables/useAuth.test.ts`). Run them with `make test-frontend`. Frontend linting uses ESLint (flat config, Vue 3 + TS) via `make frontend-lint`.
 - Run `make install-hooks` once per clone to enable a `pre-push` git hook (`.githooks/pre-push`) that runs `make test-unit` before every push.
-- GitHub Actions: `.github/workflows/ci.yml` runs `fmt-check` + `clippy` + `openapi-check` + `file-size-check` + `no-tmp-check` + `test-unit`/`test-integration` and the frontend lint/typecheck/Vitest on every push to `main` and every PR; `.github/workflows/release.yml` builds the static musl binaries (core for x86_64 and ARMv7, the worker for x86_64, via `cross`) on a `v*` tag — the tag must equal the Cargo version — and publishes them as a GitHub Release with `SHA256SUMS` (a manual run only builds them). Coverage is local: `make coverage`.
+- GitHub Actions: `.github/workflows/ci.yml` runs `fmt-check` + `clippy` + `openapi-check` + `file-size-check` + `no-tmp-check` + `test-unit`/`test-integration` and the frontend lint/typecheck/Vitest on every push to `main` and every PR; `.github/workflows/release.yml` builds the static musl binaries (core for x86_64, ARMv7 and aarch64, the worker for x86_64, via `cross`) on a `v*` tag — the tag must equal the Cargo version — and publishes them as a GitHub Release with `SHA256SUMS` (a manual run only builds them). Coverage is local: `make coverage`.
 
 ## 📦 Installation & Setup
 

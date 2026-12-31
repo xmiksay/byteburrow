@@ -82,6 +82,10 @@ implements it lands with the tests it names.
    ✅ #105 **Release binaries on tag**: `.github/workflows/release.yml` builds
    static x86_64 musl + armv7 musleabihf via `cross` on `v*` tags (and
    manually, build-only), tarballs + `SHA256SUMS` on a GitHub Release.
+   ✅ #137 **aarch64 build** for ARM64 NAS (QNAP, Synology): core only
+   (`make build-aarch64`, aarch64-unknown-linux-musl in the release
+   matrix); the worker stays x86_64. The NAS deployment guide comes with
+   version 1.
 9. ✅ #93 **Squash migrations** into one baseline (fresh deployment): one
    SeaORM-builder baseline replaced the 27 migrations; UUIDv7 primary keys
    generated in Rust (FKs `uuid`, id arrays `uuid[]`, every API id a UUID
