@@ -1,7 +1,7 @@
-//! FTP drops over a real FTP client (#96, ADR 0018 decision 2): uploads go
-//! through the single write path, and a drop can only add files to its
-//! folder — no download, no foreign delete/rename, no overwrite, nothing
-//! outside the folder.
+//! FTP drops over a real FTP client (#96, ADR 0018 decision 2; our own
+//! server since #142): uploads go through the single write path, and a drop
+//! can only add files to its folder — no download, no foreign
+//! delete/rename, no overwrite, nothing outside the folder.
 
 use crate::common::ftp::{
     MAX_FAILURES, code, login, login_eventually, make_drop, put, retr, start, start_with,
@@ -96,7 +96,11 @@ fn uploads_are_stored_hashed_queued_and_listed_inside_the_folder_only() {
         assert_eq!(names, ["batch", "scan1.pdf"]);
         let listing = ftp.list(None).await.expect("LIST").join("\n");
         assert!(listing.contains("scan1.pdf") && !listing.contains("outside.txt"));
-        assert_eq!(ftp.size("scan1.pdf").await.expect("SIZE"), pdf.len());
+        assert!(
+            listing.contains(&format!(" {} ", pdf.len())),
+            "LIST carries the size: {listing}"
+        );
+        assert_eq!(code(ftp.size("scan1.pdf").await), 502, "no SIZE");
         assert_eq!(ftp.pwd().await.expect("PWD"), "/");
         ftp.quit().await.expect("QUIT");
         let _ = std::fs::remove_dir_all(root);
@@ -136,23 +140,22 @@ fn an_existing_name_is_never_overwritten() {
             b"first"
         );
         assert!(root.join("in/b.pdf").is_file());
-        // `APPE` never extends a file; to a new name it is a plain `STOR`.
+        // No `APPE` at all: it never extends a file, nor stores a new one.
         assert_eq!(
             code(ftp.append_file("a.pdf", &mut &b"more"[..]).await),
-            550,
+            502,
             "APPE to an existing file"
         );
         assert_eq!(
             std::fs::read(root.join("in/a.pdf")).expect("read"),
             b"first"
         );
-        ftp.append_file("appe.pdf", &mut &b"new"[..])
-            .await
-            .expect("APPE of a new name");
         assert_eq!(
-            std::fs::read(root.join("in/appe.pdf")).expect("read"),
-            b"new"
+            code(ftp.append_file("appe.pdf", &mut &b"new"[..]).await),
+            502,
+            "APPE of a new name"
         );
+        assert!(!root.join("in/appe.pdf").exists());
 
         // Two sessions racing for one new name: exactly one wins.
         let mut other = login(start(db).await, &user, &pass).await.expect("login");
@@ -234,7 +237,7 @@ fn no_download_and_only_this_sessions_uploads_may_be_deleted_or_renamed() {
         let addr = start(db).await;
         let mut ftp = login(addr, &user, &pass).await.expect("login");
 
-        assert_eq!(code(retr(&mut ftp, "old.pdf").await), 550, "RETR");
+        assert_eq!(code(retr(&mut ftp, "old.pdf").await), 502, "RETR");
         assert_eq!(
             code(ftp.rm("old.pdf").await),
             550,
@@ -245,11 +248,11 @@ fn no_download_and_only_this_sessions_uploads_may_be_deleted_or_renamed() {
             550,
             "RNFR of it"
         );
-        assert_eq!(code(ftp.rmdir("sub").await), 550, "RMD");
+        assert_eq!(code(ftp.rmdir("sub").await), 502, "RMD");
         assert!(root.join("in/old.pdf").is_file() && root.join("in/sub").is_dir());
 
         put(&mut ftp, "new.pdf", b"fresh").await.expect("STOR");
-        assert_eq!(code(retr(&mut ftp, "new.pdf").await), 550, "RETR own");
+        assert_eq!(code(retr(&mut ftp, "new.pdf").await), 502, "RETR own");
         ftp.rename("new.pdf", "renamed.pdf")
             .await
             .expect("rename own upload");
@@ -306,8 +309,8 @@ fn nothing_outside_the_folder_is_reachable() {
 
         assert_eq!(code(ftp.cwd("..").await), 550);
         assert_eq!(code(ftp.cwd("/../..").await), 550);
-        assert_eq!(code(ftp.size("../secret.txt").await), 550);
-        assert_eq!(code(ftp.size("/../secret.txt").await), 550);
+        assert_eq!(code(ftp.list(Some("../secret.txt")).await), 550);
+        assert_eq!(code(ftp.list(Some("/../secret.txt")).await), 550);
         assert_eq!(code(ftp.list(Some("..")).await), 550);
         assert_eq!(code(put(&mut ftp, "../escape.txt", b"x").await), 550);
         assert_eq!(code(put(&mut ftp, "/../escape.txt", b"x").await), 550);
@@ -321,7 +324,8 @@ fn nothing_outside_the_folder_is_reachable() {
         assert!(!root.join("x").exists() && root.join("in/own.pdf").is_file());
         // Symlinks are neither followed nor listed.
         assert_eq!(code(ftp.cwd("up").await), 550);
-        assert_eq!(code(ftp.size("s.txt").await), 550);
+        assert_eq!(code(ftp.list(Some("s.txt")).await), 550);
+        assert_eq!(code(ftp.nlst(Some("up")).await), 550);
         assert_eq!(code(put(&mut ftp, "up/escape.txt", b"x").await), 550);
         assert!(!root.join("escape.txt").exists());
         assert_eq!(ftp.nlst(None).await.expect("NLST"), ["own.pdf"]);

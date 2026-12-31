@@ -1,8 +1,8 @@
 //! The FTP accept loop (#129, ADR 0018 amendment): at most
 //! [`MAX_CONNECTIONS`] control connections at once, logged in or not, so a
 //! flood of idle connections cannot pile up sessions (each lives up to the
-//! idle timeout). One more is answered `421` and closed; libunftp serves
-//! the others ([`libunftp::Server::service`]). Refusals are logged at most
+//! idle timeout). One more is answered `421` and closed; the others are
+//! served by [`control::serve`]. Refusals are logged at most
 //! once per [`REFUSAL_LOG_INTERVAL`], with a count ([`RefusalLog`]): a flood
 //! must not flood the log (the Omnia's flash) too.
 
@@ -14,8 +14,7 @@ use anyhow::Context;
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::Semaphore;
 
-use super::backend::DropBackend;
-use super::session::DropSession;
+use super::{Shared, control};
 
 /// Concurrent FTP control connections: a scanner needs one, a few spare
 /// leave room for a retry while a dead connection times out.
@@ -27,15 +26,11 @@ const TOO_MANY: &[u8] = b"421 Too many connections, try again later\r\n";
 /// At most one log line about refused connections per this interval.
 const REFUSAL_LOG_INTERVAL: Duration = Duration::from_secs(60);
 
-/// Accept connections on `listener` and serve them with `server`, at most
+/// Accept connections on `listener` and serve them, at most
 /// [`MAX_CONNECTIONS`] at once. Returns only when the listener itself is
 /// broken ([`is_fatal`]); every other accept error is logged and retried,
 /// so `serve` ends with it like with any failing server.
-pub(super) async fn accept_loop(
-    listener: TcpListener,
-    server: libunftp::Server<DropBackend, DropSession>,
-) -> anyhow::Result<()> {
-    let server = Arc::new(server);
+pub(super) async fn accept_loop(listener: TcpListener, shared: Arc<Shared>) -> anyhow::Result<()> {
     let slots = Arc::new(Semaphore::new(MAX_CONNECTIONS));
     let mut refusals = RefusalLog::default();
     loop {
@@ -65,13 +60,25 @@ pub(super) async fn accept_loop(
             );
         }
         tracing::info!(%peer, "FTP control connection");
-        let server = server.clone();
-        tokio::spawn(async move {
-            let _permit = permit;
-            if let Err(e) = server.service(stream).await {
-                tracing::warn!(%peer, error = %e, "FTP control connection failed");
+        let local = match stream.local_addr() {
+            Ok(local) => local,
+            Err(e) => {
+                tracing::warn!(%peer, error = %e, "FTP control connection lost");
+                continue;
             }
-        });
+        };
+        let shared = shared.clone();
+        // The connection logs where the server logs (the global subscriber
+        // in production, a capturing one in the log test).
+        let connection = async move {
+            let _permit = permit;
+            let span = tracing::info_span!("ftp", %peer);
+            let served = control::serve(stream, peer, local, shared);
+            if let Err(e) = tracing::Instrument::instrument(served, span).await {
+                tracing::debug!(%peer, error = %e, "FTP control connection ended");
+            }
+        };
+        tokio::spawn(tracing::instrument::WithSubscriber::with_current_subscriber(connection));
     }
 }
 

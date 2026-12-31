@@ -320,3 +320,186 @@ Validated in code by:
   `src/ftp/log_tests.rs` (dropped records and key) and
   `src/cli/tests.rs` (the default filter keeps libunftp's records and
   never prints the username, its spans included).
+
+## Amendment 2026-12-31: our own FTP server instead of libunftp (#142)
+
+An implementation change: the FTP-drop decisions above and the #129
+amendment stand. libunftp (~13k lines, 48 commands, slog and its own
+dependency tree) was far larger than what a drop uses — passive mode,
+upload only — and could not answer a refused login with `421` (#129
+decision 1). Like the own DLNA server (ADR 0022) and the own S3 client
+(ADR 0021 amendment, #131), ByteBurrow now runs its own minimal FTP server
+in `src/ftp/`; `libunftp`, `unftp-core`, `slog` and the slog drain
+(`src/ftp/log.rs`) are gone.
+
+Owner decisions (#142):
+
+1. **Passive mode only** (`PASV` + `EPSV`); `PORT`/`EPRT` → `502`. The
+   primary real device is a Brother DCP-L2540DN series scanner.
+2. **Commands:** `USER`, `PASS`, `SYST`, `FEAT`, `OPTS` (`UTF8 ON`),
+   `TYPE`, `PWD`, `CWD`, `CDUP`, `MKD`, `STOR`, `DELE`, `RNFR`, `RNTO`,
+   `LIST` (Unix `ls -l` format), `NLST`, `PASV`, `EPSV`, `NOOP`, `QUIT`.
+   Everything else — `MLSD`, `MLST`, `SIZE`, `MDTM`, `RETR`, `APPE`,
+   `REST`, `RMD`, `PORT`, `EPRT`, `STOU`, `SITE`, `ABOR`, … — is `502`;
+   `RETR` never reads data. Addition: `MODE S` and `STRU F` (`200`) and
+   `ALLO` (`202`) are accepted as no-ops (the RFC 1123 minimum; embedded
+   clients send them before `STOR`), other modes and structures
+   (`MODE B`/`C`, `STRU R`/`P`) are `504`.
+3. **A second login of a drop with a live session → `421` and the control
+   connection closes**, freeing its place in the cap of 8; a connection
+   over the cap → `421` and close (unchanged).
+4. **Every ADR 0018 / #129 invariant and behaviour is kept**; the existing
+   FTP integration tests (suppaftp client) keep passing with the expected
+   codes updated. Protocol unit tests, a bounded control line, the passive
+   data connection taken only from the control connection's peer address
+   and a timeout on the passive accept are added. No username or password
+   in logs; small RSS on the Turris Omnia. FTPS (#128) comes later on
+   rustls: the control and data streams stay abstract enough for it, TLS
+   is not implemented.
+5. Documented as this amendment, not a new ADR.
+
+How the code realizes them:
+
+- **Wire format** (`src/ftp/proto.rs`, pure): `parse` turns one command
+  line into a `Command` (verb case-insensitive, the argument everything
+  after the first space, kept as sent; `X…` aliases of `PWD`/`CWD`/`CDUP`/
+  `MKD`; a required argument missing → `501`; a line that is not UTF-8 or
+  empty → `500`; any other verb → `Unsupported`, `502`). The `USER` and
+  `PASS` arguments are `SecretString`s, so no `Debug` of a command shows
+  them, and a line not shaped like a verb (a password sent on its own
+  line) is kept as `?` — so is a verb-shaped one that is not on the fixed
+  list of known FTP verbs (`KNOWN_VERBS`: a short all-letter password). Only the verb is logged (`debug`). `Reply` formats
+  single- and multi-line replies (`FEAT`: `211-…`, indented middle lines,
+  `211 End`), any CR/LF in a text replaced so a path can never forge a
+  reply line; `257` quotes paths with `"` doubled; `pasv_reply`/
+  `epsv_reply` build `227 (h1,h2,h3,h4,p1,p2)` and `229 (|||port|)`;
+  `list_line` writes `ls -l` lines (`-rw-r--r-- 1 ftp ftp <size> <Mon dd
+  HH:MM|Mon dd  YYYY> <name>`, the year once older than six months).
+- **Control connection** (`src/ftp/control.rs`): greeting `220`, then one
+  command line at a time, read through `take(MAX_LINE)` (2048 bytes): a
+  longer line is answered `500` and the connection closes — nothing is
+  buffered without bound. Each read waits at most the idle timeout (5 min)
+  and then answers `421` and closes, logged in or not. Before login only
+  `USER`, `PASS`, `SYST`, `FEAT`, `OPTS`, `NOOP`, `QUIT` (and the `502`/
+  `501` refusals) work; the rest is `530`. `PASS` goes to
+  `DropAuth::login` (`src/ftp/session.rs`), which runs
+  `credential::login` (limiter `ip:` + `ftp:<name>`, unchanged, an empty
+  `PASS` a failed login) and claims the drop's session slot: `230`, or
+  `421` + close when the slot is taken (not a failed login), or `530`. The
+  `DropSession` — upload set and slot — lives in the connection's state,
+  so the slot is given back whenever the connection ends. `TYPE` accepts
+  `A`, `A N`, `I` and `L 8`; data are stored as sent in every type (no
+  ASCII line-end conversion). `MODE S`/`STRU F` (`200`) and `ALLO`
+  (`202`, any arguments) are logged-in no-ops that keep a pending `PASV`;
+  other modes and structures are `504`. `RNTO` must directly follow its `RNFR`
+  (`503` otherwise). The connection is generic over its stream
+  (`AsyncRead + AsyncWrite`), so FTPS can hand in a TLS stream. Replies
+  (the `150` of a transfer too) are written within the idle timeout: a
+  client that sends commands but never reads the replies loses the
+  connection instead of holding its place in the cap.
+- **Passive mode** (`src/ftp/passive.rs`, `src/ftp/transfer.rs`): `PASV`/
+  `EPSV` bind a listener on the first free port of the range (handed out
+  round-robin) on the address the client reached the control connection
+  on, replacing an earlier one; `PASV` announces
+  `BYTEBURROW__FTP_PASSIVE_HOST` (an IPv4 address, or a DNS name resolved
+  at each `PASV` within 3 s) or that address (`425` on an IPv6 control
+  connection — use `EPSV` — or a name not resolved in time); `EPSV ALL`
+  is `200` and refuses `PASV` (`503`) for the rest of the connection
+  (RFC 2428); `EPSV <n>` opens a port only for the control connection's
+  network protocol (`1` IPv4, IPv4-mapped included, `2` IPv6), any other
+  number is `522 Network protocol not supported, use (1)` (or `(2)`), no
+  number `501` — both drop a pending listener. `STOR`, `LIST` and `NLST` take the listener (one transfer
+  per `PASV`, also when the command is refused, and so does every refused
+  command — a `502`, a `501`, an unparsable line —, so a stale data
+  connection never serves a later transfer), check the target first, then
+  accept within 30 s (`FtpSettings::accept_timeout_secs` =
+  `PASSIVE_ACCEPT_TIMEOUT_SECS`, `425` after, the listener closed) a
+  connection **from the control connection's peer address only**
+  — any other is closed at once and the wait goes on (logged once) —, then
+  answer `150`, transfer and answer `226` (or the write path's refusal).
+  `LIST` and `NLST` write their lines within the idle timeout (`426`
+  otherwise); the data stream reaches the write path as a plain
+  `AsyncRead`, ready for a TLS wrapper.
+- **Drop operations** (`src/ftp/backend.rs`): the same checks as before,
+  without libunftp's traits — every command re-loads the drop and
+  re-authorizes the owner, resolves the path below the folder
+  (`path::resolve(cwd, arg)`: `..` pops within the folder, escapes,
+  control characters, backslashes and temp names refused) and refuses any
+  symlink component; `STOR` → `Storage::put_new` over `Stalled` (`550` on
+  an existing name, `552` over `MAX_UPLOAD_BYTES`, `426` for a reset or
+  stalled data connection, `450` for a moved storage), `MKD` → `mkdir`,
+  `DELE`/`RNFR`/`RNTO` only on the session's unchanged upload under the
+  path lock (`remove_expected`/`rename_expected`), listings skip symlinks,
+  temp names and names with a control character (`path::has_control`:
+  names are written unescaped, a CR/LF would forge listing lines;
+  `path::resolve` refuses such names anyway). `LIST`/`NLST` of a file list that one file.
+- **Limits** (`src/ftp/listen.rs`, unchanged): at most `MAX_CONNECTIONS`
+  (8) control connections, one more answered `421` and closed, refusals
+  logged once a minute; the stalled-upload timeout (`src/ftp/stall.rs`) is
+  still needed — no command is read while a `STOR` runs, so the idle
+  timeout does not apply then.
+- **Logs.** The default filter is
+  `byteburrow=debug,tower_http=debug,sea_orm=info,sqlx=warn`: every FTP
+  record is ours. Logins log the drop name only when such a drop exists
+  (`credential::loggable_name`), connections the peer address, commands
+  the verb only. A connection's task logs through the server's subscriber
+  (`with_current_subscriber`), which lets a test capture a real session's
+  log.
+- **Size.** Before/after numbers of the armv7 binary and of idle and
+  one-session RSS on the Omnia are pending the manual Omnia test
+  ([`docs/deployment-omnia.md`](../deployment-omnia.md),
+  `scripts/measure-rss.sh`); none were measured for this change.
+
+Validated in code by:
+
+- `src/ftp/proto_tests.rs`: command parsing (case, arguments kept as sent,
+  aliases, missing arguments, unsupported verbs, non-UTF-8, a password on
+  its own line, an unknown verb-shaped word such as `abcd` kept as `?`,
+  `MODE`/`STRU`/`ALLO`), the `EPSV` argument (`ALL`, the matching and
+  the other protocol number on IPv4, IPv6 and IPv4-mapped addresses,
+  `522`/`501`), no credential in a command's `Debug` or verb, the
+  pre-login command set, `LIST` option skipping, single- and multi-line
+  replies and reply-line injection, `257` quoting, the `227`/`229`
+  replies and the `ls -l` line format (recent and old dates).
+- `src/ftp/passive.rs`: the round-robin port order (incl. a one-port range
+  and the top of the port space), the announced address (setting, DNS
+  name, local IPv4, IPv4-mapped, none for IPv6), a data connection
+  from another address (127.0.0.2) closed while the peer's is accepted,
+  and the accept timeout (`TimedOut`, the listener closed).
+- `src/ftp/path.rs`, `src/ftp/backend_tests.rs`, `src/ftp/session.rs`,
+  `src/ftp/listen.rs`, `src/ftp/stall.rs` as before (resolve from the
+  current directory, reply codes of write and read errors).
+- `tests/integration/ftp_protocol_integration.rs` (raw control
+  connections): the `FEAT`/`SYST`/`OPTS`/`NOOP` replies, `530` before
+  login, `503` for `PASS` without `USER` and `RNTO` without `RNFR`, `502`
+  for `PORT`, `EPRT`, `RETR`, `APPE`, `REST`, `RMD`, `SIZE`, `MDTM`,
+  `MLSD`, `MLST`, `SITE`, `STOU`, `ABOR`, `425` for `STOR` without
+  `PASV`, the `227`/`229` replies, `PWD`/`MKD`/`CWD`/`CDUP` with a
+  space in the name and `550` above the folder; an over-long line answered
+  `500` and closed; a data connection from 127.0.0.2 racing the client to
+  the passive port dropped while the client's upload is stored; `MODE S`,
+  `STRU F` `200` and `ALLO` `202` keeping a pending `PASV` for the next
+  `STOR`, `MODE B`/`C` and `STRU R`/`P` `504`, all three `530` before
+  login; `EPSV 2` on IPv4 `522 … use (1)`, `EPSV x` `501`, `EPSV 1`
+  opening a port, a refused `EPSV` dropping the pending one; names with
+  CR/LF or a tab left out of `LIST` and `NLST`; `LIST`
+  lines parsed by suppaftp's `ls -l` parser (name, size, type) and `LIST`
+  of one file; the pre-login idle timeout (`421`, closed); a refused
+  second session's `421` freeing its place in a full cap; `PASV` refused
+  after `EPSV ALL`; a data connection opened before a refused `RETR`,
+  `MLSD`, `STOR` or `RNTO` never serving the next `STOR` (`425`); a data
+  connection that never comes answered `425` after a 1 s accept timeout,
+  the session going on and the one-port range free for the next `EPSV`.
+- `tests/integration/ftp_logs_integration.rs`: a server logging at
+  `trace` into a capturing subscriber, driven through a failed login, the
+  password typed as the username, lines that are the password (also a
+  short all-letter one, logged as `?`), and a
+  refused second session (`421`): neither the drop name nor a password
+  appears in the captured log.
+- `tests/integration/ftp_limits_integration.rs`: a second session of a
+  drop now gets `421` and the server closes its connection (still not a
+  failed login, the first session unaffected).
+- `tests/integration/ftp_drop_integration.rs`: `RETR`, `RMD`, `SIZE` and
+  `APPE` (to an existing and to a new name) now `502`, `APPE` storing
+  nothing; the size is read from `LIST`; the chroot checks use `LIST`/
+  `NLST` instead of `SIZE`. The other FTP suites run unchanged.

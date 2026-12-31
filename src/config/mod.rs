@@ -328,6 +328,7 @@ impl Config {
                 passive_host,
                 max_upload_bytes: self.max_upload_bytes,
                 idle_timeout_secs: crate::ftp::IDLE_SESSION_TIMEOUT_SECS,
+                accept_timeout_secs: crate::ftp::PASSIVE_ACCEPT_TIMEOUT_SECS,
             },
         )))
     }

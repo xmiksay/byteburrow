@@ -18,14 +18,14 @@ anything above it.
 
 | Command | Allowed |
 |---|---|
-| `STOR` (upload) | yes, but **never over an existing name**: an existing file, folder or link gives `550`. Nothing is overwritten or renamed automatically. `STOU` works too. |
+| `STOR` (upload) | yes, but **never over an existing name**: an existing file, folder or link gives `550`. Nothing is overwritten or renamed automatically. |
 | `MKD` | yes, below the folder (`550` if the name exists) |
-| `CWD`, `PWD`, `LIST`, `NLST`, `MLSD`, `SIZE`, `MDTM` | yes, inside the folder |
-| `APPE` | only as a plain upload of a **new** name (like `STOR`); appending to an existing file gives `550` |
+| `CWD`, `CDUP`, `PWD`, `LIST` (Unix `ls -l` lines), `NLST` | yes, inside the folder |
+| `USER`, `PASS`, `SYST`, `FEAT`, `OPTS UTF8 ON`, `TYPE` (`A`, `I`; data are stored as sent), `MODE S`, `STRU F`, `ALLO` (accepted, nothing to do), `NOOP`, `QUIT` | yes (all but `USER`, `PASS`, `SYST`, `FEAT`, `OPTS`, `NOOP`, `QUIT` need a login, `530` before). Other modes and structures (`MODE B`/`C`, `STRU R`/`P`) give `504`. |
 | `DELE`, `RNFR`/`RNTO` | only on files **this FTP session** uploaded and nobody replaced since (a printer's retry or rename-after-upload). Anything else gives `550`, and so does `RNTO` onto an existing name — also one created outside ByteBurrow in the meantime (the move is atomic, never replacing). A file replaced while the `DELE`/`RNTO` runs is never removed or moved: the check and the action happen under one lock. |
-| `RETR` (download), `SITE MD5`, `RMD`, `REST`+`STOR` (resume) | no (`550`) |
-| `..` above the folder, a path through a symlink | no (`550`). Symlinks are not listed. |
-| Active mode (`PORT`/`EPRT`) | no. Passive mode only (`PASV`/`EPSV`). |
+| `RETR` (download), `APPE`, `REST` (resume), `RMD`, `SIZE`, `MDTM`, `MLSD`, `MLST`, `STOU`, `SITE`, `ABOR` and any other command | no (`502`, nothing is read or touched) |
+| `..` above the folder, a path through a symlink | no (`550`). Symlinks are not listed, nor are names with a control character (a line break in a name made outside ByteBurrow). |
+| Active mode (`PORT`/`EPRT`) | no (`502`). Passive mode only (`PASV`/`EPSV`; `EPSV 2` on an IPv4 connection or `EPSV 1` on an IPv6 one gives `522`). The data connection is accepted only from the address of the control connection, within 30 seconds (`425` after). |
 
 - **Login.** The FTP username is the drop's name. The password is generated
   and shown once when you create the drop. Account passwords and app
@@ -43,9 +43,9 @@ anything above it.
   attempted drop only when it exists, never the raw username.
 - **One session per drop.** A drop has at most one logged-in FTP session
   at a time. A second login with the same drop while the first session is
-  open is refused with `530` — for now; `421` comes with our own FTP server
-  (#142) — and the connection stays open but not logged in. The refusal
-  does not count as a failed login. The slot is
+  open is refused with `421` and the server closes that connection, so it
+  does not keep a place among the 8 connections. The refusal does not
+  count as a failed login. The slot is
   free again as soon as the first session ends: `QUIT`, a closed or reset
   connection, or the 5-minute idle timeout. A printer that left a dead
   connection behind can therefore log in again after at most 5 minutes —
@@ -81,8 +81,13 @@ BYTEBURROW__FTP_PASSIVE_PORTS=50000-50009
 `serve` binds the control port at startup. A port that is taken or not
 allowed is a startup error that names `BYTEBURROW__FTP_ADDR`. A file is
 limited by `BYTEBURROW__MAX_UPLOAD_BYTES` (`552` when it is over the limit).
-An idle connection is closed after 5 minutes, and an upload that
-receives no data for 5 minutes fails.
+An idle connection is closed after 5 minutes (`421`), and an upload that
+receives no data for 5 minutes fails. A command line longer than 2048
+bytes is answered `500` and the connection is closed.
+
+The server is ByteBurrow's own minimal FTP server (#142, ADR 0018
+amendment), not a general-purpose one: it knows exactly the commands in
+the table above.
 
 ### Firewall (Turris Omnia / OpenWrt)
 
@@ -141,6 +146,29 @@ Many printers name scans with a timestamp. A printer that reuses a fixed
 name gets `550` for the second scan, because nothing is ever overwritten.
 Configure a unique file name (a date or counter suffix).
 
+### Brother DCP-L2540DN series
+
+The target device (#142). Its scan-to-FTP settings live in the web
+interface (*Web Based Management*, the printer's address in a browser),
+under *Scan* → *Scan to FTP/Network* (choose *FTP* for a profile) and then
+*Scan to FTP/Network Profile*:
+
+| Profile field | Value |
+|---|---|
+| Host Address | the router's LAN address, e.g. `192.168.1.1` |
+| Port Number | the port of `BYTEBURROW__FTP_ADDR`, e.g. `2121` (the default `21` needs root) |
+| Username / Password | the drop's name and the generated password |
+| Store Directory | `/` (the drop folder) or an existing subfolder |
+| File Name | a name with the device's date/counter suffix, so each scan gets a new name |
+| Passive Mode | **On** |
+
+Then scan with *Scan* → *to FTP* on the device and pick the profile. The
+server only answers what such a device sends (login, `TYPE`, `CWD`, `PWD`,
+`PASV`/`EPSV`, `STOR`, `QUIT`); if a scan fails, the log line of the
+connection (peer address) and the verbs that follow show the step that
+went wrong. Exact menu names differ slightly between firmware versions;
+note what the manual test (below) found.
+
 **Interrupted transfers.** Plain FTP (stream mode) cannot tell a cut
 upload from a complete one when the data connection is closed normally: the
 part that arrived is stored as a truncated file. A printer that retries
@@ -152,19 +180,21 @@ leaves nothing behind.
 
 ### Troubleshooting
 
-The FTP server library (libunftp) logs under the target
-`byteburrow::ftp::libunftp`, at `info` by default (transfer errors,
-data-connection problems). For passive-mode or data-channel trouble, raise
-it:
-`RUST_LOG=byteburrow=debug,tower_http=debug,sea_orm=info,sqlx=warn,libunftp=off,byteburrow::ftp::libunftp=debug`.
-`RUST_LOG` replaces the whole default filter, so keep the other targets.
+The FTP server logs under `byteburrow::ftp` (`debug` by default:
+connections with the peer address, every command's verb, logins,
+stored files, refused data connections). To see only the FTP server, use
+`RUST_LOG=byteburrow::ftp=debug,byteburrow=info`. `RUST_LOG` replaces the
+whole default filter, so keep the other targets you need.
 
-The raw FTP username never appears in the log: a printer or a person may
-type a password into the user field. ByteBurrow logs a login with the
-drop's name only when such a drop exists. Of libunftp's own records, those
-of its `PASS` handler, its `username` key and its debug record of the
-`USER` command are dropped. Keep `libunftp=off`: libunftp's tracing spans
-carry the session, username included, in their fields.
+The raw FTP username and the password never appear in the log: a printer
+or a person may type a password into the user field. ByteBurrow logs a
+login with the drop's name only when such a drop exists, and of a command
+only its verb — and only a known FTP verb: any other word is logged as `?`.
+
+A `425` on `STOR` or `LIST` means the data connection did not arrive:
+check that the passive range is open in the firewall, that passive mode is
+on in the printer, and — behind NAT or in a container — that
+`BYTEBURROW__FTP_PASSIVE_HOST` is the address the printer can reach.
 
 ## Manual test checklist (validates ADR 0018)
 
@@ -200,8 +230,8 @@ printer:
    because the upload is streamed in 64 KiB chunks. Note the numbers in the
    PR or issue.
 9. **Session limit:** while the printer (or `lftp`) is logged in, log in
-   with the same drop from a laptop: refused (`530`). After `quit` on the
-   first, the laptop logs in.
+   with the same drop from a laptop: refused (`421`, the connection
+   closes). After `quit` on the first, the laptop logs in.
 10. **Rate limit:** from a laptop, log in with a wrong password 10 times
    within a minute (using another name, not the printer's drop). The next
    login from the laptop is refused for a minute, even with the right

@@ -9,11 +9,8 @@ use sea_orm_migration::MigratorTrait;
 use std::sync::Arc;
 use tracing_subscriber::{layer::SubscriberExt, util::SubscriberInitExt};
 
-/// The log filter without `RUST_LOG`. libunftp's records come through
-/// `ftp::log` under their own target, never naming the raw FTP username;
-/// libunftp's spans carry it in their fields, so they stay off (#129).
-pub const DEFAULT_LOG_FILTER: &str = "byteburrow=debug,tower_http=debug,sea_orm=info,sqlx=warn,\
-     libunftp=off,byteburrow::ftp::libunftp=info";
+/// The log filter without `RUST_LOG`.
+pub const DEFAULT_LOG_FILTER: &str = "byteburrow=debug,tower_http=debug,sea_orm=info,sqlx=warn";
 
 pub async fn run(config: crate::config::Config) -> anyhow::Result<()> {
     tracing_subscriber::registry()

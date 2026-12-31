@@ -25,6 +25,8 @@ mod face_worker_integration;
 mod ftp_drop_access_integration;
 mod ftp_drop_integration;
 mod ftp_limits_integration;
+mod ftp_logs_integration;
+mod ftp_protocol_integration;
 mod ftp_toctou_integration;
 mod inotify_integration;
 mod job_metadata_integration;

@@ -129,13 +129,18 @@ Phase 2 is complete.
    the phone test of `docs/nextcloud-app.md` passes (Android only; iOS
    later).
 3. ~~#96 **FTP for scanners** (ADR 0018).~~ Done, pending manual
-   validation — `src/ftp/`: an in-core `libunftp` server (off unless
+   validation — `src/ftp/`: an in-core FTP server (off unless
    `BYTEBURROW__FTP_ADDR`, passive only, plain FTP for the LAN) serving
    *FTP drops*: upload-only credentials bound to one folder, writing
    through the single write path (`Storage::put_new`, never overwriting),
    managed in the SPA (*FTP Drops* in the user menu), at `/api/user/me/ftp-drops` and with
    `byteburrow ftp`. ADR 0018 stays Proposed until the printer test of
-   `docs/ftp-scan.md` passes; FTPS is #128.
+   `docs/ftp-scan.md` passes (Brother DCP-L2540DN series).
+   ~~#142 **Own FTP server** instead of `libunftp`.~~ Done — our own
+   minimal server (20 commands, everything else `502`; `421` and close for
+   a second session of a drop; ADR 0018 amendment 2026-12-31 #142).
+   Next: #128 **FTPS** (explicit TLS on rustls) on top of it — the control
+   and data streams are already generic.
 4. #97 **S3 storage backend** — done (ADR 0021, credentials encrypted per ADR 0009 with associated data); ADR stays Proposed until the manual MinIO/Garage test of `docs/s3-storage.md`.
 5. ~~#131 **Own S3 client** instead of `object_store`.~~ Done — the
    workspace crate `s3/` (`byteburrow-s3`: SigV4 checked against AWS's

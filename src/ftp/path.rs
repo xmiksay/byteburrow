@@ -1,33 +1,37 @@
-//! FTP paths onto a drop's folder (the chroot). libunftp hands the backend
-//! `cwd.join(argument)`, so a path may be absolute, relative or carry `.`
-//! and `..`; it is always read as rooted at the drop folder.
+//! FTP paths onto a drop's folder (the chroot). A command's argument may
+//! be absolute (rooted at the drop folder) or relative to the session's
+//! current directory, and may carry `.` and `..`.
 
-use std::path::{Component, Path};
-
-/// The path below the drop folder that `ftp_path` names, `/`-separated
-/// (`""` = the folder itself). `..` pops within the folder; `None` when it
-/// would leave it, or the path holds a control character, a backslash, a
-/// non-UTF-8 name or an in-flight upload temp name.
-pub fn relative(ftp_path: &Path) -> Option<String> {
+/// The path below the drop folder that `arg` names from the current
+/// directory `cwd` (itself below the folder, `""` = the folder),
+/// `/`-separated (`""` = the folder itself). `..` pops within the folder;
+/// `None` when it would leave it, or the path holds a control character, a
+/// backslash or an in-flight upload temp name.
+pub fn resolve(cwd: &str, arg: &str) -> Option<String> {
+    let base = if arg.starts_with('/') { "" } else { cwd };
     let mut segments: Vec<&str> = Vec::new();
-    for comp in ftp_path.components() {
-        match comp {
-            Component::RootDir | Component::CurDir => {}
-            Component::ParentDir => {
+    for name in base.split('/').chain(arg.split('/')) {
+        match name {
+            "" | "." => {}
+            ".." => {
                 segments.pop()?;
             }
-            Component::Normal(name) => {
-                let name = name.to_str()?;
-                if name.chars().any(|c| c.is_control() || c == '\\') {
+            name => {
+                if has_control(name) || name.contains('\\') {
                     return None;
                 }
                 segments.push(name);
             }
-            Component::Prefix(_) => return None,
         }
     }
     let rel = segments.join("/");
     (!crate::storage::is_temp_name(&rel)).then_some(rel)
+}
+
+/// Whether `name` holds a control character (`CR`, `LF`, …): never a
+/// valid argument, never listed — a listing line could not carry it.
+pub fn has_control(name: &str) -> bool {
+    name.chars().any(char::is_control)
 }
 
 /// The storage path of `rel` below `folder`.
@@ -39,12 +43,17 @@ pub fn join(folder: &str, rel: &str) -> String {
     }
 }
 
+/// The name of the last segment of `rel` (`""` for the folder itself).
+pub fn file_name(rel: &str) -> &str {
+    rel.rsplit('/').next().unwrap_or(rel)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     fn rel(p: &str) -> Option<String> {
-        relative(Path::new(p))
+        resolve("", p)
     }
 
     #[test]
@@ -56,6 +65,14 @@ mod tests {
     }
 
     #[test]
+    fn relative_paths_start_at_the_current_directory() {
+        assert_eq!(resolve("batch", "p1.pdf").as_deref(), Some("batch/p1.pdf"));
+        assert_eq!(resolve("batch/x", "..").as_deref(), Some("batch"));
+        assert_eq!(resolve("batch", "/top.pdf").as_deref(), Some("top.pdf"));
+        assert_eq!(resolve("batch", "../.."), None);
+    }
+
+    #[test]
     fn leaving_the_folder_and_odd_names_are_refused() {
         assert_eq!(rel("/.."), None);
         assert_eq!(rel("/a/../../etc/passwd"), None);
@@ -63,6 +80,8 @@ mod tests {
         assert_eq!(rel("/a\nb"), None);
         assert_eq!(rel("/a\\..\\b"), None);
         assert_eq!(rel("/.byteburrow-upload-1"), None);
+        assert!(has_control("a\r\n226 x") && has_control("tab\t"));
+        assert!(!has_control("scan 1.pdf"));
     }
 
     #[test]
@@ -70,5 +89,7 @@ mod tests {
         assert_eq!(join("", "a"), "a");
         assert_eq!(join("scans", ""), "scans");
         assert_eq!(join("scans", "a/b"), "scans/a/b");
+        assert_eq!(file_name("a/b.pdf"), "b.pdf");
+        assert_eq!(file_name("b.pdf"), "b.pdf");
     }
 }
