@@ -85,10 +85,14 @@ impl Aside {
 }
 
 impl Storage {
-    /// Set the objects of the deleted destination rows `dest` (parents
-    /// first) aside; `None` when there is no destination. On an error
-    /// nothing is left changed.
-    pub(super) async fn s3_set_aside(&self, dest: &[Deleted]) -> io::Result<Option<Aside>> {
+    /// Set the objects of the deleted destination rows `dest` (the subtree
+    /// at `to`, parents first) aside; `None` when there is no destination.
+    /// On an error nothing is left changed.
+    pub(super) async fn s3_set_aside(
+        &self,
+        dest: &[Deleted],
+        to: &str,
+    ) -> io::Result<Option<Aside>> {
         if dest.is_empty() {
             return Ok(None);
         }
@@ -99,10 +103,11 @@ impl Storage {
                 .map(|d| d.path.clone())
                 .collect(),
         );
-        // Parents first: the first directory is the destination itself.
-        if let Some(top) = aside.dirs.first() {
+        // The destination's own path, never a row's: any directory row
+        // means the destination is a directory.
+        if !aside.dirs.is_empty() {
             let record = client.key(&aside.backup(&DEST_RECORD));
-            let body = Bytes::from(top.clone());
+            let body = Bytes::from(to.to_owned());
             client.s3().put_object(&record, body, false).await?;
         }
         for file in dest.iter().filter(|d| !d.is_dir()) {

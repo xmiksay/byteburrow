@@ -62,7 +62,7 @@ impl Storage {
             .iter()
             .map(|r| (r.is_directory(), moved(&r.path, from, to)))
             .collect();
-        let aside = self.s3_set_aside(&dest).await?;
+        let aside = self.s3_set_aside(&dest, to).await?;
         if let Err(e) = self.s3_copy_objects(&subtree, from, to, &created).await {
             self.s3_undo(&targets, aside).await;
             return Err(e.into());
@@ -157,7 +157,7 @@ impl Storage {
             ids.insert(dst, row.id);
         }
         let orphans = gc_hashes(&txn, stale).await?;
-        let aside = self.s3_set_aside(&dest).await?;
+        let aside = self.s3_set_aside(&dest, to).await?;
         if let Err(e) = self.s3_copy_objects(&source, from, to, &created).await {
             self.s3_undo(&targets, aside).await;
             return Err(e.into());

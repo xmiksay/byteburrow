@@ -313,7 +313,8 @@ impl Storage {
         Ok(rows.into_iter().filter_map(|r| r.hash).collect())
     }
 
-    /// [`Self::delete_rows`] returning the deleted rows' paths and kinds too.
+    /// [`Self::delete_rows`] returning the deleted rows' paths and kinds
+    /// too, parents first (`RETURNING` alone comes in heap order).
     pub(crate) async fn delete_subtree<C: ConnectionTrait>(
         &self,
         db: &C,
@@ -337,9 +338,10 @@ impl Storage {
         .await?;
         let rows = Deleted::find_by_statement(Statement::from_sql_and_values(
             DbBackend::Postgres,
-            "DELETE FROM entry WHERE storage_id = $1 \
+            "WITH d AS (DELETE FROM entry WHERE storage_id = $1 \
                  AND (path = $2 OR path LIKE $3 ESCAPE '\\') \
-             RETURNING id, path, entry_type::text AS kind, hash, size",
+             RETURNING id, path, entry_type::text AS kind, hash, size) \
+             SELECT * FROM d ORDER BY path COLLATE \"C\"",
             [
                 self.model.id.into(),
                 path.into(),

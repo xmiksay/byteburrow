@@ -4,7 +4,7 @@
 //! replace with its hash, `a//b` paths are refused, and a put whose target
 //! cannot take it is refused before its body is read.
 
-use crate::common::locks::{backend_pid, wait_blocked_by};
+use crate::common::locks::{backend_pid, own_pool, wait_blocked_by};
 use crate::common::s3::FakeS3;
 use crate::common::{make_user, runtime, test_db};
 use byteburrow::entity::entry;
@@ -239,7 +239,7 @@ fn empty_segments_are_refused_and_misplaced_puts_never_read_the_body() {
 #[test]
 fn an_overwriting_move_waits_for_a_cleanup_below_its_destination() {
     runtime().block_on(async {
-        let db = test_db().await;
+        let db = &own_pool().await;
         let s3 = FakeS3::start().await;
         let storage = s3_storage(db, &s3, "lk").await;
         storage.put_bytes(db, "t/x.txt", b"old").await.expect("t");
@@ -400,7 +400,8 @@ fn startup_recovery_rewrites_markers_and_skips_a_failing_object() {
 
 /// A destination of only empty directories leaves no object behind, only
 /// its record: the recovery rewrites its markers from the rows and drops
-/// the record.
+/// the record — the recorded directory's own marker too, checked on a leaf
+/// (`s3s-fs` would imply the marker of a directory that has a child).
 #[test]
 fn startup_recovery_rewrites_the_markers_of_an_empty_destination() {
     runtime().block_on(async {
@@ -408,20 +409,80 @@ fn startup_recovery_rewrites_the_markers_of_an_empty_destination() {
         let s3 = FakeS3::start().await;
         let storage = s3_storage(db, &s3, "re").await;
         storage.mkdir(db, "t/e/f").await.expect("t/e/f");
+        storage.mkdir(db, "t/l").await.expect("t/l");
         let bucket = s3.bucket_dir();
-        let root = bucket.join("re/.byteburrow-upload-ow-crashed");
-        std::fs::create_dir_all(&root).expect("aside dir");
-        std::fs::write(root.join(DEST_RECORD), "t/e").expect("record");
-        for dir in ["re/t/e/f", "re/t/e"] {
+        let nested = bucket.join("re/.byteburrow-upload-ow-crashed");
+        let leaf = bucket.join("re/.byteburrow-upload-ow-leaf");
+        for (root, record) in [(&nested, "t/e"), (&leaf, "t/l")] {
+            std::fs::create_dir_all(root).expect("aside dir");
+            std::fs::write(root.join(DEST_RECORD), record).expect("record");
+        }
+        for dir in ["re/t/e/f", "re/t/e", "re/t/l"] {
             std::fs::remove_dir(bucket.join(dir)).expect("marker gone");
         }
+        assert!(!s3.is_dir("re/t/l"));
 
         let restored = storage.s3_recover_asides(db).await.expect("recover");
         assert_eq!(restored, 0, "no object to restore");
-        for dir in ["re/t/e", "re/t/e/f"] {
+        for dir in ["re/t/e", "re/t/e/f", "re/t/l"] {
             assert!(s3.is_dir(dir), "{dir} marker rewritten");
         }
-        assert!(!root.join(DEST_RECORD).exists(), "the record is dropped");
+        for root in [&nested, &leaf] {
+            assert!(!root.join(DEST_RECORD).exists(), "the record is dropped");
+        }
+    });
+}
+
+/// The record a real overwriting move writes names the destination itself,
+/// whatever order its deleted rows come back in — here a destination whose
+/// rows were all rewritten by a rename. The move fails (a source object is
+/// gone) and so does the restore of the destination's file, so the
+/// set-aside root and its record stay, as after a crash; the recovery then
+/// puts everything back, the markers of the empty subdirectories included.
+#[test]
+fn an_overwriting_move_records_its_destination() {
+    runtime().block_on(async {
+        let db = test_db().await;
+        let s3 = FakeS3::start().await;
+        let storage = s3_storage(db, &s3, "rr").await;
+        storage
+            .put_bytes(db, "u/a/x.txt", b"old x")
+            .await
+            .expect("x");
+        storage.mkdir(db, "u/a/b").await.expect("u/a/b");
+        storage.mkdir(db, "u/e").await.expect("u/e");
+        storage.rename(db, "u", "t", false).await.expect("u -> t");
+        storage.put_bytes(db, "s/y.txt", b"new y").await.expect("y");
+        std::fs::remove_file(s3.bucket_dir().join("rr/s/y.txt")).expect("lose y");
+        s3.faults
+            .failing_copies
+            .lock()
+            .expect("faults")
+            .insert("rr/t/a/x.txt".into());
+
+        storage
+            .rename(db, "s", "t", true)
+            .await
+            .expect_err("the copy fails");
+        let record = s3
+            .keys()
+            .into_iter()
+            .find(|k| k.starts_with("rr/.byteburrow-upload-ow-") && k.ends_with(DEST_RECORD))
+            .expect("the record is kept with the set-aside copies");
+        assert_eq!(s3.object(&record).as_deref(), Some(&b"t"[..]));
+        assert!(s3.object("rr/t/a/x.txt").is_none(), "not restored yet");
+
+        s3.faults.failing_copies.lock().expect("faults").clear();
+        for dir in ["rr/t/a/b", "rr/t/e"] {
+            let _ = std::fs::remove_dir(s3.bucket_dir().join(dir));
+        }
+        let restored = storage.s3_recover_asides(db).await.expect("recover");
+        assert_eq!(restored, 1);
+        assert_eq!(s3.object("rr/t/a/x.txt").as_deref(), Some(&b"old x"[..]));
+        for dir in ["rr/t/a/b", "rr/t/e"] {
+            assert!(s3.is_dir(dir), "{dir} marker rewritten");
+        }
+        assert!(no_aside(&s3), "{:?}", s3.keys());
     });
 }
 

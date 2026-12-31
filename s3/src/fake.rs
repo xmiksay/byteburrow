@@ -19,7 +19,7 @@
 //! (the rows are the tree; recovery reads its destination record), and a
 //! test that checks a marker must check one no object implies.
 //! [`Faults`] lose answers on purpose (the client's retries) or refuse
-//! reads of chosen keys.
+//! reads of, or copies to, chosen keys.
 
 use hyper_util::rt::{TokioExecutor, TokioIo};
 use hyper_util::server::conn::auto::Builder as ConnBuilder;
@@ -56,11 +56,21 @@ pub struct Faults {
     /// `GetObject`s of these keys answer 403 `AccessDenied` (not retried),
     /// as when an object cannot be read for now.
     pub failing_gets: Mutex<HashSet<String>>,
+    /// `CopyObject`s *to* these keys answer 403 `AccessDenied` (not
+    /// retried), as when a destination cannot be written for now.
+    pub failing_copies: Mutex<HashSet<String>>,
 }
 
 impl Faults {
     fn get_fails(&self, key: &str) -> bool {
         self.failing_gets
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .contains(key)
+    }
+
+    fn copy_fails(&self, key: &str) -> bool {
+        self.failing_copies
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .contains(key)
@@ -122,6 +132,16 @@ macro_rules! fake_s3 {
                     return Err(s3s::s3_error!(AccessDenied, "the read fails for now"));
                 }
                 self.0.get_object(req).await
+            }
+
+            async fn copy_object(
+                &self,
+                req: S3Request<CopyObjectInput>,
+            ) -> S3Result<S3Response<CopyObjectOutput>> {
+                if self.1.copy_fails(&req.input.key) {
+                    return Err(s3s::s3_error!(AccessDenied, "the write fails for now"));
+                }
+                self.0.copy_object(req).await
             }
 
             async fn head_object(
@@ -204,7 +224,6 @@ fake_s3! {
     put_object(PutObjectInput) -> PutObjectOutput;
     delete_object(DeleteObjectInput) -> DeleteObjectOutput;
     delete_objects(DeleteObjectsInput) -> DeleteObjectsOutput;
-    copy_object(CopyObjectInput) -> CopyObjectOutput;
     create_multipart_upload(CreateMultipartUploadInput) -> CreateMultipartUploadOutput;
 }
 
