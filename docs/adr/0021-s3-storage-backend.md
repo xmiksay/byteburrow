@@ -41,6 +41,9 @@ FTP, worker content).
 3. **Layout mirrors the tree.** A file at storage path `a/b.jpg` is the
    object `<prefix>/a/b.jpg`; a directory is the empty marker object
    `<prefix>/a/`, written by `mkdir` and for every directory a write creates.
+   *Amended 2026-12-31 (#133): no markers — a directory is only its `entry`
+   row; in the bucket a folder exists only through its files' keys. See
+   the amendment, item 2.*
    Object keys use `object_store`'s path encoding (characters S3 recommends
    avoiding, such as `%`, `#` or `?`, are percent-encoded in the key).
    *Amended (#131): the key is the storage path itself, byte for byte — a
@@ -53,7 +56,8 @@ FTP, worker content).
 5. **Writes keep the ADR 0011 order** — every DB statement first, the backend
    step last before commit, detached from the request future. Directory
    marker requests are retried (3 times, 200/400/800 ms) like
-   `object_store`'s own requests:
+   `object_store`'s own requests (*#133: no markers any more — mkdir is
+   rows only, moves and removes touch file objects only*):
    - **put**: the body streams into an S3 multipart upload while being
      hashed (parts of `max(5 MiB, MAX_UPLOAD_BYTES / 10000)`, at most two in
      flight, so memory stays at a few parts whatever the size); a body that
@@ -69,7 +73,7 @@ FTP, worker content).
      that key meanwhile; an object already there without a row is garbage
      and may be replaced. *Amended (#131): the completion also sends
      `If-None-Match: *` — see the amendment.*
-   - **mkdir**: rows, then the marker objects.
+   - **mkdir**: rows, then the marker objects. *(#133: rows only.)*
    - **rename/move and copy**: per-object server-side copy, not atomic.
      Inside the transaction (rows updated, locks held) every object of the
      source subtree is copied to its new key and markers are written; then
@@ -106,7 +110,8 @@ FTP, worker content).
      of a move or copy) that recreates a removed path is never deleted.
      A directory marker the writer creates for a new *ancestor* row
      (`ensure_ancestors`, no path lock) can still lose that race; markers
-     are only for other S3 tools, the rows are the tree.
+     are only for other S3 tools, the rows are the tree. *(#133: gone with
+     the markers.)*
 6. **Nextcloud chunked upload** keeps its semantics with its upload
    directory in the bucket: chunks are objects under the hidden prefix
    `<prefix>/.byteburrow-upload-nc-{user}-{id}/` (written like a put, never
@@ -125,7 +130,9 @@ FTP, worker content).
    prefix only, never the endpoint: two names of one server (`nas` and its
    IP) are not told apart, and a home setup has one S3 server. Deleting a
    storage (only possible without entries) leaves what remains under its
-   prefix (markers it could not delete, garbage) in the bucket.
+   prefix (markers it could not delete, garbage) in the bucket. *(#133:
+   garbage only — and markers older versions wrote, which nothing deletes
+   any more.)*
 8. **Management.** Admins create and edit S3 storages over
    `POST/PUT /api/storage` (`backend: "s3"` + `s3: {…}`) — the SPA's storage
    form — and with `byteburrow storage add|list`. The secret access key is
@@ -133,7 +140,8 @@ FTP, worker content).
    keeps it unless a new one is given. The backend of a storage cannot be
    changed after creation, and the bucket and prefix of an S3 storage
    cannot change while it has entries (409): the rows name keys there and
-   no scan rebuilds them. The endpoint and credentials may change — only
+   no scan rebuilds them. *Amended (#133): checked under the storage
+   row's lock, see the amendment 2026-12-31.* The endpoint and credentials may change — only
    to reach the same data (another address of the same server, a rotated
    key).
 9. **Credentials at rest**: `storage.s3_secret_access_key` holds
@@ -173,7 +181,9 @@ FTP, worker content).
   startup (`s3/recover.rs`, in the background): each set-aside object whose
   path still has a file row with the object's hash is copied back under
   the path's lock (its ancestors' markers rewritten; markers of empty
-  directories are not restored — reads use the rows); any other object —
+  directories are not restored — reads use the rows. *Amended (#133):
+  there are no markers at all, see the amendment 2026-12-31*); any other
+  object —
   the move committed after all, or the path was written again — is kept
   and logged, for the admin to delete (docs/s3-storage.md). One window is
   worse: a `put` that **replaces** an existing file completes the upload
@@ -304,7 +314,7 @@ the S3 XML anyway. So:
      tree through sqlx). Path-style addressing on a custom endpoint and
      region. Keys are sent exactly: every byte but `A-Za-z0-9-._~` and `/`
      percent-encoded once, a trailing `/` kept — markers are ordinary
-     `PutObject`s now. Request bodies are in memory (an upload goes part
+     `PutObject`s now (*#133: core writes none any more*). Request bodies are in memory (an upload goes part
      by part, each part hashed once per request for SigV4 — with `ring`,
      on the blocking pool from 1 MiB, never per retry; the payload stays
      signed, no `UNSIGNED-PAYLOAD`); answers stream. Timeouts: 10 s
@@ -407,3 +417,139 @@ Consequences:
   succeed. x86_64: static-pie, 28.3 MB stripped; armv7: ELF 32-bit ARM
   EABI5, statically linked, 22.9 MB stripped (25 MB with `object_store`).
   RSS on the Omnia is still part of the manual checklist.
+
+## Amendment 2026-12-31: recovery robustness and the storage-row lock (#133)
+
+Follow-ups from the review of #97.
+
+1. **Startup recovery** (`s3/recover.rs`): a set-aside object is compared
+   with its path's file row by **size** first and hashed **before** the
+   transaction (the row is checked again under the path's lock), so no
+   transaction stays open while up to 5 TiB are downloaded, and a kept
+   object of another size is never hashed again at the next start. An
+   object that fails (transient S3 or DB error) is **logged and skipped**;
+   the others are restored and the next start retries it — one failure no
+   longer stops a whole storage (a root that cannot be listed is skipped
+   the same way).
+2. **No directory markers** (owner decision, revised). On an S3 storage
+   a directory is only its `entry` row — decision 4 already made the rows
+   the tree (stat, listings, existence) —, and in the bucket a folder
+   exists only implicitly, through the keys of the files below it. `mkdir`
+   writes rows only; put, rename, copy and remove create, copy and delete
+   file objects only; the Overwrite set-aside (`aside.rs`) keeps file
+   objects only (a destination of only directories sets nothing aside);
+   the startup recovery restores file objects only. Empty folders keep
+   working in every door (REST, WebDAV `MKCOL`, FTP `MKD`, Nextcloud) —
+   they are rows — but are not visible to other S3 tools, which is fine:
+   ByteBurrow owns the prefix (decision 7). Markers an older version (or
+   another tool) wrote are ignored: never read, listed or probed with
+   `HEAD` (a listing skips keys ending in `/`), and never deleted — a
+   removed folder's old marker stays as garbage. Why: markers existed only
+   for other S3 tools, yet they made every directory a request, and
+   keeping them correct across a crash needed a manifest — the first
+   decision of this review was to rewrite them after a restore, which
+   took a `.byteburrow-upload-dest` record in each set-aside root naming
+   the replaced directory, a recovery transaction holding the directory
+   rows `FOR SHARE` while it made one `PUT` per row, a parents-first order
+   of the deleted rows for the deepest-first marker deletes, and a test
+   fake answering `HEAD` of a marker that `s3s-fs` cannot tell from an
+   implied parent. All of that is gone with the markers.
+3. **Storage-row lock** (`src/storage/lock.rs`). `ensure_location_kept` ran
+   outside the update's transaction, so a write could land between the
+   check and the location change (a race older than #97). Now the update
+   (`PUT /api/storage/{id}`) locks the storage row `FOR UPDATE` in its
+   transaction and runs the check there (it also runs once early, before
+   the connection check, as a cheap refusal). Every write transaction of
+   the `Storage` write path — put, put_new, mkdir, rename, copy, remove, the
+   reconcile/scan writes (`reconcile_path`, `forget`, `reconcile_rename`),
+   the re-hash, the set-aside recovery, and so the Nextcloud chunk assembly
+   and FTP, which write through `put` — begins with `Storage::begin_write`:
+   `SELECT … FROM storage WHERE id = $1 FOR KEY SHARE`. **`FOR KEY SHARE`,
+   not `FOR SHARE`**: key-share locks never conflict with each other (nor
+   with the key-share lock the `entry → storage` foreign key takes, nor
+   with a plain `UPDATE` that leaves the key alone), so concurrent writes
+   never wait for each other on the row; only `FOR UPDATE` conflicts with
+   them. The lock also returns the row's location (local `path`, S3
+   bucket + prefix): a write whose `Storage` handle was opened before a
+   location change committed is refused (`storage::StorageMoved`, the
+   inner error of an `io::ErrorKind::ResourceBusy` error, matched by type —
+   a genuine `EBUSY` from the OS on a local storage stays a 500 —,
+   "the storage's location changed during the write"; REST, DAV and
+   Nextcloud answer 409 *… retry*, FTP 450 — a retry opens the storage at
+   its new location) instead of writing rows
+   that name the old location — this closes the window where an S3 put
+   staged its parts before its transaction began; its staged upload is
+   aborted. A deleted storage is `NotFound`. The post-commit cleanup of
+   removed objects takes no row lock: it deletes keys at the location the
+   rows it removed named. Should the bucket or prefix change before it runs
+   (allowed once no entry is left) and a write recreate one of its paths at
+   the new location, that path's old object counts as live and stays as
+   garbage under the old prefix — never a loss; accepted.
+   **Lock order**: the storage row first, before any advisory path lock
+   (seed 1) or `entry` row lock; the update takes the row, then only the
+   bucket's advisory lock (seed 2), which writers never take — no cycle.
+   Deleting a storage (`gc::purge_storage`) locks its row `FOR UPDATE`
+   before deleting the `entry` rows, in the same order: writes in flight
+   finish first, later ones find the storage gone (`NotFound`). Deleting
+   the rows first would deadlock with a writer that holds the key-share
+   lock and waits for one of those rows.
+   **Every update locks the row `FOR UPDATE`** (the owner decision), the
+   location change (a local path, an S3 bucket or prefix) and any other
+   edit (name, description, DLNA, owners, endpoint, credentials) alike, so
+   every update waits for every write in flight (an S3 move copies objects
+   inside its transaction — minutes for large ones), and once it holds the
+   lock new writes wait for it; updates serialize on it. While it still
+   waits, Postgres lets new key-share lockers through (they are compatible
+   with the holders, not queued behind the waiting update), so a steady
+   stream of writes can delay an update — accepted for an admin operation.
+   **The waiting update holds a web-pool connection** (its transaction is
+   open while it waits; no `lock_timeout`): on the Omnia's web pool of 2
+   (`DB_MAX_CONNECTIONS=4` minus the runner's pool) one update waiting
+   behind a long write — an S3 move copying large objects, which holds
+   the other connection — leaves no connection for any other request
+   until that write commits. Accepted: updates are rare admin operations;
+   don't edit a storage while large moves run on it
+   (docs/deployment-omnia.md).
+4. **Lock tests** prove a wait by polling `pg_blocking_pids` until the
+   call blocks on the test's lock holder (`tests/integration/common/locks.rs`),
+   never by sleep + `!is_finished()`, which passes without a lock too.
+5. **Chunked-upload lookups** (`web/nextcloud/chunk_store.rs`): the
+   storages a user's upload directories may live on are filtered in SQL
+   (`id IN (…)` from `ContentAccess`), loaded once per request and passed
+   to `find` and `pending_others`. `ContentAccess` itself is loaded once
+   per request and passed to both the virtual-root mounts
+   (`vroot::mounts`, the `Destination` check) and the storage lookup —
+   `MKCOL` (and a chunk `PUT`, the assembling `MOVE`) loaded it twice.
+
+Validated by: `tests/integration/s3_location_lock_integration.rs` (a
+location change waits for a write in flight and then refuses — the file is
+there; a REST write waits for a location change in flight and is then
+refused with 409, no row, no object, its staged upload aborted; writes
+never wait for each other on the row; an update that keeps the location
+waits for a write too), `storage_write_lock_integration.rs` (every write
+method — put, put_new, mkdir, rename, copy, remove on both backends,
+reconcile_path, forget, reconcile_rename and the re-hash on a local one —
+waits for a held `FOR UPDATE` and is refused with `StorageMoved` once the
+location changed), `s3_overwrite_integration.rs::startup_recovery_skips_a_failing_object_and_ignores_markers`
+(a failing object skipped and retried at the next start, a marker key in
+the set-aside root ignored, no marker written),
+`::an_overwrite_of_empty_directories_sets_nothing_aside`, the lock-wait tests of `s3_overwrite_integration.rs` and
+`s3_admin_integration.rs` on `pg_blocking_pids` (each on a pool of its
+own, `common::locks::own_pool`, so a lock holder never waits for a
+connection other suites keep),
+`s3_overwrite_integration.rs::a_failed_restore_is_recovered_at_the_next_start`
+(a real overwriting move whose restore fails keeps the set-aside copy;
+recovery restores it, the empty subdirectories stay rows without a
+marker), `s3_storage_integration.rs::folders_are_rows_only_and_stray_markers_are_ignored`
+and `::mkdir_writes_rows_only_and_a_file_in_the_way_is_refused` (an empty
+folder lists and stats; copy, rename and remove of a subtree move only
+file objects and write no marker; a stray marker is ignored),
+`s3_doors_integration.rs` (an empty folder over REST, WebDAV `MKCOL`, the
+Nextcloud `MKCOL` and FTP `MKD` is a row without a marker),
+`storage_location_lock_integration.rs` (a local `path` change over REST
+waits for a write in flight; a write during it is refused with 409;
+deleting a storage waits for a write in flight), and the unit tests in
+`storage/lock.rs` (only `StorageMoved` is recognised, not a bare
+`ResourceBusy` or OS `EBUSY`), `web/dav/webdav.rs` (409 for a moved
+storage on every door, 500 for `EBUSY`), `ftp/backend.rs` (450 vs. not)
+and `s3/recover.rs`.

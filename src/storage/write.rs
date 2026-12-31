@@ -15,7 +15,7 @@ use std::io;
 use std::path::Path;
 
 use futures_util::{Stream, StreamExt};
-use sea_orm::{DatabaseConnection, TransactionTrait};
+use sea_orm::DatabaseConnection;
 use sha2::{Digest, Sha256};
 use tokio::fs;
 use tokio::io::AsyncWriteExt;
@@ -184,7 +184,7 @@ impl Storage {
         let stat = super::entry_stat(&fs::metadata(tmp.path()).await?);
         let header = super::read_prefix(tmp.path(), super::SNIFF_LEN).await?;
         let content_type = super::detect(rel, &header);
-        let txn = db.begin().await?;
+        let txn = self.begin_write(db).await?;
         let parent_id = self.ensure_ancestors(&txn, rel).await?;
         let old = lock_path_row(&txn, self.model.id, rel).await?;
         if !replace && (old.is_some() || exists_on_disk(full).await) {
@@ -257,7 +257,7 @@ impl Storage {
                 io::ErrorKind::AlreadyExists,
             )));
         }
-        let txn = db.begin().await?;
+        let txn = self.begin_write(db).await?;
         let parent_id = self.ensure_ancestors(&txn, rel).await?;
         let old = lock_path_row(&txn, self.model.id, rel).await?;
         let stale: Vec<Vec<u8>> = old.and_then(|o| o.hash).into_iter().collect();
@@ -320,7 +320,7 @@ impl Storage {
             }
             return self.forget(db, rel).await;
         }
-        let txn = db.begin().await?;
+        let txn = self.begin_write(db).await?;
         let hashes = self.delete_rows(&txn, rel).await?;
         let orphans = gc_hashes(&txn, hashes).await?;
         remove_fs(&full).await?;

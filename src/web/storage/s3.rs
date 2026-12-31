@@ -5,8 +5,8 @@
 //! secret encrypted to it. The CLI (`byteburrow storage`) uses the same.
 
 use sea_orm::{
-    ColumnTrait, ConnectionTrait, DatabaseConnection, DatabaseTransaction, DbBackend, EntityTrait,
-    QueryFilter, Set, Statement,
+    ColumnTrait, ConnectionTrait, DatabaseTransaction, DbBackend, EntityTrait, QueryFilter, Set,
+    Statement,
 };
 use secrecy::SecretString;
 use serde::{Deserialize, Serialize};
@@ -152,17 +152,23 @@ pub fn bucket_lock_key(bucket: &str) -> String {
     format!("s3-bucket:{bucket}")
 }
 
+/// Whether `s` names the bucket and prefix S3 storage `model` already has.
+fn same_location(model: &storage::Model, s: &S3Settings) -> bool {
+    model.s3_bucket.as_deref() == Some(s.bucket.as_str())
+        && model.s3_prefix.as_deref().unwrap_or_default() == s.prefix
+}
+
 /// 409 when an edit points S3 storage `model`, which already has entries,
 /// at another bucket or prefix: its rows are the tree (no scan rebuilds
-/// it), so every one would name a key that is not there.
-pub async fn ensure_location_kept(
-    db: &DatabaseConnection,
+/// it), so every one would name a key that is not there. Authoritative in
+/// the update's transaction with the storage row locked `FOR UPDATE`
+/// (writers hold `FOR KEY SHARE` on it — `storage::lock`, #133).
+pub async fn ensure_location_kept<C: ConnectionTrait>(
+    db: &C,
     model: &storage::Model,
     s: &S3Settings,
 ) -> Result<(), ApiError> {
-    let same = model.s3_bucket.as_deref() == Some(s.bucket.as_str())
-        && model.s3_prefix.as_deref().unwrap_or_default() == s.prefix;
-    if same {
+    if same_location(model, s) {
         return Ok(());
     }
     let has_entries = entry::Entity::find()

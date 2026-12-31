@@ -8,7 +8,7 @@
 //! requests and write answers with the same code.
 //!
 //! Keys are plain strings, sent exactly: every byte but `A-Za-z0-9-._~` and
-//! `/` is percent-encoded once, a trailing `/` (a directory marker) kept.
+//! `/` is percent-encoded once, a trailing `/` kept.
 
 mod error;
 #[cfg(any(test, feature = "fake"))]

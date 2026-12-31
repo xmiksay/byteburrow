@@ -10,7 +10,10 @@
 //! `AccessDenied` (its uploads are owned by an access key; the fake has only
 //! one, so it can only mean the upload is gone), AWS with 404 `NoSuchUpload`;
 //! and it accepts part number 0, which AWS refuses (400 `InvalidArgument`).
-//! [`Faults`] lose answers on purpose (the client's retries).
+//! **Limitation**: `s3s-fs` keeps objects as files, so keys ending in `/`
+//! (directory markers, which ByteBurrow never writes) do not behave as on
+//! AWS. [`Faults`] lose answers on purpose (the client's retries) or refuse
+//! reads of, or copies to, chosen keys.
 
 use hyper_util::rt::{TokioExecutor, TokioIo};
 use hyper_util::server::conn::auto::Builder as ConnBuilder;
@@ -19,9 +22,10 @@ use s3s::auth::SimpleAuth;
 use s3s::dto::*;
 use s3s::service::S3ServiceBuilder;
 use s3s::{S3, S3Request, S3Response, S3Result};
+use std::collections::HashSet;
 use std::path::Path;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::{Arc, Mutex};
 
 /// What AWS leaves unencoded in a `encoding-type=url` listing.
 const KEY_SET: &AsciiSet = &NON_ALPHANUMERIC
@@ -43,6 +47,28 @@ pub struct Faults {
     /// This many `CompleteMultipartUpload`s take effect but answer 500, as
     /// when the answer was lost.
     pub lost_completions: AtomicU32,
+    /// `GetObject`s of these keys answer 403 `AccessDenied` (not retried),
+    /// as when an object cannot be read for now.
+    pub failing_gets: Mutex<HashSet<String>>,
+    /// `CopyObject`s *to* these keys answer 403 `AccessDenied` (not
+    /// retried), as when a destination cannot be written for now.
+    pub failing_copies: Mutex<HashSet<String>>,
+}
+
+impl Faults {
+    fn get_fails(&self, key: &str) -> bool {
+        self.failing_gets
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .contains(key)
+    }
+
+    fn copy_fails(&self, key: &str) -> bool {
+        self.failing_copies
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .contains(key)
+    }
 }
 
 /// AWS's answer for an upload `s3s-fs` refuses as not the caller's: with
@@ -56,7 +82,7 @@ fn no_such_upload(e: s3s::S3Error) -> s3s::S3Error {
     }
 }
 
-/// `s3s-fs` with listings URL-encoded when asked, and [`Faults`].
+/// `s3s-fs` with listings URL-encoded when asked and [`Faults`].
 struct UrlListing(s3s_fs::FileSystem, Arc<Faults>);
 
 macro_rules! fake_s3 {
@@ -89,6 +115,26 @@ macro_rules! fake_s3 {
                     }
                 }
                 Ok(response)
+            }
+
+            async fn get_object(
+                &self,
+                req: S3Request<GetObjectInput>,
+            ) -> S3Result<S3Response<GetObjectOutput>> {
+                if self.1.get_fails(&req.input.key) {
+                    return Err(s3s::s3_error!(AccessDenied, "the read fails for now"));
+                }
+                self.0.get_object(req).await
+            }
+
+            async fn copy_object(
+                &self,
+                req: S3Request<CopyObjectInput>,
+            ) -> S3Result<S3Response<CopyObjectOutput>> {
+                if self.1.copy_fails(&req.input.key) {
+                    return Err(s3s::s3_error!(AccessDenied, "the write fails for now"));
+                }
+                self.0.copy_object(req).await
             }
 
             async fn upload_part(
@@ -142,12 +188,10 @@ macro_rules! fake_s3 {
 
 fake_s3! {
     head_bucket(HeadBucketInput) -> HeadBucketOutput;
-    put_object(PutObjectInput) -> PutObjectOutput;
-    get_object(GetObjectInput) -> GetObjectOutput;
     head_object(HeadObjectInput) -> HeadObjectOutput;
+    put_object(PutObjectInput) -> PutObjectOutput;
     delete_object(DeleteObjectInput) -> DeleteObjectOutput;
     delete_objects(DeleteObjectsInput) -> DeleteObjectsOutput;
-    copy_object(CopyObjectInput) -> CopyObjectOutput;
     create_multipart_upload(CreateMultipartUploadInput) -> CreateMultipartUploadOutput;
 }
 

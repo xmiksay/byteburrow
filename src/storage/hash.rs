@@ -3,7 +3,7 @@ use uuid::Uuid;
 
 use sea_orm::{
     ColumnTrait, DatabaseConnection, DbBackend, EntityTrait, FromQueryResult, QueryFilter,
-    Statement, TransactionTrait,
+    Statement,
 };
 use sha2::{Digest, Sha256};
 use tracing::info;
@@ -39,7 +39,7 @@ impl Storage {
             return Err(io::Error::other("file changed while hashing").into());
         }
 
-        let txn = db.begin().await?;
+        let txn = storage.begin_write(db).await?;
         let Some(current) = entry::Model::find_by_statement(Statement::from_sql_and_values(
             DbBackend::Postgres,
             "SELECT * FROM entry WHERE id = $1 FOR UPDATE",

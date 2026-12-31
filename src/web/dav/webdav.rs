@@ -200,6 +200,9 @@ pub fn parse_depth(headers: &HeaderMap) -> u8 {
 // ---------------------------------------------------------------------------
 
 pub(super) fn map_io_to_api(e: std::io::Error, path: &str) -> ApiError {
+    if crate::storage::is_storage_moved(&e) {
+        return conflict(crate::web::content::STORAGE_MOVED);
+    }
     match e.kind() {
         std::io::ErrorKind::NotFound => not_found_msg(format!("Resource not found: {path}")),
         std::io::ErrorKind::PermissionDenied => internal(format!("Permission denied: {path}")),
@@ -247,5 +250,32 @@ mod tests {
         assert_eq!(escape_html("<>&\""), "&lt;&gt;&amp;&quot;");
         // & is escaped first, so a literal &quot; survives intact.
         assert_eq!(escape_html("&"), "&amp;");
+    }
+
+    /// A write refused because the storage moved (`storage::lock`) is a
+    /// 409 the client may retry, on every door — never a 500; a genuine
+    /// `EBUSY` from the OS stays a 500.
+    #[test]
+    fn a_moved_storage_is_a_conflict() {
+        use std::io::{Error, ErrorKind};
+        let moved = || Error::new(ErrorKind::ResourceBusy, crate::storage::StorageMoved);
+        for err in [
+            map_io_to_api(moved(), "a.txt"),
+            crate::web::content::read_err(moved()),
+            map_write_err(WriteError::Io(moved()), "a.txt"),
+        ] {
+            assert!(
+                matches!(&err, ApiError::Conflict { msg } if msg.contains("retry")),
+                "{err:?}"
+            );
+        }
+        let busy = || Error::from_raw_os_error(16);
+        for err in [
+            map_io_to_api(busy(), "a.txt"),
+            crate::web::content::read_err(busy()),
+            map_write_err(WriteError::Io(busy()), "a.txt"),
+        ] {
+            assert!(matches!(&err, ApiError::Internal { .. }), "{err:?}");
+        }
     }
 }

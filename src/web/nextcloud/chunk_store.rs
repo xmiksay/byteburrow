@@ -4,7 +4,7 @@
 //! same semantics — chunks, `OC-Total-Length`, the 24 h sweep.
 
 use axum::body::Body;
-use sea_orm::{DatabaseConnection, DbErr, EntityTrait};
+use sea_orm::{ColumnTrait, DatabaseConnection, DbErr, EntityTrait, QueryFilter};
 use std::io;
 use std::path::PathBuf;
 use std::time::SystemTime;
@@ -12,7 +12,6 @@ use uuid::Uuid;
 
 use super::chunk_dir::{self, ByteStream, Chunk, dir_prefix};
 use super::chunk_s3::{self, S3Dir};
-use crate::auth::Auth;
 use crate::entity::storage;
 use crate::storage::Storage;
 use crate::web::ApiError;
@@ -129,66 +128,75 @@ impl std::fmt::Display for ChunkDir {
     }
 }
 
-/// The storages that may hold `auth`'s upload directories: the ones it
-/// reaches (an upload is created only on a storage its user can write; one
-/// whose access is gone is left to the sweep). The other storages — maybe
-/// many, some S3 ones unreachable — are never asked.
-async fn user_storages(
-    auth: &Auth,
+/// The storages that may hold the upload directories of a caller reaching
+/// `access`: the ones it reaches (an upload is created only on a storage its user can write; one
+/// whose access is gone is left to the sweep), filtered in SQL. The other
+/// storages — maybe many, some S3 ones unreachable — are never asked. A
+/// request loads them once and passes them to [`find`] and
+/// [`pending_others`].
+pub async fn user_storages(
+    access: &ContentAccess,
     db: &DatabaseConnection,
 ) -> Result<Vec<storage::Model>, ApiError> {
-    let all = storage::Entity::find().all(db).await?;
-    Ok(match ContentAccess::load(auth, db).await? {
-        ContentAccess::All => all,
-        ContentAccess::Scoped { full, roots, .. } => all
-            .into_iter()
-            .filter(|s| full.contains(&s.id) || roots.iter().any(|r| r.storage_id == s.id))
-            .collect(),
-    })
+    let query = storage::Entity::find();
+    let query = match access {
+        ContentAccess::All => query,
+        ContentAccess::Scoped { full, roots, .. } => query.filter(
+            storage::Column::Id.is_in(
+                full.iter()
+                    .copied()
+                    .chain(roots.iter().map(|r| r.storage_id)),
+            ),
+        ),
+    };
+    Ok(query.all(db).await?)
 }
 
-/// Every existing directory of upload `id` of `auth`'s user, newest first
-/// (one, normally: `MKCOL` removes the others).
+/// Every existing directory of upload `id` of `user_id` in `storages`
+/// ([`user_storages`]), newest first (one, normally: `MKCOL` removes the
+/// others).
 pub async fn find(
-    auth: &Auth,
+    storages: &[storage::Model],
     db: &DatabaseConnection,
+    user_id: Uuid,
     id: &str,
-) -> Result<Vec<(storage::Model, ChunkDir)>, ApiError> {
+) -> Vec<(storage::Model, ChunkDir)> {
     let mut found = Vec::new();
-    for s in user_storages(auth, db).await? {
+    for s in storages {
         if s.is_s3() && !chunk_s3::reachable(s.id) {
             continue;
         }
-        let dir = ChunkDir::of(&s, db, auth.user.id, id);
+        let dir = ChunkDir::of(s, db, user_id, id);
         if let Some(modified) = dir.modified().await {
-            found.push((modified, s, dir));
+            found.push((modified, s.clone(), dir));
         }
     }
     found.sort_by_key(|a| std::cmp::Reverse(a.0));
-    Ok(found.into_iter().map(|(_, s, d)| (s, d)).collect())
+    found.into_iter().map(|(_, s, d)| (s, d)).collect()
 }
 
-/// How many uploads of `auth`'s user other than `id` are pending, in the
-/// storages it reaches (an unreadable root or bucket counts none). Reads
+/// How many uploads of `user_id` other than `id` are pending in `storages`
+/// ([`user_storages`]; an unreadable root or bucket counts none). Reads
 /// each root on every `MKCOL` — one `LIST` page per 1000 root entries of an
 /// S3 storage; accepted for now: storages are few and `MKCOL` comes once
 /// per upload, not per chunk. An S3 storage that just failed is skipped
 /// ([`chunk_s3::reachable`]).
 pub async fn pending_others(
-    auth: &Auth,
+    storages: &[storage::Model],
     db: &DatabaseConnection,
+    user_id: Uuid,
     id: &str,
-) -> Result<usize, ApiError> {
-    let prefix = format!("{}{}-", dir_prefix(), auth.user.id);
+) -> usize {
+    let prefix = format!("{}{user_id}-", dir_prefix());
     let mut count = 0;
-    for s in user_storages(auth, db).await? {
+    for s in storages {
         count += match s.is_s3() {
             true if !chunk_s3::reachable(s.id) => 0,
-            true => chunk_s3::pending(&Storage::open(s, db), &prefix, id).await,
+            true => chunk_s3::pending(&Storage::open(s.clone(), db), &prefix, id).await,
             false => chunk_dir::local_pending(std::path::Path::new(&s.path), &prefix, id).await,
         };
     }
-    Ok(count)
+    count
 }
 
 /// Run [`sweep_stale`] in the background (at `serve` startup and, at most

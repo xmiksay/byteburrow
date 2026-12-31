@@ -1,8 +1,9 @@
 //! The S3 backend of the `Storage` API (ADR 0021) against an in-process fake
 //! S3 server: the read API (stat, ranged reads), the write path (put with
-//! streamed multipart upload, put_new, mkdir markers, rename/move, copy,
-//! remove) and per-content GC — the DB rows as the tree, the bucket as the
-//! bytes.
+//! streamed multipart upload, put_new, mkdir, rename/move, copy, remove)
+//! and per-content GC — the DB rows as the tree, the bucket as the files'
+//! bytes only: no directory marker is ever written (on the fake a marker
+//! would be a directory on disk, so an empty folder must have none).
 
 use crate::common::s3::FakeS3;
 use crate::common::{make_user, runtime, test_db};
@@ -59,7 +60,6 @@ fn put_stat_and_ranged_reads_come_from_rows_and_objects() {
             Some(Sha256::digest(&body).as_slice())
         );
         assert_eq!(s3.object("family/docs/a b.pdf"), Some(body.clone()));
-        assert!(s3.is_dir("family/docs"), "the new parent got its marker");
 
         let stat = storage.stat("docs/a b.pdf").await.expect("stat");
         assert!(stat.is_file());
@@ -112,14 +112,14 @@ fn put_stat_and_ranged_reads_come_from_rows_and_objects() {
 }
 
 #[test]
-fn mkdir_writes_markers_and_a_file_in_the_way_is_refused() {
+fn mkdir_writes_rows_only_and_a_file_in_the_way_is_refused() {
     runtime().block_on(async {
         let db = test_db().await;
         let s3 = FakeS3::start().await;
         let storage = s3_storage(db, &s3, "").await;
         storage.mkdir(db, "a/b/c").await.expect("mkdir");
         for dir in ["a", "a/b", "a/b/c"] {
-            assert!(s3.is_dir(dir), "{dir} marker");
+            assert!(!s3.is_dir(dir), "{dir}: no marker");
             assert!(row(db, &storage, dir).await.expect("row").is_directory());
         }
         storage.mkdir(db, "a/b/c").await.expect("idempotent");
@@ -347,7 +347,6 @@ fn rename_moves_objects_keeps_row_ids_and_retries_after_a_failure() {
         assert_eq!(moved.id, album_id, "the row keeps its id");
         assert_eq!(row(db, &storage, "moved/a.jpg").await.expect("a").id, a_id);
         assert_eq!(s3.object("r/moved/sub/b.txt").as_deref(), Some(&b"bbb"[..]));
-        assert!(s3.is_dir("r/moved/sub"));
         assert!(row(db, &storage, "album").await.is_none());
         assert!(
             s3.keys().iter().all(|k| !k.starts_with("r/album/")),
@@ -384,7 +383,8 @@ fn copy_duplicates_objects_with_hashes_and_remove_collects_content() {
         storage.mkdir(db, "d/empty").await.expect("mkdir");
         storage.copy(db, "d", "e", false).await.expect("copy");
         assert_eq!(s3.object("c/e/one.txt").as_deref(), Some(unique.as_bytes()));
-        assert!(s3.is_dir("c/e/empty"));
+        assert!(!s3.is_dir("c/e/empty"), "no marker");
+        assert!(storage.stat("e/empty").await.expect("copied dir").is_dir());
         let hash = Sha256::digest(unique.as_bytes()).to_vec();
         let copied = row(db, &storage, "e/one.txt").await.expect("copied row");
         assert_eq!(copied.hash.as_deref(), Some(hash.as_slice()));
@@ -405,7 +405,7 @@ fn copy_duplicates_objects_with_hashes_and_remove_collects_content() {
         .expect("meta");
         storage.remove(db, "d").await.expect("remove d");
         assert!(s3.object("c/d/one.txt").is_none());
-        assert!(!s3.is_dir("c/d"), "markers removed");
+        assert!(row(db, &storage, "d/empty").await.is_none());
         assert!(
             meta::Entity::find_by_id(hash.clone())
                 .one(db)
@@ -424,5 +424,59 @@ fn copy_duplicates_objects_with_hashes_and_remove_collects_content() {
         assert!(s3.object("c/e/one.txt").is_none());
         let gone = storage.remove(db, "e/one.txt").await.expect_err("gone");
         assert_eq!(io_kind(gone), io::ErrorKind::NotFound);
+    });
+}
+
+/// Folders are rows only: an empty folder lists and stats; copy, rename and
+/// remove of a subtree move only its files' objects and write no marker;
+/// a marker another tool left in the bucket is ignored.
+#[test]
+fn folders_are_rows_only_and_stray_markers_are_ignored() {
+    runtime().block_on(async {
+        let db = test_db().await;
+        let s3 = FakeS3::start().await;
+        let storage = s3_storage(db, &s3, "fo").await;
+        storage.mkdir(db, "f/empty").await.expect("mkdir");
+        storage.mkdir(db, "f/sub/deep").await.expect("mkdir deep");
+        storage.put_bytes(db, "f/a.txt", b"a").await.expect("a");
+        storage.put_bytes(db, "f/sub/b.txt", b"b").await.expect("b");
+        assert!(storage.stat("f/empty").await.expect("stat").is_dir());
+        let names: Vec<String> = storage
+            .list_visible("f", "")
+            .await
+            .expect("list")
+            .into_iter()
+            .map(|e| e.path)
+            .collect();
+        assert!(names.contains(&"f/empty".to_string()), "{names:?}");
+        assert!(!s3.is_dir("fo/f/empty") && !s3.is_dir("fo/f/sub/deep"));
+        // A marker (`fo/stray/`, on the fake a directory) no row claims.
+        std::fs::create_dir_all(s3.bucket_dir().join("fo/stray")).expect("marker");
+        assert!(!storage.entry_exists("stray").await);
+        storage
+            .mkdir(db, "stray")
+            .await
+            .expect("mkdir over a marker");
+
+        storage.copy(db, "f", "c", false).await.expect("copy");
+        assert_eq!(s3.object("fo/c/a.txt").as_deref(), Some(&b"a"[..]));
+        assert_eq!(s3.object("fo/c/sub/b.txt").as_deref(), Some(&b"b"[..]));
+        assert!(!s3.is_dir("fo/c/empty") && !s3.is_dir("fo/c/sub/deep"));
+        assert!(storage.stat("c/sub/deep").await.expect("copied").is_dir());
+
+        storage.rename(db, "c", "m", false).await.expect("rename");
+        assert_eq!(s3.object("fo/m/sub/b.txt").as_deref(), Some(&b"b"[..]));
+        assert!(s3.keys().iter().all(|k| !k.starts_with("fo/c/")));
+        assert!(!s3.is_dir("fo/m/empty") && !s3.is_dir("fo/m/sub/deep"));
+        assert!(storage.stat("m/empty").await.expect("moved").is_dir());
+
+        storage.remove(db, "m").await.expect("remove");
+        assert!(s3.keys().iter().all(|k| !k.starts_with("fo/m/")));
+        assert!(row(db, &storage, "m/sub/deep").await.is_none());
+        assert_eq!(
+            s3.keys(),
+            ["fo/f/a.txt", "fo/f/sub/b.txt"],
+            "only files are objects"
+        );
     });
 }

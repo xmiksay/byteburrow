@@ -11,6 +11,7 @@ use std::time::SystemTime;
 use super::chunked::{locate, read_chunks};
 use crate::auth::Auth;
 use crate::storage::etag;
+use crate::web::access::ContentAccess;
 use crate::web::dav::util::{DavProp, DavResponse, PropFind, multistatus};
 use crate::web::dav::webdav::parse_depth;
 use crate::web::{ApiError, AppState};
@@ -24,7 +25,8 @@ pub(super) async fn list(
     headers: &HeaderMap,
     body: &[u8],
 ) -> Result<Response, ApiError> {
-    let (_, dir) = locate(auth, state, id, None).await?;
+    let access = ContentAccess::load(auth, &state.db).await?;
+    let (_, dir) = locate(&access, state, id, auth.user.id, None).await?;
     let pf = PropFind::parse(body);
     let base = format!(
         "/remote.php/dav/uploads/{}/{}",

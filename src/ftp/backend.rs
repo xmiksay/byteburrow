@@ -142,9 +142,14 @@ async fn no_symlink_below(storage: &Storage, folder: &str, rel: &str) -> io::Res
 }
 
 /// A write-path failure as an FTP reply: an existing name is 550, a body
-/// over `MAX_UPLOAD_BYTES` 552, a refused path 550.
+/// over `MAX_UPLOAD_BYTES` 552, a refused path 550, a storage that moved
+/// during the write 450.
 fn write_err(e: WriteError) -> Error {
     match e {
+        // The storage moved during the write (`storage::lock`): retry.
+        WriteError::Io(e) if crate::storage::is_storage_moved(&e) => {
+            Error::new(ErrorKind::TransientFileNotAvailable, e)
+        }
         WriteError::Io(e) => match e.kind() {
             io::ErrorKind::AlreadyExists => Error::new(ErrorKind::PermanentFileNotAvailable, e),
             io::ErrorKind::FileTooLarge => Error::new(ErrorKind::ExceededStorageAllocationError, e),
@@ -362,6 +367,16 @@ mod tests {
         assert_eq!(
             write_err(io(io::ErrorKind::InvalidInput)).kind(),
             ErrorKind::PermissionDenied
+        );
+        let moved = io::Error::new(io::ErrorKind::ResourceBusy, crate::storage::StorageMoved);
+        assert_eq!(
+            write_err(WriteError::Io(moved)).kind(),
+            ErrorKind::TransientFileNotAvailable
+        );
+        assert_ne!(
+            write_err(io(io::ErrorKind::ResourceBusy)).kind(),
+            ErrorKind::TransientFileNotAvailable,
+            "a genuine EBUSY is no moved storage"
         );
         assert_eq!(
             write_err(WriteError::Db(sea_orm::DbErr::Custom("x".into()))).kind(),

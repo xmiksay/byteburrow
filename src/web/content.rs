@@ -18,13 +18,21 @@ use axum::{
 };
 use percent_encoding::{AsciiSet, NON_ALPHANUMERIC, utf8_percent_encode};
 
+/// The answer to a write refused because its storage's location changed
+/// meanwhile ([`crate::storage::StorageMoved`]): a retry succeeds.
+pub const STORAGE_MOVED: &str = "The storage's location changed during the write, retry";
+
 /// Map a read-side [`std::io::Error`] to an `ApiError`: missing (also a path
 /// *under* a regular file) → 404, escape / invalid path → 400, a directory
-/// where a file is expected or a file that changed while being read → 409.
+/// where a file is expected, a file that changed while being read or a
+/// storage that moved during a write → 409.
 /// The path is not echoed (it may be a storage
 /// path a share-token holder must not learn).
 pub fn read_err(e: std::io::Error) -> ApiError {
     use std::io::ErrorKind;
+    if crate::storage::is_storage_moved(&e) {
+        return conflict(STORAGE_MOVED);
+    }
     match e.kind() {
         ErrorKind::NotFound | ErrorKind::NotADirectory => not_found_msg("File not found"),
         ErrorKind::PermissionDenied | ErrorKind::InvalidInput => bad_request("Invalid path"),

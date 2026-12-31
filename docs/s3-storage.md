@@ -12,7 +12,7 @@ added there by other tools are not picked up (no scan, no inotify).
 | Storage path | Object key |
 |---|---|
 | file `photos/a.jpg` | `<prefix>/photos/a.jpg` |
-| directory `photos` | empty marker `<prefix>/photos/` |
+| directory `photos` | nothing — a folder exists in the bucket only through its files' keys |
 | a Nextcloud chunked upload in progress | `<prefix>/.byteburrow-upload-nc-{user}-{id}/…` (swept after 24 h) |
 | the destination of a running overwriting move | `<prefix>/.byteburrow-upload-ow-{uuid}/…` (restored at startup after a crash) |
 
@@ -22,7 +22,12 @@ object `<prefix>/100%.txt`). Objects written before #131 under a name with
 under their new keys — re-upload such files.
 
 The database is the source of truth for the tree: an object without an
-`entry` row is ignored. A move or copy is a server-side copy per object
+`entry` row is ignored. A folder is only an entry (#133): an empty folder
+made in ByteBurrow works everywhere in ByteBurrow but is invisible to
+other S3 tools (`mc ls` shows a folder only once it holds a file).
+Directory marker objects (keys ending in `/`) are never written; ones an
+older version or another tool left are ignored and never deleted —
+remove them with the provider's tools if they bother you. A move or copy is a server-side copy per object
 (not atomic); a crash can leave stray objects behind, and a file without
 its bytes only in the overwrite case below, which startup repairs. Two
 rarer cases (ADR 0021):
@@ -83,8 +88,14 @@ check ignores the endpoint, so it also catches two names of one server.
 At every start `serve` looks for leftover
 `<prefix>/.byteburrow-upload-ow-{uuid}/` prefixes in each S3 storage. An
 object there whose path (the part after the `ow-…/`) still has a file
-entry with the same SHA-256 is copied back to `<prefix>/<path>` and
-removed from the temp prefix (log: *Restored S3 objects set aside …*).
+entry of the same size and SHA-256 is copied back to `<prefix>/<path>` and
+removed from the temp prefix (log: *Restored S3 objects set aside …*);
+the size is compared first, so a kept object of another size is never
+downloaded again. Folders need nothing: they are entries only. An object
+that cannot be restored now (a transient S3 or database error) is logged
+(*Restoring a set-aside S3 object failed …*, with its key) and skipped;
+the other objects are restored, and the next start tries it again — as
+after a crash midway.
 Objects no entry claims — the move committed before the crash, or the
 file was written again since — stay and are logged (*Set-aside S3
 objects no entry claims are kept …*, with the storage id and the
@@ -163,7 +174,14 @@ Rotating `BYTEBURROW__SECRET_KEY` makes it unreadable — re-enter it.
 
 Once the storage has files its **bucket and prefix are fixed** (an edit is
 refused with 409): the database names the keys, and nothing rescans a
-bucket. Change the endpoint or the credentials only to reach the same data
+bucket. The check runs with the storage row locked, so an edit waits for
+uploads, moves and deletions in flight (a steady stream of writes can
+delay it: new writes still start while it waits), and once it holds the
+lock a write that starts waits for it and is then refused (409 —
+FTP 450 — *the storage's location changed during the write, retry*; a
+retry writes to the new location; #133). Every edit takes that lock, also
+one that keeps the location (name, description, DLNA, owners, endpoint,
+credentials), so it too waits for writes in flight. Change the endpoint or the credentials only to reach the same data
 — another address of the same server, a rotated key.
 
 **Large moves and the DB pool**: moving or copying a folder copies each
@@ -183,9 +201,9 @@ Run against a real Garage and a real MinIO, the server on the Omnia:
 2. Upload a small file and a 1 GiB video in the SPA; download both, seek in
    the video in the browser (Range); check the objects with `mc ls` /
    `garage bucket info`.
-3. Create a folder (marker object appears), rename it, move a file into it,
-   copy the folder, delete the copy — the bucket mirrors every step and no
-   old keys remain.
+3. Create a folder (no object appears — it shows in the SPA, not in
+   `mc ls`), rename it, move a file into it, copy the folder, delete the
+   copy — the bucket's file keys follow every step and no old keys remain.
 4. WebDAV: mount the storage (davfs2 or a file manager), copy files in and
    out, rename a folder.
 5. Nextcloud app: auto-upload photos and a video larger than one chunk to

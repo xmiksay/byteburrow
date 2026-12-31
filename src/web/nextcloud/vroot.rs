@@ -49,9 +49,12 @@ impl VMount {
     }
 }
 
-/// The caller's top-level folders, in their stable order.
-pub async fn mounts(auth: &Auth, db: &DatabaseConnection) -> Result<Vec<VMount>, ApiError> {
-    let access = ContentAccess::load(auth, db).await?;
+/// The top-level folders of a caller reaching `access`, in their stable
+/// order.
+pub async fn mounts(
+    access: &ContentAccess,
+    db: &DatabaseConnection,
+) -> Result<Vec<VMount>, ApiError> {
     let storages = storage::Entity::find()
         .order_by_asc(storage::Column::Name)
         .order_by_asc(storage::Column::Id)
@@ -59,7 +62,7 @@ pub async fn mounts(auth: &Auth, db: &DatabaseConnection) -> Result<Vec<VMount>,
         .await?;
     let mut candidates = Vec::new();
     for s in storages {
-        let roots: Vec<String> = match &access {
+        let roots: Vec<String> = match access {
             ContentAccess::All => vec![String::new()],
             ContentAccess::Scoped { full, .. } if full.contains(&s.id) => vec![String::new()],
             ContentAccess::Scoped { roots, .. } => outermost(
@@ -160,7 +163,8 @@ pub async fn propfind(
     body: &Bytes,
 ) -> Result<Response, ApiError> {
     let pf = PropFind::parse(body);
-    let mounts = mounts(auth, &state.db).await?;
+    let access = ContentAccess::load(auth, &state.db).await?;
+    let mounts = mounts(&access, &state.db).await?;
     let mut children = Vec::new();
     let mut newest: Option<DateTime<Utc>> = None;
     if parse_depth(headers) >= 1 {

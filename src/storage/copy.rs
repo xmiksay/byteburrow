@@ -5,7 +5,7 @@ use std::io;
 use std::path::Path;
 use uuid::Uuid;
 
-use sea_orm::{DatabaseConnection, TransactionTrait};
+use sea_orm::DatabaseConnection;
 use tokio::fs;
 
 use super::gc::{gc_hashes, remove_thumbnails};
@@ -61,7 +61,7 @@ impl Storage {
         let mut tmp = TempGuard::new(temp_path(dir));
         let pairs = copy_tree(&src_full, tmp.path(), from, to).await?;
 
-        let txn = db.begin().await?;
+        let txn = self.begin_write(db).await?;
         let top_parent = self.ensure_ancestors(&txn, to).await?;
         lock_path_row(&txn, self.model.id, to).await?;
         // Re-checked under the destination lock (the copy took a while).

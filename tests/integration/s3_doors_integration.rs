@@ -1,7 +1,9 @@
 //! Every door serves an S3 storage like a local one (ADR 0021, ADR 0015
 //! decision 2): REST raw upload/download with Range, DAV PUT/GET, a public
 //! share link, the Nextcloud chunked upload (chunks in the bucket, never on
-//! local disk), FTP `STOR` and the worker content endpoint.
+//! local disk), FTP `STOR` and the worker content endpoint. An empty folder
+//! made through any door is a row only — no marker object in the bucket
+//! (on the fake a marker would be a directory on disk).
 
 use crate::common::ftp::{login, make_drop, put, start};
 use crate::common::nextcloud::{CHUNKS_PROPFIND, nc_request};
@@ -119,7 +121,36 @@ fn rest_dav_and_public_links_serve_s3_content() {
         )
         .await;
         assert_eq!(s, StatusCode::CREATED);
-        assert!(s3.is_dir("doors/dav"));
+        assert!(row(db, stor.id, "dav").await.expect("dav").is_directory());
+        assert!(!s3.is_dir("doors/dav"), "no marker");
+
+        // REST mkdir: an empty folder lists and stats from its row.
+        let (s, _, body) = send(
+            full_app(db),
+            req(
+                Method::POST,
+                &format!("/api/storage/{}/entries", stor.id),
+                &auth,
+                &[(header::CONTENT_TYPE, "application/json")],
+                Body::from(r#"{"path":"empty/inner","entry_type":"Directory"}"#),
+            ),
+        )
+        .await;
+        assert_eq!(s, StatusCode::OK, "{body}");
+        assert!(!s3.is_dir("doors/empty"), "no marker");
+        let (s, _, body) = send(
+            full_app(db),
+            req(
+                Method::GET,
+                &format!("/api/storage/{}/entries?path=empty", stor.id),
+                &auth,
+                &[],
+                Body::empty(),
+            ),
+        )
+        .await;
+        assert_eq!(s, StatusCode::OK, "{body}");
+        assert!(body.contains("inner"), "{body}");
         let (s, _, _) = send(
             full_app(db),
             req(Method::PUT, &dav, &dav_auth, &[], Body::from("dav bytes")),
@@ -223,6 +254,20 @@ fn nextcloud_chunked_upload_keeps_its_chunks_in_the_bucket() {
         .await;
         assert_eq!(s, StatusCode::CREATED, "{text}");
         assert!(s3.object("nc/Camera/IMG_1.jpg").is_some());
+        let (s, _, text) = send(
+            app.clone(),
+            nc_request(
+                "MKCOL",
+                &format!("{folder}Empty"),
+                Some(&auth),
+                &[],
+                Body::empty(),
+            ),
+        )
+        .await;
+        assert_eq!(s, StatusCode::CREATED, "{text}");
+        assert!(row(db, stor.id, "Empty").await.expect("row").is_directory());
+        assert!(!s3.is_dir("nc/Empty"), "no marker");
 
         // Chunked: MKCOL, two chunks, PROPFIND, MOVE .file.
         let uploads = format!("/remote.php/dav/uploads/{}/abc123", user.username);
@@ -349,11 +394,17 @@ fn ftp_stor_writes_into_an_s3_storage_and_never_replaces() {
         let pdf = b"%PDF-1.4 scanned";
         put(&mut ftp, "scan1.pdf", pdf).await.expect("STOR");
         ftp.mkdir("batch").await.expect("MKD");
+        assert!(!s3.is_dir("ftp/scans/batch"), "no marker");
+        assert!(
+            row(db, stor.id, "scans/batch")
+                .await
+                .expect("row")
+                .is_directory()
+        );
         put(&mut ftp, "batch/p1.pdf", b"%PDF-1.4 p1")
             .await
             .expect("STOR p1");
         assert_eq!(s3.object("ftp/scans/scan1.pdf").as_deref(), Some(&pdf[..]));
-        assert!(s3.is_dir("ftp/scans/batch"));
         let names = ftp.nlst(None).await.expect("NLST");
         assert!(names.iter().any(|n| n.ends_with("scan1.pdf")), "{names:?}");
         assert!(
@@ -372,7 +423,11 @@ fn ftp_stor_writes_into_an_s3_storage_and_never_replaces() {
             .expect("remove folder");
         assert!(put(&mut ftp, "late.pdf", b"%PDF-1.4 late").await.is_err());
         assert!(row(db, stor.id, "scans").await.is_none());
-        assert!(!s3.is_dir("ftp/scans"));
+        assert!(
+            s3.keys().iter().all(|k| !k.starts_with("ftp/scans/")),
+            "{:?}",
+            s3.keys()
+        );
         let _ = ftp.quit().await;
     });
 }

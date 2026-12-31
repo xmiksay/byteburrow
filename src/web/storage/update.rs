@@ -14,7 +14,8 @@ use axum::{
     Json,
     extract::{Path as AxumPath, State},
 };
-use sea_orm::{ActiveModelTrait, EntityTrait, Set, TransactionTrait};
+use sea_orm::sea_query::LockType;
+use sea_orm::{ActiveModelTrait, EntityTrait, QuerySelect, Set, TransactionTrait};
 use std::sync::Arc;
 use tracing::instrument;
 use uuid::Uuid;
@@ -62,6 +63,7 @@ pub(super) async fn update_storage_handler(
                 None => Some(s3::stored_secret(&storage, &state.config.secret_key)?),
             };
             let settings = s3::settings(req, kept)?;
+            // Early, before the connection check; again under the lock below.
             s3::ensure_location_kept(&state.db, &storage, &settings).await?;
             s3::ensure_unique(&state.db, &settings, Some(storage.id)).await?;
             Some(settings)
@@ -127,8 +129,10 @@ pub(super) async fn update_storage_handler(
     if let Some(description) = payload.description {
         active_storage.description = Set(Some(description));
     }
-    if canonical_path != storage_path_before && !storage_was_s3 {
-        active_storage.path = Set(canonical_path);
+    let new_local_path =
+        (canonical_path != storage_path_before && !storage_was_s3).then_some(canonical_path);
+    if let Some(path) = &new_local_path {
+        active_storage.path = Set(path.clone());
     }
     if let Some(default_user) = payload.default_user {
         active_storage.default_user = Set(default_user);
@@ -152,12 +156,31 @@ pub(super) async fn update_storage_handler(
         )?;
     }
 
+    // Every write holds `FOR KEY SHARE` on the row (`storage::lock`); the
+    // update locks it `FOR UPDATE` (owner decision, #133): it waits for every
+    // write in flight, the check below and the change commit with no write
+    // in between, and a write that starts once it is held waits, then sees
+    // the new location (if it changed) and is refused. Updates queue on it.
     let txn = state.db.begin().await?;
+    let locked = lock_row(&txn, storage_id).await?;
     if let Some(settings) = &s3_settings {
+        s3::ensure_location_kept(&txn, &locked, settings).await?;
         s3::ensure_unique_locked(&txn, settings, Some(storage_id)).await?;
     }
     let updated_storage = active_storage.update(&txn).await?;
     txn.commit().await?;
 
     Ok(Json(StorageResponse::new(updated_storage, true)))
+}
+
+/// Storage `id`'s row, locked `FOR UPDATE` for the rest of `txn`.
+async fn lock_row(
+    txn: &sea_orm::DatabaseTransaction,
+    id: Uuid,
+) -> Result<storage::Model, ApiError> {
+    storage::Entity::find_by_id(id)
+        .lock(LockType::Update)
+        .one(txn)
+        .await?
+        .ok_or_else(|| not_found("Storage", id))
 }

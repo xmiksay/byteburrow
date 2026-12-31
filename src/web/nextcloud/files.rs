@@ -105,7 +105,8 @@ async fn serve(
     }
 
     let (name, below) = path.split_once('/').unwrap_or((path, ""));
-    let mounts = vroot::mounts(&auth.0, &state.db).await?;
+    let access = crate::web::access::ContentAccess::load(&auth.0, &state.db).await?;
+    let mounts = vroot::mounts(&access, &state.db).await?;
     let found = mounts.iter().find(|m| m.name == name);
     if below.is_empty() && writes_top_level(&method) {
         // `MKCOL` of a folder that is there: "already exists", as for any

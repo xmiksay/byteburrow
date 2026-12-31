@@ -7,9 +7,11 @@
 
 use byteburrow::entity::{storage, user};
 use byteburrow::storage::s3::S3Settings;
+use byteburrow_s3::fake::Faults;
 use sea_orm::{ActiveModelTrait, DatabaseConnection, Set};
 use secrecy::SecretString;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use super::{make_group, uniq};
 
@@ -23,6 +25,8 @@ pub struct FakeS3 {
     /// the endpoint).
     pub bucket: String,
     pub root: PathBuf,
+    /// What the server answers wrongly on purpose.
+    pub faults: Arc<Faults>,
     server: tokio::task::JoinHandle<()>,
 }
 
@@ -50,11 +54,14 @@ impl FakeS3 {
             .with_file_name(format!("integration-s3-{id}"));
         let bucket = format!("photos-{id}");
         std::fs::create_dir_all(root.join(&bucket)).expect("bucket dir");
-        let (endpoint, server) = byteburrow_s3::fake::serve(&root, ACCESS_KEY, SECRET_KEY).await;
+        let faults = Arc::<Faults>::default();
+        let (endpoint, server) =
+            byteburrow_s3::fake::serve_with(&root, ACCESS_KEY, SECRET_KEY, faults.clone()).await;
         Self {
             endpoint,
             bucket,
             root,
+            faults,
             server,
         }
     }
@@ -120,7 +127,10 @@ impl FakeS3 {
             .then(|| std::fs::read(&path).expect("read object"))
     }
 
-    /// Whether a directory (a marker object, for `s3s-fs`) exists at `key`.
+    /// Whether a directory exists at `key` on the fake's disk: a marker
+    /// object (`key/`) was written, or an object below it exists or existed
+    /// (`s3s-fs` keeps emptied parents). For a folder that never held a
+    /// file, `false` proves no marker was written.
     pub fn is_dir(&self, key: &str) -> bool {
         self.bucket_dir().join(key).is_dir()
     }

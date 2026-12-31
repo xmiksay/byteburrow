@@ -1,11 +1,10 @@
 //! The S3 client of one storage (ADR 0021, #131): a [`byteburrow_s3`]
 //! client for the storage's bucket plus its key prefix. Keys are the
-//! storage paths under the prefix, exact — a directory marker is the key
-//! of the directory with a trailing `/`. Clients are cached per storage and
-//! rebuilt when the row's settings change.
+//! storage paths of files under the prefix, exact; directories have no
+//! object. Clients are cached per storage and rebuilt when the row's
+//! settings change.
 
 use byteburrow_s3::{HttpConfig, HttpS3, ListRequest, S3Client};
-use bytes::Bytes;
 use std::collections::HashMap;
 use std::hash::{Hash, Hasher};
 use std::io;
@@ -119,17 +118,6 @@ impl Client {
             key if key.is_empty() => key,
             key => format!("{key}/"),
         }
-    }
-
-    /// Write the empty marker object `<key of dir>/`.
-    pub(crate) async fn put_marker(&self, dir: &str) -> io::Result<()> {
-        let key = self.dir_prefix(dir);
-        Ok(self.s3.put_object(&key, Bytes::new(), false).await?)
-    }
-
-    /// Delete the marker object of `dir` (absent is fine).
-    pub(crate) async fn delete_marker(&self, dir: &str) -> io::Result<()> {
-        Ok(self.s3.delete_object(&self.dir_prefix(dir)).await?)
     }
 
     /// One `ListObjectsV2` with `max-keys=1` under the prefix: proves the

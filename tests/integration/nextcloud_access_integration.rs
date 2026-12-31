@@ -339,10 +339,16 @@ fn chunk_totals_are_verified() {
         assert_eq!(send(app.clone(), put).await.0, StatusCode::BAD_REQUEST);
         let del = nc_request("DELETE", &uploads, Some(&auth), &[], Body::empty());
         assert_eq!(send(app.clone(), del).await.0, StatusCode::NO_CONTENT);
+        let access = byteburrow::web::access::ContentAccess::load(
+            &byteburrow::auth::Auth::new(user.clone()),
+            db,
+        )
+        .await
+        .unwrap();
+        let storages = chunk_store::user_storages(&access, db).await.unwrap();
         assert!(
-            chunk_store::find(&byteburrow::auth::Auth::new(user.clone()), db, "totals1")
+            chunk_store::find(&storages, db, user.id, "totals1")
                 .await
-                .unwrap()
                 .is_empty()
         );
         std::fs::remove_dir_all(root).ok();
