@@ -80,7 +80,7 @@ fn password_change_invalidates_cached_basic_credentials() {
         );
 
         let mut am: user::ActiveModel = u.clone().into();
-        am.password = Set(Auth::hash_password("second-pass").expect("hash"));
+        am.password = Set(Auth::hash_password_sync("second-pass").expect("hash"));
         am.update(db).await.expect("change password");
 
         assert_eq!(

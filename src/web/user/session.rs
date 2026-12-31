@@ -82,6 +82,7 @@ pub(super) async fn change_password_handler(
     // Update password
     let mut active_user: user::ActiveModel = user.into();
     active_user.password = Set(Auth::hash_password(payload.password.expose_secret())
+        .await
         .map_err(|_| AuthOrApiError::Api(internal("Failed to hash password")))?);
     active_user.update(&state.db).await?;
 

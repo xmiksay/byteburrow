@@ -112,7 +112,9 @@ Deep reference for ByteBurrow's module layout, request flow, and key patterns. S
     path authz helpers call `safe_path::validate` again, so body-borne paths
     (create, rename destination) are covered too.
   - `request_id.rs` — `x-request-id` (UUID via tower-http `SetRequestIdLayer`,
-    echoed by `PropagateRequestIdLayer`) plus the `TraceLayer` span that
+    echoed by `PropagateRequestIdLayer`; a client-sent id is kept only when it
+    is 1–64 characters of `[A-Za-z0-9._-]`, otherwise dropped and replaced by
+    a generated one, never a 400) plus the `TraceLayer` span that
     records it, so a logged 500 can be matched to the response. The span's
     `uri` is the plain path — a public share token in `/s/{token}/…` is a
     share identifier, not a secret (ADR 0016).
@@ -125,7 +127,7 @@ Deep reference for ByteBurrow's module layout, request flow, and key patterns. S
 - **`src/auth/mod.rs`**: Authentication system
   - `Auth` extractor for Axum handlers (`extract.rs`, with `extract_token` and `resolve_ip_address`; supports Bearer tokens, Basic auth, and the `session_token` cookie; `?token=` query auth was removed as a leakage vector, issue #36)
   - Token-based authentication with expiration and activity tracking
-  - Password hashing using Argon2id with a per-user random salt (`Auth::hash_password` / `basic::verify_password`); only Argon2id PHC hashes verify (the legacy SHA-256 path was removed, ADR 0009). Session tokens and app passwords are hashed at rest with `Auth::hash_token` — HMAC-SHA256 keyed by the token subkey derived from `BYTEBURROW__SECRET_KEY`; share tokens are stored plain (ADR 0016).
+  - Password hashing using Argon2id with a per-user random salt (`Auth::hash_password` / `basic::verify_password`, both in `spawn_blocking`); only Argon2id PHC hashes verify (the legacy SHA-256 path was removed, ADR 0009). Session tokens and app passwords are hashed at rest with `Auth::hash_token` — HMAC-SHA256 keyed by the token subkey derived from `BYTEBURROW__SECRET_KEY`; share tokens are stored plain (ADR 0016).
   - User session management
   - `src/auth/app_password.rs` — app passwords (ADR 0014): `bbapp_` + 32 random bytes base64url, stored as `Auth::hash_token`; accepted as the Basic password (owner's username required, checked before and instead of Argon2 for `bbapp_` values) and as a Bearer token; no cache, so revocation is immediate; failures feed `auth_failure_limiter`; `last_used_at` written at most once a minute
   - `src/auth/worker.rs` — worker tokens (#118): `bbwrk_` + 32 random bytes base64url (`app_password::generate_with_prefix`), stored as `Auth::hash_token` in `worker`; `authenticate_header` for `web::worker::WorkerAuth` (failures recorded via `app_password::reject`, the same buckets); `touch` refreshes `last_seen_at`, `announce` also records the hello's kinds in `ops`. The `Auth` extractor refuses a `bbwrk_` Bearer token outright (`app_password::authenticate_header`)

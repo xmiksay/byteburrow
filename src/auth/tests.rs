@@ -40,14 +40,14 @@ fn hash_token_is_keyed_hmac_not_plain_sha256() {
 
 #[test]
 fn hash_password_produces_argon2id_phc_string() {
-    let hash = Auth::hash_password("hunter2").expect("hashing should succeed");
+    let hash = Auth::hash_password_sync("hunter2").expect("hashing should succeed");
     assert!(hash.starts_with("$argon2id$"));
 }
 
 #[test]
 fn hash_password_uses_a_fresh_salt_each_time() {
-    let a = Auth::hash_password("hunter2").expect("hashing should succeed");
-    let b = Auth::hash_password("hunter2").expect("hashing should succeed");
+    let a = Auth::hash_password_sync("hunter2").expect("hashing should succeed");
+    let b = Auth::hash_password_sync("hunter2").expect("hashing should succeed");
     assert_ne!(a, b);
 }
 
@@ -183,4 +183,13 @@ fn resolve_ip_returns_none_when_no_peer_and_untrusted() {
     let headers = headers_with_forwarded_for("6.6.6.6");
 
     assert_eq!(resolve_ip_address(&headers, None, false), None);
+}
+
+#[tokio::test]
+async fn hash_password_off_runtime_verifies() {
+    let hash = Auth::hash_password("hunter2")
+        .await
+        .expect("hashing should succeed");
+    assert!(hash.starts_with("$argon2id$"));
+    assert!(crate::auth::basic::verify_password("hunter2", &hash));
 }

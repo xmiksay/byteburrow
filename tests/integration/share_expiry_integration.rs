@@ -51,7 +51,7 @@ async fn make_user(db: &DatabaseConnection, tag: &str) -> user::Model {
         name: Set(name.clone()),
         description: Set(None),
         username: Set(name),
-        password: Set(Auth::hash_password("pw").expect("hash password")),
+        password: Set(Auth::hash_password_sync("pw").expect("hash password")),
         enabled: Set(true),
         admin: Set(false),
         ..Default::default()

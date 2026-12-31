@@ -100,6 +100,7 @@ async fn add(db: &DatabaseConnection, args: AddUserArgs) -> anyhow::Result<()> {
     // line on stdin for scripts.
     let password = crate::password_input::read_new_password()?;
     let hashed = Auth::hash_password(password.expose_secret())
+        .await
         .map_err(|_| anyhow!("Failed to hash password"))?;
 
     let created = user::ActiveModel {
