@@ -1,4 +1,4 @@
-//! ByteBurrow's own S3 client (#131, ADR 0021 amendment 2026-12-30): the
+//! ByteBurrow's own S3 client (#131, ADR 0021): the
 //! [`S3Client`] trait — exactly the operations ByteBurrow uses —, an HTTP
 //! implementation ([`HttpS3`]: hyper + rustls, path-style addressing,
 //! SigV4) and an in-memory one ([`memory::MemoryS3`], feature `memory`).

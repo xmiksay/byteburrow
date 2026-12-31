@@ -1,4 +1,4 @@
-//! The storage-row lock of the write path (#133, ADR 0021 amendment
+//! The storage-row lock of the write path (#133, ADR 0021
 //! 2026-12-31). Every write transaction — put, put_new, mkdir, rename,
 //! copy, remove, the reconcile/scan writes, the re-hash and the S3
 //! set-aside recovery — first takes `FOR KEY SHARE` on its storage's row.

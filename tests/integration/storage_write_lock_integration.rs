@@ -1,5 +1,5 @@
 //! Every write of the `Storage` write path takes the storage-row lock
-//! (`Storage::begin_write`, #133, ADR 0021 amendment 2026-12-31), on both
+//! (`Storage::begin_write`, #133, ADR 0021), on both
 //! backends. With the row held `FOR UPDATE` — what a location change holds
 //! — each write waits (proven with `pg_blocking_pids`), and once the
 //! location changed under it, it is refused with `ResourceBusy`. A write

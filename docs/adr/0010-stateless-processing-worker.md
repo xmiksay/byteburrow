@@ -1,104 +1,81 @@
-# 0010. Stateless processing worker with static plugins; core owns hashing, tree and queue
+# 0010. Stateless processing worker with static ops; core owns hashing, tree and queue
 
 Status: Proposed — stays Proposed until a prototype confirms the design in code
-Validated by: — (the 2026-12-28 amendment is covered by #118's tests, listed there)
+Validated by: — (the implemented parts are covered by the tests listed under each Implementation section)
 Date: 2026-12-27
+
+Supersedes ADR 0006 (FFI loading dropped) and ADR 0007 (once Accepted).
 
 ## Context
 
-The core must run on a Turris Omnia (ARMv7, 1–2 GB RAM, static musl). Today the
-job runner does all heavy work in-process: full image decodes for thumbnails
-(3× per image), and the classifier pipeline loaded as cdylib plugins via
-`libloading` (ADR 0006) — face detection, face embedding (local ONNX or HTTP,
-ADR 0007), colour classification and Ollama keyword extraction. On a static
-musl build `dlopen` does not work, so the plugins cannot load on the target at
-all, and the decodes alone can exhaust RAM (≈100 MB per 24 MP photo per job).
-The job queue is an in-memory `mpsc` channel: lost on restart, silently drops
-jobs when full.
+The core must run on a Turris Omnia (ARMv7, 1–2 GB RAM, static musl). Heavy
+work in-process does not fit there: full image decodes for thumbnails cost
+≈100 MB per 24 MP photo per job, and classifier plugins loaded as cdylibs via
+`libloading` (ADR 0006) — face detection and embedding (ADR 0007), colour
+classification, LLM keyword extraction — cannot load at all on a static musl
+build, where `dlopen` does not work. An in-memory job channel loses jobs on
+restart and drops them when full.
 
-A PC on the LAN already runs the face-embedding service and will run llama.cpp
-(vision) for keyword extraction.
+A PC on the LAN can run the heavy work, including llama.cpp (vision) for
+keyword extraction.
 
 ## Decision
 
 1. **Core (Turris) keeps everything that needs context**: file tree and entry
-   rows, SHA-256 hashing (streamed), EXIF *(moved to the worker with a core
-   fallback — amendment 2026-12-28)*, reverse geocoding, face matching,
-   permissions, and the durable processing queue. **Dedup happens here**:
-   per-content work is keyed by hash, so a copy or move never reaches the worker.
-2. **Durable queue in core**: table `task(id, hash, kind, status, attempts,
-   next_attempt_at, last_error, created_at)`, unique `(hash, kind)`. Enqueued
-   after hashing when the hash has no result of that kind yet. Workers **claim**
-   due tasks with a lease (`status = leased`, `lease_until`, claimed with
-   `FOR UPDATE SKIP LOCKED`); an expired lease returns the task to the queue,
-   a reported failure schedules a retry with exponential backoff. Survives
-   restarts; nothing is dropped.
+   rows, SHA-256 hashing (streamed), reverse geocoding, face matching,
+   permissions, and the durable processing queue. EXIF (`metadata`) and audio
+   tags / video probe (`audio_meta`) run on a worker with a core fallback
+   (see *Worker protocol* item 5 and *Audio tags and video probe*). **Dedup
+   happens here**: per-content work is keyed by hash, so a copy or move never
+   reaches the worker.
+2. **Durable queue in core**: table `task(id, hash, kind, params, params_key,
+   status, lease_until, attempts, next_attempt_at, last_error, created_at,
+   worker_id)`, unique `(hash, kind, params_key)` (decision 9). Enqueued after
+   hashing when the hash has no result of that kind yet. Tasks are claimed
+   with a lease (`status = leased`, `lease_until`, `FOR UPDATE SKIP LOCKED`);
+   an expired lease returns the task to the queue, a reported failure
+   schedules a retry with exponential backoff, an attempts cap leaves the task
+   `failed`. Survives restarts; nothing is dropped.
 3. **`byteburrow-worker` is stateless and context-free, and it connects to
-   core (pull)** — core never calls the worker, so a worker can run anywhere
-   that reaches core (same host, another host, behind NAT), and
-   several workers can share one queue. The worker has no DB, no persistent
-   state, no paths, no knowledge of users or storages; its config is its own
-   env (core URL + worker token, embed-service URL, llama.cpp URL, model
-   settings). It never touches a storage directly: content comes from core
-   by task id. Core's worker API (`/api/worker/…`, see 7) — *the claim
-   long-poll and the `fail`/`heartbeat` endpoints below are superseded by
-   the WebSocket control channel of the 2026-12-28 amendment; `content` and
-   `result` stand*:
-   - `POST /api/worker/claim` `{kinds, ops, max}` → leased tasks
-     `[{task_id, kind, ops, content_type, size}]`; long-poll (waits up to
-     ~30 s when the queue is empty, so an idle worker costs the router
-     almost nothing).
+   core** — core never calls the worker, so a worker can run anywhere that
+   reaches core (same host, another host, behind NAT), and several workers can
+   share one queue. The worker has no DB, no persistent state, no paths, no
+   knowledge of users or storages; its config is its own env (core URL +
+   worker token, model and LLM settings). It never touches a storage directly:
+   content comes from core by task id. Control travels over a WebSocket, data
+   over separate HTTP requests (*Worker protocol* below):
+   - `GET /api/worker/ws` — the control channel: the worker's hello, core's
+     assignments, heartbeats, failures, cancels.
    - `GET /api/worker/tasks/{task_id}/content` → the file bytes, streamed
      (Range supported). The task id is opaque — no hash or path leaves core.
-   - `POST /api/worker/tasks/{task_id}/result` — per kind:
-     `thumbnails` → the sizes (WebP, multipart, large → small);
-     `analyze` → JSON `{faces: [{bbox, embedding, model_id, model_version,
-     dim}], colors, keywords}`. Core validates it and stores it in typed
-     tables (ADR 0020), then completes the task.
-   - `POST /api/worker/tasks/{task_id}/fail` `{error, retryable}`;
-     `POST /api/worker/tasks/{task_id}/heartbeat` extends the lease for a
-     slow task (e.g. a long llama.cpp call).
-   Inside, the worker decodes once, detects faces, crops, calls the face-embed
-   HTTP service and llama.cpp (`/v1/chat/completions`, OpenAI-compatible) —
-   orchestration of its own sub-services is allowed, state is not. The
-   worker also exposes `GET /health` locally (capabilities + model identities)
-   for monitoring; core does not depend on it.
-4. **Worker offline → wait.** Core does no image work; tasks stay queued until
-   a worker claims them, the frontend shows a placeholder until the thumbnail
-   exists.
-5. **Plugins live inside the worker, statically compiled — no `dlopen`.**
-   The plugin model is kept as designed: the `ClassifierPlugin` trait,
-   multi-pass pipeline with dependencies (detect → embed), result merging and
-   `init(config)` (config from the worker's env). What changes:
-   - plugins are ordinary modules of the worker crate, each behind a cargo
-     feature; registration is static, there is no FFI, no `unsafe`, no Rust-ABI
-     coupling and no `byteburrow-plugin-api` cdylib contract;
-   - the pipeline **decodes the image once** and hands plugins the decoded
-     image (`&RgbImage`) plus the results of earlier passes (e.g. face crops)
-     instead of raw file bytes — the decode count drops from ~6 to 1 per image;
-   - heavy models stay separate HTTP services (face-embed, llama.cpp) and the
-     plugin is a thin client; **out-of-tree extensibility is HTTP**, not `.so`:
-     a third-party model is a service the worker calls, or a whole alternative
-     worker implementing the same stateless contract.
-   Removed from core: `src/plugin`, `libloading`, `plugin_dir`,
-   `make build-plugins`, `BYTEBURROW__PLUGIN__*`, the `image` crate. Core
-   needs no worker config (workers connect to it).
-   **Worker layout is flat and minimal** — one crate, no plugin-api crate,
-   no registry/loader layer, no per-plugin crates:
-   ```
-   worker/src/
-     main.rs       env config, claim loop (core client), /health
-     pipeline.rs   Plugin trait, decode once, run enabled plugins in order
-     thumbs.rs     thumbnail sizes
-     faces.rs      detect + crop + embed-service client
-     colors.rs     colour classification
-     keywords.rs   llama.cpp client
-   ```
-   A "plugin" is just a type implementing `Plugin` listed in `pipeline.rs`
-   behind its cargo feature; shared HTTP plumbing stays in the module that uses
-   it until a second user appears.
-6. `POST /api/face/rematch` becomes a queued core job instead of running inside
-   the request.
+   - `POST /api/worker/tasks/{task_id}/result` — JSON per kind, or
+     `multipart/form-data` for thumbnails. Core validates it, stores it in
+     typed tables (ADR 0020 for faces) and completes the task.
+   Inside, the worker may orchestrate its own sub-services (llama.cpp
+   `/v1/chat/completions`, OpenAI-compatible) — orchestration is allowed,
+   state is not.
+4. **Worker offline → wait.** Core does no image work; worker-only tasks
+   (`thumbnails`, `faces`, `analyze`) stay queued until a worker takes them,
+   and clients show a type icon until the thumbnail exists. Only `metadata`
+   and `audio_meta` fall back to core while no worker serving them is alive.
+5. **Ops live inside the worker, statically compiled — no `dlopen`.** Each op
+   (`thumbnails`, `metadata`, `faces`, `analyze`, `audio_meta`) is a type
+   implementing the `Op` trait in a module of the worker crate
+   (`worker/src/ops/`), registered statically in `ops::all`; there is no FFI,
+   no `unsafe`, no Rust-ABI coupling, no plugin-API crate, no registry/loader
+   layer and no per-op crates. Each op is its own task kind and decodes the
+   content it needs. Models run in the worker (faces: tract, ADR 0020) or as
+   HTTP services the worker calls (llama.cpp); **out-of-tree extensibility is
+   HTTP**, not `.so`: a third-party model is a service the worker calls, or a
+   whole alternative worker implementing the same stateless contract. Every
+   tunable comes from the worker's own config with a built-in default;
+   invalid values fail loudly at startup. Every embedding carries
+   `model_id`/`model_version`/`dim`.
+   Core has no `src/plugin`, `libloading`, `plugin_dir`,
+   `make build-plugins`, `BYTEBURROW__PLUGIN__*` or `image` crate, and needs
+   no worker config (workers connect to it).
+6. `POST /api/face/rematch` is a queued core task (202), not run inside the
+   request.
 7. **Worker credentials**: a worker token is a separate credential kind
    (stored as a keyed hash like app passwords, ADR 0009/0014), created and
    revoked by an admin, valid **only** for `/api/worker/…` and only for the
@@ -110,35 +87,34 @@ A PC on the LAN already runs the face-embedding service and will run llama.cpp
    `BYTEBURROW__THUMBNAIL_STORAGE` (hash-sharded layout,
    `storage::thumbnail::get_thumbnail_path`) and served **without login** at
    `GET /thumbnail/{hash}/{size}`, outside `/api` and outside the share rate
-   limit. Both segments are validated before any filesystem access — `hash`
-   exactly 64 lowercase hex characters, `size` one of a fixed enum — else 400;
-   missing → 404. The file is streamed with the right content type and
-   `Cache-Control: public, max-age=31536000, immutable` (content-addressed, so
-   it never changes). The SHA-256 content hash is the capability: unguessable
-   without the file. Accepted consequences: anyone who already has a file can
-   check whether this server holds a thumbnail of it; and because the content
-   hash appears in every listing (including share listings), anyone who has
-   seen a listing — including the recipient of a share that is later revoked
-   or expires — keeps access to that file's thumbnails without login. This is
-   accepted because, while they had access, they could already have
-   downloaded the file itself.
+   limit; there is no authenticated thumbnail route. Both segments are
+   validated before any filesystem access — `hash` exactly 64 lowercase hex
+   characters, `size` one of a fixed enum — else 400; missing → 404. The file
+   is streamed with the right content type and `Cache-Control: public,
+   max-age=31536000, immutable` (content-addressed, so it never changes). The
+   SHA-256 content hash is the capability: unguessable without the file.
+   Accepted consequences: anyone who already has a file can check whether this
+   server holds a thumbnail of it; and because the content hash appears in
+   every listing (including share listings), anyone who has seen a listing —
+   including the recipient of a share that is later revoked or expires — keeps
+   access to that file's thumbnails without login. This is accepted because,
+   while they had access, they could already have downloaded the file itself.
    Every entry shows either its thumbnail or an icon by data type: listings
    expose the content type and whether a thumbnail exists, and the SPA and
    the HTML/Kodi index render the thumbnail when present, otherwise a bundled
    static icon for the type category (image, video, audio, PDF, text/code,
    archive, office document, generic). The worker produces thumbnails for
-   the types it can render (images first; video frames and PDF pages may
-   follow). **Implemented in #119** (see the thumbnails amendment below); the
-   authenticated `GET /api/storage/thumbnail/{hash}/{size}` is gone.
+   the types it can render (images and audio cover art; video frames and PDF
+   pages may follow).
 9. **Everything a task needs travels with the task; the worker has no
    access to the DB or to storages.** Examples beyond images: a video frame
    or PDF page, film metadata and poster, subtitles.
    - **Task parameters**: `task(hash, kind, params)`; dedup is per
      `(hash, kind, params key)` (generalises ADR 0020's per-model key), so
-     e.g. subtitles in another language are a separate task. The claim
-     response carries the params plus only the inputs the op needs — e.g. the
-     file's base name for title/year parsing; never the full path or the
-     storage.
+     e.g. subtitles in another language are a separate task. The assignment
+     carries the params plus only the inputs the op needs — e.g. the file's
+     base name for title/year parsing; never the full path, the storage or
+     the hash.
    - **Content** is read through `GET /api/worker/tasks/{id}/content` with
      Range — a subtitle hash (first/last 64 KB + size) or one video frame
      never downloads the whole file.
@@ -148,11 +124,11 @@ A PC on the LAN already runs the face-embedding service and will run llama.cpp
      series library, which ops are enabled) in core, sent per task; quotas of
      external APIs are state, so core rate-limits per kind and a worker
      report of a 429 reschedules the task.
-   - **Results are stored by core only**: typed tables (e.g. `video(hash,
-     title, year, external_id, …)`), posters/frames in `THUMBNAIL_STORAGE`
-     like thumbnails, and files that belong next to the content — subtitles
-     as `Film.cs.srt` for Kodi — written into the user's storage by core
-     through the single write path (ADR 0011).
+   - **Results are stored by core only**: typed tables (e.g. `audio`,
+     `video`), posters/frames in `THUMBNAIL_STORAGE` like thumbnails, and
+     files that belong next to the content — subtitles as `Film.cs.srt` for
+     Kodi — written into the user's storage by core through the single write
+     path (ADR 0011).
    - **What triggers tasks**: rules in core by content type (video → frame),
      by library kind (films → metadata) and user actions (fetch subtitles in
      a language).
@@ -163,58 +139,28 @@ A PC on the LAN already runs the face-embedding service and will run llama.cpp
      deploy. This holds even when the worker runs on the DB host — the
      boundary is the `/api/worker/…` contract, not the location.
 
-Supersedes ADR 0006 (plugin model kept, FFI loading dropped) and ADR 0007 (once Accepted).
-
-**Step done in #88 (2026-12):** everything decision 5 lists as "removed from
-core" is gone, together with the bundled plugin crates and in-core thumbnail
-generation (`image` crate). The job runner keeps hashing, EXIF and reverse
-geocoding; face data, the matcher and re-match stay (ADR 0020). The
-face-embed HTTP service moved to `services/face-embed/` (workspace-excluded),
-ready for the worker to call. Lessons from the removed plugins worth keeping
-for the worker: every tunable comes from the worker's own config with a
-built-in default, `init` fails loudly on invalid values and warns on merely
-unusual ones; every embedding carries `model_id`/`model_version`/`dim`, and
-the local and remote embedding backends must share bit-identical
-preprocessing (documented in `services/face-embed/README.md`).
-
-**Step done in #89 (2026-12):** decisions 2 and 6 are implemented in core:
-the `task` table (`hash, kind, params, params_key, status, lease_until,
-attempts, next_attempt_at, last_error`, unique `(hash, kind, params_key)` per
-decision 9) replaces the in-memory channel; core's own runner claims with
-`FOR UPDATE SKIP LOCKED` + lease, expired leases return to the queue, failures
-back off exponentially, an attempts cap leaves the task `failed`; the face
-re-match is a queued task (`POST /api/face/rematch` → 202). The worker API
-(decision 3) and worker credentials (decision 7) come with #94.
-
 ## To validate in the prototype before accepting
 
 - Streaming a large original from core to the worker keeps Omnia memory
-  flat (local storage in phase 2; an S3-backed object later, ADR 0015 — then
-  `content` may redirect to a presigned URL).
-- ~~Long-poll claims~~ (superseded: an idle WebSocket costs a ping every
-  30 s and a queue check every 5 s) keep the router's CPU and DB load
-  negligible; an expired lease is re-claimed exactly once.
-- One analyze task per image is fast enough; timeouts for llama.cpp
-  sized so a slow keyword call doesn't block faces (split ops if not).
-- Pipeline passes the decoded image between plugins without copies; peak
-  worker memory per image ≈ one decode.
-- ~~Thumbnail response shape (multipart vs. one size per call)~~ — decided
-  in #119: one `multipart/form-data` POST with every size (see the
-  thumbnails amendment).
+  flat (local storage; for an S3-backed object, ADR 0021, `content` may later
+  redirect to a presigned URL).
+- An idle worker connection (a ping every 30 s, a queue check every 5 s)
+  keeps the router's CPU and DB load negligible; an expired lease is
+  re-claimed exactly once.
+- Peak worker memory per image ≈ one decode.
 
-## Amendment (2026-12-28, #118): WebSocket control, HTTP data, EXIF on the worker
-
-Decided in #94/#118; supersedes decision 3's claim long-poll and its
-`fail`/`heartbeat` endpoints, and moves EXIF out of decision 1's core list.
+## Implementation: worker protocol (#118)
 
 1. **Control over a WebSocket** `GET /api/worker/ws` (WSS when core is
    behind TLS; the worker takes `http(s)://` or `ws(s)://` core URLs and
    uses rustls). The upgrade carries `Authorization: Bearer <worker
    token>`; anything else is 401 and counts toward the ADR 0013 per-IP
-   bucket. Messages are versioned JSON, `{"v": 1, "type": …}`
-   (`worker/src/api.rs`, compiled by both sides): worker → core `hello
-   {ops, capacity, worker_version, models?}`, `heartbeat {task_id}`,
-   `fail {task_id, error, retryable}`; core → worker `welcome
+   bucket. Messages are versioned JSON, `{"v": 2, "type": …}`
+   (`api::PROTOCOL_VERSION`, `worker/src/api.rs`, compiled by both sides;
+   core and workers are upgraded together, a worker of another protocol
+   version cannot connect): worker → core `hello {ops, capacity,
+   worker_version, models?, waits?}`, `heartbeat {task_id}`, `waiting
+   {task_id}`, `fail {task_id, error, retryable}`; core → worker `welcome
    {heartbeat_secs}`, `assign {task_id, kind, params, content_type, size,
    name?}` (decision 9: never path, storage or hash), `cancel {task_id}`.
    Keepalive is WebSocket ping/pong; a connection silent for 90 s is dead.
@@ -223,29 +169,30 @@ Decided in #94/#118; supersedes decision 3's claim long-poll and its
    LAN or tunnel plain `ws://`/`http://` works.
 2. **Core pushes, bounded by capacity.** Per connection, core claims due
    tasks of the kinds both the worker announced and core hands to workers
-   (`queue::WORKER_KINDS`, now `metadata`) with the same `SKIP LOCKED` +
-   lease claim as its runner, recording the holder in `task.worker_id`, never
-   more than the worker's free capacity (`capacity` minus the tasks it
-   holds — unexpired leases only, so a task the worker dropped frees its slot
-   once its lease lapses). It refills on every queue wake (now a `watch` channel, so the
-   runner and every connection see each wake), when one of the worker's tasks
-   finishes and on a steady 5 s poll (an interval, not reset by traffic). Tasks that need no worker after all (not an
-   image, content gone) are settled by core during assignment.
+   (`queue::WORKER_KINDS`: `metadata`, `thumbnails`, `faces`, `analyze`,
+   `audio_meta`) with the same `SKIP LOCKED` + lease claim as its runner,
+   recording the holder in `task.worker_id`, never more than the worker's
+   free capacity (`capacity` minus the tasks it holds — unexpired leases
+   only, so a task the worker dropped frees its slot once its lease lapses).
+   It refills on every queue wake (a `watch` channel, so the runner and every
+   connection see each wake), when one of the worker's tasks finishes and on
+   a steady 5 s poll (an interval, not reset by traffic). Tasks that need no
+   worker after all (wrong type, content gone) are settled by core during
+   assignment.
 3. **Data over separate HTTP requests** with the same token, so a large
    original never blocks the control channel: `GET
    /api/worker/tasks/{id}/content` (the shared read API and response
-   builder, Range) and `POST /api/worker/tasks/{id}/result` (JSON now;
-   `multipart/form-data` for thumbnails since #119). Both answer 404 unless the
-   task is leased (unexpired) to the calling worker; the worker then drops
-   the task without reporting a failure (its lease is gone). Content
-   garbage-collected after the assignment completes the task in core (404);
-   content changed outside ByteBurrow (re-hash pending) or vanishing while
-   being read is a 409 the worker retries — the same outcomes as core's own run. A result is validated
-   (coordinates, date within years 1–9999, `custom` shape and size), stored
-   in the typed tables and the task completed in one transaction, fenced on
-   the worker still holding the task (row locked) rather than on one exact
-   `lease_until`: heartbeats travel separately and may renew the lease while
-   the result is in flight.
+   builder, Range) and `POST /api/worker/tasks/{id}/result`. Both answer 404
+   unless the task is leased (unexpired) to the calling worker; the worker
+   then drops the task without reporting a failure (its lease is gone).
+   Content garbage-collected after the assignment completes the task in core
+   (404); content changed outside ByteBurrow (re-hash pending) or vanishing
+   while being read is a 409 the worker retries — the same outcomes as core's
+   own run. A result is validated (coordinates, date within years 1–9999,
+   `custom` shape and size), stored in the typed tables and the task
+   completed in one transaction, fenced on the worker still holding the task
+   (row locked) rather than on one exact `lease_until`: heartbeats travel
+   separately and may renew the lease while the result is in flight.
 4. **Liveness = the connection + `last_seen_at`.** A connected worker
    refreshes `worker.last_seen_at` every 30 s and at disconnect; its hello's
    kinds are stored in `worker.ops`. The worker likewise treats 90 s without
@@ -262,10 +209,10 @@ Decided in #94/#118; supersedes decision 3's claim long-poll and its
    address (two hosts sharing one token would keep replacing each other —
    one token per host). A re-arm while a worker holds the task (attempts
    reset to 0 on the leased row; a claim always leaves ≥ 1) survives the
-   worker's result or failure: the task is `pending` again. The worker's `capacity`
-   bounds the ops running in its process: an op that outlives its task
-   (cancelled, connection dropped) keeps its slot until it returns, and new
-   assignments wait for a slot (heartbeated meanwhile); a re-assign of a
+   worker's result or failure: the task is `pending` again. The worker's
+   `capacity` bounds the ops running in its process: an op that outlives its
+   task (cancelled, connection dropped) keeps its slot until it returns, and
+   new assignments wait for a slot (heartbeated meanwhile); a re-assign of a
    task it is still running (its lease lapsed and core claimed it again) is
    ignored, and the next heartbeat renews the new lease. Core gives each
    frame it sends 10 s; a worker that stops reading is a dead connection.
@@ -276,44 +223,44 @@ Decided in #94/#118; supersedes decision 3's claim long-poll and its
    only while no worker *announcing it* (`worker.ops`) was seen within
    `BYTEBURROW__WORKER_GRACE_SECS` (default 120; `0` never defers; any
    other value below 60 — twice the refresh interval — is refused at
-   startup), so a worker running other kinds only (#119) does not stall
-   it; `hash`, `face_rematch` and `geocode`
-   always stay in core. The worker reads a large image by its 256 KiB head
-   and whole only up to 256 MiB; an image over that with no EXIF in its
-   head (large TIFF/RAW) fails permanently (`task.last_error`) where core's
-   fallback would read it whole — the one divergence from core's results.
-   The shared extractor drops out-of-range coordinates and dates and
-   truncates long ASCII fields, so whatever it yields passes the result
-   validation of decision 3 on either path.
-   Storing metadata with coordinates queues a core
-   `geocode` task (the API key stays in core) — for core's own runs too.
+   startup), so a worker running other kinds only does not stall it; `hash`,
+   `face_rematch` and `geocode` always stay in core. The worker reads a large
+   image by its 256 KiB head and whole only up to 256 MiB; an image over that
+   with no EXIF in its head (large TIFF/RAW) fails permanently
+   (`task.last_error`) where core's fallback would read it whole — the one
+   divergence from core's results. The shared extractor drops out-of-range
+   coordinates and dates and truncates long ASCII fields, so whatever it
+   yields passes the result validation of item 3 on either path. Storing
+   metadata with coordinates queues a core `geocode` task (the API key stays
+   in core) — for core's own runs too.
 6. **Worker tokens** (decision 7): table `worker(id, name unique, token_hash
    unique, created_at, last_seen_at, created_by, ops)` (migration
-   `m20261228_000002_worker`, which also adds `task.worker_id`), `bbwrk_` + 32 random
-   bytes stored as the ADR 0009 keyed hash like app passwords (ADR 0014).
-   The `Auth` extractor rejects a worker token everywhere; `/api/worker/…`
-   accepts nothing else. Managed by admins (session only) at
+   `m20261228_000002_worker`, which also adds `task.worker_id`), `bbwrk_` +
+   32 random bytes stored as the ADR 0009 keyed hash like app passwords
+   (ADR 0014). The `Auth` extractor rejects a worker token everywhere;
+   `/api/worker/…` accepts nothing else. Managed by admins (session only) at
    `/api/admin/workers` — the token shown once, the list with `last_seen_at`
    and `connected` — and with `byteburrow worker add|list|revoke`. A revoke
    locks the worker row before releasing its leases and deleting it, so a
    concurrent claim either is released or fails on the deleted row.
 7. **Packaging**: workspace member `worker/` (package and binary
    `byteburrow-worker`, no dependency on core). Its light `api` feature —
-   the contract DTOs and the EXIF extraction moved out of core — is what
-   core depends on (`default-features = false`), so the router build gains
-   no WebSocket client, HTTP client or TLS dependency from the worker. The
-   default `client` feature builds the binary. No third crate. Releases ship
-   an x86_64 musl `byteburrow-worker` tarball.
+   the contract DTOs and the shared EXIF and media extraction — is what core
+   depends on (`default-features = false`), so the router build gains no
+   WebSocket client, HTTP client, TLS or image dependency from the worker.
+   The default `client` feature builds the binary. Releases ship an x86_64
+   musl `byteburrow-worker` tarball.
 
-Validated by (#118): `worker/src/api.rs` tests (envelope shape, round
-trips, no path/hash in an assignment, unknown types refused),
-`worker/src/ops.rs` (a large JPEG read by its 256 KiB head only, a huge image
-without EXIF in its head failed permanently, non-images not fetched), `worker/src/exif/tests.rs` (in-memory container, result
-validation incl. the date range), `worker/src/http.rs` (404 = lease lost,
-409 retryable), `src/web/worker/data.rs` (a vanished file is a 409),
-`src/web/worker/hub.rs` (a new session closes and waits for
-the old one; of two racing replacements the newest wins), `src/auth/worker.rs` tests (token shape, revoke, failures limited
-but a valid token still passes), `src/job/metadata.rs`
+Validated by: `worker/src/api.rs` tests (envelope shape, round trips, no
+path/hash in an assignment, unknown types refused), `worker/src/ops.rs` (a
+large JPEG read by its 256 KiB head only, a huge image without EXIF in its
+head failed permanently, non-images not fetched), `worker/src/exif/tests.rs`
+(in-memory container, result validation incl. the date range),
+`worker/src/http.rs` (404 = lease lost, 409 retryable),
+`src/web/worker/data.rs` (a vanished file is a 409), `src/web/worker/hub.rs`
+(a new session closes and waits for the old one; of two racing replacements
+the newest wins), `src/auth/worker.rs` tests (token shape, revoke, failures
+limited but a valid token still passes), `src/job/metadata.rs`
 (`a_worker_result_is_fenced_on_ownership_not_on_one_lease`: stored despite
 a renewed lease, refused for another worker or a finished task),
 `src/job/queue/tests.rs`
@@ -327,60 +274,40 @@ the result completes the task and queues geocoding, stale content 409),
 processes a task end to end; capacity respected, heartbeat for a foreign
 task cancelled, `fail` frees the slot, disconnect and revoke release the
 lease at once, `last_seen_at` liveness, an expired lease frees its slot),
-and
-`tests/integration/worker_grace_integration.rs` (core leaves `metadata` to a
-live worker serving it, runs it when the live worker serves none and when
-the worker serving it was last seen outside the grace window).
+and `tests/integration/worker_grace_integration.rs` (core leaves `metadata`
+to a live worker serving it, runs it when the live worker serves none and
+when the worker serving it was last seen outside the grace window).
 
-## Consequences
+## Implementation: thumbnails (#119)
 
-- The Omnia build drops `image`, `libloading`, the plugin API and every ML
-  dependency; peak memory is bounded by streaming I/O, not image size.
-- The worker is trivially replaceable/scalable and testable in isolation
-  (against a fake core). Several workers can share the queue; core never
-  needs to know where they run.
-- Core gains an inbound worker API to secure (decision 7); in exchange the
-  worker needs no listening port reachable from core.
-- Retries, backoff and ordering live in core (simple, single loop).
-- Processing is eventually consistent; a powered-off PC means no new
-  thumbnails or classification until it returns.
-- Adding a classifier means a worker module + rebuild (same effort the
-  Rust-ABI cdylibs already required, since host and plugin had to share
-  rustc); runtime `.so` loading is given up deliberately. If third-party
-  binary plugins are ever needed, that is a new ADR with a C-stable ABI.
-- Re-processing after a model change = re-enqueue tasks of that `kind`.
-
-## Amendment (2026-12-28, #119): thumbnails on the worker
-
-Implements decision 8 with the decision-4 rule (worker offline → wait,
-icons meanwhile).
+Decision 8 with the decision-4 rule (worker offline → wait, icons meanwhile).
 
 1. **Task kind `thumbnails`**, worker-only: in `queue::WORKER_KINDS`, never
    in `CORE_KINDS`, so core's runner never claims it — not even with no
-   worker (it is not part of amendment 5's grace-window fallback). It is
-   queued with `metadata` by `queue::enqueue_content` (the write path, copy,
-   the re-hash of a scan/inotify change) for content whose **detected
-   content type** — `storage::detect(name, header)`, stored in
-   `entry.content_type` at write time (ADR 0011 note) — is one of
-   `api::THUMBNAIL_TYPES`: JPEG, PNG, WebP, GIF (first frame), TIFF, BMP;
-   deduplicated per hash like every content kind. Magic bytes decide the
-   format family and the extension only refines within it (a JPEG named
-   `.txt` is a JPEG; a TIFF header named `.nef`/`.dng`/… is that camera
-   RAW, else a TIFF; ISO-BMFF goes by its `ftyp` brand, so a HEIC named
-   `.mp4` is HEIC, an unknown brand takes an ISO-BMFF extension or an
-   audio/video/image one without a signature of its own); the name-only
-   display hint readers show for a file never read (ADR 0011 note,
-   `display_type`) is never stored and never queues a task;
-   only bytes recognising nothing leave the type to the extension, and
-   only to one without a signature of its own (text, JSON, SVG, …) — a
-   text named `.jpg` or an empty `.nef` is `application/octet-stream`,
-   since every format `detect` knows starts with its magic bytes. HEIC,
-   RAW, video, PDF and other content get no task (an icon). A rename that changes the extension re-detects the type from the
-   file's bytes and queues by the new one. Assignment re-runs `detect` on
-   the bytes and name of the entries holding the hash, preferring one whose
-   type is one of the six (one hash may be `x.tif` and `x.nef`), and
-   settles the task only when none is. (Replaces the extension veto of the
-   previous fix round: the name never contradicts the bytes.)
+   worker (no grace-window fallback). It is queued with `metadata` by
+   `queue::enqueue_content` (the write path, copy, the re-hash of a
+   scan/inotify change) for content whose **detected content type** —
+   `storage::detect(name, header)`, stored in `entry.content_type` at write
+   time (ADR 0011) — is one of `api::THUMBNAIL_TYPES`: JPEG, PNG, WebP, GIF
+   (first frame), TIFF, BMP; deduplicated per hash like every content kind.
+   Magic bytes decide the format family and the extension only refines
+   within it (a JPEG named `.txt` is a JPEG; a TIFF header named
+   `.nef`/`.dng`/… is that camera RAW, else a TIFF; ISO-BMFF goes by its
+   `ftyp` brand, so a HEIC named `.mp4` is HEIC, an unknown brand takes an
+   ISO-BMFF extension or an audio/video/image one without a signature of its
+   own); the name-only display hint readers show for a file never read
+   (ADR 0011, `display_type`) is never stored and never queues a task; only
+   bytes recognising nothing leave the type to the extension, and only to
+   one without a signature of its own (text, JSON, SVG, …) — a text named
+   `.jpg` or an empty `.nef` is `application/octet-stream`, since every
+   format `detect` knows starts with its magic bytes. HEIC, RAW, video, PDF
+   and other content get no image thumbnail task (an icon; audio cover art:
+   *Audio tags and video probe* item 5). A rename that changes the extension
+   re-detects the type from the file's bytes and queues by the new one.
+   Assignment re-runs `detect` on the bytes and name of the entries holding
+   the hash, preferring one whose type is one of the six (one hash may be
+   `x.tif` and `x.nef`), and settles the task only when none is. The name
+   never contradicts the bytes.
 2. **Rendering** (`worker/src/ops/thumbnails.rs`): the `image` crate (those
    six decoders only) and lossy WebP through libwebp (`webp` crate, built
    from bundled C sources and linked statically — no system library, the
@@ -390,18 +317,17 @@ icons meanwhile).
    size always exists; quality `THUMBNAIL_QUALITY` (default 80). Images
    over `THUMBNAIL_MAX_PIXELS` (default 100 MP) or the decoder's
    allocation limit fail permanently before their pixels are allocated
-   (`task.last_error` says why a real image has none).
-   Content that does not decode at all — an image signature over corrupt
-   or truncated data — is the safety net's case: the worker posts the JSON
-   result `{"v":1,"kind":"thumbnails","none":true}` (`TaskResult::Thumbnails`),
+   (`task.last_error` says why a real image has none). Content that does not
+   decode at all — an image signature over corrupt or truncated data — is
+   the safety net's case: the worker posts the JSON result
+   `{"v":…,"kind":"thumbnails","none":true}` (`TaskResult::Thumbnails`),
    core completes the task (fenced like any result) and records no
    `thumbnail` row — done, not failed. The worker logs the decoder's error
    (info, in the task's span), so a corrupt real image can be told from a
-   non-image. Core's dependency tree gains no image crate: it never
-   decodes or encodes an image.
+   non-image. Core never decodes or encodes an image.
 3. **Result = one `multipart/form-data` POST** to the result endpoint, one
    `image/webp` part per size, named by the size (`api::thumbnail_multipart`;
-   the JSON path stays for `metadata`). Core (`src/web/worker/thumbnails.rs`)
+   the other kinds post JSON). Core (`src/web/worker/thumbnails.rs`)
    requires exactly the three known size names, each part `image/webp`, at
    most 2 MiB (`api::MAX_THUMBNAIL_BYTES`, enforced while the part streams;
    the route's body limit is the sum plus framing) and starting with
@@ -419,14 +345,14 @@ icons meanwhile).
    token) carry `content_type` (the stored `entry.content_type` from
    `storage::detect`; for a file whose bytes were never read, a
    display-only hint by its name — `display_type`, never stored, never
-   queueing) and `has_thumbnail`, photos
-   `has_thumbnail` — joined from `thumbnail` with one query per listing, no
-   filesystem probe. Icons are Lucide SVGs (ISC) in
-   `frontend/public/icons/`, embedded on their own and served at
-   `/icons/{category}.svg`; the HTML/Kodi index shows the mini thumbnail or
-   the icon per row (`web::icons::category`; the SPA has the twin mapping).
+   queueing) and `has_thumbnail`, photos `has_thumbnail` — joined from
+   `thumbnail` with one query per listing, no filesystem probe. Icons are
+   Lucide SVGs (ISC) in `frontend/public/icons/`, embedded on their own and
+   served at `/icons/{category}.svg`; the HTML/Kodi index shows the mini
+   thumbnail or the icon per row (`web::icons::category`; the SPA has the
+   twin mapping).
 
-Validated by (#119): `worker/src/ops/thumbnails/tests.rs` (fit maths, every
+Validated by: `worker/src/ops/thumbnails/tests.rs` (fit maths, every
 size WebP at its long edge, no upscale, EXIF orientation, every format,
 alpha, pixel limit fails permanently, garbage and truncated images yield
 no thumbnails), `src/storage/content_type/tests.rs` (`detect`: specific
@@ -434,16 +360,17 @@ signatures over any name, weak signatures, TIFF → RAW by bytes then name,
 ISO-BMFF brands over the name, an unknown brand taking only a
 signatureless media extension, ZIP/OLE/RIFF/EBML/ID3 families, BigTIFF and
 RIFX/RF64, a name-only fallback that never claims a signed format, empty
-file; `display_type`: the stored type first, else the name hint), `worker/src/api.rs` and
-`worker/src/http.rs` (the multipart framing), `src/web/worker/thumbnails.rs`
-(missing/duplicate/unknown size, non-WebP part, oversized part 413, a
-body that fails to stream is a retryable 500),
+file; `display_type`: the stored type first, else the name hint),
+`worker/src/api.rs` and `worker/src/http.rs` (the multipart framing),
+`src/web/worker/thumbnails.rs` (missing/duplicate/unknown size, non-WebP
+part, oversized part 413, a body that fails to stream is a retryable 500),
 `src/storage/thumbnail.rs` (path layout, hash/size validation, staged
 writes; a rename failing midway leaves no file and no row of a first set
 and keeps the row and placed files of a re-store), `src/storage/gc.rs`
-(a late GC keeps files a `thumbnail` row claims again), `src/web/icons.rs` (category mapping, every icon embedded),
-`src/job/queue/tests.rs` (thumbnails never claimable by core),
-`src/web/worker/data.rs` (the "no thumbnails" result), `src/web/index.rs`
+(a late GC keeps files a `thumbnail` row claims again), `src/web/icons.rs`
+(category mapping, every icon embedded), `src/job/queue/tests.rs`
+(thumbnails never claimable by core), `src/web/worker/data.rs` (the "no
+thumbnails" result), `src/web/index.rs`
 (`rows_show_the_mini_thumbnail_or_the_type_icon`) and
 `tests/integration/thumbnail_integration.rs` (only common images queued and
 core's runner never runs them; the public route without login, immutable
@@ -451,21 +378,21 @@ headers, 400 before any filesystem access incl. traversal, 404 when
 missing; icons; invalid or foreign results write nothing; GC removes row
 and files; a real worker renders, `has_thumbnail` flips, the index shows
 the mini thumbnail), `tests/integration/security_hardening_integration.rs`
-(the authenticated route is gone),
+(no authenticated thumbnail route),
 `tests/integration/thumbnail_requeue_integration.rs` (a rename queues
 thumbnails only when the bytes allow an image — text renamed `.bmp` never,
-a TIFF leaving the RAW family yes; force re-hash re-arms a failed thumbnails task),
-`tests/integration/content_type_integration.rs` (a JPEG uploaded as `.txt`
-is stored, listed, served and PROPFIND-ed as `image/jpeg` and queued; a
-`.nef` TIFF is RAW with no task, an extension-less TIFF a queued TIFF, a
-HEIC named `.mp4` HEIC, text named `.png` and an empty `.jpg`
-`application/octet-stream` with no task; an unindexed `foto.jpg` of text
-is listed and PROPFIND-ed with the hint `image/jpeg` but stored as
-`application/octet-stream` with no task once hashed; rename and copy retype and requeue; a re-hash types
-a file changed outside; a "no thumbnails" result completes the task with no
-row).
+a TIFF leaving the RAW family yes; force re-hash re-arms a failed
+thumbnails task), `tests/integration/content_type_integration.rs` (a JPEG
+uploaded as `.txt` is stored, listed, served and PROPFIND-ed as
+`image/jpeg` and queued; a `.nef` TIFF is RAW with no task, an
+extension-less TIFF a queued TIFF, a HEIC named `.mp4` HEIC, text named
+`.png` and an empty `.jpg` `application/octet-stream` with no task; an
+unindexed `foto.jpg` of text is listed and PROPFIND-ed with the hint
+`image/jpeg` but stored as `application/octet-stream` with no task once
+hashed; rename and copy retype and requeue; a re-hash types a file changed
+outside; a "no thumbnails" result completes the task with no row).
 
-## Amendment (2026-12-29, #120): faces on the worker
+## Implementation: faces (#120)
 
 The `faces` op follows the thumbnails pattern: a worker-only kind (in
 `WORKER_KINDS`, never in `CORE_KINDS`), queued with `thumbnails` for the
@@ -481,9 +408,10 @@ stored by `face::store` in one transaction fenced like every result. Model
 files are fetched by the worker itself from pinned, SHA-256-checked URLs into
 its cache on a background thread while the worker already serves its other
 ops; once they load it reconnects and announces `faces` in a new hello, and
-a worker whose models fail to load never announces it. Details: ADR 0020 "Implementation (#120)".
+a worker whose models fail to load never announces it. Details and tests:
+ADR 0020 "Implementation (#120)".
 
-## Amendment (2026-12-29, #121): colours and keywords on the worker (`analyze`)
+## Implementation: colours and keywords — `analyze` (#121)
 
 1. **One worker-only kind, `analyze`**, returning colours *and* keywords
    (`api::KIND_ANALYZE`): in `WORKER_KINDS`, never in `CORE_KINDS`, queued
@@ -493,21 +421,20 @@ a worker whose models fail to load never announces it. Details: ADR 0020 "Implem
    worker build announces it.
 2. **Colours** (`worker/src/ops/analyze/colors.rs`): the image (EXIF
    orientation applied, the `THUMBNAIL_MAX_PIXELS` limit) reduced to 64 px
-   on its long edge, every opaque pixel named by its nearest colour of the
-   fixed 29-name palette of the former colour-classifier plugin
-   (`api::PALETTE`, CIELAB ΔE76), the three most frequent names with their
-   pixel shares (floored to 0.001, so they never sum over 1).
+   on its long edge, every opaque pixel named by its nearest colour of a
+   fixed 29-name palette (`api::PALETTE`, CIELAB ΔE76), the three most
+   frequent names with their pixel shares (floored to 0.001, so they never
+   sum over 1).
 3. **Keywords** (`worker/src/llm.rs`): llama.cpp's OpenAI-compatible
    `POST {LLM_URL}/chat/completions` — the image downscaled to 512 px on
    its long side as a JPEG data URL in an `image_url` part, a prompt asking
    for a JSON array of short lowercase English keywords. **Precision over
-   recall** (user decision, 2026-12-29): no keyword is better than a wrong
-   one, so the prompt asks only for keywords the model is confident are
-   clearly visible, presents about 5 as a soft suggestion — not a target —
-   and allows 0–20, tells it to answer `[]` when unsure and never to guess
-   or invent context it cannot see (places, names, dates, events). A valid
-   empty array is *no keywords*: stored as such (replacing older ones), the
-   task done;
+   recall** (owner decision): no keyword is better than a wrong one, so the
+   prompt asks only for keywords the model is confident are clearly visible,
+   presents about 5 as a soft suggestion — not a target — and allows 0–20,
+   tells it to answer `[]` when unsure and never to guess or invent context
+   it cannot see (places, names, dates, events). A valid empty array is *no
+   keywords*: stored as such (replacing older ones), the task done;
    `temperature` 0.2, `max_tokens` 300, `chat_template_kwargs:
    {enable_thinking: false}`. The first JSON array of strings in the
    answer counts (code fences and prose around it are skipped); keywords
@@ -553,26 +480,25 @@ a worker whose models fail to load never announces it. Details: ADR 0020 "Implem
    `job::analyze::store` in one transaction fenced like every result: the
    colours replace `meta.custom.colors`, keywords — when present — replace
    `meta.keywords`; tags, EXIF and the face contact array are untouched,
-   and an empty part keeps what was stored. `photo.keywords`, never
-   written, is dropped (migration `m20261229_000006_drop_photo_keywords`);
-   the photo API reads keywords and colours from `meta` and filters its
-   listings by `?keyword=` (English full-text search, below; the query is
-   first normalised like the keywords — `normalize_keyword`; nothing left
-   is no filter) and
-   `?color=` (a palette name, 400 otherwise), scoped by `ContentAccess` as
-   before — per date bucket (`/api/photo`, `/api/photo/list/…`) or, the
-   Photos page's search, across the whole library: `GET /api/photo/search`
-   (every date and the undated photos, newest first, undated last,
-   paginated like the other lists — the `Page` fields, `?page=&per_page=`,
-   at most 200; a page may come back short of its SQL `total` when a
-   share-only hit does not resolve inside its share, like the face lists —
-   plus `filtered`: `false` when no filter applied, e.g. a keyword of
-   stopwords only, so the SPA keeps its date view).
-7. **Backfill**: images stored before `analyze` existed get it from the
-   core task `analyze_backfill` (`job::analyze::backfill`), queued once at
-   `serve` start like the face backfill (a done one stays done): it queues
-   `analyze` for every referenced image hash that has no `analyze` task.
-   The `?color=` filter is served by the GIN index `idx_meta_custom`
+   and an empty part keeps what was stored. There is no `photo.keywords`
+   column (migration `m20261229_000006_drop_photo_keywords`); the photo API
+   reads keywords and colours from `meta` and filters its listings by
+   `?keyword=` (English full-text search, item 7; the query is first
+   normalised like the keywords — `normalize_keyword`; nothing left is no
+   filter) and `?color=` (a palette name, 400 otherwise), scoped by
+   `ContentAccess` — per date bucket (`/api/photo`, `/api/photo/list/…`) or,
+   the Photos page's search, across the whole library: `GET
+   /api/photo/search` (every date and the undated photos, newest first,
+   undated last, paginated like the other lists — the `Page` fields,
+   `?page=&per_page=`, at most 200; a page may come back short of its SQL
+   `total` when a share-only hit does not resolve inside its share, like the
+   face lists — plus `filtered`: `false` when no filter applied, e.g. a
+   keyword of stopwords only, so the SPA keeps its date view).
+7. **Backfill and indexes**: images stored before `analyze` existed get it
+   from the core task `analyze_backfill` (`job::analyze::backfill`), queued
+   once at `serve` start like the face backfill (a done one stays done): it
+   queues `analyze` for every referenced image hash that has no `analyze`
+   task. The `?color=` filter is served by the GIN index `idx_meta_custom`
    (`jsonb_path_ops`, migration `m20261229_000007_meta_custom_index`). The
    `?keyword=` filter is full-text search with the `pg_catalog.english`
    configuration, every query word a *prefix* of a stemmed keyword word
@@ -592,65 +518,64 @@ a worker whose models fail to load never announces it. Details: ADR 0020 "Implem
    tables and types but not functions — an expression index, not a stored
    column, so it can never go stale.
 
-Validated by (#121): `worker/src/api/analyze/tests.rs` (palette, result
+Validated by: `worker/src/api/analyze/tests.rs` (palette, result
 validation, keyword normalisation), `worker/src/ops/analyze/tests.rs`
 (palette self-consistency, ranked shares of opaque pixels, colours only
 without an LLM, a 512 px JPEG to the LLM and its keywords in the result, a
 failing LLM keeps the colours, undecodable and oversized content),
 `worker/src/llm/tests.rs` (request shape against a mock server, HTTP
 error, timeout and unusable answers are errors, an empty array is no
-keywords, the precision prompt, robust parsing, the key never shown), `worker/src/config.rs` (LLM settings, no `_FILE` variant,
-redacted `Debug`), `src/job/queue/tests.rs` (`analyze` never claimable by
-core), `src/web/photo/filter.rs` (colour reading, filter validation),
-`tests/integration/analyze_integration.rs` (queued for images only and
-never run by core; invalid or foreign results store nothing; a stored
-result keeps tags and other custom keys; a result without keywords keeps
-the stored ones; an empty result completes with nothing stored; the photo
-listings carry and filter by keywords and colours, alone and combined,
-scoped; the colour filter's index exists; an `analyze` result with an
-empty keyword list stores no keywords and completes),
-`tests/integration/photo_search_integration.rs` (the library-wide search
-spans years and undated photos in order, stems, matches word prefixes,
-needs every word, treats tsquery syntax as data, ignores
+keywords, the precision prompt, robust parsing, the key never shown),
+`worker/src/config.rs` (LLM settings, no `_FILE` variant, redacted
+`Debug`), `src/job/queue/tests.rs` (`analyze` never claimable by core),
+`src/web/photo/filter.rs` (colour reading, filter validation; the SPA's
+palette equals `api::PALETTE`), `tests/integration/analyze_integration.rs`
+(queued for images only and never run by core; invalid or foreign results
+store nothing; a stored result keeps tags and other custom keys; a result
+without keywords keeps the stored ones; an empty result completes with
+nothing stored; the photo listings carry and filter by keywords and
+colours, alone and combined, scoped; the colour filter's index exists; an
+`analyze` result with an empty keyword list stores no keywords and
+completes), `tests/integration/photo_search_integration.rs` (the
+library-wide search spans years and undated photos in order, stems, matches
+word prefixes, needs every word, treats tsquery syntax as data, ignores
 stopwords/symbols-only queries with `filtered: false`, filters by colour,
 paginates, follows keyword updates, is scoped — a share recipient sees
 only the share, and a page short of its SQL total when the share root is
 gone; `EXPLAIN` of the statement built from `PhotoFilter::condition`, with
 `enable_seqscan = off`, uses `idx_meta_keywords_tsv`),
 `tests/integration/schema_baseline_integration.rs` (`Migrator::fresh`
-runs twice; `down` leaves no function) and
+runs twice; `down` leaves no function),
 `tests/integration/analyze_worker_integration.rs` (the real worker client
 with a mock LLM: a failing LLM still stores the colours and completes the
 task; a forced re-run fills the keywords in; with capacity 1 and an LLM
 that does not answer, other images' metadata and thumbnails still run,
 the waiting `analyze` keeps its lease, no second one is assigned, and both
 end done; the backfill queues `analyze` for an image without one, once),
-`worker/src/client/tests.rs` and `src/web/worker/ws/room.rs` (waiting
+and `worker/src/client/tests.rs` and `src/web/worker/ws/room.rs` (waiting
 tasks leave the capacity up to the wait budget, at most `waits` `analyze`
 leases; a task cancelled or orphaned by its session's end skips its wait
 and leaves the permit, and `finish` neither waits nor posts for a gone
 task — `worker/src/client/spawn.rs`: an LLM call already in flight cannot
 be aborted, blocking `ureq`, and runs out under its timeout without
 posting; every spawn has a run number, so a late event of a cancelled run
-never touches the same task assigned again) and `src/web/photo/filter.rs` (the SPA's palette equals
-`api::PALETTE`).
+never touches the same task assigned again).
 
-## Amendment (2026-12-30, #99): audio tags and video probe (`audio_meta`)
+## Implementation: audio tags and video probe — `audio_meta` (#99)
 
 For the UPnP/DLNA Music and Movies libraries (ADR 0022).
 
 1. **One kind, `audio_meta`** (`api::KIND_AUDIO_META`), in `WORKER_KINDS`
-   **and** in `CORE_KINDS`: like `metadata` (amendment 2026-12-28,
-   decision 5), core's runner runs it itself only while no worker
-   announcing it was seen within `WORKER_GRACE_SECS`
-   (`queue::claimable_core_kinds`). It is queued by
-   `queue::enqueue_thumbnails` (so also on a rename that re-detects the type
-   and by the per-file `force` re-run) for audio and video content
-   (`api::is_media`: `audio/*`, `video/*` as `storage::detect` stores
-   them, playlists excepted — `api::PLAYLIST_TYPES`, `.m3u`/`.pls`/… typed
-   by extension, are text, no media; also out of the backfill and the
-   cover-art `thumbnails`), and assigned for those types only
-   (`web/worker/assign.rs`).
+   **and** in `CORE_KINDS`: like `metadata` (*Worker protocol* item 5),
+   core's runner runs it itself only while no worker announcing it was seen
+   within `WORKER_GRACE_SECS` (`queue::claimable_core_kinds`), independently
+   of `metadata`. It is queued by `queue::enqueue_thumbnails` (so also on a
+   rename that re-detects the type and by the per-file `force` re-run) for
+   audio and video content (`api::is_media`: `audio/*`, `video/*` as
+   `storage::detect` stores them, playlists excepted — `api::PLAYLIST_TYPES`,
+   `.m3u`/`.pls`/… typed by extension, are text, no media; also out of the
+   backfill and the cover-art `thumbnails`), and assigned for those types
+   only (`web/worker/assign.rs`).
 2. **Shared extraction** (`byteburrow_worker::media`, in the light `api`
    feature like `exif`, so core's fallback and the worker produce the same
    result): audio tags and properties with `lofty` 0.26 (pure Rust, no
@@ -673,9 +598,10 @@ For the UPnP/DLNA Music and Movies libraries (ADR 0022).
    video); a failed request fails the task (retryable, or dropped on a lost
    lease) whatever the parser made of it. Core's fallback reads a local
    file (positioned reads) and an S3 object (`Storage::read_range`)
-   through the same `RangeReader` and its 128 MiB budget (`block_on` from the probe's blocking thread;
-   the runner's thread drives the runtime meanwhile).
-4. **Result and storage** — **dedicated tables** (user decision, #99), not
+   through the same `RangeReader` and its 128 MiB budget (`block_on` from
+   the probe's blocking thread; the runner's thread drives the runtime
+   meanwhile).
+4. **Result and storage** — **dedicated tables** (owner decision), not
    `meta.custom`: `TaskResult::AudioMeta` `{audio?, video?}`, validated by
    core (`AudioMetaResult::validate`: clean text, track/disc 1–9999, year
    1–9999, duration ≤ 100 days, sides 1–65535, a known container,
@@ -686,47 +612,62 @@ For the UPnP/DLNA Music and Movies libraries (ADR 0022).
    `ON CONFLICT (hash)`) of `audio` (`hash` PK, `title`, `artist`,
    `album`, `album_artist`, `track`, `disc`, `genre`, `year`,
    `duration_ms`, `has_cover`; indexes `(COALESCE(album_artist, artist),
-   album)`, `album`, `genre`) and `video` (`hash` PK, `container`, `duration_ms`, `width`,
-   `height`, `recorded_at`; index `recorded_at`) — migration
-   `m20261230_000011_dlna_media`. Both are garbage-collected with the
-   content (`storage::gc`).
+   album)`, `album`, `genre`) and `video` (`hash` PK, `container`,
+   `duration_ms`, `width`, `height`, `recorded_at`; index `recorded_at`) —
+   migration `m20261230_000011_dlna_media`. Both are garbage-collected with
+   the content (`storage::gc`).
 5. **Cover art as the audio's thumbnails**: an audio file also gets a
-   `thumbnails` task (worker-only, as before). For audio content the
-   `thumbnails` op renders the embedded picture (the front cover, else the
-   first) through the same decoder and WebP renditions as an image, stored
-   as the thumbnails of the audio hash (`thumbnail` row, public route); no
-   picture is `none: true`. Core never decodes the picture, so the
-   fallback only records `has_cover`. A worker of an older release would
-   decode the audio as an image and report `none: true`, marking the cover
-   art done without thumbnails, so this bumps the protocol to **v2**
-   (`api::PROTOCOL_VERSION`): core and workers are upgraded together, an
-   older worker cannot connect. The tags read keeps the pictures in memory
-   for `has_cover` (lofty 0.26 cannot tell a picture is there without
-   reading it — `read_cover_art(false)` drops the frames, and its global
-   allocation limit would fail the whole parse); it is transient, one task
-   at a time on the Omnia's core fallback (`TASK_CONCURRENCY` 1).
+   `thumbnails` task (worker-only). For audio content the `thumbnails` op
+   renders the embedded picture (the front cover, else the first) through
+   the same decoder and WebP renditions as an image, stored as the
+   thumbnails of the audio hash (`thumbnail` row, public route); no picture
+   is `none: true`. Core never decodes the picture, so the fallback only
+   records `has_cover`. This is why the protocol is **v2**
+   (`api::PROTOCOL_VERSION`): a worker that decoded audio as an image would
+   report `none: true` and mark the cover art done without thumbnails. The
+   tags read keeps the pictures in memory for `has_cover` (lofty 0.26
+   cannot tell a picture is there without reading it —
+   `read_cover_art(false)` drops the frames, and its global allocation limit
+   would fail the whole parse); it is transient, one task at a time on the
+   Omnia's core fallback (`TASK_CONCURRENCY` 1).
 6. **Backfill**: `audio_meta_backfill`, a one-off core task queued at
-   `serve` start (`queue::enqueue_backfill`, like `analyze_backfill`, which
-   now shares `job::backfill::enqueue_missing`), queues `audio_meta` for
-   every referenced audio or video hash that has none, and `thumbnails`
-   (the embedded cover art) for every audio hash that has none — audio
-   stored before #99 was not thumbnailable, so it never got that task.
+   `serve` start (`queue::enqueue_backfill`, like `analyze_backfill`; both
+   share `job::backfill::enqueue_missing`), queues `audio_meta` for every
+   referenced audio or video hash that has none, and `thumbnails` (the
+   embedded cover art) for every audio hash that has none.
 
-Validated by (#99): `worker/src/api/audio_meta.rs` (text cleaning,
-validation, media types), `worker/src/media/tests.rs` and
-`worker/src/media/reader.rs` (an ID3v2.4 MP3 with every tag and its cover,
-a FLAC's Vorbis comments and STREAMINFO duration, an MP4 probed past its
-media data, WebM/Matroska up to the first cluster, unknown and broken
-content without data, a large MP4 probed through two ranged blocks,
-out-of-range values dropped, block caching and fetch errors),
-`worker/src/ops/audio_meta.rs` (the op's result; a lost lease fails the
-task), `src/job/queue/tests.rs` (`audio_meta` deferred to a live worker
-serving it, independently of `metadata`),
+Validated by: `worker/src/api/audio_meta.rs` (text cleaning, validation,
+media types), `worker/src/media/tests.rs` and `worker/src/media/reader.rs`
+(an ID3v2.4 MP3 with every tag and its cover, a FLAC's Vorbis comments and
+STREAMINFO duration, an MP4 probed past its media data, WebM/Matroska up to
+the first cluster, unknown and broken content without data, a large MP4
+probed through two ranged blocks, out-of-range values dropped, block
+caching and fetch errors), `worker/src/ops/audio_meta.rs` (the op's result;
+a lost lease fails the task), `src/job/queue/tests.rs` (`audio_meta`
+deferred to a live worker serving it, independently of `metadata`),
 `tests/integration/audio_meta_integration.rs` (queued with cover-art
 thumbnails for audio, never `analyze`; core's run on a local file and on an
 S3 object; the video row; GC of both rows; a worker result validated, a
 foreign kind refused, stored once and fenced; the backfill re-queues
-both `audio_meta` and the cover-art `thumbnails`;
-core runs it only while no worker serving it is alive) and
+both `audio_meta` and the cover-art `thumbnails`; core runs it only while
+no worker serving it is alive) and
 `tests/integration/schema_baseline_integration.rs` (the new tables follow
 the naming conventions).
+
+## Consequences
+
+- The Omnia build has no `image`, `libloading`, plugin API or ML
+  dependency; peak memory is bounded by streaming I/O, not image size.
+- The worker is trivially replaceable/scalable and testable in isolation
+  (against a fake core). Several workers can share the queue; core never
+  needs to know where they run.
+- Core has an inbound worker API to secure (decision 7); in exchange the
+  worker needs no listening port reachable from core.
+- Retries, backoff and ordering live in core (simple, single loop).
+- Processing is eventually consistent; a powered-off PC means no new
+  thumbnails, faces or colours/keywords until it returns (EXIF and audio
+  tags fall back to core).
+- Adding an op means a worker module + rebuild; runtime `.so` loading is
+  given up deliberately. If third-party binary plugins are ever needed,
+  that is a new ADR with a C-stable ABI.
+- Re-processing after a model change = re-enqueue tasks of that `kind`.

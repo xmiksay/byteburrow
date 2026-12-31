@@ -1,5 +1,5 @@
-//! Recovery of set-aside objects at `serve` startup (ADR 0021 decision 5,
-//! amendment 2026-12-31). A crash after an overwriting rename/copy set the
+//! Recovery of set-aside objects at `serve` startup (ADR 0021 decision 5).
+//! A crash after an overwriting rename/copy set the
 //! destination's objects aside (`aside.rs`) but before its transaction
 //! ended leaves the rows of the destination (rolled back) while their
 //! objects exist only under `<prefix>/.byteburrow-upload-ow-{uuid}/`. Each

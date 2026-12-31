@@ -1,4 +1,4 @@
-//! The `audio_meta` task (#99, ADR 0010 amendment 2026-12-30): an audio
+//! The `audio_meta` task (#99, ADR 0010): an audio
 //! file's tags or a video file's container probe, stored in the `audio` and
 //! `video` tables. A worker runs it; core's runner runs it itself
 //! ([`run`]) only while no worker serving it was seen within

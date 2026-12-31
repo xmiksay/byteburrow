@@ -1,4 +1,4 @@
-//! No FTP username or password reaches a log (ADR 0018 amendment, #129,
+//! No FTP username or password reaches a log (ADR 0018, #129,
 //! #142): a real server logging at `trace` into a capturing subscriber,
 //! driven through a failed login, a password typed as the username, a
 //! refused second session (`421`) and lines that are no command.

@@ -58,8 +58,7 @@ implements it lands with the tests it names.
    photos/faces under an unexpired share root, not the whole storage.~~ Done —
    one SQL filter (`web::access::ContentAccess`) scopes the photo and face
    listings, meta, thumbnails and face mutations; writable recipients label
-   faces inside their share, token holders get files only (ADR 0005
-   amendment).
+   faces inside their share, token holders get files only (ADR 0005).
 6. ~~#108 **Merge binaries**: one integration test binary; one server binary with
    subcommands (`serve`, `migrate`, `user`, …) instead of three.~~ Done — the
    suites are modules of `tests/integration/main.rs` sharing one harness, and
@@ -98,12 +97,11 @@ Phase 2 is complete.
 1. #94 **Worker** `byteburrow-worker` (ADR 0010), in four steps:
    1. ~~#118 worker crate (`worker/`, shared `api` feature), WebSocket
       control + HTTP data API, worker tokens (admin page, CLI), EXIF on the
-      worker with a core fallback (ADR 0010 amendment 2026-12-28).~~ Done.
+      worker with a core fallback (ADR 0010).~~ Done.
    2. ~~#119 thumbnails and type icons (stored by core, served publicly).~~
       Done — worker-only `thumbnails` kind (lossy WebP, mini/small/large),
       one multipart result, public `/thumbnail/{hash}/{size}`, Lucide type
-      icons at `/icons/`, `has_thumbnail` in the listings (ADR 0010
-      amendment, #119).
+      icons at `/icons/`, `has_thumbnail` in the listings (ADR 0010, #119).
    3. ~~#120 **face recognition on pgvector** (ADR 0019/0020): `halfvec`
       embeddings, SQL kNN matching, rematch and unknown-face clustering;
       `services/face-embed` merged into the worker.~~ Done — worker-only
@@ -118,7 +116,7 @@ Phase 2 is complete.
       a failing LLM only drops the keywords) in `meta.keywords`; photo
       listings filter by `?keyword=`/`?color=`, which the Photos page's
       keyword search and colour swatches set; the lightbox shows keywords
-      and colour dots (ADR 0010 amendment, #121).
+      and colour dots (ADR 0010, #121).
 
    Step 1 (the worker) is complete.
 2. ~~#95 **Nextcloud-compatible photo-sync endpoint** (ADR 0017).~~ Done,
@@ -138,7 +136,7 @@ Phase 2 is complete.
    `docs/ftp-scan.md` passes (Brother DCP-L2540DN series).
    ~~#142 **Own FTP server** instead of `libunftp`.~~ Done — our own
    minimal server (20 commands, everything else `502`; `421` and close for
-   a second session of a drop; ADR 0018 amendment 2026-12-31 #142).
+   a second session of a drop; ADR 0018, #142).
    Next: #128 **FTPS** (explicit TLS on rustls) on top of it — the control
    and data streams are already generic.
 4. #97 **S3 storage backend** — done (ADR 0021, credentials encrypted per ADR 0009 with associated data); ADR stays Proposed until the manual MinIO/Garage test of `docs/s3-storage.md`.
@@ -146,7 +144,7 @@ Phase 2 is complete.
    workspace crate `s3/` (`byteburrow-s3`: SigV4 checked against AWS's
    vectors, S3 XML, the `S3Client` trait, HTTP and in-memory clients, one
    contract suite against both); lifts the 5 GiB cap (UploadPartCopy) and
-   adds `If-None-Match: *` to `put_new` (ADR 0021 amendment 2026-12-30).
+   adds `If-None-Match: *` to `put_new` (ADR 0021).
 6. #98 **S3 API export** of a storage (new ADR) — **postponed**; the
    decisions are recorded on the issue. Will reuse `s3/`'s `sigv4` and
    `xml`.
@@ -160,7 +158,7 @@ Phase 2 is complete.
    media streamed through the read API with `Range` and the DLNA headers.
    The new `audio_meta` op (worker, with a core fallback and a backfill)
    fills the `audio` and `video` tables; audio cover art becomes the
-   audio's thumbnails (ADR 0010 amendment 2026-12-30). ADR 0022 stays
+   audio's thumbnails (ADR 0010). ADR 0022 stays
    Proposed until the TV/VLC test of `docs/dlna.md` passes.
 
 ## Backlog (unscheduled)

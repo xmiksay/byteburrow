@@ -1,4 +1,4 @@
-//! The FTP accept loop (#129, ADR 0018 amendment): at most
+//! The FTP accept loop (#129, ADR 0018): at most
 //! [`MAX_CONNECTIONS`] control connections at once, logged in or not, so a
 //! flood of idle connections cannot pile up sessions (each lives up to the
 //! idle timeout). One more is answered `421` and closed; the others are

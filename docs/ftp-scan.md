@@ -85,8 +85,8 @@ An idle connection is closed after 5 minutes (`421`), and an upload that
 receives no data for 5 minutes fails. A command line longer than 2048
 bytes is answered `500` and the connection is closed.
 
-The server is ByteBurrow's own minimal FTP server (#142, ADR 0018
-amendment), not a general-purpose one: it knows exactly the commands in
+The server is ByteBurrow's own minimal FTP server (#142, ADR 0018),
+not a general-purpose one: it knows exactly the commands in
 the table above.
 
 ### Firewall (Turris Omnia / OpenWrt)

@@ -1,17 +1,17 @@
 # 0008. Nextcloud connector: full remote storage backend over WebDAV
 
-Status: Rejected (2026-12-27) — see the note below; superseded by 0015 (target architecture) and 0017 (Nextcloud-compatible endpoint)
+Status: Rejected — see the note below; the target architecture is 0015, the wanted feature 0017 (Nextcloud-compatible endpoint)
 Date: 2026-09-18
 
-> **Rejection note (2026-12-27).** This ADR misread issue #1. Nextcloud was
+> **Why rejected.** This ADR misread issue #1. Nextcloud was
 > never meant to be a *storage* ByteBurrow writes into; the wanted feature is
 > a **Nextcloud-compatible endpoint** — ByteBurrow acting as the server the
 > Nextcloud mobile app syncs photos to (ADR 0017). The remote backend below
 > adds a second storage kind, the per-backend dispatch in `Storage`, blocking
 > `ureq` I/O with a 10 MB read cap and encrypted remote credentials, for a use
-> case nobody has. The code is removed in phase 2 (`docs/roadmap.md`); storage
-> backends are local FS now and S3 later (ADR 0015). The text below is kept as
-> the record of what was built. Code removed in #87.
+> case nobody has. Storage backends are local directories and S3 buckets
+> (ADR 0015, ADR 0021). The code was removed in #87; the text below is kept
+> as the record of the rejected design.
 
 ## Context
 
@@ -111,19 +111,3 @@ A storage row gets a **backend discriminator** plus remote credentials, and
   every pre-existing local test passes unchanged.
 - The blocking pool carries all remote I/O; heavy remote scans consume
   blocking threads, not async workers — the same trade the geocoder makes.
-
-## Review — 2026-12
-
-Good design: per-backend dispatch inside `Storage` is the right seam, and
-`sanitize_remote_sub_path` + per-segment encoding is solid. Gaps found:
-
-- **Plaintext app password** — replaced by encryption at rest under the
-  master key (ADR 0009); the entity no longer derives `Debug`/`Serialize` with
-  the secret visible.
-- **Buffered bodies** — known consequence, now worse than stated: `ureq` 3's
-  `read_to_vec` has a 10 MB default limit, so remote files above it likely fail
-  to hash, thumbnail or download (to verify with a test). Streaming GET/PUT is
-  required for the router, not just an optimisation.
-- **No DB sync on writes** — not Nextcloud-specific: REST and DAV writes do not
-  update `entry` rows (rename/delete/put), and remote storages have no inotify
-  to compensate. Addressed by ADR 0011 (single write path).

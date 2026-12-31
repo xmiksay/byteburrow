@@ -1,4 +1,4 @@
-//! EXIF on the worker with a core fallback (ADR 0010 amendment, #118):
+//! EXIF on the worker with a core fallback (ADR 0010, #118):
 //! core's runner leaves `metadata` alone while a worker serving it was seen
 //! within the grace window and runs it itself when none was.
 

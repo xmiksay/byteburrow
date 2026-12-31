@@ -1,6 +1,6 @@
 # 0006. Plugin FFI contract: accept Rust-ABI coupling, harden the host
 
-Status: Deprecated (pending 0010 — see Review)
+Status: Deprecated — replaced by 0010; becomes `Superseded by 0010` when 0010 is accepted
 Date: 2026-07-23
 
 ## Context
@@ -72,20 +72,14 @@ Concretely:
 - `MergedClassification` moved to `src/plugin/merge.rs` to keep `mod.rs` under
   the 400-line cap after the added loader/dispatch logic.
 
-## Review — 2026-12
+## Why deprecated
 
-The hardening is implemented as described (`src/plugin/guard.rs`
-`catch_unwind`, `declare_plugin!`, version gate). The **decision itself does
-not fit the deployment target**: the argument "plugins are built and deployed
-together from one workspace" ignored that the router build is a static musl
-binary (`armv7-unknown-linux-musleabihf`), which cannot `dlopen` cdylibs. On
-the target the plugin directory loads nothing; the hardening protects a path
-that never runs. The plugins also pull every ML dependency into the
-deployment. Deprecated; ADR 0010 keeps the plugin model but moves it into the
-stateless worker as statically compiled modules (no `dlopen`, one decode per
-image). Becomes `Superseded by 0010` when 0010 is
-accepted.
-
-**Review — 2026-12-27:** the code this ADR describes was removed in #88
-(`src/plugin`, `byteburrow-plugin-api`, `plugins/*`, `libloading`,
-`BYTEBURROW__PLUGIN__*`). Status stays Deprecated until ADR 0010 is accepted.
+The decision does not fit the deployment target: the argument "plugins are
+built and deployed together from one workspace" ignored that the router build
+is a static musl binary (`armv7-unknown-linux-musleabihf`), which cannot
+`dlopen` cdylibs, so on the target the plugin directory would load nothing and
+the hardening would protect a path that never runs; the plugins also pulled
+every ML dependency into the deployment. ADR 0010 replaces the plugin model
+with a stateless worker whose ops are compiled in (no `dlopen`). The code this
+ADR describes (`src/plugin`, `byteburrow-plugin-api`, `plugins/*`,
+`libloading`, `BYTEBURROW__PLUGIN__*`) was removed in #88.

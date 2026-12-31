@@ -1,7 +1,7 @@
 # 0013. Basic-auth hardening for DAV clients
 
 Status: Validated
-Validated by: branch fix/security-critical — `src/auth/basic_tests.rs` (cache hit skips re-verification, password change invalidates the cached entry, disabled user rejected on a cache hit, unknown user verifies against the dummy hash and is throttled, cache bounded with oldest-first eviction and TTL expiry, dummy hash uses the default Argon2 params), `src/web/rate_limit.rs` unit tests (`is_limited` peeks without counting), `tests/integration/basic_auth_hardening_integration.rs` (over HTTP: password change and disable invalidate cached Basic credentials, unknown user → 401, 429 + `Retry-After` after repeated failures per username and per client IP on Basic auth, and per username on `POST /api/user/login`)
+Validated by: `src/auth/basic_tests.rs` (cache hit skips re-verification, password change invalidates the cached entry, disabled user rejected on a cache hit, unknown user verifies against the dummy hash and is throttled, cache bounded with oldest-first eviction and TTL expiry, dummy hash uses the default Argon2 params), `src/web/rate_limit.rs` unit tests (`is_limited` peeks without counting), `tests/integration/basic_auth_hardening_integration.rs` (over HTTP: password change and disable invalidate cached Basic credentials, unknown user → 401, 429 + `Retry-After` after repeated failures per username and per client IP on Basic auth, and per username on `POST /api/user/login`), `src/auth/tests.rs` (`hash_password_off_runtime_verifies`)
 Date: 2026-12-27
 
 ## Context
@@ -9,8 +9,7 @@ Date: 2026-12-27
 WebDAV/CalDAV/CardDAV clients send `Authorization: Basic` on **every**
 request. ADR 0003 settled on Argon2id with the default (OWASP) parameters —
 ~19 MiB and tens to hundreds of milliseconds per verification, the latter on
-the router (Turris Omnia, ARMv7, 1-2 GB). The review of 0003 recorded the
-gaps this left:
+the router (Turris Omnia, ARMv7, 1-2 GB). That left gaps:
 
 - every DAV request paid a full Argon2id run, synchronously on an async
   runtime worker, so a sync burst from one phone could stall unrelated
@@ -21,8 +20,7 @@ gaps this left:
 - an unknown username returned before hashing, so response timing revealed
   which usernames exist.
 
-Lowering the Argon2 parameters was rejected: the defaults stay (decided in
-0003's review).
+Lowering the Argon2 parameters was rejected: the defaults stay (ADR 0003).
 
 ## Decision
 
@@ -31,7 +29,10 @@ All password verification — the Basic-auth path of the `Auth` extractor and
 `auth::basic::authenticate` (`src/auth/basic.rs`):
 
 1. **Off the runtime.** Argon2 verification runs in
-   `tokio::task::spawn_blocking`.
+   `tokio::task::spawn_blocking`, and so does hashing:
+   `Auth::hash_password` (user create and update, password change,
+   `byteburrow user add`, `fixtures`); `Auth::hash_password_sync` remains for
+   tests and code off the runtime.
 2. **Verified-credential cache.** A successful verification is cached in
    memory for 5 minutes, bounded to 1024 entries (oldest evicted first).
    The key is `hash_token("<username>\0<password>")` — the HMAC under the
@@ -69,22 +70,14 @@ All password verification — the Basic-auth path of the `Auth` extractor and
   changing it is the revocation.
 - State is process-local, like the other limiters and the WebDAV lock
   manager; a multi-node deployment would need a shared store (out of scope).
-- **Follow-up:** per-device app passwords for DAV clients (revocable,
-  scope-limited credentials so the account password never sits in a phone's
-  DAV settings) are the next step of this ADR and get their own ADR.
-
-## Review 2026-12-31 (#100)
-
-- **Hashing off the runtime too.** `Auth::hash_password` (user create and
-  update, password change, `byteburrow user add`, `fixtures`) now runs Argon2
-  in `spawn_blocking` like verification (decision 1);
-  `Auth::hash_password_sync` remains for tests and code off the runtime.
-  Validated by `src/auth/tests.rs` (`hash_password_off_runtime_verifies`).
-- **Known limitation — failures without a client IP.** A failed credential
-  is counted in the `ip:` bucket only when the client IP is known
-  (`resolve_ip_address`). A Bearer app password (or a worker token used
-  outside `/api/worker/…`) carries no username, so with no IP its failure is
-  counted in no bucket at all and is never answered with 429. Accepted as is:
-  every listener is served with `ConnectInfo`, so the TCP peer is always
-  known in practice — only in-process tests run without one —, and guessing
-  a 256-bit app password is not a practical threat.
+- Per-device app passwords for DAV clients (revocable, scope-limited
+  credentials so the account password never sits in a phone's DAV settings)
+  are [0014](0014-app-passwords.md).
+- **Failures without a client IP.** A failed credential is counted in the
+  `ip:` bucket only when the client IP is known (`resolve_ip_address`). A
+  Bearer app password (or a worker token used outside `/api/worker/…`)
+  carries no username, so with no IP its failure is counted in no bucket at
+  all and is never answered with 429. Accepted: every listener is served
+  with `ConnectInfo`, so the TCP peer is always known in practice — only
+  in-process tests run without one —, and guessing a 256-bit app password is
+  not a practical threat.

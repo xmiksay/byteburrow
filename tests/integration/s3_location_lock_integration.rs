@@ -1,4 +1,4 @@
-//! The storage-row lock (#133, ADR 0021 amendment 2026-12-31): every write
+//! The storage-row lock (#133, ADR 0021): every write
 //! takes `FOR KEY SHARE` on its storage's row, the storage update `FOR
 //! UPDATE` with the "bucket and prefix are kept while there are files"
 //! check in the same transaction. A location change waits for a write in

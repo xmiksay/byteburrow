@@ -1,4 +1,4 @@
-//! Conditional remove and rename (#129, ADR 0018 amendment): the write
+//! Conditional remove and rename (#129, ADR 0018): the write
 //! acts only while the path still holds the row the caller saw. The check
 //! runs inside the write transaction under the path's row lock
 //! (`lock_path_row`) — the lock every writer of the path takes — so a

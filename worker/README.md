@@ -188,8 +188,8 @@ uses rustls with the aws-lc-rs provider only.
 
 ## Audio and video
 
-The `audio_meta` op (#99, [ADR 0010](../docs/adr/0010-stateless-processing-worker.md)
-amendment 2026-12-30; it feeds the UPnP/DLNA libraries of
+The `audio_meta` op (#99, [ADR 0010](../docs/adr/0010-stateless-processing-worker.md);
+it feeds the UPnP/DLNA libraries of
 [ADR 0022](../docs/adr/0022-upnp-dlna-access-method.md)) runs for audio and
 video content:
 
@@ -217,8 +217,8 @@ existed (`audio_meta_backfill`).
 
 ## Colours and keywords
 
-The `analyze` op (#121, [ADR 0010](../docs/adr/0010-stateless-processing-worker.md)
-amendment) decodes the image (EXIF-oriented, the `THUMBNAIL_MAX_PIXELS`
+The `analyze` op (#121, [ADR 0010](../docs/adr/0010-stateless-processing-worker.md))
+decodes the image (EXIF-oriented, the `THUMBNAIL_MAX_PIXELS`
 limit) and names its three dominant colours from a fixed 29-colour palette
 (`black`, `white`, `gray`, …, `sky blue`, `navy`, `lavender`) with their
 pixel shares — core stores them in `meta.custom.colors`. With

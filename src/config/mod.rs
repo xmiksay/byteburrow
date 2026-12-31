@@ -108,7 +108,7 @@ pub struct Config {
     pub worker_threads: Option<usize>,
     /// Core's runner leaves `metadata` (EXIF) to the processing workers
     /// while one was connected within this many seconds; after that it runs
-    /// the tasks itself (ADR 0010 amendment, #118). `0` never defers;
+    /// the tasks itself (ADR 0010, #118). `0` never defers;
     /// otherwise at least [`MIN_WORKER_GRACE_SECS`].
     #[serde(default = "defaults::worker_grace_secs")]
     pub worker_grace_secs: u64,

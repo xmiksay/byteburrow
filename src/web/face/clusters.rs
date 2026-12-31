@@ -100,7 +100,7 @@ pub(super) async fn list_clusters_handler(
     // `size` and `revision` are by the SQL rule, like the face list's
     // `total`: a share recipient whose only hits sit behind a symlink
     // leaving the share sees such a cluster listed with its size but no
-    // sample faces (accepted, ADR 0005 amendment).
+    // sample faces (accepted, ADR 0005).
     let mut access = ContentAccess::load(&auth, &state.db).await?;
     let mut sizes = face::Entity::find()
         .select_only()

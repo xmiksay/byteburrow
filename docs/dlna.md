@@ -26,7 +26,7 @@ then the folder tree of each exported storage:
 | *storage name* | The storage's folders and media files (images, audio, video), folders first, by name. Other files are not listed. |
 
 Music and Movies use the audio tags and video properties of the
-`audio_meta` task (ADR 0010 amendment 2026-12-30): a processing worker
+`audio_meta` task (ADR 0010): a processing worker
 extracts them, or core does when no worker is connected. Content stored
 before the feature existed is processed once after the upgrade
 (`audio_meta_backfill`, which also queues the cover-art thumbnails of
