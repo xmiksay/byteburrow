@@ -58,6 +58,7 @@ mod storage_api_integration;
 mod storage_hash_integration;
 mod storage_index_integration;
 mod storage_list_leak_integration;
+mod storage_location_lock_integration;
 mod storage_scan_integration;
 mod storage_share_scope_integration;
 mod storage_tags_integration;

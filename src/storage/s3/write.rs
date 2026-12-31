@@ -216,7 +216,11 @@ impl Storage {
     /// move or copy of a subtree locks its destination root — an ancestor
     /// of every path it creates — so a concurrent write that recreates one
     /// of the paths waits, then is seen as live and never deleted.
-    /// Failures leave invisible garbage and are only logged.
+    /// Failures leave invisible garbage and are only logged. It takes no
+    /// storage-row lock: if the bucket or prefix changes before it runs
+    /// (allowed once no entry is left) and a write recreates a path at the
+    /// new location, that path's old object counts as live and stays as
+    /// garbage under the old prefix — never a loss.
     pub(crate) async fn s3_cleanup(&self, db: &DatabaseConnection, mut paths: Vec<(bool, String)>) {
         paths.sort_by(|a, b| a.1.cmp(&b.1));
         for batch in paths.chunks(CLEANUP_BATCH) {

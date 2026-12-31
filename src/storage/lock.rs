@@ -7,15 +7,19 @@
 //! takes anyway), but the storage update (`PUT /api/storage/{id}`) locks
 //! the row `FOR UPDATE` and checks that a changed bucket or prefix leaves
 //! no entry behind in the same transaction: it waits for every write in
-//! flight, and a write that starts meanwhile waits for it, then sees the
-//! new location and is refused (`ResourceBusy`, 409) — its rows would name
-//! keys (or files) that are not at the new location. An update that keeps
+//! flight, and once it holds the lock a write that starts waits for it,
+//! then sees the new location and is refused (`ResourceBusy`, 409) — its
+//! rows would name keys (or files) that are not at the new location.
+//! While the update still waits, new key-share lockers are not queued
+//! behind it, so a steady stream of writes can delay a location change —
+//! accepted for an admin operation. An update that keeps
 //! the location takes only `FOR NO KEY UPDATE`, which key-share locks do
 //! not conflict with, so a rename of the storage never waits for writes.
 //!
 //! Lock order: the storage row first, before any advisory path lock or
 //! `entry` row lock, and the update takes no path lock, so the two never
-//! wait on each other in a cycle.
+//! wait on each other in a cycle. Deleting a storage (`gc::purge_storage`)
+//! locks the row `FOR UPDATE` before its `entry` rows for the same reason.
 
 use sea_orm::{
     ConnectionTrait, DatabaseConnection, DatabaseTransaction, DbBackend, FromQueryResult,

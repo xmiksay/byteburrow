@@ -158,8 +158,8 @@ pub(super) async fn update_storage_handler(
 
     // Every write holds `FOR KEY SHARE` on the row (`storage::lock`). A
     // location change locks it `FOR UPDATE`: the check below and the change
-    // commit with no write in flight, and a write that starts meanwhile
-    // waits, then sees the new location and is refused. Any other edit
+    // commit with no write in flight, and a write that starts once it is
+    // held waits, then sees the new location and is refused. Any other edit
     // keeps `FOR NO KEY UPDATE` (what its `UPDATE` takes anyway): writes
     // never wait for it, nor it for them. Updates queue on either.
     let txn = state.db.begin().await?;

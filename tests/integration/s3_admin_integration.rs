@@ -316,7 +316,7 @@ fn an_undecryptable_stored_secret_is_a_422_asking_for_it_again() {
 fn concurrent_creates_on_one_bucket_are_serialised() {
     use sea_orm::{ConnectionTrait, DbBackend, Statement, TransactionTrait};
     runtime().block_on(async {
-        let db = test_db().await;
+        let db = &crate::common::locks::own_pool().await;
         let s3 = FakeS3::start().await;
         let owner = admin(db).await;
         let group = make_group(db).await;

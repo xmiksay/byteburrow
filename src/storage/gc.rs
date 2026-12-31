@@ -191,6 +191,11 @@ async fn remove_unclaimed(
 /// Delete storage `storage_id` with all of its entry rows, garbage-collecting
 /// the content only it referenced (the DB-level cascade alone would skip
 /// that). Returns whether the storage existed.
+///
+/// The storage row is locked `FOR UPDATE` first, before any `entry` row —
+/// the lock order of the write path (`lock.rs`): writes in flight (holding
+/// it `FOR KEY SHARE`) finish first, later ones find the storage gone.
+/// Deleting the rows first would deadlock with a write waiting for one.
 pub async fn purge_storage(db: &DatabaseConnection, storage_id: Uuid) -> Result<bool, DbErr> {
     #[derive(FromQueryResult)]
     struct Deleted {
@@ -198,6 +203,12 @@ pub async fn purge_storage(db: &DatabaseConnection, storage_id: Uuid) -> Result<
         hash: Option<Vec<u8>>,
     }
     let txn = db.begin().await?;
+    txn.execute_raw(Statement::from_sql_and_values(
+        DbBackend::Postgres,
+        "SELECT 1 FROM storage WHERE id = $1 FOR UPDATE",
+        [storage_id.into()],
+    ))
+    .await?;
     let rows = Deleted::find_by_statement(Statement::from_sql_and_values(
         DbBackend::Postgres,
         "DELETE FROM entry WHERE storage_id = $1 RETURNING id, hash",

@@ -6,9 +6,9 @@
 //! path that began its transaction without the lock would not be refused
 //! (and, unless an insert's foreign key happened to wait, not wait).
 
-use crate::common::locks::{backend_pid, wait_blocked_by};
+use crate::common::locks::{backend_pid, own_pool, wait_blocked_by};
 use crate::common::s3::FakeS3;
-use crate::common::{make_storage, make_user, runtime, test_db};
+use crate::common::{make_storage, make_user, runtime};
 use byteburrow::storage::{Storage, WriteError};
 use futures_util::future::BoxFuture;
 use sea_orm::{ConnectionTrait, DatabaseConnection, DbBackend, Statement, TransactionTrait};
@@ -128,7 +128,7 @@ async fn assert_locked(
 #[test]
 fn every_local_write_waits_for_a_location_change_and_is_refused() {
     runtime().block_on(async {
-        let db = test_db().await;
+        let db = &own_pool().await;
         let owner = make_user(db, "wlock", "pw").await;
         for op in BOTH.into_iter().chain(LOCAL_ONLY) {
             let (model, root) = make_storage(db, &owner).await;
@@ -143,7 +143,7 @@ fn every_local_write_waits_for_a_location_change_and_is_refused() {
 #[test]
 fn every_s3_write_waits_for_a_location_change_and_is_refused() {
     runtime().block_on(async {
-        let db = test_db().await;
+        let db = &own_pool().await;
         let s3 = FakeS3::start().await;
         let owner = make_user(db, "wlock3", "pw").await;
         for (i, op) in BOTH.into_iter().enumerate() {

@@ -10,9 +10,9 @@
 //! (`common::locks`), never by sleeps. Every write path takes the lock:
 //! `storage_write_lock_integration.rs`.
 
-use crate::common::locks::{backend_pid, wait_blocked_by};
+use crate::common::locks::{backend_pid, own_pool, wait_blocked_by};
 use crate::common::s3::FakeS3;
-use crate::common::{bearer, full_app, runtime, send, test_db};
+use crate::common::{bearer, full_app, runtime, send};
 use crate::s3_admin_integration::{admin, call};
 use axum::body::Body;
 use axum::http::{Method, Request, StatusCode, header};
@@ -63,7 +63,7 @@ async fn hold_advisory(
 #[test]
 fn a_location_change_waits_for_a_write_in_flight_and_sees_its_file() {
     runtime().block_on(async {
-        let db = test_db().await;
+        let db = &own_pool().await;
         let s3 = FakeS3::start().await;
         let owner = admin(db).await;
         let auth = bearer(db, &owner).await;
@@ -101,7 +101,7 @@ fn a_location_change_waits_for_a_write_in_flight_and_sees_its_file() {
 #[test]
 fn a_write_waits_for_a_location_change_in_flight_and_is_refused() {
     runtime().block_on(async {
-        let db = test_db().await;
+        let db = &own_pool().await;
         let s3 = FakeS3::start().await;
         let owner = admin(db).await;
         let auth = bearer(db, &owner).await;
@@ -150,7 +150,7 @@ fn a_write_waits_for_a_location_change_in_flight_and_is_refused() {
 #[test]
 fn writes_never_wait_for_each_other_on_the_storage_row() {
     runtime().block_on(async {
-        let db = test_db().await;
+        let db = &own_pool().await;
         let s3 = FakeS3::start().await;
         let owner = admin(db).await;
         let model = s3.make_storage(db, &owner, "loc-c").await;
@@ -184,7 +184,7 @@ fn writes_never_wait_for_each_other_on_the_storage_row() {
 #[test]
 fn an_update_that_keeps_the_location_never_waits_for_a_write() {
     runtime().block_on(async {
-        let db = test_db().await;
+        let db = &own_pool().await;
         let s3 = FakeS3::start().await;
         let owner = admin(db).await;
         let auth = bearer(db, &owner).await;

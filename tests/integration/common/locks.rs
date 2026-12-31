@@ -3,6 +3,7 @@
 //! `pg_blocking_pids` until a session waits on the holder — proof the
 //! call reached the lock and blocks, never a timing guess.
 
+use byteburrow::config::Config;
 use sea_orm::{ConnectionTrait, DatabaseConnection, DbBackend, Statement};
 use std::time::{Duration, Instant};
 
@@ -42,4 +43,15 @@ pub async fn wait_blocked_by(db: &DatabaseConnection, holder: i32) -> i32 {
         );
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
+}
+
+/// A pool of its own for a lock-wait test, on the migrated test database.
+/// On the shared pool a test's lock holder can wait for a call that waits
+/// for a connection other suites' holders keep — nothing ever blocks on
+/// the holder then, and `wait_blocked_by` times out.
+pub async fn own_pool() -> DatabaseConnection {
+    super::test_db().await;
+    byteburrow::connect(&Config::get().database_url, 6)
+        .await
+        .expect("connect to the test database")
 }
