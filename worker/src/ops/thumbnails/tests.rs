@@ -254,3 +254,47 @@ fn an_audio_files_cover_art_becomes_its_thumbnails() {
         Output::Json(TaskResult::Thumbnails { none: true })
     );
 }
+
+#[test]
+fn an_svg_is_rasterised_into_every_size() {
+    let svg = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 10">
+                   <rect width="20" height="10" fill="#0a0"/></svg>"##
+        .to_vec();
+    let task = Assignment {
+        content_type: svg::SVG_TYPE.into(),
+        ..assignment(svg.len() as u64)
+    };
+    let op = Thumbnails(ThumbnailSettings::default());
+    let Output::Thumbnails(out) = op.run(&task, &Whole(svg)).expect("run") else {
+        panic!("not thumbnails");
+    };
+    assert_eq!(
+        sizes(&out),
+        [
+            ("large", (1280, 640)),
+            ("small", (384, 192)),
+            ("mini", (128, 64))
+        ]
+    );
+
+    let big = Assignment {
+        size: svg::MAX_SVG_BYTES + 1,
+        ..task.clone()
+    };
+    let err = op.run(&big, &Whole(Vec::new())).expect_err("too big");
+    assert!(!err.retryable, "{err}");
+
+    let broken = b"<svg xmlns=\"http://www.w3.org/2000/svg\"".to_vec();
+    let out = op.run(&task, &Whole(broken)).expect("no failure");
+    assert_eq!(out, Output::Json(TaskResult::Thumbnails { none: true }));
+}
+
+#[test]
+fn the_op_announces_what_it_renders() {
+    let op = Thumbnails(ThumbnailSettings::default());
+    let types = op.content_types();
+    for t in ["image/jpeg", "image/bmp", "image/svg+xml", "audio/*"] {
+        assert!(types.contains(&t), "{t}");
+    }
+    assert!(types.iter().all(|t| crate::api::is_type_pattern(t)));
+}

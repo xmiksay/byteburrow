@@ -103,9 +103,11 @@ keyword extraction.
    expose the content type and whether a thumbnail exists, and the SPA and
    the HTML/Kodi index render the thumbnail when present, otherwise a bundled
    static icon for the type category (image, video, audio, PDF, text/code,
-   archive, office document, generic). The worker produces thumbnails for
-   the types it can render (images and audio cover art; video frames and PDF
-   pages may follow).
+   archive, office document, 3D model, generic). The worker produces
+   thumbnails for the content types its `thumbnails` op announces it renders
+   (raster images, SVG, audio cover art; STL, video frames and PDF pages may
+   follow) — core keeps no list of its own (*Implementation: thumbnails*
+   item 5).
 9. **Everything a task needs travels with the task; the worker has no
    access to the DB or to storages.** Examples beyond images: a video frame
    or PDF page, film metadata and poster, subtitles.
@@ -155,11 +157,13 @@ keyword extraction.
    behind TLS; the worker takes `http(s)://` or `ws(s)://` core URLs and
    uses rustls). The upgrade carries `Authorization: Bearer <worker
    token>`; anything else is 401 and counts toward the ADR 0013 per-IP
-   bucket. Messages are versioned JSON, `{"v": 2, "type": …}`
+   bucket. Messages are versioned JSON, `{"v": 3, "type": …}`
    (`api::PROTOCOL_VERSION`, `worker/src/api.rs`, compiled by both sides;
    core and workers are upgraded together, a worker of another protocol
    version cannot connect): worker → core `hello {ops, capacity,
-   worker_version, models?, waits?}`, `heartbeat {task_id}`, `waiting
+   worker_version, models?, waits?, content_types?}` (`content_types`: per
+   op, the content types it renders — `{"thumbnails": ["image/jpeg", …,
+   "image/svg+xml", "audio/*"]}`), `heartbeat {task_id}`, `waiting
    {task_id}`, `fail {task_id, error, retryable}`; core → worker `welcome
    {heartbeat_secs}`, `assign {task_id, kind, params, content_type, size,
    name?}` (decision 9: never path, storage or hash), `cancel {task_id}`.
@@ -176,8 +180,11 @@ keyword extraction.
    only, so a task the worker dropped frees its slot once its lease lapses).
    It refills on every queue wake (a `watch` channel, so the runner and every
    connection see each wake), when one of the worker's tasks finishes and on
-   a steady 5 s poll (an interval, not reset by traffic). Tasks that need no
-   worker after all (wrong type, content gone) are settled by core during
+   a steady 5 s poll (an interval, not reset by traffic). A `faces` task is
+   claimed only for a model the worker announced, a `thumbnails` task only
+   for content of a type it announced (or of a type no worker announces any
+   more, to settle it — *Implementation: thumbnails* item 5). Tasks that need
+   no worker after all (wrong type, content gone) are settled by core during
    assignment.
 3. **Data over separate HTTP requests** with the same token, so a large
    original never blocks the control channel: `GET
@@ -195,7 +202,8 @@ keyword extraction.
    separately and may renew the lease while the result is in flight.
 4. **Liveness = the connection + `last_seen_at`.** A connected worker
    refreshes `worker.last_seen_at` every 30 s and at disconnect; its hello's
-   kinds are stored in `worker.ops`. The worker likewise treats 90 s without
+   kinds are stored in `worker.ops`, the content types its `thumbnails` op
+   announced in `worker.thumbnail_types`. The worker likewise treats 90 s without
    a frame from core as a dead connection and reconnects. When the
    connection ends — closed, broken, silent, replaced by a newer connection
    of the same worker, or revoked — core returns all its leases to the queue
@@ -234,8 +242,9 @@ keyword extraction.
    metadata with coordinates queues a core `geocode` task (the API key stays
    in core) — for core's own runs too.
 6. **Worker tokens** (decision 7): table `worker(id, name unique, token_hash
-   unique, created_at, last_seen_at, created_by, ops)` (migration
-   `m20261228_000002_worker`, which also adds `task.worker_id`), `bbwrk_` +
+   unique, created_at, last_seen_at, created_by, ops, thumbnail_types)`
+   (migration `m20261228_000002_worker`, which also adds `task.worker_id`;
+   `thumbnail_types` from `m20261231_000012_worker_thumbnail_types`), `bbwrk_` +
    32 random bytes stored as the ADR 0009 keyed hash like app passwords
    (ADR 0014). The `Auth` extractor rejects a worker token everywhere;
    `/api/worker/…` accepts nothing else. Managed by admins (session only) at
@@ -287,29 +296,40 @@ Decision 8 with the decision-4 rule (worker offline → wait, icons meanwhile).
    worker (no grace-window fallback). It is queued with `metadata` by
    `queue::enqueue_content` (the write path, copy, the re-hash of a
    scan/inotify change) for content whose **detected content type** —
-   `storage::detect(name, header)`, stored in `entry.content_type` at write
-   time (ADR 0011) — is one of `api::THUMBNAIL_TYPES`: JPEG, PNG, WebP, GIF
-   (first frame), TIFF, BMP; deduplicated per hash like every content kind.
-   Magic bytes decide the format family and the extension only refines
+   `storage::detect(name, header, size)`, stored in `entry.content_type` at
+   write time (ADR 0011) — the workers announced (item 5); deduplicated per
+   hash like every content kind. Magic bytes decide the format family and
+   the extension only refines
    within it (a JPEG named `.txt` is a JPEG; a TIFF header named
    `.nef`/`.dng`/… is that camera RAW, else a TIFF; ISO-BMFF goes by its
    `ftyp` brand, so a HEIC named `.mp4` is HEIC, an unknown brand takes an
    ISO-BMFF extension or an audio/video/image one without a signature of its
-   own); the name-only display hint readers show for a file never read
-   (ADR 0011, `display_type`) is never stored and never queues a task; only
-   bytes recognising nothing leave the type to the extension, and only to
-   one without a signature of its own (text, JSON, SVG, …) — a text named
-   `.jpg` or an empty `.nef` is `application/octet-stream`, since every
-   format `detect` knows starts with its magic bytes. HEIC, RAW, video, PDF
-   and other content get no image thumbnail task (an icon; audio cover art:
-   *Audio tags and video probe* item 5). A rename that changes the extension
-   re-detects the type from the file's bytes and queues by the new one.
-   Assignment re-runs `detect` on the bytes and name of the entries holding
-   the hash, preferring one whose type is one of the six (one hash may be
-   `x.tif` and `x.nef`), and settles the task only when none is. The name
-   never contradicts the bytes.
-2. **Rendering** (`worker/src/ops/thumbnails.rs`): the `image` crate (those
-   six decoders only) and lossy WebP through libwebp (`webp` crate, built
+   own). Two text-borne formats are told by their content (`content_type/
+   sniff.rs`, header of 512 bytes): **SVG** when, after an optional BOM,
+   whitespace, XML declaration, processing instructions, comments and
+   DOCTYPE, the first element is `<svg` — whatever the name; a prolog
+   running past the header leaves the `.svg` name to decide, a prolog the
+   whole file ends in or another first element is no SVG; **STL**
+   (`model/stl`) as an ASCII solid (`solid` followed within the header by
+   `facet normal` or `endsolid` — whatever the name —, or `solid` alone
+   under a `.stl` name) or, under a `.stl` name, a binary mesh, which has no
+   signature: exactly `84 + 50 n` bytes for the triangle count `n` (u32 LE at
+   offset 80). The name-only display hint readers show for a file never
+   read (ADR 0011, `display_type`) is never stored and never queues a task;
+   only bytes recognising nothing leave the type to the extension, and only
+   to one without a signature of its own (text, JSON, source, …) — a text
+   named `.jpg`, an empty `.nef`, a `.svg` without SVG markup or a `.stl`
+   that is neither kind of mesh is `application/octet-stream`. Content of a
+   type no worker announced (HEIC, RAW, video, PDF, STL today) gets no
+   thumbnail task — an icon. A rename that changes the extension re-detects
+   the type from the file's bytes and queues by the new one. Assignment
+   re-runs `detect` on the bytes and name of the entries holding the hash,
+   preferring one whose type the worker announced (one hash may be `x.tif`
+   and `x.nef`), and settles the task only when none is. The name never
+   contradicts the bytes.
+2. **Rendering** (`worker/src/ops/thumbnails.rs`): the `image` crate (six
+   decoders only: JPEG, PNG, WebP, GIF — first frame —, TIFF, BMP), SVG
+   (item 6) and lossy WebP through libwebp (`webp` crate, built
    from bundled C sources and linked statically — no system library, the
    musl release builds it). Sizes `mini` 128, `small` 384, `large` 1280 px
    on the long edge (`api::THUMBNAIL_SIZES`), aspect kept, EXIF orientation
@@ -350,17 +370,103 @@ Decision 8 with the decision-4 rule (worker offline → wait, icons meanwhile).
    Lucide SVGs (ISC) in `frontend/public/icons/`, embedded on their own and
    served at `/icons/{category}.svg`; the HTML/Kodi index shows the mini
    thumbnail or the icon per row (`web::icons::category`; the SPA has the
-   twin mapping).
+   twin mapping; `model/*` is the 3D-model category, Lucide `box`; an SVG
+   without a thumbnail shows the image icon).
+5. **Which content gets thumbnails — announced by the workers.** Core keeps
+   no thumbnailable list shared with the worker: the `thumbnails` op
+   announces the content types it renders in its hello (`content_types`,
+   per op; exact `type/subtype` or a whole `type/*`, lower case, at most 64
+   — `api::is_type_pattern`; a malformed one refuses the hello). The worker
+   today announces `image/jpeg`, `image/png`, `image/webp`, `image/gif`,
+   `image/tiff`, `image/bmp`, `image/svg+xml` and `audio/*` (cover art;
+   `ops::thumbnails::RENDERED_TYPES`). Core stores each worker's
+   announcement in `worker.thumbnail_types` at every hello, so the rule
+   holds while no worker is connected (`job::thumbnail_types`):
+   - The **effective set** is the union of `thumbnail_types` over every
+     worker row (revoking a worker deletes its row, and its types stop
+     counting); while no worker has announced any type it is the fallback
+     `thumbnail_types::DEFAULT_TYPES` — the six raster types and `audio/*`,
+     what a worker rendered before types were announced.
+   - Core queues `thumbnails` (`queue::enqueue_thumbnails`) for content whose
+     detected type the effective set covers — a playlist never (text, no
+     media; `api::is_playlist`).
+   - A connection claims a `thumbnails` task only when an entry holding the
+     content has a type the worker itself announced, so a worker that does
+     not render SVG never takes an SVG's task — or when no type of the
+     effective set covers the content any more (a rename re-typed it): the
+     assignment then settles it unrendered instead of leaving it queued for
+     nobody.
+   - A hello announcing a pattern the effective set did not cover (an exact
+     type no pattern matched, a `type/*` not announced as such) queues the
+     core task `thumbnails_backfill` for it (params key = the pattern,
+     re-armed each time it is new again): core's runner queues `thumbnails`
+     for every referenced content of that type that has none (playlists
+     excepted; `job::backfill::enqueue_missing`), unless no worker
+     announces the pattern any more by then.
+   The protocol is v3 for the announcement; `faces` and `analyze` keep
+   their own fixed set, the raster types the worker decodes
+   (`api::RASTER_TYPES`).
+6. **SVG** (`worker/src/ops/thumbnails/svg.rs`): rasterised with
+   `resvg`/`usvg` 0.51 — pure Rust, worker only (core does not link it),
+   built without default features: no `text` (no fonts are bundled or
+   loaded — **text is not drawn**), no `raster-images`, no `svgz`, no system
+   fonts. Sandbox: every `<image>`/`<feImage>` href — a file path, a URL or
+   a `data:` URL — resolves to nothing (custom resolvers; usvg's default
+   would read local files), external XML entities stay unresolved, `usvg`
+   follows only in-document `#id` references and fetches no CSS; nothing
+   leaves the process. Limits: at most 8 MiB of UTF-8 markup (checked
+   before the content is fetched), 100 000 XML nodes, nesting 64 deep
+   (`<use>` levels included), 100 000 nodes once `<use>` is expanded —
+   checked on the XML before `usvg` copies anything, so a `<use>` bomb never
+   expands — and 100 000 nodes once patterns, clip paths, masks and filter
+   images are counted per use (on the converted tree, so CSS-applied paints
+   count too), and 15 s of render time: the drawing is rendered node by
+   node on a thread of its own (64 MiB stack) with the deadline checked
+   between the top-level nodes, and the op stops waiting after the budget
+   (the abandoned render stops at its next check). The canvas is the
+   thumbnail: the drawing is scaled so its long edge is the `large` size
+   (1280 px, vector art is drawn at that size whatever it declares, a huge
+   declared canvas costs nothing more), then the smaller sizes are
+   downscaled from it like any image. Markup that does not parse or
+   declares no usable size is `none: true`; a file over a limit fails
+   permanently (`task.last_error` says which), like an image over the pixel
+   limit.
 
 Validated by: `worker/src/ops/thumbnails/tests.rs` (fit maths, every
 size WebP at its long edge, no upscale, EXIF orientation, every format,
 alpha, pixel limit fails permanently, garbage and truncated images yield
-no thumbnails), `src/storage/content_type/tests.rs` (`detect`: specific
+no thumbnails; an SVG rasterised into every size, over the size limit a
+permanent failure, broken markup none; the op announces its types),
+`worker/src/ops/thumbnails/svg/tests.rs` (scaled to the long edge with its
+aspect, a 24 px icon drawn large, a huge declared canvas drawn at the
+thumbnail size; nothing outside the file loaded — a local file, a URL, a
+`file:` URL and a data URL in `<image>` and `<feImage>` draw nothing,
+while usvg's default resolvers would draw the local file —; text not
+drawn; deep nesting, a `<use>` bomb, nested patterns and too many XML nodes
+refused as limits; undrawable markup none; a render past its deadline or
+cancelled stops; node-by-node drawing equals `resvg::render`),
+`worker/src/api/tests.rs` (type patterns, the hello's `content_types`),
+`worker/src/client/tests.rs` (the hello announces the thumbnail types),
+`src/job/thumbnail_types/tests.rs` (coverage incl. `type/*` and
+playlists, the default, `LIKE` escaping, what counts as newly announced),
+`src/web/worker/ws/tests.rs` (types only with the `thumbnails` op, sorted
+and deduplicated; malformed or too many refuse the hello),
+`src/storage/content_type/sniff/tests.rs` (SVG by markup over any name, a
+long prolog left to the name, no SVG without the markup; ASCII STL by its
+keywords or the name, binary STL by name and size, magic bytes still
+winning), `tests/integration/thumbnail_types_integration.rs` (the
+announcement stored; only the newly covered type backfilled, then queued
+on write, STL not; the worker assigned only its types; an announcement
+seen again backfills nothing; an offline worker's types still queue; a
+worker never assigned a type it did not announce, the announcing one gets
+it; a revoked worker's types stop counting),
+`src/storage/content_type/tests.rs` (`detect`: specific
 signatures over any name, weak signatures, TIFF → RAW by bytes then name,
 ISO-BMFF brands over the name, an unknown brand taking only a
 signatureless media extension, ZIP/OLE/RIFF/EBML/ID3 families, BigTIFF and
-RIFX/RF64, a name-only fallback that never claims a signed format, empty
-file; `display_type`: the stored type first, else the name hint),
+RIFX/RF64, a name-only fallback that never claims a signed or sniffed
+format, empty file; `display_type`: the stored type first, else the name
+hint),
 `worker/src/api.rs` and `worker/src/http.rs` (the multipart framing),
 `src/web/worker/thumbnails.rs` (missing/duplicate/unknown size, non-WebP
 part, oversized part 413, a body that fails to stream is a retryable 500),
@@ -372,8 +478,9 @@ and keeps the row and placed files of a re-store), `src/storage/gc.rs`
 (thumbnails never claimable by core), `src/web/worker/data.rs` (the "no
 thumbnails" result), `src/web/index.rs`
 (`rows_show_the_mini_thumbnail_or_the_type_icon`) and
-`tests/integration/thumbnail_integration.rs` (only common images queued and
-core's runner never runs them; the public route without login, immutable
+`tests/integration/thumbnail_integration.rs` (only the default types queued
+while no worker announced any, and core's runner never runs them; a task
+re-typed to an unannounced type settled by the worker; the public route without login, immutable
 headers, 400 before any filesystem access incl. traversal, 404 when
 missing; icons; invalid or foreign results write nothing; GC removes row
 and files; a real worker renders, `has_thumbnail` flips, the index shows
@@ -390,13 +497,15 @@ extension-less TIFF a queued TIFF, a HEIC named `.mp4` HEIC, text named
 unindexed `foto.jpg` of text is listed and PROPFIND-ed with the hint
 `image/jpeg` but stored as `application/octet-stream` with no task once
 hashed; rename and copy retype and requeue; a re-hash types a file changed
-outside; a "no thumbnails" result completes the task with no row).
+outside; a "no thumbnails" result completes the task with no row; SVG and
+STL told by their content on write).
 
 ## Implementation: faces (#120)
 
 The `faces` op follows the thumbnails pattern: a worker-only kind (in
-`WORKER_KINDS`, never in `CORE_KINDS`), queued with `thumbnails` for the
-same detected image types, deduplicated per `(hash, kind, params key)` with
+`WORKER_KINDS`, never in `CORE_KINDS`), queued by `queue::enqueue_thumbnails`
+for the raster image types the worker decodes (`api::RASTER_TYPES`),
+deduplicated per `(hash, kind, params key)` with
 the embedding model identity as the key (ADR 0020 decision 3). The hello's
 `models` field announces the face models a worker serves (`{"faces":
 ["sface/2021dec", …]}`); core claims a `faces` task for a connection only
@@ -415,10 +524,10 @@ ADR 0020 "Implementation (#120)".
 
 1. **One worker-only kind, `analyze`**, returning colours *and* keywords
    (`api::KIND_ANALYZE`): in `WORKER_KINDS`, never in `CORE_KINDS`, queued
-   with `thumbnails` (`queue::enqueue_thumbnails`, so also by the per-file
-   `force` re-run) for the same detected image types — JPEG, PNG, WebP,
-   GIF, TIFF, BMP — and assigned like them (`is_thumbnailable`). Every
-   worker build announces it.
+   by `queue::enqueue_thumbnails` (so also by the per-file `force` re-run)
+   for the raster image types the worker decodes — JPEG, PNG, WebP, GIF,
+   TIFF, BMP (`api::RASTER_TYPES`) — and assigned for those
+   (`is_raster_image`). Every worker build announces it.
 2. **Colours** (`worker/src/ops/analyze/colors.rs`): the image (EXIF
    orientation applied, the `THUMBNAIL_MAX_PIXELS` limit) reduced to 64 px
    on its long edge, every opaque pixel named by its nearest colour of a
@@ -574,7 +683,7 @@ For the UPnP/DLNA Music and Movies libraries (ADR 0022).
    audio and video content (`api::is_media`: `audio/*`, `video/*` as
    `storage::detect` stores them, playlists excepted — `api::PLAYLIST_TYPES`,
    `.m3u`/`.pls`/… typed by extension, are text, no media; also out of the
-   backfill and the cover-art `thumbnails`), and assigned for those types
+   backfill and from `thumbnails`), and assigned for those types
    only (`web/worker/assign.rs`).
 2. **Shared extraction** (`byteburrow_worker::media`, in the light `api`
    feature like `exif`, so core's fallback and the worker produce the same
@@ -616,16 +725,17 @@ For the UPnP/DLNA Music and Movies libraries (ADR 0022).
    `duration_ms`, `width`, `height`, `recorded_at`; index `recorded_at`) —
    migration `m20261230_000011_dlna_media`. Both are garbage-collected with
    the content (`storage::gc`).
-5. **Cover art as the audio's thumbnails**: an audio file also gets a
-   `thumbnails` task (worker-only). For audio content the `thumbnails` op
+5. **Cover art as the audio's thumbnails**: the worker announces `audio/*`
+   among its thumbnail types (*Implementation: thumbnails* item 5), so an
+   audio file also gets a `thumbnails` task (worker-only). For audio
+   content the `thumbnails` op
    renders the embedded picture (the front cover, else the first) through
    the same decoder and WebP renditions as an image, stored as the
    thumbnails of the audio hash (`thumbnail` row, public route); no picture
    is `none: true`. Core never decodes the picture, so the fallback only
-   records `has_cover`. This is why the protocol is **v2**
-   (`api::PROTOCOL_VERSION`): a worker that decoded audio as an image would
-   report `none: true` and mark the cover art done without thumbnails. The
-   tags read keeps the pictures in memory for `has_cover` (lofty 0.26
+   records `has_cover`. Only a worker announcing audio types takes such a
+   task, so one that would decode audio as an image (and report `none:
+   true`) never sees it. The tags read keeps the pictures in memory for `has_cover` (lofty 0.26
    cannot tell a picture is there without reading it —
    `read_cover_art(false)` drops the frames, and its global allocation limit
    would fail the whole parse); it is transient, one task at a time on the
@@ -634,7 +744,8 @@ For the UPnP/DLNA Music and Movies libraries (ADR 0022).
    `serve` start (`queue::enqueue_backfill`, like `analyze_backfill`; both
    share `job::backfill::enqueue_missing`), queues `audio_meta` for every
    referenced audio or video hash that has none, and `thumbnails` (the
-   embedded cover art) for every audio hash that has none.
+   embedded cover art) for every audio hash of a type the effective
+   thumbnail set covers that has none.
 
 Validated by: `worker/src/api/audio_meta.rs` (text cleaning, validation,
 media types), `worker/src/media/tests.rs` and `worker/src/media/reader.rs`
@@ -667,6 +778,9 @@ the naming conventions).
 - Processing is eventually consistent; a powered-off PC means no new
   thumbnails, faces or colours/keywords until it returns (EXIF and audio
   tags fall back to core).
+- A new thumbnail renderer needs no core release: the worker announces the
+  type, core queues and backfills it. Core cannot tell a worker that
+  announces a type it renders badly; the type list is the worker's word.
 - Adding an op means a worker module + rebuild; runtime `.so` loading is
   given up deliberately. If third-party binary plugins are ever needed,
   that is a new ADR with a C-stable ABI.

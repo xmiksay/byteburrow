@@ -1,0 +1,148 @@
+//! Which content gets `thumbnails` (#124, ADR 0010): the types the workers'
+//! `thumbnails` op renders, as they announced them in their hello —
+//! patterns, an exact `type/subtype` or a whole `type/*` (`api::
+//! is_type_pattern`) — never a list core and worker share.
+//!
+//! - Each hello's announcement is stored in `worker.thumbnail_types`, so the
+//!   rule holds while no worker is connected. The **effective set** is the
+//!   union over every worker row (a revoked worker's row, and its types,
+//!   are gone); while no worker has announced any type it is
+//!   [`DEFAULT_TYPES`] — what a worker rendered before #124.
+//! - Core queues `thumbnails` for content whose detected type the effective
+//!   set covers, a playlist never (text naming other files, `api::
+//!   is_playlist`), and assigns a task only to a worker that announced the
+//!   content's type (`queue::claim_for_worker`, `web::worker::assign`).
+//! - A hello announcing a pattern the effective set did not cover queues a
+//!   `thumbnails_backfill` task for it (params key = the pattern, re-armed
+//!   each time it is new again): core's runner then queues `thumbnails`
+//!   for every stored content of that type that has none.
+
+use byteburrow_worker::api::{is_playlist, type_matches};
+use sea_orm::{ConnectionTrait, DatabaseConnection, DbBackend, DbErr, FromQueryResult, Statement};
+use serde_json::json;
+
+use super::queue::{self, OnExisting};
+
+/// The effective set while no worker announced a type: the raster formats
+/// and audio cover art the worker rendered before #124.
+pub const DEFAULT_TYPES: [&str; 7] = [
+    "image/jpeg",
+    "image/png",
+    "image/webp",
+    "image/gif",
+    "image/tiff",
+    "image/bmp",
+    "audio/*",
+];
+
+/// The effective set: every worker's announced patterns, or
+/// [`DEFAULT_TYPES`] while none announced any.
+pub async fn effective<C: ConnectionTrait>(db: &C) -> Result<Vec<String>, DbErr> {
+    #[derive(FromQueryResult)]
+    struct Pattern {
+        pattern: String,
+    }
+    let rows = Pattern::find_by_statement(Statement::from_string(
+        DbBackend::Postgres,
+        "SELECT DISTINCT unnest(thumbnail_types) AS pattern FROM worker ORDER BY 1",
+    ))
+    .all(db)
+    .await?;
+    Ok(match rows.is_empty() {
+        true => DEFAULT_TYPES.iter().map(|t| t.to_string()).collect(),
+        false => rows.into_iter().map(|r| r.pattern).collect(),
+    })
+}
+
+/// Whether `patterns` cover content of `content_type`.
+pub fn covers(patterns: &[String], content_type: &str) -> bool {
+    !is_playlist(content_type) && patterns.iter().any(|p| type_matches(p, content_type))
+}
+
+/// Whether content of `content_type` gets `thumbnails` now.
+pub async fn wanted<C: ConnectionTrait>(db: &C, content_type: &str) -> Result<bool, DbErr> {
+    Ok(covers(&effective(db).await?, content_type))
+}
+
+/// The SQL `LIKE` pattern matching what `pattern` covers (`audio/*` →
+/// `audio/%`; `_`, `%` and `\` taken literally).
+pub fn like_pattern(pattern: &str) -> String {
+    let (exact, whole) = match pattern.strip_suffix("/*") {
+        Some(kind) => (kind, true),
+        None => (pattern, false),
+    };
+    let mut out = String::with_capacity(pattern.len() + 2);
+    for c in exact.chars() {
+        if matches!(c, '\\' | '%' | '_') {
+            out.push('\\');
+        }
+        out.push(c);
+    }
+    if whole {
+        out.push_str("/%");
+    }
+    out
+}
+
+/// The patterns of `announced` that `before` (the effective set before the
+/// hello) did not cover: an exact type no pattern matched, a `type/*` not
+/// announced as such.
+pub fn newly_announced(before: &[String], announced: &[String]) -> Vec<String> {
+    announced
+        .iter()
+        .filter(|p| match p.ends_with("/*") {
+            true => !before.contains(p),
+            false => !before.iter().any(|b| type_matches(b, p)),
+        })
+        .cloned()
+        .collect()
+}
+
+/// Record a hello's announcement and queue a backfill for each pattern the
+/// effective set did not cover before. Returns the new patterns.
+pub async fn announce(
+    db: &DatabaseConnection,
+    worker_id: uuid::Uuid,
+    kinds: &[&str],
+    announced: &[String],
+) -> anyhow::Result<Vec<String>> {
+    let before = effective(db).await?;
+    crate::auth::worker::announce(db, worker_id, kinds, announced).await?;
+    let new = newly_announced(&before, announced);
+    for pattern in &new {
+        queue::enqueue(
+            db,
+            &[],
+            queue::KIND_THUMBNAILS_BACKFILL,
+            json!({}),
+            pattern,
+            OnExisting::Rearm,
+        )
+        .await?;
+    }
+    if !new.is_empty() {
+        queue::wake();
+    }
+    Ok(new)
+}
+
+/// The `thumbnails_backfill` task of `pattern`: queue `thumbnails` for
+/// every referenced content of a type it covers that has none — unless no
+/// worker announces it any more. Returns how many hashes were visited.
+pub async fn backfill(db: &DatabaseConnection, pattern: &str) -> anyhow::Result<usize> {
+    let current = effective(db).await?;
+    if !newly_announced(&current, &[pattern.to_string()]).is_empty() {
+        tracing::info!(
+            pattern,
+            "No worker announces the type any more; no backfill"
+        );
+        return Ok(0);
+    }
+    let like = [like_pattern(pattern)];
+    let like: Vec<&str> = like.iter().map(String::as_str).collect();
+    let playlists = byteburrow_worker::api::PLAYLIST_TYPES;
+    super::backfill::enqueue_missing(db, queue::KIND_THUMBNAILS, &like, &playlists).await
+}
+
+#[cfg(test)]
+mod tests;

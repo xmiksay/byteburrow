@@ -12,6 +12,7 @@ mod m20261229_000008_meta_keywords_fts;
 mod m20261229_000009_ftp_drop;
 mod m20261230_000010_storage_s3;
 mod m20261230_000011_dlna_media;
+mod m20261231_000012_worker_thumbnail_types;
 
 pub struct Migrator;
 
@@ -30,6 +31,7 @@ impl MigratorTrait for Migrator {
             Box::new(m20261229_000009_ftp_drop::Migration),
             Box::new(m20261230_000010_storage_s3::Migration),
             Box::new(m20261230_000011_dlna_media::Migration),
+            Box::new(m20261231_000012_worker_thumbnail_types::Migration),
         ]
     }
 }

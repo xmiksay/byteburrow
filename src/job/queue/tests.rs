@@ -53,6 +53,7 @@ fn core_defers_only_the_worker_kinds_a_live_worker_serves() {
         KIND_FACE_BACKFILL,
         KIND_ANALYZE_BACKFILL,
         KIND_AUDIO_META_BACKFILL,
+        KIND_THUMBNAILS_BACKFILL,
         KIND_GEOCODE,
     ] {
         assert!(deferred.contains(&kind), "{kind} always stays in core");

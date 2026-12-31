@@ -39,7 +39,7 @@ pub(super) async fn content_handler(
         .await?
         .ok_or_else(|| not_found("Task", id))?;
     // Every entry of the hash holds the same bytes: any readable one.
-    match metadata::locate(&state.db, &task.hash, |_| true)
+    match metadata::locate(&state.db, &task.hash, &|_| true)
         .await
         .map_err(|e| internal(format!("locating task content: {e:#}")))?
     {
@@ -222,11 +222,11 @@ mod tests {
 
     #[test]
     fn results_need_the_current_version_and_a_known_kind() {
-        assert!(parse_result(br#"{"v":2,"kind":"metadata","latitude":1.0}"#).is_ok());
-        assert!(parse_result(br#"{"v":1,"kind":"metadata"}"#).is_err());
-        assert!(parse_result(br#"{"v":2,"kind":"thumbnails"}"#).is_err());
+        assert!(parse_result(br#"{"v":3,"kind":"metadata","latitude":1.0}"#).is_ok());
+        assert!(parse_result(br#"{"v":2,"kind":"metadata"}"#).is_err());
+        assert!(parse_result(br#"{"v":3,"kind":"thumbnails"}"#).is_err());
         assert_eq!(
-            parse_result(br#"{"v":2,"kind":"thumbnails","none":true}"#).ok(),
+            parse_result(br#"{"v":3,"kind":"thumbnails","none":true}"#).ok(),
             Some(TaskResult::Thumbnails { none: true })
         );
         assert!(parse_result(b"not json").is_err());

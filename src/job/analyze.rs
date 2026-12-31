@@ -6,17 +6,17 @@
 //!
 //! [`backfill`] queues `analyze` for the images stored before it existed.
 
-use byteburrow_worker::api::{AnalyzeResult, COLORS_CUSTOM_KEY, THUMBNAIL_TYPES};
+use byteburrow_worker::api::{AnalyzeResult, COLORS_CUSTOM_KEY, RASTER_TYPES};
 use sea_orm::{ConnectionTrait, DatabaseConnection, DbBackend, Statement, TransactionTrait, Value};
 use uuid::Uuid;
 
 use super::queue;
 
-/// Queue `analyze` for every referenced image (the thumbnail types) that
+/// Queue `analyze` for every referenced raster image (`RASTER_TYPES`) that
 /// has no `analyze` task; returns how many hashes were visited. Like the
 /// face backfill (`face::backfill`).
 pub async fn backfill(db: &DatabaseConnection) -> anyhow::Result<usize> {
-    super::backfill::enqueue_missing(db, queue::KIND_ANALYZE, &THUMBNAIL_TYPES, &[]).await
+    super::backfill::enqueue_missing(db, queue::KIND_ANALYZE, &RASTER_TYPES, &[]).await
 }
 
 /// Store `result` for `hash` and complete the task `leased` (task id,

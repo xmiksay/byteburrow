@@ -41,7 +41,7 @@ pub(crate) enum Source {
 pub(crate) async fn locate(
     db: &DatabaseConnection,
     hash: &[u8],
-    wanted: fn(&str) -> bool,
+    wanted: &(dyn Fn(&str) -> bool + Sync),
 ) -> anyhow::Result<Source> {
     let entries = entry::Entity::find()
         .filter(entry::Column::Hash.eq(hash.to_vec()))
@@ -98,7 +98,7 @@ pub(crate) fn stale(hash: &[u8]) -> anyhow::Error {
 /// content `hash`, stored by [`store`]. Non-images and unreferenced content
 /// are a no-op; with no matching entry the task fails transiently.
 pub(super) async fn extract_metadata(db: &DatabaseConnection, hash: &[u8]) -> anyhow::Result<()> {
-    match locate(db, hash, is_image).await? {
+    match locate(db, hash, &is_image).await? {
         Source::Gone => Ok(()),
         Source::Stale => Err(stale(hash)),
         Source::File {

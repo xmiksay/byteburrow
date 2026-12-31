@@ -1,0 +1,219 @@
+use std::fmt::Write as _;
+use std::sync::atomic::AtomicBool;
+use std::time::Instant;
+
+use super::*;
+
+fn far() -> Instant {
+    Instant::now() + Duration::from_secs(60)
+}
+
+/// `svg` rendered with a 1280 px long edge (a limit error panics).
+fn draw(svg: &str) -> Option<RgbaImage> {
+    rasterize(svg.as_bytes().to_vec(), 1280)
+        .expect("no limit hit")
+        .map(|image| image.to_rgba8())
+}
+
+fn refused(svg: &str) -> OpError {
+    rasterize(svg.as_bytes().to_vec(), 1280).expect_err("over a limit")
+}
+
+fn blank(image: &RgbaImage) -> bool {
+    image.pixels().all(|p| p.0[3] == 0)
+}
+
+#[test]
+fn a_drawing_is_scaled_to_the_long_edge_with_its_aspect() {
+    let image = draw(
+        r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 100">
+             <rect width="200" height="100" fill="#ff0000"/></svg>"##,
+    )
+    .expect("an image");
+    assert_eq!(image.dimensions(), (1280, 640));
+    assert_eq!(image.get_pixel(640, 320).0, [255, 0, 0, 255]);
+
+    // A 24 px icon is vector art: drawn at the thumbnail size too.
+    let icon = draw(r#"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="12"/>"#)
+        .expect("an image");
+    assert_eq!(icon.dimensions(), (1280, 640));
+}
+
+#[test]
+fn a_huge_declared_canvas_is_drawn_at_the_thumbnail_size() {
+    let started = Instant::now();
+    let image = draw(
+        r##"<svg xmlns="http://www.w3.org/2000/svg" width="900000000" height="1">
+             <rect width="900000000" height="1" fill="#00ff00"/></svg>"##,
+    )
+    .expect("an image");
+    assert_eq!(image.dimensions(), (1280, 1));
+    assert!(started.elapsed() < Duration::from_secs(5));
+}
+
+#[test]
+fn nothing_outside_the_file_is_loaded() {
+    let icon = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../frontend/public/icons/file.svg"
+    );
+    let mut png = std::io::Cursor::new(Vec::new());
+    DynamicImage::ImageRgba8(RgbaImage::from_pixel(4, 4, image::Rgba([0, 0, 255, 255])))
+        .write_to(&mut png, image::ImageFormat::Png)
+        .expect("png");
+    use base64::Engine as _;
+    let data_url = format!(
+        "data:image/png;base64,{}",
+        base64::engine::general_purpose::STANDARD.encode(png.into_inner())
+    );
+    for href in [
+        icon,
+        "http://127.0.0.1:9/x.png",
+        "file:///etc/passwd",
+        &data_url,
+    ] {
+        let svg = format!(
+            r#"<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink"
+                    viewBox="0 0 10 10">
+                 <image xlink:href="{href}" width="10" height="10"/>
+                 <filter id="f"><feImage href="{href}"/></filter>
+                 <rect width="10" height="10" filter="url(#f)"/></svg>"#
+        );
+        assert!(blank(&draw(&svg).expect("an image")), "{href} was drawn");
+    }
+
+    // The same markup does draw the local file with usvg's default
+    // resolvers: the sandbox, not a broken test, keeps it out.
+    let svg = format!(
+        r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24">
+             <image href="{icon}" width="24" height="24"/></svg>"#
+    );
+    let tree =
+        Tree::from_str(&svg, &usvg::Options::default(), &Resolvers::default()).expect("parse");
+    let mut pixmap = Pixmap::new(96, 96).expect("pixmap");
+    resvg::render(&tree, Transform::from_scale(4.0, 4.0), &mut pixmap.as_mut());
+    assert!(pixmap.pixels().iter().any(|p| p.alpha() > 0));
+}
+
+#[test]
+fn text_is_not_drawn() {
+    let image = draw(
+        r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 20">
+             <text x="0" y="15" font-size="20" fill="black">Hello</text></svg>"#,
+    )
+    .expect("an image");
+    assert!(blank(&image));
+}
+
+#[test]
+fn deep_nesting_is_refused() {
+    let depth = MAX_DEPTH as usize + 10;
+    let svg = format!(
+        r#"<svg xmlns="http://www.w3.org/2000/svg" width="1" height="1">{}<rect/>{}</svg>"#,
+        "<g>".repeat(depth),
+        "</g>".repeat(depth)
+    );
+    let err = refused(&svg);
+    assert!(!err.retryable && err.message.contains("nested"), "{err}");
+}
+
+#[test]
+fn a_use_bomb_is_refused_before_it_expands() {
+    // Each level uses the one below ten times: 10^8 nodes expanded.
+    let mut svg = String::from(
+        r#"<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink"
+                width="10" height="10"><defs><rect id="l0" width="1" height="1"/>"#,
+    );
+    for level in 1..=8 {
+        write!(svg, r#"<g id="l{level}">"#).expect("write");
+        for _ in 0..10 {
+            write!(svg, r##"<use xlink:href="#l{}"/>"##, level - 1).expect("write");
+        }
+        svg.push_str("</g>");
+    }
+    svg.push_str(r##"</defs><use xlink:href="#l8"/></svg>"##);
+    let started = Instant::now();
+    let err = refused(&svg);
+    assert!(err.message.contains("<use>"), "{err}");
+    assert!(started.elapsed() < Duration::from_secs(5));
+}
+
+#[test]
+fn nested_patterns_count_per_use() {
+    // Each pattern fills ten rectangles with the one below: 10^7 draws.
+    let mut svg = String::from(
+        r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10"><defs>
+           <pattern id="p0" width="1" height="1"><rect width="1" height="1"/></pattern>"#,
+    );
+    for level in 1..=7 {
+        write!(svg, r#"<pattern id="p{level}" width="1" height="1">"#).expect("write");
+        for _ in 0..10 {
+            write!(
+                svg,
+                r#"<rect width="1" height="1" fill="url(#p{})"/>"#,
+                level - 1
+            )
+            .expect("write");
+        }
+        svg.push_str("</pattern>");
+    }
+    svg.push_str(r#"</defs><rect width="10" height="10" fill="url(#p7)"/></svg>"#);
+    let err = refused(&svg);
+    assert!(err.message.contains("rendered nodes"), "{err}");
+}
+
+#[test]
+fn too_many_xml_nodes_are_refused() {
+    let svg = format!(
+        r#"<svg xmlns="http://www.w3.org/2000/svg" width="1" height="1">{}</svg>"#,
+        "<rect/>".repeat(MAX_XML_NODES as usize)
+    );
+    let err = refused(&svg);
+    assert!(err.message.contains("XML nodes"), "{err}");
+}
+
+#[test]
+fn markup_that_is_no_drawable_svg_has_no_thumbnail() {
+    for data in [
+        &b"\xFF\xFEnot utf-8"[..],
+        b"<svg xmlns=\"http://www.w3.org/2000/svg\"",
+        b"<html/>",
+        b"<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"0\" height=\"0\"/>",
+    ] {
+        let out = rasterize(data.to_vec(), 1280).expect("no failure");
+        assert!(out.is_none(), "{:?}", String::from_utf8_lossy(data));
+    }
+}
+
+#[test]
+fn a_render_past_its_deadline_or_cancelled_stops() {
+    let svg = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 2 1">
+                   <rect width="1" height="1" fill="#000"/></svg>"##;
+    let past = Instant::now() - Duration::from_secs(1);
+    let err = render(svg, 64, past, &AtomicBool::new(false)).expect_err("too late");
+    assert!(!err.retryable && err.message.contains("within"), "{err}");
+    let err = render(svg, 64, far(), &AtomicBool::new(true)).expect_err("cancelled");
+    assert!(err.message.contains("within"), "{err}");
+}
+
+#[test]
+fn node_by_node_drawing_matches_resvgs_own() {
+    let svg = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="-5 -5 40 30">
+        <rect x="2" y="3" width="10" height="5" fill="#123456"/>
+        <g transform="translate(10 4) rotate(20)" opacity="0.5">
+          <circle cx="5" cy="5" r="4" fill="#ff8800"/></g>
+        <path d="M0 20 L30 25 L15 5 Z" fill="none" stroke="#00aa00" stroke-width="2"/>
+      </svg>"##;
+    let ours = render(svg.as_bytes(), 400, far(), &AtomicBool::new(false))
+        .expect("render")
+        .expect("an image")
+        .to_rgba8();
+    let tree = parse(svg.as_bytes()).expect("parse").expect("a tree");
+    let mut pixmap = Pixmap::new(400, 300).expect("pixmap");
+    resvg::render(
+        &tree,
+        Transform::from_scale(10.0, 10.0),
+        &mut pixmap.as_mut(),
+    );
+    assert_eq!(ours.into_raw(), pixmap.take_demultiplied());
+}

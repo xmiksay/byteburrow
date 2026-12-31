@@ -38,6 +38,10 @@ pub const KIND_ANALYZE_BACKFILL: &str = "analyze_backfill";
 /// Queue `audio_meta` for every stored audio/video file that has none
 /// (#99); `hash` empty, queued once.
 pub const KIND_AUDIO_META_BACKFILL: &str = "audio_meta_backfill";
+/// Queue `thumbnails` for every stored content of a type a worker newly
+/// announced (#124, `job::thumbnail_types`); `hash` empty, keyed by the
+/// type pattern.
+pub const KIND_THUMBNAILS_BACKFILL: &str = "thumbnails_backfill";
 
 /// Reverse-geocode one photo's EXIF coordinates (per content hash). Queued
 /// whenever metadata with coordinates is stored; always core's (the API key
@@ -66,11 +70,12 @@ pub const KIND_AUDIO_META: &str = byteburrow_worker::api::KIND_AUDIO_META;
 /// The kinds core executes itself. `metadata` and `audio_meta` are also
 /// worker kinds: the runner leaves them to workers while one serving them
 /// is alive ([`claimable_core_kinds`]).
-pub const CORE_KINDS: [&str; 9] = [
+pub const CORE_KINDS: [&str; 10] = [
     KIND_HASH,
     KIND_METADATA,
     KIND_AUDIO_META,
     KIND_AUDIO_META_BACKFILL,
+    KIND_THUMBNAILS_BACKFILL,
     KIND_FACE_REMATCH,
     KIND_FACE_CLUSTER,
     KIND_FACE_BACKFILL,
@@ -251,15 +256,15 @@ pub async fn enqueue_content<C: ConnectionTrait>(
 }
 
 /// Queue the per-type work for `hash` of the detected `content_type`:
-/// `thumbnails`, `analyze` and `faces` for every queued embedding model
-/// (`face::queued_models`) when it is an image the worker decodes
-/// ([`is_thumbnailable`]); `audio_meta` for audio and video ([`is_media`])
-/// and `thumbnails` (its cover art) for audio. `true` when `thumbnails`
-/// were queued. Like [`enqueue_content`], call it in the transaction that
-/// references `hash` — also when a rename re-detects the type of existing
-/// content.
+/// `audio_meta` for audio and video ([`is_media`]); `thumbnails` when the
+/// workers announced the type (`job::thumbnail_types`, #124 — audio: its
+/// cover art); `analyze` and `faces` for every queued embedding model
+/// (`face::queued_models`) when it is a raster image the worker decodes
+/// ([`is_raster_image`]). `true` when `thumbnails` were queued. Like
+/// [`enqueue_content`], call it in the transaction that references `hash`
+/// — also when a rename re-detects the type of existing content.
 ///
-/// [`is_thumbnailable`]: byteburrow_worker::api::is_thumbnailable
+/// [`is_raster_image`]: byteburrow_worker::api::is_raster_image
 /// [`is_media`]: byteburrow_worker::api::is_media
 pub async fn enqueue_thumbnails<C: ConnectionTrait>(
     db: &C,
@@ -267,26 +272,27 @@ pub async fn enqueue_thumbnails<C: ConnectionTrait>(
     content_type: &str,
     on_existing: OnExisting,
 ) -> Result<bool, DbErr> {
-    use byteburrow_worker::api::{has_cover_art, is_media, is_thumbnailable};
-    if is_media(content_type) {
-        lock_hash(db, hash).await?;
-        enqueue(db, hash, KIND_AUDIO_META, json!({}), "", on_existing).await?;
-        if !has_cover_art(content_type) {
-            return Ok(false);
-        }
-        enqueue(db, hash, KIND_THUMBNAILS, json!({}), "", on_existing).await?;
-        return Ok(true);
-    }
-    if !is_thumbnailable(content_type) {
+    use byteburrow_worker::api::{is_media, is_raster_image};
+    let media = is_media(content_type);
+    let raster = is_raster_image(content_type);
+    let thumbnails = super::thumbnail_types::wanted(db, content_type).await?;
+    if !(media || raster || thumbnails) {
         return Ok(false);
     }
     lock_hash(db, hash).await?;
-    enqueue(db, hash, KIND_THUMBNAILS, json!({}), "", on_existing).await?;
-    enqueue(db, hash, KIND_ANALYZE, json!({}), "", on_existing).await?;
-    for model in crate::face::queued_models() {
-        enqueue_faces(db, hash, model, on_existing).await?;
+    if media {
+        enqueue(db, hash, KIND_AUDIO_META, json!({}), "", on_existing).await?;
     }
-    Ok(true)
+    if thumbnails {
+        enqueue(db, hash, KIND_THUMBNAILS, json!({}), "", on_existing).await?;
+    }
+    if raster {
+        enqueue(db, hash, KIND_ANALYZE, json!({}), "", on_existing).await?;
+        for model in crate::face::queued_models() {
+            enqueue_faces(db, hash, model, on_existing).await?;
+        }
+    }
+    Ok(thumbnails)
 }
 
 /// Queue the one-off backfill `kind` (`analyze_backfill`,

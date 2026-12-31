@@ -22,6 +22,10 @@ pub struct Model {
     /// The worker kinds it announced in its last hello (those core hands
     /// to workers); the runner defers only these to it.
     pub ops: Vec<String>,
+    /// The content types (patterns) its `thumbnails` op announced in its
+    /// last hello (#124); their union over every worker is what core
+    /// queues `thumbnails` for (`job::thumbnail_types`).
+    pub thumbnail_types: Vec<String>,
 }
 
 impl std::fmt::Debug for Model {
@@ -34,6 +38,7 @@ impl std::fmt::Debug for Model {
             .field("last_seen_at", &self.last_seen_at)
             .field("created_by", &self.created_by)
             .field("ops", &self.ops)
+            .field("thumbnail_types", &self.thumbnail_types)
             .finish()
     }
 }
@@ -57,6 +62,7 @@ mod tests {
             last_seen_at: None,
             created_by: None,
             ops: vec![],
+            thumbnail_types: vec![],
         };
         let out = format!("{m:?}");
         assert!(!out.contains("deadbeefsecret"));
