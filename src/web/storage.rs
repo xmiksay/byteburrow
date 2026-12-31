@@ -10,11 +10,13 @@ mod dto;
 mod lookup;
 mod maintenance;
 pub mod s3;
+mod update;
 
 pub use crud::*;
 pub use dto::*;
 pub use lookup::*;
 pub use maintenance::*;
+pub use update::*;
 
 use crate::web::entries;
 use crate::web::{ApiError, AppState, index, not_found_msg, safe_path, shares};
