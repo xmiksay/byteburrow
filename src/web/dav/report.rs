@@ -10,7 +10,7 @@ use std::sync::Arc;
 
 use crate::auth::Auth;
 use crate::entity::entry::EntryType;
-use crate::web::{ApiError, AppState, internal, require_storage_path_access};
+use crate::web::{ApiError, AppState, internal, require_storage_path_access, storage_path_access};
 use crate::xml::push_general_ref;
 use quick_xml::Reader;
 use quick_xml::events::Event;
@@ -28,8 +28,11 @@ pub struct ObjectKind {
     pub data_prop: &'static str,
 }
 
-/// `*-query`: every object resource directly inside the collection `path`.
-/// Filters are not evaluated (clients filter themselves).
+/// `*-query`: every object resource directly inside the collection `path`
+/// that a PROPFIND of it would list ([`crate::storage::Storage::list_visible`]
+/// bounded by the caller's access: no symlink resolving outside the share,
+/// no ignored names for a share-bounded caller — ADR 0016). Filters are not
+/// evaluated (clients filter themselves).
 pub async fn query(
     auth: &Auth,
     state: &Arc<AppState>,
@@ -39,10 +42,10 @@ pub async fn query(
     kind: &ObjectKind,
 ) -> Result<Response, ApiError> {
     let storage = &mount.storage;
-    require_storage_path_access(auth, &storage.model, path, &state.db).await?;
+    let access = storage_path_access(auth, &storage.model, path, false, &state.db).await?;
     let want_data = body_contains(body, kind.data_prop);
     let entries = storage
-        .list_directory_fs(path)
+        .list_visible(path, &access)
         .await
         .map_err(|e| internal(e.to_string()))?;
     let mut responses = Vec::new();
@@ -62,8 +65,10 @@ pub async fn query(
 }
 
 /// `*-multiget`: the objects at the listed `<href>`s, each authorized on its
-/// own; one that is unreadable or not authorized is a `404`, one outside
-/// this mount is skipped.
+/// own; one that is unreadable or not authorized is a `404` named by its
+/// canonical href ([`DavResponse::at`]), one outside this mount (or the
+/// collection itself) a `404` echoing the client's href — every requested
+/// href gets a response (RFC 4791 §7.9).
 pub async fn multiget(
     auth: &Auth,
     state: &Arc<AppState>,
@@ -76,6 +81,11 @@ pub async fn multiget(
     let mut responses = Vec::new();
     for href in extract_hrefs(body) {
         let Some(path) = mount.path_of_href(&href).filter(|p| !p.is_empty()) else {
+            responses.push(DavResponse {
+                href,
+                status: Some(StatusCode::NOT_FOUND),
+                ..DavResponse::default()
+            });
             continue;
         };
         let at = DavResponse::at(mount, &path, false);

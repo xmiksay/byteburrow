@@ -158,3 +158,27 @@ fn recipient_dav_does_not_follow_a_symlink_out_of_the_share() {
         assert!(!html.contains("href=\"link/\""), "{html}");
     });
 }
+
+#[test]
+fn recipient_calendar_query_does_not_read_a_symlink_out_of_the_share() {
+    runtime().block_on(async {
+        let f = fixture().await;
+        std::fs::create_dir_all(f.root.join("album/cal")).expect("mkdir");
+        std::fs::write(f.root.join("album/cal/ok.ics"), "BEGIN:VCALENDAR ok").expect("write");
+        std::fs::write(f.root.join("secret.ics"), "BEGIN:VCALENDAR secret").expect("write");
+        symlink(f.root.join("secret.ics"), f.root.join("album/cal/leak.ics")).expect("symlink");
+        let query = r#"<?xml version="1.0"?><C:calendar-query xmlns:D="DAV:" xmlns:C="urn:ietf:params:xml:ns:caldav"><D:prop><C:calendar-data/></D:prop></C:calendar-query>"#;
+        let req = Request::builder()
+            .method(Method::from_bytes(b"REPORT").expect("method"))
+            .uri(format!("/dav/storage/{}/album/cal/", f.sid))
+            .header(header::AUTHORIZATION, &f.dav_basic)
+            .header("depth", "1")
+            .body(Body::from(query))
+            .expect("req");
+        let (s, _, xml) = send(full_app(&f.db), req).await;
+        assert_eq!(s, StatusCode::MULTI_STATUS, "{xml}");
+        assert!(xml.contains("ok.ics") && xml.contains("BEGIN:VCALENDAR ok"), "{xml}");
+        assert!(!xml.contains("leak.ics"), "{xml}");
+        assert!(!xml.contains("secret"), "{xml}");
+    });
+}

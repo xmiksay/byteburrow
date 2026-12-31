@@ -108,15 +108,21 @@ fn caldav_and_carddav_reports_name_files_like_propfind() {
             assert!(xml.contains("BEGIN:V"), "{xml}");
 
             // A multiget by that encoded href finds the file and answers
-            // with the same href; one outside the storage is skipped.
+            // with the same href; one outside the storage is a 404 echoing
+            // the client's href.
+            let outside = format!("/dav/storage/00000000-0000-0000-0000-000000000000/x.{ext}");
             let multiget = format!(
-                r#"<?xml version="1.0"?><C:{report}-multiget xmlns:D="DAV:" xmlns:C="urn:ietf:params:xml:ns:{ns}"><D:prop><C:{data}/></D:prop><D:href>{href}</D:href><D:href>/dav/storage/00000000-0000-0000-0000-000000000000/x.{ext}</D:href></C:{report}-multiget>"#
+                r#"<?xml version="1.0"?><C:{report}-multiget xmlns:D="DAV:" xmlns:C="urn:ietf:params:xml:ns:{ns}"><D:prop><C:{data}/></D:prop><D:href>{href}</D:href><D:href>{outside}</D:href></C:{report}-multiget>"#
             );
             let (s, xml) = f.dav("REPORT", dir, "1", &multiget).await;
             assert_eq!(s, StatusCode::MULTI_STATUS, "{xml}");
-            assert_eq!(hrefs(&xml), [href.as_str()], "{report}-multiget: {xml}");
+            assert_eq!(
+                hrefs(&xml),
+                [href.as_str(), outside.as_str()],
+                "{report}-multiget: {xml}"
+            );
             assert!(xml.contains("BEGIN:V"), "{xml}");
-            assert!(!xml.contains("404"), "{xml}");
+            assert_eq!(xml.matches("404").count(), 1, "{xml}");
         }
         std::fs::remove_dir_all(&f.root).ok();
     });

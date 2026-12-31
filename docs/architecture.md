@@ -48,8 +48,11 @@ Deep reference for ByteBurrow's module layout, request flow, and key patterns. S
     routes `calendar-query`/`calendar-multiget` REPORT, `carddav.rs`
     `addressbook-query`/`addressbook-multiget` — both run the one
     implementation in `report.rs` (per `ObjectKind`: extension, content
-    type, data property; a multiget decodes each requested href back to a
-    storage path, `DavMount::path_of_href`); `util.rs` holds the
+    type, data property; a `*-query` lists the collection through
+    `Storage::list_visible` bounded by the caller's `PathAccess`, like
+    PROPFIND; a multiget decodes each requested href back to a
+    storage path, `DavMount::path_of_href`, and answers an href outside the
+    mount with a 404 echoing it); `util.rs` holds the
     XML (de)serialization and `207 Multi-Status` rendering, and
     `DavResponse::at` — the one way a storage-backed multistatus (PROPFIND,
     PROPPATCH, REPORT) writes an href: the mount's percent-encoded href,

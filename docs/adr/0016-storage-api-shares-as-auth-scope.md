@@ -9,7 +9,8 @@ share, also not through a symlink in it, or remove its root; listings carry no s
 read-only vs writable tokens; no tag changes; recipients use the storage routes from
 `with-me` and cannot remove or move the share root),
 `tests/integration/share_recipient_symlink_integration.rs` (a recipient cannot follow a
-symlink out of the share: raw, index listing and links, PUT, DAV GET/PUT/listing;
+symlink out of the share: raw, index listing and links, PUT, DAV GET/PUT/listing and a
+calendar-query REPORT;
 the owner still can), `tests/integration/share_confinement_integration.rs` (an expired
 share grants its recipient nothing over REST and DAV; PROPFIND Depth 1 and
 the JSON listing — recipient and token holder — stay inside the share, and
@@ -46,7 +47,8 @@ slash, one `creationdate` at Depth 0 and 1, `Depth: infinity` → 403
 share shows its recipient neither the index nor the storage),
 `tests/integration/dav_href_integration.rs` (PROPPATCH and the CalDAV/CardDAV
 `*-query`/`*-multiget` REPORTs name a file needing percent-encoding with the
-PROPFIND href; a multiget resolves it back),
+PROPFIND href; a multiget resolves it back and answers an href outside
+the mount with a 404 echoing it),
 `tests/integration/storage_access_integration.rs` (a share to one of the
 caller's groups grants storage access, another group's or an expired one
 does not; `accessible_storage_ids` agrees with `require_storage_access`);
@@ -183,7 +185,12 @@ else: the browsable index (relative links, Kodi), raw file bytes (`<img>`,
   PROPPATCH, CalDAV and CardDAV REPORT — builds its href through one helper
   (`DavResponse::at`, the mount's percent-encoded href; the storage root is
   `/dav/storage/{id}/`), so a client sees one URL per file; a multiget
-  decodes the requested hrefs back to storage paths. Only an unexpired share
+  decodes the requested hrefs back to storage paths and answers every one
+  (an href outside the mount: a 404 echoing it, RFC 4791 §7.9). A
+  `*-query` REPORT lists its collection like PROPFIND does
+  (`Storage::list_visible` bounded by the caller's `PathAccess`), so a
+  recipient reads no object through a symlink resolving outside the share
+  and no ignored name. Only an unexpired share
   grants a recipient anything (`shared::Model::is_expired`) — nor lists its
   storage (`has_share_for_storage`: one join, no entry-id list;
   `GET /api/storage` asks for all the caller's storages at once,
