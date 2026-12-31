@@ -294,6 +294,28 @@ impl Content {
         keys
     }
 
+    /// Fixture contents whose face [`Self::cluster`] samples for the caller
+    /// (`None`: the cluster is not listed).
+    pub async fn cluster_keys(&self, auth: &str) -> Option<BTreeSet<&'static str>> {
+        let (s, body) = self
+            .get(auth, "/api/face/clusters?per_page=200&sample=12")
+            .await;
+        assert_eq!(s, StatusCode::OK, "{body}");
+        let v: serde_json::Value = serde_json::from_str(&body).expect("json");
+        let cluster = v["items"]
+            .as_array()
+            .expect("items")
+            .iter()
+            .find(|c| c["id"].as_str() == Some(self.cluster.to_string().as_str()))?;
+        let faces = cluster["faces"].as_array().expect("faces");
+        Some(
+            faces
+                .iter()
+                .filter_map(|f| self.key_of(f["hash"].as_str()?))
+                .collect(),
+        )
+    }
+
     /// Status of the meta of content `key`.
     pub async fn meta_status(&self, auth: &str, key: &str) -> StatusCode {
         let uri = format!("/api/storage/meta/{}", hex::encode(&self.hashes[key]));

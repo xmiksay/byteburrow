@@ -56,8 +56,8 @@ fn a_looping_share_root_is_skipped_in_listings_and_a_500_for_one_item() {
         let photos = c.photos(&auth).await;
         assert_eq!(photos.keys().copied().collect::<Vec<_>>(), ["a"]);
         assert_eq!(c.face_keys(&auth).await, keys(&["a"]));
-        let (s, body) = c.get(&auth, "/api/face/clusters").await;
-        assert_eq!(s, StatusCode::OK, "{body}");
+        // The cluster samples the reachable face, none of the broken root's.
+        assert_eq!(c.cluster_keys(&auth).await, Some(keys(&["a"])));
         assert_eq!(c.meta_status(&auth, "a").await, StatusCode::OK);
         assert_eq!(
             c.meta_status(&auth, "c").await,
