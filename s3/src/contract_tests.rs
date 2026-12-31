@@ -272,9 +272,13 @@ async fn directory_markers_are_written_and_deleted(c: &dyn S3Client) {
     c.put_object("dir/sub dir/", Bytes::new(), false)
         .await
         .expect("nested marker");
+    let marker = c.head_object("dir/sub dir/").await.expect("head marker");
+    assert_eq!(marker.size, 0);
     c.delete_object("dir/sub dir/")
         .await
         .expect("delete nested");
+    let gone = c.head_object("dir/sub dir/").await.expect_err("deleted");
+    assert!(gone.is_not_found(), "{gone}");
     c.delete_object("dir/").await.expect("delete marker");
     c.delete_object("dir/").await.expect("absent is fine");
 }

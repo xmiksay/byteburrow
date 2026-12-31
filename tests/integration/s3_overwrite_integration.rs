@@ -4,6 +4,7 @@
 //! replace with its hash, `a//b` paths are refused, and a put whose target
 //! cannot take it is refused before its body is read.
 
+use crate::common::locks::{backend_pid, wait_blocked_by};
 use crate::common::s3::FakeS3;
 use crate::common::{make_user, runtime, test_db};
 use byteburrow::entity::entry;
@@ -176,7 +177,7 @@ fn a_copy_waits_for_a_replace_of_its_source() {
             let (storage, db) = (storage.clone(), db.clone());
             tokio::spawn(async move { storage.copy(&db, "src.txt", "dst.txt", false).await })
         };
-        tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+        wait_blocked_by(db, backend_pid(&replace).await).await;
         assert!(!copy.is_finished(), "the copy waits for the replace");
         replace.commit().await.expect("commit replace");
         copy.await.expect("join").expect("copy");
@@ -260,7 +261,7 @@ fn an_overwriting_move_waits_for_a_cleanup_below_its_destination() {
             let (storage, db) = (storage.clone(), db.clone());
             tokio::spawn(async move { storage.rename(&db, "s", "t", true).await })
         };
-        tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+        wait_blocked_by(db, backend_pid(&cleanup).await).await;
         assert!(!mv.is_finished(), "the move waits for the cleanup");
         cleanup.commit().await.expect("release");
         mv.await.expect("join").expect("move");
@@ -282,7 +283,7 @@ fn an_overwriting_move_waits_for_a_cleanup_below_its_destination() {
             let (storage, db) = (storage.clone(), db.clone());
             tokio::spawn(async move { storage.copy(&db, "c.txt", "f.txt", true).await })
         };
-        tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+        wait_blocked_by(db, backend_pid(&cleanup).await).await;
         assert!(!cp.is_finished(), "the copy waits for the cleanup");
         cleanup.commit().await.expect("release");
         cp.await.expect("join").expect("copy");
@@ -337,6 +338,55 @@ fn startup_recovery_restores_objects_set_aside_before_a_crash() {
             0,
             "idempotent"
         );
+    });
+}
+
+/// After a restore the markers of the overwritten destination directory
+/// and of every directory row below it — all deleted when it was set
+/// aside — are written again (the rows are the tree). An object that fails
+/// to restore is logged and skipped, the others restored; the next start
+/// retries it.
+#[test]
+fn startup_recovery_rewrites_markers_and_skips_a_failing_object() {
+    use std::os::unix::fs::PermissionsExt;
+    runtime().block_on(async {
+        let db = test_db().await;
+        let s3 = FakeS3::start().await;
+        let storage = s3_storage(db, &s3, "rm").await;
+        storage
+            .put_bytes(db, "t/a/x.txt", b"old x")
+            .await
+            .expect("x");
+        storage.put_bytes(db, "t/b.txt", b"old b").await.expect("b");
+        storage.mkdir(db, "t/e").await.expect("t/e");
+        storage.mkdir(db, "t/a/f").await.expect("t/a/f");
+        let bucket = s3.bucket_dir();
+        let root = bucket.join("rm/.byteburrow-upload-ow-crashed");
+        std::fs::create_dir_all(root.join("t/a")).expect("aside dir");
+        // Set aside: the objects moved off their keys, every marker of
+        // `t` and below deleted (`s3s-fs` keeps markers as directories).
+        std::fs::rename(bucket.join("rm/t/a/x.txt"), root.join("t/a/x.txt")).expect("x aside");
+        std::fs::rename(bucket.join("rm/t/b.txt"), root.join("t/b.txt")).expect("b aside");
+        for dir in ["rm/t/a/f", "rm/t/e", "rm/t/a", "rm/t"] {
+            std::fs::remove_dir(bucket.join(dir)).expect("marker gone");
+        }
+        // `t/b.txt` cannot be read now (a transient failure).
+        let b = root.join("t/b.txt");
+        std::fs::set_permissions(&b, std::fs::Permissions::from_mode(0o000)).expect("chmod");
+
+        let restored = storage.s3_recover_asides(db).await.expect("recover");
+        assert_eq!(restored, 1, "the failing object does not stop the other");
+        assert_eq!(s3.object("rm/t/a/x.txt").as_deref(), Some(&b"old x"[..]));
+        for dir in ["rm/t", "rm/t/a", "rm/t/e", "rm/t/a/f"] {
+            assert!(s3.is_dir(dir), "{dir} marker rewritten");
+        }
+        assert!(s3.object("rm/t/b.txt").is_none());
+
+        std::fs::set_permissions(&b, std::fs::Permissions::from_mode(0o644)).expect("chmod");
+        let restored = storage.s3_recover_asides(db).await.expect("retry");
+        assert_eq!(restored, 1, "retried at the next start");
+        assert_eq!(s3.object("rm/t/b.txt").as_deref(), Some(&b"old b"[..]));
+        assert!(no_aside(&s3), "{:?}", s3.keys());
     });
 }
 
