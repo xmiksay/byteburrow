@@ -399,6 +399,8 @@ fn nothing_outside_flagged_storages_is_reachable_and_nothing_writes() {
             format!("bytes 0-9/{}", bytes.len()).as_str()
         );
         assert_eq!(h["transferMode.dlna.org"], "Streaming");
+        assert_eq!(h[header::X_CONTENT_TYPE_OPTIONS], "nosniff");
+        assert_eq!(h[header::X_FRAME_OPTIONS], "DENY");
         assert!(
             h["contentFeatures.dlna.org"]
                 .to_str()

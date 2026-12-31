@@ -41,8 +41,8 @@ worker there is no art. Some older TVs do not show WebP.
 ## Server setup
 
 ```bash
-# The HTTP listen address of the media server.
-BYTEBURROW__DLNA_ADDR=0.0.0.0:8200
+# The HTTP listen address of the media server: the host's LAN address.
+BYTEBURROW__DLNA_ADDR=192.168.1.1:8200
 # The name TVs show (default: ByteBurrow).
 BYTEBURROW__DLNA_NAME=Home cloud
 # Optional: the IPv4 address announced in SSDP and used for multicast.
@@ -54,9 +54,14 @@ BYTEBURROW__DLNA_NAME=Home cloud
 The announce address must be a LAN address (private `10/8`,
 `172.16/12`, `192.168/16`, link-local or loopback); otherwise startup
 fails. On the **Omnia** (and any router) the route to the SSDP group is
-often the WAN default route, so set `BYTEBURROW__DLNA_ANNOUNCE_IP` (or a
-concrete `BYTEBURROW__DLNA_ADDR`, e.g. `192.168.1.1:8200`) to the router's
-LAN address. Searches (`M-SEARCH`) and HTTP requests (browsing, media)
+often the WAN default route, so set `BYTEBURROW__DLNA_ADDR` to the
+router's **LAN address** (e.g. `192.168.1.1:8200`) — the recommended
+default on any router, not just an option. With `0.0.0.0:8200` the HTTP
+side listens on every interface, the WAN included, and a WAN that uses
+private addressing (double NAT, an ISP's LAN) counts as "LAN" below, so
+only the firewall would then keep the upstream network out; startup logs
+a warning for an unspecified address. `BYTEBURROW__DLNA_ANNOUNCE_IP`
+alone fixes only the announcement, not the listener. Searches (`M-SEARCH`) and HTTP requests (browsing, media)
 are answered only when they come from a LAN address (IPv4 private,
 link-local or loopback; IPv6 unique local `fc00::/7`, link-local or
 loopback) — others get nothing or `403`, whatever the firewall lets
@@ -70,6 +75,11 @@ Besides the TCP port, the server binds **UDP 1900** (SSDP) on all
 interfaces, with `SO_REUSEADDR`/`SO_REUSEPORT`, so it can run next to
 another SSDP daemon (minissdpd, miniupnpd). It announces itself every
 5 minutes (each announcement sent twice) and answers searches by unicast.
+
+The DLNA server uses the web server's DB pool (2 connections with the
+default `BYTEBURROW__DB_MAX_CONNECTIONS=4`). It answers one `Browse` at a
+time, so a TV browsing the libraries holds at most one of them and the
+web UI keeps the other; a second client's `Browse` waits for the first.
 On a clean stop (SIGTERM, e.g. `/etc/init.d/byteburrow stop` or
 `systemctl stop`, or Ctrl-C) it says `ssdp:byebye`, so TVs drop it at once.
 
@@ -173,6 +183,16 @@ VLC:
    tracks (each counts or groups the whole audio family for `childCount`;
    if it takes seconds, cache the group lists per family or drop
    `childCount` there) and note the timings.
+   Time the other grouped containers the same way on a realistic library
+   (tens of thousands of photos and tracks): the root, *Music → Albums*,
+   *Music → Genres*, *Photos* (years) and a year's months, *Movies → By
+   date*. Each page recomputes its groups; if a page takes seconds, push
+   `LIMIT`/`OFFSET` into the grouped SQL (`count(*) OVER ()` for the
+   total) or cache the group lists until the next `SystemUpdateID`.
+   While a core fallback runs `audio_meta` on tracks with large embedded
+   cover art, RSS rises transiently by the pictures' size (the tag read
+   keeps them in memory to set `has_cover`; one task at a time with
+   `TASK_CONCURRENCY=1`).
 9. From a laptop, check that nothing writes: a SOAP `DestroyObject` or
    `CreateObject` to `/ctl/ContentDirectory` is fault `401`, and `PUT` or
    `DELETE` on a media URL is `405`.

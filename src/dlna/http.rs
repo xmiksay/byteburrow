@@ -28,8 +28,23 @@ pub fn router(server: Arc<DlnaServer>) -> Router {
         .route("/thumbnail/{*rest}", get(thumbnail))
         .fallback(|| async { StatusCode::NOT_FOUND })
         .layer(DefaultBodyLimit::max(soap::MAX_BODY))
+        .layer(middleware::from_fn(baseline_headers))
         .layer(middleware::from_fn(lan_only))
         .with_state(server)
+}
+
+/// The main app's `nosniff` and frame-deny baseline (`web::security`): a
+/// DLNA page shares the browser's site with the SPA (cookies ignore the
+/// port), so served media is never sniffed into something active or framed.
+async fn baseline_headers(req: Request, next: Next) -> Response {
+    let mut res = next.run(req).await;
+    let h = res.headers_mut();
+    h.insert(
+        header::X_CONTENT_TYPE_OPTIONS,
+        HeaderValue::from_static("nosniff"),
+    );
+    h.insert(header::X_FRAME_OPTIONS, HeaderValue::from_static("DENY"));
+    res
 }
 
 /// The same rule as SSDP ([`super::ssdp_loop::is_lan`]): DLNA has no

@@ -82,6 +82,16 @@ which ByteBurrow has had no metadata so far.
   are WebP, which older TVs may not show as album art.
 - Two new tables and a new task kind. Audio and video gain metadata that
   later features (a music player in the SPA) can reuse.
+- The DLNA server shares the web runtime's DB pool (2 connections with
+  the default `DB_MAX_CONNECTIONS=4`). A library `Browse` can run a few
+  grouped counts over a whole media family, so `Browse` actions are
+  served one at a time (a semaphore in `DlnaServer`): a TV paging through
+  the libraries holds at most one connection and never starves the SPA.
+  The grouped containers (Artists, Albums, Genres, photo years and months,
+  Movies by date) still recompute their groups on every page; the manual
+  test times them on the Omnia, and if they are slow the next step is
+  `LIMIT`/`OFFSET` with `count(*) OVER ()` in SQL or a short-lived cache
+  of the group lists.
 - Our own SSDP and SOAP code must be kept compatible with real clients.
   The manual test with a TV and VLC (`docs/dlna.md`) is the gate for
   accepting this ADR.
@@ -203,7 +213,7 @@ How the code realizes each decision:
    - Movies: video files by name, and by year of `video.recorded_at` (the
      container's creation time), falling back to the file's modification
      time.
-   - Indexes (migration `m20261230_000012_dlna_library_indexes`): every
+   - Indexes (migration `m20261230_000011_dlna_media`): every
      library query lists one media family with the constant condition
      `entry_type = 'file' AND content_type LIKE '<family>/%'` — never a
      bound value, which a partial index cannot match —, and each family
@@ -218,7 +228,8 @@ How the code realizes each decision:
      family: an entry whose bytes were never read (no content type) is not
      listed, so it no longer counts either. `audio` is indexed
      by `(COALESCE(album_artist, artist), album)`, `album` and `genre`,
-     `video` by `recorded_at`.
+     `video` by `recorded_at`, `photo` by `date` (the Photos year and
+     month ranges).
    - Content held by several entries is listed once per library (the
      oldest entry).
    - Paging: `StartingIndex` and `RequestedCount` (`0` = all, at most 500

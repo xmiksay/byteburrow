@@ -59,7 +59,7 @@ pub(super) enum Family {
 
 impl Family {
     /// The family as a constant condition: literally the predicate of the
-    /// family's partial `entry` indexes (migration 000012), which the
+    /// family's partial `entry` indexes (migration 000011), which the
     /// planner can only match against constants, never a bound value.
     fn condition(self) -> &'static str {
         match self {

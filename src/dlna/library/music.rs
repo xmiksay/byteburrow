@@ -20,7 +20,7 @@ fn audio() -> Filter {
 }
 
 /// The artist an album and its tracks are listed under (indexed with the
-/// album, migration 000012).
+/// album, migration 000011).
 const ARTIST: &str = "COALESCE(a.album_artist, a.artist)";
 
 /// The album artist an album of the Albums view is keyed by: none for the

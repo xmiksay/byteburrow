@@ -49,6 +49,9 @@ pub fn cover<R: Read + Seek>(reader: R) -> Option<Vec<u8>> {
 }
 
 fn read<R: Read + Seek>(reader: R) -> Option<lofty::file::TaggedFile> {
+    // Pictures are read for `has_cover` too: `read_cover_art(false)` drops
+    // them without a trace, and no format-independent marker is left
+    // (cost noted in docs/dlna.md, RSS).
     let options = ParseOptions::new().read_cover_art(true);
     let probe = Probe::new(reader).options(options).guess_file_type().ok()?;
     match probe.read() {

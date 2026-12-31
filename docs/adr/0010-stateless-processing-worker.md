@@ -683,8 +683,7 @@ For the UPnP/DLNA Music and Movies libraries (ADR 0022).
    `ON CONFLICT (hash)`) of `audio` (`hash` PK, `title`, `artist`,
    `album`, `album_artist`, `track`, `disc`, `genre`, `year`,
    `duration_ms`, `has_cover`; indexes `(COALESCE(album_artist, artist),
-   album)` — migration `m20261230_000012_dlna_library_indexes`, replacing
-   000011's `(artist, album)` —, `album`, `genre`) and `video` (`hash` PK, `container`, `duration_ms`, `width`,
+   album)`, `album`, `genre`) and `video` (`hash` PK, `container`, `duration_ms`, `width`,
    `height`, `recorded_at`; index `recorded_at`) — migration
    `m20261230_000011_dlna_media`. Both are garbage-collected with the
    content (`storage::gc`).

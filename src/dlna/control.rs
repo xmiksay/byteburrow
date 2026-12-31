@@ -61,6 +61,12 @@ async fn browse(
     let start = number(action, "StartingIndex")?;
     let requested = number(action, "RequestedCount")?;
     let id = ObjectId::parse(raw_id.trim()).ok_or(Fault::NoSuchObject)?;
+    // Never closed, so this only waits for the running `Browse`.
+    let _permit = server
+        .browse_gate
+        .acquire()
+        .await
+        .map_err(|_| Fault::ActionFailed)?;
     let ctx = Ctx {
         db: &server.db,
         base,

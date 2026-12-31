@@ -141,7 +141,7 @@ BYTEBURROW__TRUST_FORWARDED_HEADERS=false
 | `BYTEBURROW__FTP_ADDR` | No | (unset: FTP off) | Listen address of the scan-to-FTP server, e.g. `0.0.0.0:2121` — LAN only, never forward it ([docs/ftp-scan.md](docs/ftp-scan.md)) |
 | `BYTEBURROW__FTP_PASSIVE_PORTS` | No | `50000-50009` | Passive data ports to open in the LAN firewall |
 | `BYTEBURROW__FTP_PASSIVE_HOST` | No | (connection address) | Address announced in `PASV` replies (IPv4 or DNS name) |
-| `BYTEBURROW__DLNA_ADDR` | No | (unset: DLNA off) | HTTP listen address of the UPnP/DLNA media server, e.g. `0.0.0.0:8200`; also binds UDP 1900 (SSDP) — LAN only, never forward it ([docs/dlna.md](docs/dlna.md)) |
+| `BYTEBURROW__DLNA_ADDR` | No | (unset: DLNA off) | HTTP listen address of the UPnP/DLNA media server — the host's LAN address, e.g. `192.168.1.1:8200` (`0.0.0.0:8200` listens on every interface and logs a warning); also binds UDP 1900 (SSDP) — LAN only, never forward it ([docs/dlna.md](docs/dlna.md)) |
 | `BYTEBURROW__DLNA_NAME` | No | `ByteBurrow` | The server name TVs show |
 | `BYTEBURROW__DLNA_ANNOUNCE_IP` | No | (the interface routing to 239.255.255.250) | IPv4 address announced in SSDP `LOCATION` and used for multicast; must be a LAN address (on a router: its LAN address) |
 | `BYTEBURROW__WORKER_GRACE_SECS` | No | `120` | Core leaves EXIF extraction and audio/video metadata to processing workers while one serving it was connected within this many seconds; `0` never waits, otherwise at least `60` |

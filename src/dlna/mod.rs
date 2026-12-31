@@ -92,6 +92,10 @@ pub struct DlnaServer {
     /// `SystemUpdateID`: the start time, so a restart invalidates a
     /// client's cache (the tree itself sends no events).
     pub update_id: u32,
+    /// One `Browse` at a time: the server shares the web runtime's small DB
+    /// pool (2 connections by default), and a library page can run a few
+    /// aggregates, so a TV paging through it never starves the SPA.
+    pub browse_gate: tokio::sync::Semaphore,
 }
 
 impl DlnaServer {
@@ -110,6 +114,7 @@ impl DlnaServer {
             base: format!("http://{base}"),
             port: base.port(),
             update_id: u32::try_from(now.rem_euclid(i64::from(u32::MAX))).unwrap_or(1),
+            browse_gate: tokio::sync::Semaphore::new(1),
         }
     }
 }
@@ -158,6 +163,13 @@ pub async fn bind(settings: &DlnaSettings) -> anyhow::Result<Bound> {
         )
     })?;
     let local = http.local_addr().context("the DLNA listen address")?;
+    if local.ip().is_unspecified() {
+        tracing::warn!(
+            addr = %local,
+            "the DLNA server listens on every interface; on a router set \
+             BYTEBURROW__DLNA_ADDR to the LAN address (docs/dlna.md)"
+        );
+    }
     let ip = match (settings.announce_ip, local.ip()) {
         (Some(ip), _) => ip,
         (None, IpAddr::V4(ip)) if !ip.is_unspecified() => ip,
