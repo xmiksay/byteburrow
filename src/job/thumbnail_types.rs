@@ -18,6 +18,12 @@
 //!   for every stored content of that type that has none, and re-arms a
 //!   settled (`done`/`failed`) one whose content has no thumbnail — say a
 //!   task settled unrendered while no worker announced the type.
+//! - A writer reads the effective set under a shared transaction lock
+//!   ([`wanted`]), a hello records its announcement and queues its
+//!   backfills under the exclusive one ([`announce`]): a write that read
+//!   the old set commits before the announcement does, so the backfill
+//!   (queued in the same commit) finds its content; one after reads the
+//!   new set.
 
 use byteburrow_worker::api::{is_playlist, type_matches};
 use sea_orm::{
@@ -64,9 +70,22 @@ pub fn covers(patterns: &[String], content_type: &str) -> bool {
     !is_playlist(content_type) && patterns.iter().any(|p| type_matches(p, content_type))
 }
 
-/// Whether content of `content_type` gets `thumbnails` now.
+/// Whether content of `content_type` gets `thumbnails` now — read under
+/// the shared announcement lock, held until the caller's transaction ends.
 pub async fn wanted<C: ConnectionTrait>(db: &C, content_type: &str) -> Result<bool, DbErr> {
+    announcement_lock(db, "pg_advisory_xact_lock_shared").await?;
     Ok(covers(&effective(db).await?, content_type))
+}
+
+/// The transaction-scoped advisory lock ordering writers ([`wanted`],
+/// shared) against an announcement ([`announce`], exclusive).
+async fn announcement_lock<C: ConnectionTrait>(db: &C, function: &str) -> Result<(), DbErr> {
+    db.execute_raw(Statement::from_string(
+        DbBackend::Postgres,
+        format!("SELECT {function}(hashtextextended('byteburrow.thumbnail_types', 0))"),
+    ))
+    .await?;
+    Ok(())
 }
 
 /// The SQL `LIKE` pattern matching what `pattern` covers (`audio/*` →
@@ -111,12 +130,14 @@ pub async fn announce(
     kinds: &[&str],
     announced: &[String],
 ) -> anyhow::Result<Vec<String>> {
-    let before = effective(db).await?;
-    crate::auth::worker::announce(db, worker_id, kinds, announced).await?;
+    let txn = db.begin().await?;
+    announcement_lock(&txn, "pg_advisory_xact_lock").await?;
+    let before = effective(&txn).await?;
+    crate::auth::worker::announce(&txn, worker_id, kinds, announced).await?;
     let new = newly_announced(&before, announced);
     for pattern in &new {
         queue::enqueue(
-            db,
+            &txn,
             &[],
             queue::KIND_THUMBNAILS_BACKFILL,
             json!({}),
@@ -125,6 +146,7 @@ pub async fn announce(
         )
         .await?;
     }
+    txn.commit().await?;
     if !new.is_empty() {
         queue::wake();
     }

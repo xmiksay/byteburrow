@@ -253,3 +253,36 @@ fn a_task_settled_unrendered_is_backfilled_when_its_type_returns() {
         db.close().await.expect("close scratch db");
     });
 }
+
+/// A write that read the effective set before a hello newly announcing a
+/// type commits before the announcement (and its backfill) does: the
+/// backfill then finds its content, so none is missed in between.
+#[test]
+fn a_write_in_flight_commits_before_an_announcement() {
+    use sea_orm::TransactionTrait;
+    runtime().block_on(async {
+        let (_scratch, db, _addr, _state) = server().await;
+        let (w, _token) = new_worker(&db, "svg-announcer").await;
+
+        let writer = db.begin().await.expect("begin");
+        assert!(!thumbnail_types::wanted(&writer, SVG).await.expect("wanted"));
+        let announcing = tokio::spawn({
+            let db = db.clone();
+            async move {
+                thumbnail_types::announce(&db, w.id, &[queue::KIND_THUMBNAILS], &[SVG.into()]).await
+            }
+        });
+        tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+        assert!(!announcing.is_finished(), "waits for the writer");
+        assert!(backfills(&db).await.is_empty());
+
+        writer.commit().await.expect("commit");
+        let new = announcing.await.expect("join").expect("announce");
+        assert_eq!(new, [SVG]);
+        assert_eq!(backfills(&db).await.len(), 1);
+        let next = db.begin().await.expect("begin");
+        assert!(thumbnail_types::wanted(&next, SVG).await.expect("wanted"));
+        next.commit().await.expect("commit");
+        db.close().await.expect("close scratch db");
+    });
+}
