@@ -49,6 +49,7 @@ mod schema_baseline_integration;
 mod security_hardening_integration;
 mod security_headers_integration;
 mod share_confinement_integration;
+mod share_content_errors_integration;
 mod share_content_scope_integration;
 mod share_content_write_integration;
 mod share_expiry_integration;

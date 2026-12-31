@@ -279,7 +279,7 @@ async fn no_symlink_below(storage: &Storage, folder: &str, rel: &str) -> io::Res
             .map(|_| true)
             .ok_or_else(|| io::ErrorKind::NotFound.into());
     }
-    let Some(mut probe) = bound else {
+    let Some(mut probe) = bound.map(|b| b.path().to_path_buf()) else {
         return Err(io::ErrorKind::NotFound.into());
     };
     for segment in rel.split('/').filter(|s| !s.is_empty()) {

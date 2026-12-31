@@ -3,13 +3,16 @@
 //! admins keep the whole storage; a recipient sees only what lies under an
 //! unexpired share root (a symlink in the share pointing out of it does not
 //! count; `%`/`_` in a root are literal). Contact face counts follow the
-//! same rule; a share root gone from disk reaches nothing (not a 500).
+//! same rule (also in a rename's answer); a share root gone from disk
+//! reaches nothing (not a 500).
 
 use crate::common;
 
 use axum::http::StatusCode;
+use byteburrow::entity::user;
 use common::content::{ALL, add_to_group, content, keys};
 use common::*;
+use sea_orm::{ActiveModelTrait, Set};
 
 #[test]
 fn a_shared_file_shows_only_its_photo_and_face() {
@@ -184,6 +187,35 @@ fn a_share_root_gone_from_disk_reaches_nothing() {
         assert_eq!(c.face_keys(&auth).await, keys(&["a"]));
         assert_eq!(c.meta_status(&auth, "b").await, StatusCode::FORBIDDEN);
         assert_eq!(c.meta_status(&auth, "a").await, StatusCode::OK);
+        c.cleanup();
+    });
+}
+
+#[test]
+fn renaming_a_contact_returns_its_real_face_counts() {
+    runtime().block_on(async {
+        let c = content().await;
+        let admin = make_user(&c.db, "cs_rename_admin", "pw").await;
+        let mut active: user::ActiveModel = admin.into();
+        active.admin = Set(true);
+        let admin = active.update(&c.db).await.expect("make admin");
+        let auth = bearer(&c.db, &admin).await;
+        let uri = format!("/api/face/contacts/{}", c.contact.id);
+        let name = format!("{} renamed", c.contact.name);
+        let (s, body) = c
+            .call(
+                "PUT",
+                &uri,
+                &[("authorization", auth.as_str())],
+                Some(serde_json::json!({ "name": name })),
+            )
+            .await;
+        assert_eq!(s, StatusCode::OK, "{body}");
+        let v: serde_json::Value = serde_json::from_str(&body).expect("json");
+        assert_eq!(v["name"], name);
+        let all = i64::try_from(ALL.len()).expect("small");
+        assert_eq!(v["total_faces"].as_i64(), Some(all));
+        assert_eq!(v["confirmed_faces"].as_i64(), Some(0));
         c.cleanup();
     });
 }

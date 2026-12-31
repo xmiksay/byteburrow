@@ -27,6 +27,7 @@ const photo = (hash: string): Photo => ({
   keywords: [],
   colors: [],
   has_thumbnail: false,
+  can_write: false,
 })
 
 const page = (hashes: string[], n = 1, pages = 1, filtered = true): PhotoSearchPage => ({

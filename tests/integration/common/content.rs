@@ -228,6 +228,15 @@ impl Content {
     /// Fixture contents among the caller's undated photos, with the path
     /// each one is shown at.
     pub async fn photos(&self, auth: &str) -> HashMap<&'static str, String> {
+        self.photo_rows(auth)
+            .await
+            .into_iter()
+            .map(|(key, (path, _))| (key, path))
+            .collect()
+    }
+
+    /// [`Self::photos`] with each photo's `can_write`.
+    pub async fn photo_rows(&self, auth: &str) -> HashMap<&'static str, (String, bool)> {
         let (s, body) = self.get(auth, "/api/photo").await;
         assert_eq!(s, StatusCode::OK, "{body}");
         let v: serde_json::Value = serde_json::from_str(&body).expect("json");
@@ -236,7 +245,8 @@ impl Content {
             .iter()
             .filter_map(|p| {
                 let key = self.key_of(p["hash"].as_str()?)?;
-                Some((key, p["path"].as_str().unwrap_or_default().to_string()))
+                let path = p["path"].as_str().unwrap_or_default().to_string();
+                Some((key, (path, p["can_write"].as_bool().expect("can_write"))))
             })
             .collect()
     }
