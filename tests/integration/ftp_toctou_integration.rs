@@ -254,3 +254,36 @@ fn conditional_writes_on_s3_act_only_on_the_expected_row() {
         assert!(row(db, storage.model.id, "b.pdf").await.is_none());
     });
 }
+
+/// A conditional rename whose source is gone — removed through the write
+/// path or outside ByteBurrow — is refused like a replaced one
+/// (`PermissionDenied`, not `NotFound`), so FTP forgets the stale upload.
+#[test]
+fn a_conditional_rename_of_a_gone_source_is_refused_as_changed() {
+    runtime().block_on(async {
+        let db = &own_pool().await;
+        let owner = make_user(db, "gone_expected", "pw").await;
+        let (model, root) = make_storage(db, &owner).await;
+        let local = Storage::open(model, db);
+        let s3 = FakeS3::start().await;
+        let bucket = Storage::open(s3.make_storage(db, &owner, "gone").await, db);
+        for storage in [&local, &bucket] {
+            let up = storage.put_bytes(db, "a.pdf", b"one").await.expect("put");
+            storage.remove(db, "a.pdf").await.expect("remove");
+            let renamed = storage
+                .rename_expected(db, "a.pdf", "b.pdf", Expected::of(&up))
+                .await;
+            let shown = format!("{renamed:?}");
+            assert!(refused(renamed), "removed: {shown}");
+        }
+        let up = local.put_bytes(db, "c.pdf", b"one").await.expect("put");
+        std::fs::remove_file(root.join("c.pdf")).expect("remove outside");
+        let renamed = local
+            .rename_expected(db, "c.pdf", "d.pdf", Expected::of(&up))
+            .await;
+        let shown = format!("{renamed:?}");
+        assert!(refused(renamed), "removed outside: {shown}");
+        assert!(row(db, local.model.id, "d.pdf").await.is_none());
+        let _ = std::fs::remove_dir_all(root);
+    });
+}

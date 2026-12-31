@@ -17,6 +17,7 @@ use super::upload::copy;
 use super::write::{check_segments, now};
 use crate::entity::entry::{self, EntryType};
 use crate::job::queue;
+use crate::storage::expected::gone_is_changed;
 use crate::storage::gc::{gc_hashes, remove_thumbnails};
 use crate::storage::rename::check_pair;
 use crate::storage::rows::{
@@ -47,7 +48,9 @@ impl Storage {
         if from == to {
             return Ok(());
         }
-        self.s3_precheck_pair(db, from, to, overwrite).await?;
+        self.s3_precheck_pair(db, from, to, overwrite)
+            .await
+            .map_err(|e| gone_is_changed(e, expected))?;
         let txn = self.begin_write(db).await?;
         let parent_id = self.ensure_ancestors(&txn, to).await?;
         self.s3_require_dirs(&txn, to).await?;

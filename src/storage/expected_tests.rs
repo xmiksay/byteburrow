@@ -65,3 +65,23 @@ fn the_disk_must_hold_a_plain_file_of_the_rows_size() {
         io::ErrorKind::PermissionDenied
     );
 }
+
+#[test]
+fn a_gone_source_is_a_change_only_for_a_conditional_write() {
+    let kind = |e: WriteError| match e {
+        WriteError::Io(e) => e.kind(),
+        WriteError::Db(e) => panic!("{e}"),
+    };
+    let gone = || WriteError::from(io::Error::from(io::ErrorKind::NotFound));
+    let expected = Expected::of(&file(7, Some(b"h1"), 3));
+    assert_eq!(
+        kind(gone_is_changed(gone(), Some(&expected))),
+        io::ErrorKind::PermissionDenied
+    );
+    assert_eq!(kind(gone_is_changed(gone(), None)), io::ErrorKind::NotFound);
+    let other = WriteError::from(io::Error::from(io::ErrorKind::AlreadyExists));
+    assert_eq!(
+        kind(gone_is_changed(other, Some(&expected))),
+        io::ErrorKind::AlreadyExists
+    );
+}

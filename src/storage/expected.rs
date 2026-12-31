@@ -52,8 +52,8 @@ impl Storage {
     }
 
     /// [`Storage::rename`] without overwrite of a file, only while `from` is
-    /// still `expected`; otherwise [`io::ErrorKind::PermissionDenied`] and
-    /// nothing changes.
+    /// still `expected`; otherwise — `from` gone too — [`io::ErrorKind::PermissionDenied`]
+    /// and nothing changes.
     pub async fn rename_expected(
         &self,
         db: &DatabaseConnection,
@@ -101,6 +101,18 @@ pub(super) fn changed() -> WriteError {
         "changed since it was checked",
     )
     .into()
+}
+
+/// A conditional write's source gone (`NotFound`) is a change too: the
+/// caller's claim on it is stale (FTP forgets the upload on this refusal).
+/// Without `expected`, `e` as it is.
+pub(super) fn gone_is_changed(e: WriteError, expected: Option<&Expected>) -> WriteError {
+    match e {
+        WriteError::Io(io) if expected.is_some() && io.kind() == io::ErrorKind::NotFound => {
+            changed()
+        }
+        e => e,
+    }
 }
 
 fn row_matches(row: &entry::Model, expected: &Expected) -> bool {

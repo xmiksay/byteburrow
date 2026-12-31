@@ -7,7 +7,7 @@ use sea_orm::{ColumnTrait, DatabaseConnection, EntityTrait, QueryFilter};
 use tokio::fs;
 
 use super::Storage;
-use super::expected::Expected;
+use super::expected::{Expected, gone_is_changed};
 use super::gc::{gc_hashes, remove_thumbnails};
 use super::rows::{lock_path_row, norm, parent_of};
 use super::temp::{is_temp_name, rename_noreplace};
@@ -54,8 +54,9 @@ impl Storage {
         if from == to {
             return Ok(());
         }
-        let (_, src_stat) = self.resolve_entry(from).await?;
-        let src_full = self.resolve_safe_path_lexical(from).await?;
+        let gone = |e: io::Error| gone_is_changed(e.into(), expected);
+        let (_, src_stat) = self.resolve_entry(from).await.map_err(gone)?;
+        let src_full = self.resolve_safe_path_lexical(from).await.map_err(gone)?;
         let dst_full = self.prepare_destination(to).await?;
         self.destination_stat(to, overwrite).await?; // fail early
 
