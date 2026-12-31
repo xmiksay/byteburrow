@@ -168,6 +168,28 @@ impl Content {
         can_write: bool,
         expires_at: Option<chrono::DateTime<chrono::Utc>>,
     ) {
+        let recipients = (users.to_vec(), groups.to_vec());
+        self.insert_share(path, recipients, can_write, expires_at, None)
+            .await;
+    }
+
+    /// A read-only public link on the entry at `path`; returns its token.
+    pub async fn token_share(&self, path: &str) -> String {
+        let token = format!("tok{}", uniq()).replace('_', "");
+        let recipients = (vec![], vec![]);
+        self.insert_share(path, recipients, false, None, Some(token.clone()))
+            .await;
+        token
+    }
+
+    async fn insert_share(
+        &self,
+        path: &str,
+        (users, groups): (Vec<Uuid>, Vec<Uuid>),
+        can_write: bool,
+        expires_at: Option<chrono::DateTime<chrono::Utc>>,
+        token: Option<String>,
+    ) {
         let e = entry::Entity::find()
             .filter(entry::Column::StorageId.eq(self.stor.id))
             .filter(entry::Column::Path.eq(path))
@@ -178,10 +200,10 @@ impl Content {
         shared::ActiveModel {
             path_id: Set(e.id),
             owner_id: Set(self.owner.id),
-            token: Set(None),
+            token: Set(token),
             can_write: Set(can_write),
-            user_ids: Set(users.to_vec()),
-            group_ids: Set(groups.to_vec()),
+            user_ids: Set(users),
+            group_ids: Set(groups),
             expires_at: Set(expires_at),
             created_at: Set(Utc::now()),
             ..Default::default()

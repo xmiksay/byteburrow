@@ -49,6 +49,8 @@ impl Storage {
         if self.is_s3() {
             return Ok(lexical(path).starts_with(lexical(root)));
         }
+        // Not `share_bound`: it folds a missing root into `None`, and here a
+        // missing root must stay a `NotFound` error (the caller answers 404).
         match self.resolve_bound(root).await {
             Ok(bound) => self.resolves_under(&bound, path).await,
             Err(e) if e.kind() == io::ErrorKind::PermissionDenied => Ok(false),

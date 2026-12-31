@@ -13,7 +13,7 @@ use super::{FACE_HASH, FaceResponse, queue_followups, writable_face};
 use crate::auth::Auth;
 use crate::entity::face;
 use crate::face::sync_face_meta;
-use crate::web::access::ContentAccess;
+use crate::web::access::{ContentAccess, OnIoError};
 use crate::web::{
     ApiError, AppState, ErrorResponse, MessageResponse, Page, Pagination, conflict, forbidden,
     internal, message, not_found, require_admin, require_contact_exists,
@@ -126,7 +126,15 @@ pub(super) async fn list_clusters_handler(
     let sample = query.sample.unwrap_or(6).clamp(1, MAX_SAMPLE);
     let mut items = Vec::with_capacity(page.len());
     for (id, size, revision) in page {
-        let faces = visible(&mut access, &state, id, Some(sample), false).await?;
+        let faces = visible(
+            &mut access,
+            &state,
+            id,
+            Some(sample),
+            false,
+            OnIoError::Skip,
+        )
+        .await?;
         items.push(ClusterResponse {
             id,
             size,
@@ -138,13 +146,15 @@ pub(super) async fn list_clusters_handler(
 }
 
 /// The faces of cluster `id` the caller reaches (`write`: may change),
-/// oldest first, at most `limit`.
+/// oldest first, at most `limit`; a real I/O error on a share root follows
+/// `on_err` (skipped in the listing, a 500 when naming).
 async fn visible(
     access: &mut ContentAccess,
     state: &AppState,
     id: Uuid,
     limit: Option<u64>,
     write: bool,
+    on_err: OnIoError,
 ) -> Result<Vec<face::Model>, ApiError> {
     let mut find = face::Entity::find()
         .filter(face::Column::ClusterId.eq(id))
@@ -157,7 +167,10 @@ async fn visible(
     }
     let mut faces = find.all(&state.db).await?;
     let hashes: Vec<Vec<u8>> = faces.iter().map(|f| f.hash.clone()).collect();
-    if let Some(reachable) = access.reachable_hashes(&hashes, write, &state.db).await? {
+    if let Some(reachable) = access
+        .reachable_hashes(&hashes, write, on_err, &state.db)
+        .await?
+    {
         faces.retain(|f| reachable.contains(&f.hash));
     }
     Ok(faces)
@@ -191,14 +204,15 @@ pub(super) async fn name_cluster_handler(
     let mut access = ContentAccess::load(&auth, &state.db).await?;
     // Who may change what is decided first, on the pool (share roots may
     // resolve through the filesystem); the cluster's membership only in the
-    // transaction below.
-    let writable: HashSet<Uuid> = visible(&mut access, &state, id, None, true)
+    // transaction below. A mutation: an I/O error on a share root is a 500,
+    // never a silently partial naming (ADR 0005).
+    let writable: HashSet<Uuid> = visible(&mut access, &state, id, None, true, OnIoError::Fail)
         .await?
         .iter()
         .map(|f| f.id)
         .collect();
     let readable = !writable.is_empty()
-        || !visible(&mut access, &state, id, Some(1), false)
+        || !visible(&mut access, &state, id, Some(1), false, OnIoError::Fail)
             .await?
             .is_empty();
     let changed = || conflict("The cluster changed since it was listed; reload it");

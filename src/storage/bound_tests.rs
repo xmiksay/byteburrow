@@ -91,15 +91,23 @@ async fn share_bound_resolves_once_and_reports_missing_roots_as_none() {
     std::fs::remove_dir_all(&outside).ok();
 }
 
-/// Make `dir` unsearchable; `false` when the process may still resolve below
-/// it (running as root), so an EACCES test has nothing to show.
-fn lock(dir: &Path, probe: &Path) -> bool {
-    std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o000)).expect("chmod");
-    std::fs::metadata(probe).is_err()
+/// Restores a directory's permissions when dropped, so a failing assertion
+/// never leaves an unremovable directory behind.
+struct Locked(PathBuf);
+
+impl Drop for Locked {
+    fn drop(&mut self) {
+        std::fs::set_permissions(&self.0, std::fs::Permissions::from_mode(0o755)).ok();
+    }
 }
 
-fn unlock(dir: &Path) {
-    std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o755)).expect("chmod back");
+/// Make `dir` unsearchable until the guard drops; `None` when the process
+/// may still resolve below it (running as root), so an EACCES test has
+/// nothing to show.
+fn lock(dir: &Path, probe: &Path) -> Option<Locked> {
+    std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o000)).expect("chmod");
+    let guard = Locked(dir.to_path_buf());
+    std::fs::metadata(probe).is_err().then_some(guard)
 }
 
 #[tokio::test]
@@ -108,11 +116,10 @@ async fn an_unresolvable_share_root_is_unreachable_like_a_path_below_it() {
     std::fs::create_dir_all(root.join("locked/share")).expect("mkdir");
     std::fs::create_dir_all(root.join("open/inner")).expect("mkdir");
     let s = local(&root);
-    if !lock(&root.join("locked"), &root.join("locked/share")) {
-        unlock(&root.join("locked"));
+    let Some(locked) = lock(&root.join("locked"), &root.join("locked/share")) else {
         std::fs::remove_dir_all(&root).ok();
         return;
-    }
+    };
     // EACCES on the root: hidden, like EACCES below a root.
     assert!(
         s.share_bound("locked/share")
@@ -136,7 +143,7 @@ async fn an_unresolvable_share_root_is_unreachable_like_a_path_below_it() {
             .expect("eacces below")
     );
     assert!(s.resolves_under(&open, "open/inner").await.expect("open"));
-    unlock(&root.join("locked"));
+    drop(locked);
     std::fs::remove_dir_all(&root).ok();
 }
 

@@ -1,7 +1,7 @@
 # 0005. Share access scope: entry-subtree, not storage-level
 
 Status: Validated
-Validated by: `tests/integration/path_safety_integration.rs` (share recipient on the REST storage routes with raw `..`, `%2e%2e`/`%2E%2E` and `%2F`-encoded traversal, NUL/control characters in `?path=` queries and bodies; WebDAV GET/PUT/DELETE/PROPFIND; COPY/MOVE with `..` in `Destination`; MOVE needs write on source and destination; cross-storage COPY/MOVE rejected), `tests/integration/storage_share_scope_integration.rs` (subtree scope, read-only shares), `tests/integration/share_traversal_integration.rs` (share-token routes `/api/share/…` and `/s/…`), `tests/integration/share_content_scope_integration.rs` (photos, faces, contact counts — also in a rename's answer —, meta per share subtree; symlinks leaving a share; `%`/`_` in roots; expired and vanished roots), `tests/integration/share_content_write_integration.rs` (face and tag changes need a writable share; unseen faces 404; tokens reach no photo/face/contact/meta; a photo's `can_write` matches the tag route at its path), `tests/integration/share_content_errors_integration.rs` (an I/O error on a share root or an entry is skipped in listings and a 500 for one item; EACCES on a root hides it; a present root reaches nothing outside it), `src/web/safe_path.rs`, `src/web/dav/destination.rs`, `src/web/access/tests.rs`, `src/storage/bound_tests.rs` (EACCES on and below a root unreachable, ELOOP an error) and `src/storage/read_tests.rs` unit tests
+Validated by: `tests/integration/path_safety_integration.rs` (share recipient on the REST storage routes with raw `..`, `%2e%2e`/`%2E%2E` and `%2F`-encoded traversal, NUL/control characters in `?path=` queries and bodies; WebDAV GET/PUT/DELETE/PROPFIND; COPY/MOVE with `..` in `Destination`; MOVE needs write on source and destination; cross-storage COPY/MOVE rejected), `tests/integration/storage_share_scope_integration.rs` (subtree scope, read-only shares), `tests/integration/share_traversal_integration.rs` (share-token routes `/api/share/…` and `/s/…`), `tests/integration/share_content_scope_integration.rs` (photos, faces, contact counts — also in a rename's answer —, meta per share subtree; symlinks leaving a share; `%`/`_` in roots; expired and vanished roots), `tests/integration/share_content_write_integration.rs` (face and tag changes need a writable share; unseen faces 404; tokens reach no photo/face/contact/meta; a photo's `can_write` matches the tag route at its path), `tests/integration/share_content_errors_integration.rs` (an I/O error on a share root or an entry is skipped in listings and a 500 for one item, a face confirmation and a cluster naming; EACCES on a root hides it, also from a share token; a present root reaches nothing outside it), `src/web/safe_path.rs`, `src/web/dav/destination.rs`, `src/web/access/tests.rs`, `src/storage/bound_tests.rs` (EACCES on and below a root unreachable, ELOOP an error) and `src/storage/read_tests.rs` unit tests
 Date: 2026-07-23
 
 ## Context
@@ -107,8 +107,9 @@ against that. EACCES has one policy everywhere: what the server may not
 resolve is unreachable (hidden), on the share root as below it. A root gone
 from disk or leaving the storage reaches nothing too. A real I/O error (EIO,
 ESTALE, ELOOP, …) depends on what is asked: a **single-item check** (meta, a
-face mutation) answers 500 — an outage must not read as a denial; a
-**listing** (photos, faces, clusters, naming a cluster) logs it and treats
+face mutation — naming a cluster included, so it never names only part of
+the cluster) answers 500 — an outage must not read as a denial; a
+**listing** (photos, faces, clusters) logs it and treats
 that root, or that one entry, as unreachable, so one broken share does not
 take the rest of the caller's library down.
 

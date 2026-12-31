@@ -20,8 +20,9 @@
 //! request). Listings apply that check to the rows they return; a paginated
 //! face list counts its `total` by the SQL rule, so a page may come back
 //! short. A real I/O error resolving a share root (or an entry below it) is
-//! a 500 in a single-item check and, in a listing, logged with that root (or
-//! entry) skipped ([`OnIoError`]); EACCES only hides what it guards.
+//! a 500 in a single-item check or a face mutation (naming a cluster too)
+//! and, in a listing, logged with that root (or entry) skipped
+//! ([`OnIoError`]); EACCES only hides what it guards.
 
 use uuid::Uuid;
 mod resolve;
@@ -229,12 +230,14 @@ impl ContentAccess {
     /// Of `hashes` (already passing [`Self::hash_filter`]), those the caller
     /// really reaches ([`Self::first_reachable`]); `None` when every one is
     /// (no share root is involved). One query over at most `hashes.len()`
-    /// hashes — callers pass one page. A listing: I/O errors are skipped
-    /// ([`OnIoError::Skip`]).
+    /// hashes — callers pass one page. A real I/O error is handled by
+    /// `on_err`: [`OnIoError::Skip`] in a listing, [`OnIoError::Fail`] when
+    /// the hashes are about to be changed (naming a cluster).
     pub async fn reachable_hashes(
         &mut self,
         hashes: &[Vec<u8>],
         write: bool,
+        on_err: OnIoError,
         db: &DatabaseConnection,
     ) -> Result<Option<HashSet<Vec<u8>>>, ApiError> {
         if self.roots(write).next().is_none() || hashes.is_empty() {
@@ -253,7 +256,7 @@ impl ContentAccess {
         let mut reachable = HashSet::new();
         for (hash, entries) in &by_hash {
             if self
-                .first_reachable(entries, write, OnIoError::Skip, db)
+                .first_reachable(entries, write, on_err, db)
                 .await?
                 .is_some()
             {
