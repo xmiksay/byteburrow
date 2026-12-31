@@ -56,6 +56,43 @@ fn a_drop_has_one_session_and_gets_it_back_when_the_session_ends() {
     });
 }
 
+/// A client gone mid-`STOR` without FIN or RST (a scanner losing power)
+/// holds both sockets open forever: the stalled upload fails after the
+/// idle timeout, leaves nothing behind, and the session closes after
+/// another, so the drop's slot comes back.
+#[test]
+fn a_stalled_upload_ends_and_frees_the_slot() {
+    runtime().block_on(async {
+        let db = test_db().await;
+        let owner = make_user(db, "ftp_stall", "account-pass").await;
+        let (stor, root) = make_storage(db, &owner).await;
+        let (user, pass) = make_drop(db, &owner, &stor, "").await;
+        let limiter: &'static RateLimiter = Box::leak(Box::new(RateLimiter::new(
+            MAX_FAILURES,
+            Duration::from_secs(60),
+        )));
+        let addr = start_idle(db, limiter, u64::MAX, 1).await;
+
+        let mut held = login(addr, &user, &pass).await.expect("login");
+        let mut upload = held.put_with_stream("scan.pdf").await.expect("STOR");
+        upload.write_all(b"half a scan").await.expect("part");
+        upload.flush().await.expect("flush");
+
+        let mut ftp = login_eventually(addr, &user, &pass).await;
+        assert!(
+            ftp.nlst(None).await.expect("NLST").is_empty(),
+            "the stalled upload left nothing"
+        );
+        let left: Vec<_> = std::fs::read_dir(&root)
+            .expect("drop folder")
+            .map(|e| e.expect("entry").file_name())
+            .collect();
+        assert!(left.is_empty(), "no temp file stays: {left:?}");
+        drop((held, upload));
+        let _ = std::fs::remove_dir_all(root);
+    });
+}
+
 /// Read the first reply line of a fresh control connection.
 async fn greeting(stream: &mut BufReader<TcpStream>) -> String {
     let mut line = String::new();

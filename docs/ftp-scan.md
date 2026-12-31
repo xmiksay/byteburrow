@@ -47,7 +47,10 @@ anything above it.
   as a failed login). The slot is
   free again as soon as the first session ends: `QUIT`, a closed or reset
   connection, or the 5-minute idle timeout. A printer that left a dead
-  connection behind can therefore log in again after at most 5 minutes.
+  connection behind can therefore log in again after at most 5 minutes —
+  or 10 when it died in the middle of an upload: an upload that receives
+  nothing for 5 minutes fails (nothing of it is kept), and the session
+  then times out 5 minutes later.
 - **At most 8 connections.** The server serves at most 8 control
   connections at once, logged in or not. One more is answered
   `421 Too many connections` and closed.
@@ -76,7 +79,8 @@ BYTEBURROW__FTP_PASSIVE_PORTS=50000-50009
 `serve` binds the control port at startup. A port that is taken or not
 allowed is a startup error that names `BYTEBURROW__FTP_ADDR`. A file is
 limited by `BYTEBURROW__MAX_UPLOAD_BYTES` (`552` when it is over the limit).
-An idle connection is closed after 5 minutes.
+An idle connection is closed after 5 minutes, and an upload that
+receives no data for 5 minutes fails.
 
 ### Firewall (Turris Omnia / OpenWrt)
 

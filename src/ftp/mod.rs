@@ -13,11 +13,13 @@ mod listen;
 pub mod log;
 mod path;
 mod session;
+mod stall;
 
 use anyhow::Context;
 use sea_orm::DatabaseConnection;
 use std::ops::RangeInclusive;
 use std::sync::Arc;
+use std::time::Duration;
 use tokio::net::TcpListener;
 
 use crate::web::rate_limit::RateLimiter;
@@ -25,7 +27,8 @@ use backend::DropBackend;
 pub use listen::MAX_CONNECTIONS;
 use session::{DropAuth, DropSession};
 
-/// Idle control connections are closed after this many seconds.
+/// Idle control connections are closed, and an upload with no byte fails,
+/// after this many seconds.
 pub const IDLE_SESSION_TIMEOUT_SECS: u64 = 300;
 
 /// How the FTP server runs (from [`crate::config::Config`]).
@@ -38,8 +41,9 @@ pub struct FtpSettings {
     pub passive_host: Option<String>,
     /// Largest file a `STOR` may write (`MAX_UPLOAD_BYTES`).
     pub max_upload_bytes: u64,
-    /// Idle control connections close after this many seconds
-    /// ([`IDLE_SESSION_TIMEOUT_SECS`]; shorter in tests).
+    /// Idle control connections close, and an upload with no byte fails,
+    /// after this many seconds ([`IDLE_SESSION_TIMEOUT_SECS`]; shorter in
+    /// tests).
     pub idle_timeout_secs: u64,
 }
 
@@ -76,7 +80,13 @@ pub async fn serve(
     limiter: &'static RateLimiter,
 ) -> anyhow::Result<()> {
     let local = listener.local_addr().ok();
-    let backend = DropBackend::new(db.clone(), settings.max_upload_bytes);
+    // A stalled upload fails after the idle timeout, the session closes one
+    // idle timeout later (#129).
+    let backend = DropBackend::new(
+        db.clone(),
+        settings.max_upload_bytes,
+        Duration::from_secs(settings.idle_timeout_secs),
+    );
     let auth = Arc::new(DropAuth::new(db, limiter));
     let mut builder =
         libunftp::ServerBuilder::<DropBackend, DropSession>::with_user_detail_provider(

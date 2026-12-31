@@ -12,13 +12,14 @@
 use std::fmt::Debug;
 use std::io;
 use std::path::{Path, PathBuf};
-use std::time::SystemTime;
+use std::time::{Duration, SystemTime};
 
 use async_trait::async_trait;
 use sea_orm::{ColumnTrait, DatabaseConnection, EntityTrait, QueryFilter};
 use unftp_core::storage::{Error, ErrorKind, Fileinfo, Metadata, Result, StorageBackend};
 
 use super::session::DropSession;
+use super::stall::Stalled;
 use super::{credential, path};
 use crate::entity::{entry, entry::EntryType, ftp_drop};
 use crate::storage::{Expected, Storage, WriteError, is_temp_name};
@@ -32,13 +33,16 @@ const CHUNK: usize = 64 * 1024;
 pub struct DropBackend {
     db: DatabaseConnection,
     max_upload_bytes: u64,
+    /// An upload with no byte for this long fails ([`Stalled`]).
+    stall_timeout: Duration,
 }
 
 impl DropBackend {
-    pub fn new(db: DatabaseConnection, max_upload_bytes: u64) -> Self {
+    pub fn new(db: DatabaseConnection, max_upload_bytes: u64, stall_timeout: Duration) -> Self {
         Self {
             db,
             max_upload_bytes,
+            stall_timeout,
         }
     }
 
@@ -294,6 +298,7 @@ impl StorageBackend<DropSession> for DropBackend {
             return Err(ErrorKind::PermissionDenied.into());
         }
         let (storage, at) = self.target_below(user, path.as_ref()).await?;
+        let input = Stalled::new(input, self.stall_timeout);
         let body = tokio_util::io::ReaderStream::with_capacity(input, CHUNK);
         let row = storage
             .put_new(&self.db, &at, body, self.max_upload_bytes)

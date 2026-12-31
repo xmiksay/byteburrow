@@ -63,6 +63,9 @@ pub(super) async fn accept_loop(
 /// Answer `421` and close, without a task or a wait: a fresh socket's send
 /// buffer takes the line at once, and when it does not, the connection is
 /// simply dropped — a flood of refused connections holds nothing open.
+/// Accepted edge case: a client that sent bytes before reading the greeting
+/// (pipelining `USER`) leaves unread data, so the close is an RST and that
+/// client may never see the `421` — it is refused all the same.
 fn refuse(stream: TcpStream) {
     let _ = stream.try_write(TOO_MANY);
 }

@@ -6,9 +6,9 @@
 //! `pg_blocking_pids`, no sleeps), replaces the file and commits: the
 //! command must then refuse, leaving the new content where it is. A real
 //! replace (`Storage::put_bytes`) queued with the command on the same row
-//! lock — before it and after it — serializes with it: whichever runs
-//! second sees the first's result. Checked without FTP on an S3 storage as
-//! well.
+//! lock — before it and after it — serializes with it in queue order: the
+//! one queued second sees the first's result. Checked without FTP on an
+//! S3 storage as well.
 
 use crate::common::ftp::{code, login, make_drop, put, start};
 use crate::common::locks::{backend_pid, own_pool, wait_blocked_by, wait_blocked_by_any};
@@ -170,14 +170,10 @@ fn a_real_replace_and_dele_or_rnto_take_turns_on_the_row_lock() {
             row(db, stor.id, "in/a.pdf").await.map(|r| r.id),
             Some(replaced.id)
         );
-        match dele {
-            // DELE ran first: the replace wrote a new row afterwards.
-            Ok(()) => assert_ne!(replaced.id, mine),
-            Err(e) => {
-                assert_eq!(code::<()>(Err(e)), 550, "DELE after the replace");
-                assert_eq!(replaced.id, mine, "the replace kept the row");
-            }
-        }
+        // Postgres grants the row lock's waiters in queue order: the replace
+        // runs first, and `DELE` then finds a changed row.
+        assert_eq!(code(dele), 550, "DELE after the replace");
+        assert_eq!(replaced.id, mine, "the replace kept the row");
 
         // `RNTO` queues first, the replace behind it.
         put(&mut ftp, "b.pdf", b"mine b").await.expect("STOR b");
@@ -203,22 +199,14 @@ fn a_real_replace_and_dele_or_rnto_take_turns_on_the_row_lock() {
             std::fs::read(root.join("in/b.pdf")).expect("the replace is kept"),
             b"owner's new b"
         );
-        match rename {
-            // RNTO ran first: the upload moved, the replace wrote a new row.
-            Ok(()) => {
-                assert_eq!(
-                    std::fs::read(root.join("in/c.pdf")).expect("moved"),
-                    b"mine b"
-                );
-                assert_eq!(row(db, stor.id, "in/c.pdf").await.map(|r| r.id), Some(mine));
-                assert_ne!(replaced.id, mine);
-            }
-            Err(e) => {
-                assert_eq!(code::<()>(Err(e)), 550, "RNTO after the replace");
-                assert!(!root.join("in/c.pdf").exists());
-                assert_eq!(replaced.id, mine, "the replace kept the row");
-            }
-        }
+        // `RNTO` runs first: the upload moved, the replace wrote a new row.
+        rename.expect("RNTO ahead of the replace");
+        assert_eq!(
+            std::fs::read(root.join("in/c.pdf")).expect("moved"),
+            b"mine b"
+        );
+        assert_eq!(row(db, stor.id, "in/c.pdf").await.map(|r| r.id), Some(mine));
+        assert_ne!(replaced.id, mine, "the replace wrote a new row");
         assert_eq!(
             row(db, stor.id, "in/b.pdf").await.map(|r| r.id),
             Some(replaced.id)

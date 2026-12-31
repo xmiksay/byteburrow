@@ -206,7 +206,15 @@ How the code realizes them:
      moves it into the `DropSession`; the `Slot` gives it back when dropped.
      libunftp drops the session's user whenever the connection ends —
      `QUIT`, a disconnect, a reset, the idle timeout — and after a refused
-     login, so no path leaks a slot. A second login is refused with `421`
+     login. libunftp skips its idle timeout while a transfer runs and puts
+     no timeout on a running `STOR`, so a client gone mid-upload without
+     a FIN or RST (a scanner losing power or Wi-Fi) would hold its session,
+     and the slot, until a restart: `DropBackend::put` reads the data
+     connection through `Stalled` (`src/ftp/stall.rs`), which fails the
+     upload once no byte arrived for the idle timeout; the write path
+     drops its temp file, the transfer ends and the idle timeout closes
+     the session — the slot is back at most two idle timeouts (10 min)
+     after the client went silent. A second login is refused with `421`
      and the connection closed; it is not a failed login (the credential
      was valid) and never fills a limiter bucket. Slots are per server;
      `serve` runs one.
@@ -236,7 +244,15 @@ How the code realizes them:
      listening socket itself (`EBADF`, `EINVAL`, `ENOTSOCK`, `EFAULT`) ends
      the loop, and with it `serve`.
      The idle timeout (5 min, `FtpSettings::idle_timeout_secs`) is
-     unchanged.
+     unchanged; it is also the stall timeout of an upload.
+     Known residual: an unauthenticated connection holds its permit for
+     the whole idle timeout and the cap is not per source address, so one
+     LAN host keeping 8 idle connections open (renewed every 5 minutes)
+     keeps the scanner out. Accepted for a LAN-only server (owner decision
+     1: a global cap, no other limits); a later remedy is a shorter
+     pre-login timeout or a per-address share of the cap. Also accepted:
+     a refused client that sent bytes before reading (pipelining `USER`)
+     gets an RST on close and may not see the `421`.
 2. **Logs** (`src/ftp/log.rs`, `cli::serve::DEFAULT_LOG_FILTER`). libunftp
    logs through slog; it names the raw `USER` argument in its `PASS`
    handler's records (a failed login, a locked-out user), in a `username`
@@ -269,7 +285,9 @@ Validated in code by:
   the limiter allows failures, and a correct login then still works),
   another drop is unaffected, and the
   slot comes back after `QUIT`, a disconnect without `QUIT`, a reset (RST)
-  and the idle timeout; the ninth control connection gets `421` and is
+  and the idle timeout, and after an upload stalled with both sockets
+  held open (the upload fails, nothing stays behind, the session times
+  out); the ninth control connection gets `421` and is
   closed, and a freed place is taken again.
 - `tests/integration/ftp_toctou_integration.rs`: with the upload's row
   held `FOR UPDATE`, `DELE` and `RNTO` run into the lock (proven with
@@ -278,14 +296,15 @@ Validated in code by:
   stays in place. Without the locked re-check both commands succeed (the
   test was checked against that). A real replace (`Storage::put_bytes`)
   queued on the same row lock — before `DELE`, and behind `RNTO` — takes
-  its turn: the replaced file is always the one left at the path, and the
-  command either acted first (its row gone or moved, the replace wrote a
-  new row) or answers `550` (the replace kept the row). On S3 `remove_expected`/`rename_expected`
+  its turn in queue order: `DELE` behind the replace answers `550` (the
+  replace kept the row, its content stays); `RNTO` ahead of it moves the
+  upload and the replace writes a new row at the old path. On S3 `remove_expected`/`rename_expected`
   refuse a stale row and act on the current one.
 - Unit tests: `src/storage/expected_tests.rs` (row and disk matching),
   `src/ftp/session.rs` (one slot per drop, freed with the session; a
   session's `Debug` names no other drop), `src/ftp/listen.rs` (which accept
-  errors end the loop),
+  errors end the loop), `src/ftp/stall.rs` (a stalled read fails, a slow
+  but moving one does not),
   `src/ftp/log_tests.rs` (dropped records and key) and
   `src/cli/tests.rs` (the default filter keeps libunftp's records and
   never prints the username, its spans included).
