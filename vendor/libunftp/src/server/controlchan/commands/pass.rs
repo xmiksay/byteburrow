@@ -10,6 +10,7 @@
 // therefore the responsibility of the user-FTP process to hide
 // the sensitive password information.
 
+use crate::auth::LoginRefused;
 use crate::server::{
     chancomms::ControlChanMsg,
     controlchan::{
@@ -131,6 +132,17 @@ where
                                 slog::warn!(logger, "PASS: User {} authenticated but account is disabled", user);
                                 ControlChanMsg::AuthFailed
                             }
+                        }
+                        // ByteBurrow patch (#129): valid credentials the server cannot
+                        // serve now — 421 and close, never a failed login.
+                        Err(err) if LoginRefused::of(&err).is_some() => {
+                            let reason = LoginRefused::of(&err).map(ToString::to_string).unwrap_or_default();
+                            slog::warn!(logger, "PASS: Login refused: {}", reason);
+                            let reply = Reply::new(ReplyCode::ServiceNotAvailable, &reason);
+                            if let Err(err) = tx.send(ControlChanMsg::CommandChannelReply(reply)).await {
+                                slog::warn!(logger, "PASS: Could not send internal message: {}", err);
+                            }
+                            ControlChanMsg::ExitControlLoop
                         }
                         Err(unftp_core::auth::AuthenticationError::BadUser) => {
                             slog::warn!(logger, "PASS: Login attempt for unknown user {}", username);

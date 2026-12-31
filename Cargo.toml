@@ -1,6 +1,8 @@
 [workspace]
 resolver = "3"
 members = [".", "worker", "s3"]
+# A vendored, patched dependency, not a member (see [patch.crates-io]).
+exclude = ["vendor/libunftp"]
 
 [package]
 name = "byteburrow"
@@ -93,6 +95,13 @@ suppaftp = { version = "13.1", features = ["tokio"] }
 # The in-memory S3 client of the S3 unit tests and the in-process fake S3
 # server (`s3s` + `s3s-fs`) of the S3 backend tests (#97, #131).
 byteburrow-s3 = { path = "s3", features = ["memory", "fake"] }
+
+# libunftp answers every refused login 530; ADR 0018's one session per drop
+# is refused with 421 (#129). vendor/libunftp is 0.27.2 plus that patch:
+# `libunftp::auth::LoginRefused` as the error source of a login → 421 and
+# the connection closed. Drop it once upstream offers the same.
+[patch.crates-io]
+libunftp = { path = "vendor/libunftp" }
 
 # Release builds target the Turris Omnia (#92): one static binary, size and
 # speed over build time. Panics keep unwinding (a panicking request task must

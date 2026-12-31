@@ -55,3 +55,37 @@ pub async fn own_pool() -> DatabaseConnection {
         .await
         .expect("connect to the test database")
 }
+
+/// Wait until a session other than `except` is blocked by any of
+/// `holders`; returns its pid. For a second waiter queued behind a first
+/// one: Postgres may report it blocked by the holder or by the first
+/// waiter. Panics after 30 s.
+pub async fn wait_blocked_by_any(db: &DatabaseConnection, holders: &[i32], except: i32) -> i32 {
+    let list = holders
+        .iter()
+        .map(i32::to_string)
+        .collect::<Vec<_>>()
+        .join(",");
+    let deadline = Instant::now() + Duration::from_secs(30);
+    loop {
+        let blocked = db
+            .query_one_raw(Statement::from_sql_and_values(
+                DbBackend::Postgres,
+                format!(
+                    "SELECT pid FROM pg_stat_activity \
+                     WHERE pid <> $1 AND pg_blocking_pids(pid) && ARRAY[{list}]::int[] LIMIT 1"
+                ),
+                [except.into()],
+            ))
+            .await
+            .expect("pg_blocking_pids");
+        if let Some(row) = blocked {
+            return row.try_get("", "pid").expect("pid");
+        }
+        assert!(
+            Instant::now() < deadline,
+            "nothing else waits on backends {list}"
+        );
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+}

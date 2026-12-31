@@ -8,6 +8,7 @@ use std::fmt;
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use async_trait::async_trait;
+use libunftp::auth::LoginRefused;
 use sea_orm::DatabaseConnection;
 use unftp_core::auth::{
     AuthenticationError, Authenticator, Credentials, Principal, UserDetail, UserDetailError,
@@ -65,7 +66,7 @@ impl DropSession {
 /// The drops with a logged-in session on this server: at most one each
 /// (#129 — a scanner needs one, and a leaked password cannot run a second
 /// session beside the device's).
-#[derive(Debug, Default, Clone)]
+#[derive(Default, Clone)]
 pub(super) struct ActiveDrops(Arc<Mutex<HashSet<Uuid>>>);
 
 impl ActiveDrops {
@@ -86,10 +87,19 @@ impl ActiveDrops {
 /// A drop's claimed session slot, given back when dropped. libunftp drops
 /// the session's user when the connection ends however it ends — `QUIT`, a
 /// disconnect, the idle timeout — and after a refused login.
-#[derive(Debug)]
 pub(super) struct Slot {
     drops: ActiveDrops,
     drop_id: Uuid,
+}
+
+/// Only its own drop: a session's `Debug` (libunftp's spans) must not list
+/// which other drops have a session.
+impl fmt::Debug for Slot {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Slot")
+            .field("drop_id", &self.drop_id)
+            .finish()
+    }
 }
 
 impl Drop for Slot {
@@ -186,10 +196,15 @@ impl UserDetailProvider for DropAuth {
             .username
             .parse()
             .map_err(|_| UserDetailError::Generic("not an FTP drop id".into()))?;
-        // A valid credential: never counted as a failed login.
+        // A valid credential: never counted as a failed login. The patched
+        // libunftp (vendor/libunftp) answers a `LoginRefused` with 421 and
+        // closes the connection.
         let slot = self.active.claim(drop_id).ok_or_else(|| {
             tracing::warn!(%drop_id, "FTP login refused: the drop already has a session");
-            UserDetailError::Generic("the drop already has a session".into())
+            UserDetailError::with_source(
+                "session limit",
+                LoginRefused("The FTP drop already has a session".into()),
+            )
         })?;
         tracing::info!(%drop_id, "FTP drop logged in");
         Ok(DropSession::new(slot))
@@ -217,6 +232,17 @@ mod tests {
             session.to_string(),
             format!("ftp-drop:{}", Uuid::from_u128(7))
         );
+    }
+
+    #[test]
+    fn a_session_debug_names_no_other_drop() {
+        let drops = ActiveDrops::default();
+        let other = drops.claim(Uuid::from_u128(1)).expect("free");
+        let session = DropSession::new(drops.claim(Uuid::from_u128(2)).expect("free"));
+        let debug = format!("{session:?}");
+        assert!(debug.contains(&Uuid::from_u128(2).to_string()), "{debug}");
+        assert!(!debug.contains(&Uuid::from_u128(1).to_string()), "{debug}");
+        drop(other);
     }
 
     #[test]

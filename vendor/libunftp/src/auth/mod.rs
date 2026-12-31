@@ -8,3 +8,6 @@ pub(crate) use unftp_core::auth::UserDetail;
 
 mod pipeline;
 pub(crate) use pipeline::AuthenticationPipeline;
+
+mod refused;
+pub use refused::LoginRefused;

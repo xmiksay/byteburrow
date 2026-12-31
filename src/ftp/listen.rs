@@ -4,10 +4,11 @@
 //! idle timeout). One more is answered `421` and closed; libunftp serves
 //! the others ([`libunftp::Server::service`]).
 
+use std::io;
 use std::sync::Arc;
 use std::time::Duration;
 
-use tokio::io::AsyncWriteExt;
+use anyhow::Context;
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::Semaphore;
 
@@ -21,13 +22,10 @@ pub const MAX_CONNECTIONS: usize = 8;
 /// The reply to a connection over [`MAX_CONNECTIONS`].
 const TOO_MANY: &[u8] = b"421 Too many connections, try again later\r\n";
 
-/// How long writing [`TOO_MANY`] may take before the connection is simply
-/// dropped.
-const REFUSE_TIMEOUT: Duration = Duration::from_secs(2);
-
 /// Accept connections on `listener` and serve them with `server`, at most
-/// [`MAX_CONNECTIONS`] at once. Returns only on an accept error that is
-/// not about one connection.
+/// [`MAX_CONNECTIONS`] at once. Returns only when the listener itself is
+/// broken ([`is_fatal`]); every other accept error is logged and retried,
+/// so `serve` ends with it like with any failing server.
 pub(super) async fn accept_loop(
     listener: TcpListener,
     server: libunftp::Server<DropBackend, DropSession>,
@@ -37,8 +35,10 @@ pub(super) async fn accept_loop(
     loop {
         let (stream, peer) = match listener.accept().await {
             Ok(accepted) => accepted,
+            Err(e) if is_fatal(&e) => return Err(e).context("FTP listener failed"),
             Err(e) => {
-                // Out of file descriptors and the like: back off, keep going.
+                // Out of file descriptors, a connection gone before it was
+                // accepted and the like: back off, keep going.
                 tracing::warn!(error = %e, "FTP accept failed");
                 tokio::time::sleep(Duration::from_millis(100)).await;
                 continue;
@@ -46,9 +46,10 @@ pub(super) async fn accept_loop(
         };
         let Ok(permit) = slots.clone().try_acquire_owned() else {
             tracing::warn!(%peer, max = MAX_CONNECTIONS, "FTP connection refused: too many connections");
-            tokio::spawn(refuse(stream));
+            refuse(stream);
             continue;
         };
+        tracing::info!(%peer, "FTP control connection");
         let server = server.clone();
         tokio::spawn(async move {
             let _permit = permit;
@@ -59,11 +60,47 @@ pub(super) async fn accept_loop(
     }
 }
 
-/// Answer `421` and close.
-async fn refuse(mut stream: TcpStream) {
-    let _ = tokio::time::timeout(REFUSE_TIMEOUT, async {
-        stream.write_all(TOO_MANY).await?;
-        stream.shutdown().await
-    })
-    .await;
+/// Answer `421` and close, without a task or a wait: a fresh socket's send
+/// buffer takes the line at once, and when it does not, the connection is
+/// simply dropped — a flood of refused connections holds nothing open.
+fn refuse(stream: TcpStream) {
+    let _ = stream.try_write(TOO_MANY);
+}
+
+/// An accept error of the listening socket itself, not of one connection or
+/// a passing shortage (file descriptors, buffers, memory): retrying cannot
+/// help.
+fn is_fatal(e: &io::Error) -> bool {
+    matches!(
+        e.raw_os_error(),
+        Some(libc::EBADF | libc::EINVAL | libc::ENOTSOCK | libc::EFAULT)
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_a_broken_listener_ends_the_loop() {
+        for fatal in [libc::EBADF, libc::EINVAL, libc::ENOTSOCK, libc::EFAULT] {
+            assert!(is_fatal(&io::Error::from_raw_os_error(fatal)), "{fatal}");
+        }
+        for passing in [
+            libc::EMFILE,
+            libc::ENFILE,
+            libc::ENOBUFS,
+            libc::ENOMEM,
+            libc::ECONNABORTED,
+            libc::EPROTO,
+            libc::EPERM,
+            libc::EINTR,
+        ] {
+            assert!(
+                !is_fatal(&io::Error::from_raw_os_error(passing)),
+                "{passing}"
+            );
+        }
+        assert!(!is_fatal(&io::Error::other("no OS error")));
+    }
 }

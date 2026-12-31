@@ -43,7 +43,8 @@ anything above it.
   attempted drop only when it exists, never the raw username.
 - **One session per drop.** A drop has at most one logged-in FTP session
   at a time. A second login with the same drop while the first session is
-  open is refused (`530`; it does not count as a failed login). The slot is
+  open is refused with `421` and the connection closed (it does not count
+  as a failed login). The slot is
   free again as soon as the first session ends: `QUIT`, a closed or reset
   connection, or the 5-minute idle timeout. A printer that left a dead
   connection behind can therefore log in again after at most 5 minutes.
@@ -193,7 +194,7 @@ printer:
    because the upload is streamed in 64 KiB chunks. Note the numbers in the
    PR or issue.
 9. **Session limit:** while the printer (or `lftp`) is logged in, log in
-   with the same drop from a laptop: refused (`530`). After `quit` on the
+   with the same drop from a laptop: refused (`421`). After `quit` on the
    first, the laptop logs in.
 10. **Rate limit:** from a laptop, log in with a wrong password 10 times
    within a minute (using another name, not the printer's drop). The next

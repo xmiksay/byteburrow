@@ -206,21 +206,35 @@ How the code realizes them:
      moves it into the `DropSession`; the `Slot` gives it back when dropped.
      libunftp drops the session's user whenever the connection ends —
      `QUIT`, a disconnect, a reset, the idle timeout — and after a refused
-     login, so no path leaks a slot. A refused second login is not a
-     failed login (the credential was valid) and never fills a limiter
-     bucket. Slots are per server; `serve` runs one.
-   - **Deviation: the reply is `530`, not `421`.** libunftp 0.27 turns
-     every error of the authenticator, the user-detail provider and the
-     storage backend's `enter` into one `AuthFailed` message, answered
-     `530 Authentication failed`; no hook can send `421` to a `PASS`.
-     A `421` needs a libunftp change (an authentication error mapped to
-     `421`).
+     login, so no path leaks a slot. A second login is refused with `421`
+     and the connection closed; it is not a failed login (the credential
+     was valid) and never fills a limiter bucket. Slots are per server;
+     `serve` runs one.
+   - **libunftp is vendored and patched for the `421`**
+     (`vendor/libunftp`, `[patch.crates-io]` in `Cargo.toml`). libunftp
+     0.27 turns every error of the authenticator, the user-detail provider
+     and the storage backend's `enter` into one `AuthFailed` message,
+     answered `530 Authentication failed`; no hook sends anything else to a
+     `PASS`. The vendored copy is 0.27.2 plus one change: an
+     authentication error whose source is `libunftp::auth::LoginRefused`
+     (the provider returns `UserDetailError::with_source(…,
+     LoginRefused(…))`) is answered `421 <reason>`, the control loop then
+     exits and the connection closes; libunftp's own failed-login policy
+     does not count it. Its `[[test]]` targets are not vendored and its
+     `deprecated` lints are allowed. Drop the patch once upstream maps such
+     an error itself.
    - Global (`src/ftp/listen.rs`): ByteBurrow runs its own accept loop and
      hands each connection to libunftp's `Server::service` while it holds
      one of `MAX_CONNECTIONS` (8) semaphore permits, released when the
      connection ends. A connection over the cap is answered
-     `421 Too many connections, try again later` and closed (the write
-     bounded by 2 s). An accept error is logged and retried after 100 ms.
+     `421 Too many connections, try again later` and closed at once: one
+     non-blocking write into the fresh socket's empty send buffer, no task
+     and no wait, so a flood of refused connections holds nothing open.
+     Each accepted connection is logged with its peer address (`info`). An
+     accept error of one connection or a passing shortage (file
+     descriptors, buffers) is logged and retried after 100 ms; one of the
+     listening socket itself (`EBADF`, `EINVAL`, `ENOTSOCK`, `EFAULT`) ends
+     the loop, and with it `serve`.
      The idle timeout (5 min, `FtpSettings::idle_timeout_secs`) is
      unchanged.
 2. **Logs** (`src/ftp/log.rs`, `cli::serve::DEFAULT_LOG_FILTER`). libunftp
@@ -251,8 +265,9 @@ How the code realizes them:
 Validated in code by:
 
 - `tests/integration/ftp_limits_integration.rs`: a second session of a
-  drop is refused (more often than the limiter allows failures, and a
-  correct login then still works), another drop is unaffected, and the
+  drop is refused with `421` and its connection closed (more often than
+  the limiter allows failures, and a correct login then still works),
+  another drop is unaffected, and the
   slot comes back after `QUIT`, a disconnect without `QUIT`, a reset (RST)
   and the idle timeout; the ninth control connection gets `421` and is
   closed, and a freed place is taken again.
@@ -261,10 +276,16 @@ Validated in code by:
   `pg_blocking_pids`, no sleeps); the holder replaces the file on disk and
   in the row and commits; both commands answer `550` and the new content
   stays in place. Without the locked re-check both commands succeed (the
-  test was checked against that). On S3 `remove_expected`/`rename_expected`
+  test was checked against that). A real replace (`Storage::put_bytes`)
+  queued on the same row lock — before `DELE`, and behind `RNTO` — takes
+  its turn: the replaced file is always the one left at the path, and the
+  command either acted first (its row gone or moved, the replace wrote a
+  new row) or answers `550` (the replace kept the row). On S3 `remove_expected`/`rename_expected`
   refuse a stale row and act on the current one.
 - Unit tests: `src/storage/expected_tests.rs` (row and disk matching),
-  `src/ftp/session.rs` (one slot per drop, freed with the session),
+  `src/ftp/session.rs` (one slot per drop, freed with the session; a
+  session's `Debug` names no other drop), `src/ftp/listen.rs` (which accept
+  errors end the loop),
   `src/ftp/log_tests.rs` (dropped records and key) and
   `src/cli/tests.rs` (the default filter keeps libunftp's records and
   never prints the username, its spans included).

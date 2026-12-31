@@ -27,8 +27,9 @@ fn a_drop_has_one_session_and_gets_it_back_when_the_session_ends() {
         // More refusals than the limiter allows failures: a refused second
         // session is no failed login.
         for _ in 0..=MAX_FAILURES {
-            assert_eq!(code(login(addr, &user, &pass).await), 530, "second");
+            assert_eq!(code(login(addr, &user, &pass).await), 421, "second");
         }
+        second_login_refused_and_closed(addr, &user, &pass).await;
         let mut other_session = login(addr, &other, &other_pass)
             .await
             .expect("another drop is independent");
@@ -64,6 +65,24 @@ async fn greeting(stream: &mut BufReader<TcpStream>) -> String {
 
 async fn connect(addr: SocketAddr) -> BufReader<TcpStream> {
     BufReader::new(TcpStream::connect(addr).await.expect("connect"))
+}
+
+/// A second session's `PASS` gets `421`, then the server closes the
+/// connection.
+async fn second_login_refused_and_closed(addr: SocketAddr, user: &str, pass: &str) {
+    let mut conn = connect(addr).await;
+    assert!(greeting(&mut conn).await.starts_with("220"));
+    let login = format!("USER {user}\r\nPASS {pass}\r\n");
+    conn.get_mut()
+        .write_all(login.as_bytes())
+        .await
+        .expect("send");
+    assert!(greeting(&mut conn).await.starts_with("331"), "USER");
+    let reply = greeting(&mut conn).await;
+    assert!(reply.starts_with("421 "), "{reply:?}");
+    let mut rest = String::new();
+    conn.read_to_string(&mut rest).await.expect("closed");
+    assert_eq!(rest, "", "nothing after 421");
 }
 
 /// Log in over a raw control connection (once the drop's previous session
