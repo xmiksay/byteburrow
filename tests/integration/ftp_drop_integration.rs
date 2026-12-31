@@ -3,7 +3,9 @@
 //! folder — no download, no foreign delete/rename, no overwrite, nothing
 //! outside the folder.
 
-use crate::common::ftp::{MAX_FAILURES, code, login, make_drop, put, retr, start, start_with};
+use crate::common::ftp::{
+    MAX_FAILURES, code, login, login_eventually, make_drop, put, retr, start, start_with,
+};
 use crate::common::{make_storage, make_user, runtime, test_db};
 use byteburrow::entity::{entry, task};
 use byteburrow::storage::Storage;
@@ -279,8 +281,9 @@ fn no_download_and_only_this_sessions_uploads_may_be_deleted_or_renamed() {
         assert_eq!(code(ftp.rm("swap.pdf").await), 550, "DELE of a dir");
         assert!(root.join("in/swap.pdf/keep").is_dir());
 
-        // Another session of the same drop did not upload it.
-        let mut other = login(addr, &user, &pass).await.expect("login");
+        // A later session of the same drop did not upload it.
+        ftp.quit().await.expect("QUIT");
+        let mut other = login_eventually(addr, &user, &pass).await;
         assert_eq!(code(other.rm("renamed.pdf").await), 550);
         assert!(root.join("in/renamed.pdf").is_file());
         let _ = std::fs::remove_dir_all(root);

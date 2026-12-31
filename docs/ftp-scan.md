@@ -22,7 +22,7 @@ anything above it.
 | `MKD` | yes, below the folder (`550` if the name exists) |
 | `CWD`, `PWD`, `LIST`, `NLST`, `MLSD`, `SIZE`, `MDTM` | yes, inside the folder |
 | `APPE` | only as a plain upload of a **new** name (like `STOR`); appending to an existing file gives `550` |
-| `DELE`, `RNFR`/`RNTO` | only on files **this FTP session** uploaded and nobody replaced since (a printer's retry or rename-after-upload). Anything else gives `550`, and so does `RNTO` onto an existing name — also one created outside ByteBurrow in the meantime (the move is atomic, never replacing). |
+| `DELE`, `RNFR`/`RNTO` | only on files **this FTP session** uploaded and nobody replaced since (a printer's retry or rename-after-upload). Anything else gives `550`, and so does `RNTO` onto an existing name — also one created outside ByteBurrow in the meantime (the move is atomic, never replacing). A file replaced while the `DELE`/`RNTO` runs is never removed or moved: the check and the action happen under one lock. |
 | `RETR` (download), `SITE MD5`, `RMD`, `REST`+`STOR` (resume) | no (`550`) |
 | `..` above the folder, a path through a symlink | no (`550`). Symlinks are not listed. |
 | Active mode (`PORT`/`EPRT`) | no. Passive mode only (`PASV`/`EPSV`). |
@@ -41,6 +41,15 @@ anything above it.
   begins with its first failure; the block ends when that window runs out
   (more attempts while blocked do not extend it). Log lines name the
   attempted drop only when it exists, never the raw username.
+- **One session per drop.** A drop has at most one logged-in FTP session
+  at a time. A second login with the same drop while the first session is
+  open is refused (`530`; it does not count as a failed login). The slot is
+  free again as soon as the first session ends: `QUIT`, a closed or reset
+  connection, or the 5-minute idle timeout. A printer that left a dead
+  connection behind can therefore log in again after at most 5 minutes.
+- **At most 8 connections.** The server serves at most 8 control
+  connections at once, logged in or not. One more is answered
+  `421 Too many connections` and closed.
 - **Access is checked continuously.** The drop's owner must be able to
   write the folder, as owner, admin, default-group member or recipient of a
   writable share. This is checked when the drop is created, at every login
@@ -136,11 +145,19 @@ leaves nothing behind.
 
 ### Troubleshooting
 
-The FTP server library logs under the target `libunftp`, at `info` by
-default (transfer errors, data-connection problems). For passive-mode or
-data-channel trouble, raise it:
-`RUST_LOG=byteburrow=debug,tower_http=debug,sea_orm=info,sqlx=warn,libunftp=debug`.
+The FTP server library (libunftp) logs under the target
+`byteburrow::ftp::libunftp`, at `info` by default (transfer errors,
+data-connection problems). For passive-mode or data-channel trouble, raise
+it:
+`RUST_LOG=byteburrow=debug,tower_http=debug,sea_orm=info,sqlx=warn,libunftp=off,byteburrow::ftp::libunftp=debug`.
 `RUST_LOG` replaces the whole default filter, so keep the other targets.
+
+The raw FTP username never appears in the log: a printer or a person may
+type a password into the user field. ByteBurrow logs a login with the
+drop's name only when such a drop exists. Of libunftp's own records, those
+of its `PASS` handler, its `username` key and its debug record of the
+`USER` command are dropped. Keep `libunftp=off`: libunftp's tracing spans
+carry the session, username included, in their fields.
 
 ## Manual test checklist (validates ADR 0018)
 
@@ -175,7 +192,10 @@ printer:
    `lftp`, uploads a file of a few hundred MB. The server's RSS stays flat,
    because the upload is streamed in 64 KiB chunks. Note the numbers in the
    PR or issue.
-9. **Rate limit:** from a laptop, log in with a wrong password 10 times
+9. **Session limit:** while the printer (or `lftp`) is logged in, log in
+   with the same drop from a laptop: refused (`530`). After `quit` on the
+   first, the laptop logs in.
+10. **Rate limit:** from a laptop, log in with a wrong password 10 times
    within a minute (using another name, not the printer's drop). The next
    login from the laptop is refused for a minute, even with the right
    password. The printer, on another IP, keeps working.

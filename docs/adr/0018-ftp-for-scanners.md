@@ -182,3 +182,89 @@ Validated in code by:
 
 Still to validate by hand: the printer delivering a multi-page scan, and
 flat router RSS during a large upload.
+
+## Amendment 2026-12-31: connection limits, log hygiene, DELE/RNFR race (#129)
+
+Follow-ups from the #96 review. Owner decisions (#129):
+
+1. **At most one logged-in session per drop**, plus a small global cap of
+   **8 concurrent control connections** against floods of unauthenticated
+   connections. No requests-per-minute or bytes-per-minute limits for now.
+2. **The raw username never appears in libunftp's logs.**
+3. **`DELE`/`RNFR` re-check the session's (row id, hash) and act under one
+   path/row lock**, so a replace between the check and the action is never
+   deleted or renamed.
+4. **The failed-login limiter is unchanged** (`ip:` + `ftp:<name>`,
+   decision 4 above).
+
+How the code realizes them:
+
+1. **Limits.**
+   - Per drop (`src/ftp/session.rs`): `DropAuth` keeps the drops with a
+     logged-in session (`ActiveDrops`). The user-detail provider, which
+     libunftp calls after the credential check, claims the drop's slot and
+     moves it into the `DropSession`; the `Slot` gives it back when dropped.
+     libunftp drops the session's user whenever the connection ends —
+     `QUIT`, a disconnect, a reset, the idle timeout — and after a refused
+     login, so no path leaks a slot. A refused second login is not a
+     failed login (the credential was valid) and never fills a limiter
+     bucket. Slots are per server; `serve` runs one.
+   - **Deviation: the reply is `530`, not `421`.** libunftp 0.27 turns
+     every error of the authenticator, the user-detail provider and the
+     storage backend's `enter` into one `AuthFailed` message, answered
+     `530 Authentication failed`; no hook can send `421` to a `PASS`.
+     A `421` needs a libunftp change (an authentication error mapped to
+     `421`).
+   - Global (`src/ftp/listen.rs`): ByteBurrow runs its own accept loop and
+     hands each connection to libunftp's `Server::service` while it holds
+     one of `MAX_CONNECTIONS` (8) semaphore permits, released when the
+     connection ends. A connection over the cap is answered
+     `421 Too many connections, try again later` and closed (the write
+     bounded by 2 s). An accept error is logged and retried after 100 ms.
+     The idle timeout (5 min, `FtpSettings::idle_timeout_secs`) is
+     unchanged.
+2. **Logs** (`src/ftp/log.rs`, `cli::serve::DEFAULT_LOG_FILTER`). libunftp
+   logs through slog; it names the raw `USER` argument in its `PASS`
+   handler's records (a failed login, a locked-out user), in a `username`
+   key it adds to every later record of the connection, in its debug
+   record of the `USER` command, and in the fields of its
+   `tracing-attributes` spans (the session's `Debug`). The builder gets a
+   slog drain (`TracingDrain`) that turns libunftp's records into root
+   `tracing` events of target `byteburrow::ftp::libunftp` and drops the
+   first three; the default filter is
+   `…,libunftp=off,byteburrow::ftp::libunftp=info`, so the spans stay off
+   while the rest of libunftp's logging stays at `info`. Our authenticator
+   keeps logging logins with `credential::loggable_name` only.
+3. **`DELE`/`RNTO`** (`src/storage/expected.rs`). `Storage::remove_expected`
+   and `rename_expected` (no overwrite) take the session's `Expected` row
+   (id + hash) and check it inside the write transaction, after
+   `lock_path_row` on the path (`rename` locks source and destination in
+   path order): the row must still be that file row and, on a local disk,
+   a plain file of the row's size must be there. Every writer of the path
+   (put, rename, copy, remove, reconcile) takes the same lock, so a replace
+   either committed before the check — and is seen — or waits until the
+   remove or rename committed. A mismatch is `PermissionDenied`, `550`
+   over FTP, and the session forgets the path. `RNFR` keeps its immediate
+   unlocked check (it answers before `RNTO` arrives); `RNTO` re-checks
+   under the lock. Both storage backends implement it.
+
+Validated in code by:
+
+- `tests/integration/ftp_limits_integration.rs`: a second session of a
+  drop is refused (more often than the limiter allows failures, and a
+  correct login then still works), another drop is unaffected, and the
+  slot comes back after `QUIT`, a disconnect without `QUIT`, a reset (RST)
+  and the idle timeout; the ninth control connection gets `421` and is
+  closed, and a freed place is taken again.
+- `tests/integration/ftp_toctou_integration.rs`: with the upload's row
+  held `FOR UPDATE`, `DELE` and `RNTO` run into the lock (proven with
+  `pg_blocking_pids`, no sleeps); the holder replaces the file on disk and
+  in the row and commits; both commands answer `550` and the new content
+  stays in place. Without the locked re-check both commands succeed (the
+  test was checked against that). On S3 `remove_expected`/`rename_expected`
+  refuse a stale row and act on the current one.
+- Unit tests: `src/storage/expected_tests.rs` (row and disk matching),
+  `src/ftp/session.rs` (one slot per drop, freed with the session),
+  `src/ftp/log_tests.rs` (dropped records and key) and
+  `src/cli/tests.rs` (the default filter keeps libunftp's records and
+  never prints the username, its spans included).

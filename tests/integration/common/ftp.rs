@@ -28,6 +28,23 @@ pub async fn start_with(
     limiter: &'static RateLimiter,
     max_upload_bytes: u64,
 ) -> SocketAddr {
+    start_idle(
+        db,
+        limiter,
+        max_upload_bytes,
+        byteburrow::ftp::IDLE_SESSION_TIMEOUT_SECS,
+    )
+    .await
+}
+
+/// [`start_with`] whose idle control connections close after
+/// `idle_timeout_secs`.
+pub async fn start_idle(
+    db: &DatabaseConnection,
+    limiter: &'static RateLimiter,
+    max_upload_bytes: u64,
+    idle_timeout_secs: u64,
+) -> SocketAddr {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
         .await
         .expect("bind FTP");
@@ -36,6 +53,7 @@ pub async fn start_with(
         passive_ports: 41000..=41999,
         passive_host: None,
         max_upload_bytes,
+        idle_timeout_secs,
     };
     tokio::spawn(byteburrow::ftp::serve(
         listener,
@@ -98,4 +116,21 @@ pub async fn retr(ftp: &mut AsyncFtpStream, name: &str) -> suppaftp::FtpResult<V
         .map_err(suppaftp::FtpError::ConnectionError)?;
     stream.finish().await?;
     Ok(data)
+}
+
+/// [`login`], retried for up to 10 s while the drop's previous session is
+/// still ending (#129: one session per drop; the server frees the slot once
+/// the connection is gone, a moment after the client let go).
+pub async fn login_eventually(addr: SocketAddr, user: &str, password: &str) -> AsyncFtpStream {
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    loop {
+        match login(addr, user, password).await {
+            Ok(ftp) => return ftp,
+            Err(e) => assert!(
+                std::time::Instant::now() < deadline,
+                "the drop's session slot was never freed: {e:?}"
+            ),
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
 }

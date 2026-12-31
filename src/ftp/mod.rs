@@ -3,10 +3,14 @@
 //! ([`credential`]) — upload-only credentials chrooted to one folder
 //! ([`backend`]). Passive mode only, on a small port range for the router
 //! firewall. Meant for the LAN: no FTPS yet (#128), so never forward the
-//! port.
+//! port. At most [`MAX_CONNECTIONS`] control connections and one logged-in
+//! session per drop (#129); libunftp's logs never carry the raw username
+//! ([`log`]).
 
 mod backend;
 pub mod credential;
+mod listen;
+pub mod log;
 mod path;
 mod session;
 
@@ -18,10 +22,11 @@ use tokio::net::TcpListener;
 
 use crate::web::rate_limit::RateLimiter;
 use backend::DropBackend;
+pub use listen::MAX_CONNECTIONS;
 use session::{DropAuth, DropSession};
 
 /// Idle control connections are closed after this many seconds.
-const IDLE_SESSION_TIMEOUT_SECS: u64 = 300;
+pub const IDLE_SESSION_TIMEOUT_SECS: u64 = 300;
 
 /// How the FTP server runs (from [`crate::config::Config`]).
 #[derive(Debug, Clone)]
@@ -33,6 +38,9 @@ pub struct FtpSettings {
     pub passive_host: Option<String>,
     /// Largest file a `STOR` may write (`MAX_UPLOAD_BYTES`).
     pub max_upload_bytes: u64,
+    /// Idle control connections close after this many seconds
+    /// ([`IDLE_SESSION_TIMEOUT_SECS`]; shorter in tests).
+    pub idle_timeout_secs: u64,
 }
 
 /// Parse a passive port range `first-last` (e.g. `50000-50009`).
@@ -77,17 +85,15 @@ pub async fn serve(
         )
         .authenticator(auth)
         .greeting("ByteBurrow FTP drop")
+        .logger(slog::Logger::root(log::TracingDrain, slog::o!()))
         .passive_ports(settings.passive_ports.clone())
-        .idle_session_timeout(IDLE_SESSION_TIMEOUT_SECS);
+        .idle_session_timeout(settings.idle_timeout_secs);
     if let Some(host) = &settings.passive_host {
         builder = builder.passive_host(host.as_str());
     }
     let server = builder.build().context("building the FTP server")?;
     tracing::info!(addr = ?local, passive_ports = ?settings.passive_ports, "FTP server listening");
-    server
-        .listen_with_listener(listener)
-        .await
-        .context("FTP server")
+    listen::accept_loop(listener, server).await
 }
 
 #[cfg(test)]

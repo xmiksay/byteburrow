@@ -18,10 +18,10 @@ use async_trait::async_trait;
 use sea_orm::{ColumnTrait, DatabaseConnection, EntityTrait, QueryFilter};
 use unftp_core::storage::{Error, ErrorKind, Fileinfo, Metadata, Result, StorageBackend};
 
-use super::session::{DropSession, Upload};
+use super::session::DropSession;
 use super::{credential, path};
 use crate::entity::{entry, entry::EntryType, ftp_drop};
-use crate::storage::{Storage, WriteError, is_temp_name};
+use crate::storage::{Expected, Storage, WriteError, is_temp_name};
 use crate::web::ApiError;
 
 /// Read size of an upload's data connection: memory per transfer stays at
@@ -75,10 +75,17 @@ impl DropBackend {
         self.target(user, ftp_path).await
     }
 
-    /// Refused unless `at` is still the file this session stored there: the
-    /// same row with the same hash, and a plain file of that size on disk.
-    /// Anything written over it since is not the session's upload.
-    async fn own_upload(&self, user: &DropSession, storage: &Storage, at: &str) -> Result<()> {
+    /// The row this session stored at `at`, refused unless `at` still holds
+    /// it: the same row with the same hash, and a plain file of that size on
+    /// disk. Anything written over it since is not the session's upload. A
+    /// pre-check only (`RNFR` answers at once): `DELE`/`RNTO` re-check it
+    /// under the path's row lock ([`Storage::remove_expected`]).
+    async fn own_upload(
+        &self,
+        user: &DropSession,
+        storage: &Storage,
+        at: &str,
+    ) -> Result<Expected> {
         let Some(upload) = user.upload(at) else {
             return Err(ErrorKind::PermissionDenied.into());
         };
@@ -91,11 +98,7 @@ impl DropBackend {
         let stat = storage.stat_entry(at).await.ok();
         let unchanged = row.zip(stat).is_some_and(|(row, stat)| {
             row.is_file()
-                && upload
-                    == Upload {
-                        id: row.id,
-                        hash: row.hash,
-                    }
+                && upload == Expected::of(&row)
                 && stat.entry_type == EntryType::File
                 && i64::try_from(stat.size).is_ok_and(|size| size == row.size)
         });
@@ -103,7 +106,21 @@ impl DropBackend {
             user.forget(at);
             return Err(ErrorKind::PermissionDenied.into());
         }
-        Ok(())
+        Ok(upload)
+    }
+
+    /// A conditional write's refusal ends the session's claim on the path.
+    fn settle(
+        user: &DropSession,
+        at: &str,
+        done: std::result::Result<(), WriteError>,
+    ) -> Result<()> {
+        done.map_err(|e| {
+            if matches!(&e, WriteError::Io(io) if io.kind() == io::ErrorKind::PermissionDenied) {
+                user.forget(at);
+            }
+            write_err(e)
+        })
     }
 }
 
@@ -284,20 +301,15 @@ impl StorageBackend<DropSession> for DropBackend {
             .map_err(write_err)?;
         tracing::info!(drop_id = %user.drop_id, path = %at, size = row.size, "FTP drop stored a file");
         let size = u64::try_from(row.size).unwrap_or(0);
-        user.record(
-            at,
-            Upload {
-                id: row.id,
-                hash: row.hash,
-            },
-        );
+        user.record(at, Expected::of(&row));
         Ok(size)
     }
 
     async fn del<P: AsRef<Path> + Send + Debug>(&self, user: &DropSession, path: P) -> Result<()> {
         let (storage, at) = self.target_below(user, path.as_ref()).await?;
-        self.own_upload(user, &storage, &at).await?;
-        storage.remove(&self.db, &at).await.map_err(write_err)?;
+        let upload = self.own_upload(user, &storage, &at).await?;
+        let done = storage.remove_expected(&self.db, &at, upload).await;
+        Self::settle(user, &at, done)?;
         user.forget(&at);
         Ok(())
     }
@@ -319,12 +331,11 @@ impl StorageBackend<DropSession> for DropBackend {
     ) -> Result<()> {
         let (storage, from) = self.target_below(user, from.as_ref()).await?;
         let (_, to) = self.target_below(user, to.as_ref()).await?;
-        self.own_upload(user, &storage, &from).await?;
-        let upload = user.upload(&from).ok_or(ErrorKind::PermissionDenied)?;
-        storage
-            .rename(&self.db, &from, &to, false)
-            .await
-            .map_err(write_err)?;
+        let upload = self.own_upload(user, &storage, &from).await?;
+        let done = storage
+            .rename_expected(&self.db, &from, &to, upload.clone())
+            .await;
+        Self::settle(user, &from, done)?;
         user.forget(&from);
         user.record(to, upload);
         Ok(())
@@ -350,50 +361,5 @@ impl StorageBackend<DropSession> for DropBackend {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn write_errors_map_to_ftp_replies() {
-        let io = |k: io::ErrorKind| WriteError::Io(io::Error::from(k));
-        assert_eq!(
-            write_err(io(io::ErrorKind::AlreadyExists)).kind(),
-            ErrorKind::PermanentFileNotAvailable
-        );
-        assert_eq!(
-            write_err(io(io::ErrorKind::FileTooLarge)).kind(),
-            ErrorKind::ExceededStorageAllocationError
-        );
-        assert_eq!(
-            write_err(io(io::ErrorKind::InvalidInput)).kind(),
-            ErrorKind::PermissionDenied
-        );
-        let moved = io::Error::new(io::ErrorKind::ResourceBusy, crate::storage::StorageMoved);
-        assert_eq!(
-            write_err(WriteError::Io(moved)).kind(),
-            ErrorKind::TransientFileNotAvailable
-        );
-        assert_ne!(
-            write_err(io(io::ErrorKind::ResourceBusy)).kind(),
-            ErrorKind::TransientFileNotAvailable,
-            "a genuine EBUSY is no moved storage"
-        );
-        assert_eq!(
-            write_err(WriteError::Db(sea_orm::DbErr::Custom("x".into()))).kind(),
-            ErrorKind::LocalError
-        );
-    }
-
-    #[test]
-    fn metadata_reports_plain_files_and_directories() {
-        let now = SystemTime::now();
-        let file = DropMeta {
-            len: 3,
-            dir: false,
-            modified: now,
-        };
-        assert!(file.is_file() && !file.is_dir() && !file.is_symlink());
-        assert_eq!(file.len(), 3);
-        assert_eq!(file.modified().expect("mtime"), now);
-    }
-}
+#[path = "backend_tests.rs"]
+mod tests;
