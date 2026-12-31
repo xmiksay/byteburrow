@@ -152,6 +152,12 @@ pub fn bucket_lock_key(bucket: &str) -> String {
     format!("s3-bucket:{bucket}")
 }
 
+/// Whether `s` names the bucket and prefix S3 storage `model` already has.
+pub fn same_location(model: &storage::Model, s: &S3Settings) -> bool {
+    model.s3_bucket.as_deref() == Some(s.bucket.as_str())
+        && model.s3_prefix.as_deref().unwrap_or_default() == s.prefix
+}
+
 /// 409 when an edit points S3 storage `model`, which already has entries,
 /// at another bucket or prefix: its rows are the tree (no scan rebuilds
 /// it), so every one would name a key that is not there. Authoritative in
@@ -162,9 +168,7 @@ pub async fn ensure_location_kept<C: ConnectionTrait>(
     model: &storage::Model,
     s: &S3Settings,
 ) -> Result<(), ApiError> {
-    let same = model.s3_bucket.as_deref() == Some(s.bucket.as_str())
-        && model.s3_prefix.as_deref().unwrap_or_default() == s.prefix;
-    if same {
+    if same_location(model, s) {
         return Ok(());
     }
     let has_entries = entry::Entity::find()

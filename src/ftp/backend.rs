@@ -142,7 +142,8 @@ async fn no_symlink_below(storage: &Storage, folder: &str, rel: &str) -> io::Res
 }
 
 /// A write-path failure as an FTP reply: an existing name is 550, a body
-/// over `MAX_UPLOAD_BYTES` 552, a refused path 550.
+/// over `MAX_UPLOAD_BYTES` 552, a refused path 550, a storage that moved
+/// during the write 450.
 fn write_err(e: WriteError) -> Error {
     match e {
         WriteError::Io(e) => match e.kind() {
@@ -151,6 +152,8 @@ fn write_err(e: WriteError) -> Error {
             io::ErrorKind::InvalidInput | io::ErrorKind::PermissionDenied => {
                 Error::new(ErrorKind::PermissionDenied, e)
             }
+            // The storage moved during the write (`storage::lock`): retry.
+            io::ErrorKind::ResourceBusy => Error::new(ErrorKind::TransientFileNotAvailable, e),
             _ => Error::from(e),
         },
         WriteError::Db(e) => {
@@ -362,6 +365,10 @@ mod tests {
         assert_eq!(
             write_err(io(io::ErrorKind::InvalidInput)).kind(),
             ErrorKind::PermissionDenied
+        );
+        assert_eq!(
+            write_err(io(io::ErrorKind::ResourceBusy)).kind(),
+            ErrorKind::TransientFileNotAvailable
         );
         assert_eq!(
             write_err(WriteError::Db(sea_orm::DbErr::Custom("x".into()))).kind(),

@@ -8,8 +8,10 @@
 //! the row `FOR UPDATE` and checks that a changed bucket or prefix leaves
 //! no entry behind in the same transaction: it waits for every write in
 //! flight, and a write that starts meanwhile waits for it, then sees the
-//! new location and is refused — its rows would name keys (or files) that
-//! are not at the new location.
+//! new location and is refused (`ResourceBusy`, 409) — its rows would name
+//! keys (or files) that are not at the new location. An update that keeps
+//! the location takes only `FOR NO KEY UPDATE`, which key-share locks do
+//! not conflict with, so a rename of the storage never waits for writes.
 //!
 //! Lock order: the storage row first, before any advisory path lock or
 //! `entry` row lock, and the update takes no path lock, so the two never
@@ -52,7 +54,9 @@ impl Location {
     }
 }
 
-/// The refusal of a write whose storage moved since it was opened.
+/// The refusal of a write whose storage moved since it was opened, of kind
+/// [`io::ErrorKind::ResourceBusy`]: the doors answer it 409 (FTP 450), and
+/// a retry opens the storage at its new location.
 pub(crate) const MOVED: &str = "the storage's location changed during the write; retry it";
 
 impl Storage {
@@ -68,8 +72,9 @@ impl Storage {
     }
 
     /// Lock this storage's row `FOR KEY SHARE` for the rest of the
-    /// transaction; `NotFound` when the storage is gone, an error when its
-    /// location is no longer the one this handle was opened with.
+    /// transaction; `NotFound` when the storage is gone, `ResourceBusy`
+    /// ([`MOVED`]) when its location is no longer the one this handle was
+    /// opened with.
     pub(crate) async fn lock_storage_row<C: ConnectionTrait>(
         &self,
         db: &C,
@@ -83,7 +88,9 @@ impl Storage {
         .await?;
         match current {
             None => Err(io::Error::new(io::ErrorKind::NotFound, "storage deleted").into()),
-            Some(at) if !at.same(&Location::of(&self.model)) => Err(io::Error::other(MOVED).into()),
+            Some(at) if !at.same(&Location::of(&self.model)) => {
+                Err(io::Error::new(io::ErrorKind::ResourceBusy, MOVED).into())
+            }
             Some(_) => Ok(()),
         }
     }

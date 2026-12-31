@@ -61,6 +61,7 @@ mod storage_list_leak_integration;
 mod storage_scan_integration;
 mod storage_share_scope_integration;
 mod storage_tags_integration;
+mod storage_write_lock_integration;
 mod task_queue_integration;
 mod thumbnail_integration;
 mod thumbnail_requeue_integration;

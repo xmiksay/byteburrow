@@ -18,9 +18,14 @@ use axum::{
 };
 use percent_encoding::{AsciiSet, NON_ALPHANUMERIC, utf8_percent_encode};
 
+/// The answer to a write refused because its storage's location changed
+/// meanwhile (`storage::lock`, `ResourceBusy`): a retry succeeds.
+pub const STORAGE_MOVED: &str = "The storage's location changed during the write, retry";
+
 /// Map a read-side [`std::io::Error`] to an `ApiError`: missing (also a path
 /// *under* a regular file) → 404, escape / invalid path → 400, a directory
-/// where a file is expected or a file that changed while being read → 409.
+/// where a file is expected, a file that changed while being read or a
+/// storage that moved during a write → 409.
 /// The path is not echoed (it may be a storage
 /// path a share-token holder must not learn).
 pub fn read_err(e: std::io::Error) -> ApiError {
@@ -31,6 +36,7 @@ pub fn read_err(e: std::io::Error) -> ApiError {
         ErrorKind::AlreadyExists => conflict("Already exists"),
         ErrorKind::IsADirectory => conflict("Is a directory"),
         ErrorKind::UnexpectedEof => conflict("File changed while reading, retry"),
+        ErrorKind::ResourceBusy => conflict(STORAGE_MOVED),
         _ => internal(format!("read failed: {e}")),
     }
 }

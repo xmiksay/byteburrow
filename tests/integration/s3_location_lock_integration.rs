@@ -3,17 +3,21 @@
 //! UPDATE` with the "bucket and prefix are kept while there are files"
 //! check in the same transaction. A location change waits for a write in
 //! flight (and then refuses, the write's file being there), a write waits
-//! for a location change in flight (and then is refused, its handle naming
-//! the old location), and writes never wait for each other. Waits are
-//! proven by polling `pg_blocking_pids` (`common::locks`), never by sleeps.
+//! for a location change in flight (and then is refused with 409, its
+//! handle naming the old location), writes never wait for each other, and
+//! an update that keeps the location (`FOR NO KEY UPDATE`) never waits for
+//! a write. Waits are proven by polling `pg_blocking_pids`
+//! (`common::locks`), never by sleeps. Every write path takes the lock:
+//! `storage_write_lock_integration.rs`.
 
 use crate::common::locks::{backend_pid, wait_blocked_by};
 use crate::common::s3::FakeS3;
-use crate::common::{bearer, runtime, test_db};
+use crate::common::{bearer, full_app, runtime, send, test_db};
 use crate::s3_admin_integration::{admin, call};
-use axum::http::{Method, StatusCode};
+use axum::body::Body;
+use axum::http::{Method, Request, StatusCode, header};
 use byteburrow::entity::{entry, storage};
-use byteburrow::storage::{Storage, WriteError};
+use byteburrow::storage::Storage;
 use sea_orm::{
     ColumnTrait, ConnectionTrait, DatabaseConnection, DbBackend, EntityTrait, QueryFilter,
     Statement, TransactionTrait,
@@ -102,8 +106,6 @@ fn a_write_waits_for_a_location_change_in_flight_and_is_refused() {
         let owner = admin(db).await;
         let auth = bearer(db, &owner).await;
         let model = s3.make_storage(db, &owner, "loc-b").await;
-        // Opened before the change: it names the old prefix.
-        let storage = Storage::open(model.clone(), db);
 
         // The update stops at the bucket's lock — inside its transaction,
         // the storage row already locked `FOR UPDATE`.
@@ -117,9 +119,16 @@ fn a_write_waits_for_a_location_change_in_flight_and_is_refused() {
         };
         let updater = wait_blocked_by(db, backend_pid(&hold).await).await;
 
+        // Over REST: the handler opens the storage (the old prefix) and
+        // stages the upload before its transaction waits.
         let write = {
-            let (storage, db) = (storage.clone(), db.clone());
-            tokio::spawn(async move { storage.put_bytes(&db, "late.txt", b"late").await })
+            let req = Request::builder()
+                .method(Method::PUT)
+                .uri(format!("/api/storage/{}/raw/late.txt", model.id))
+                .header(header::AUTHORIZATION, auth.as_str())
+                .body(Body::from("late"))
+                .expect("request");
+            tokio::spawn(send(full_app(db), req))
         };
         wait_blocked_by(db, updater).await;
         assert!(!write.is_finished(), "the write waits for the change");
@@ -128,10 +137,9 @@ fn a_write_waits_for_a_location_change_in_flight_and_is_refused() {
         let (s, text) = change.await.expect("join");
         assert_eq!(s, StatusCode::OK, "{text}");
         assert_eq!(prefix_of(db, model.id).await.as_deref(), Some("loc-b2"));
-        match write.await.expect("join") {
-            Err(WriteError::Io(e)) => assert!(e.to_string().contains("location changed"), "{e}"),
-            other => panic!("the write must be refused: {other:?}"),
-        }
+        let (s, _, text) = write.await.expect("join");
+        assert_eq!(s, StatusCode::CONFLICT, "refused, to be retried: {text}");
+        assert!(text.contains("retry"), "{text}");
         assert!(!has_row(db, model.id, "late.txt").await);
         assert!(s3.object("loc-b/late.txt").is_none());
         assert!(s3.object("loc-b2/late.txt").is_none());
@@ -170,5 +178,53 @@ fn writes_never_wait_for_each_other_on_the_storage_row() {
             .expect("mkdir");
         other.commit().await.expect("release");
         assert!(has_row(db, model.id, "d/free.txt").await);
+    });
+}
+
+#[test]
+fn an_update_that_keeps_the_location_never_waits_for_a_write() {
+    runtime().block_on(async {
+        let db = test_db().await;
+        let s3 = FakeS3::start().await;
+        let owner = admin(db).await;
+        let auth = bearer(db, &owner).await;
+        let model = s3.make_storage(db, &owner, "loc-d").await;
+        let uri = format!("/api/storage/{}", model.id);
+
+        // What a write in flight holds.
+        let write = db.begin().await.expect("begin");
+        write
+            .execute_raw(Statement::from_sql_and_values(
+                DbBackend::Postgres,
+                "SELECT 1 FROM storage WHERE id = $1 FOR KEY SHARE",
+                [model.id.into()],
+            ))
+            .await
+            .expect("key share");
+        let body = serde_json::json!({ "description": "renamed", "dlna": true });
+        let edit = call(db, &auth, Method::PUT, &uri, body);
+        let (s, text) = tokio::time::timeout(Duration::from_secs(30), edit)
+            .await
+            .expect("not blocked by the write");
+        assert_eq!(s, StatusCode::OK, "{text}");
+        // Same bucket and prefix: still no location change.
+        let body = serde_json::json!({ "s3": s3.request_json("loc-d") });
+        let same = call(db, &auth, Method::PUT, &uri, body);
+        let (s, text) = tokio::time::timeout(Duration::from_secs(30), same)
+            .await
+            .expect("not blocked by the write");
+        assert_eq!(s, StatusCode::OK, "{text}");
+
+        // A location change does wait for it.
+        let change = {
+            let (db, auth, uri) = (db.clone(), auth.clone(), uri.clone());
+            let body = serde_json::json!({ "s3": s3.request_json("loc-d2") });
+            tokio::spawn(async move { call(&db, &auth, Method::PUT, &uri, body).await })
+        };
+        wait_blocked_by(db, backend_pid(&write).await).await;
+        write.commit().await.expect("release");
+        let (s, text) = change.await.expect("join");
+        assert_eq!(s, StatusCode::OK, "{text}");
+        assert_eq!(prefix_of(db, model.id).await.as_deref(), Some("loc-d2"));
     });
 }
