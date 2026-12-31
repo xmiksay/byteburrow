@@ -212,8 +212,10 @@ It is sandboxed:
 - **text is not drawn**: no fonts are bundled or loaded;
 - limits: 8 MiB of markup, 100 000 XML nodes, nesting 64 deep, 100 000
   nodes once `<use>` references are expanded and once patterns, clip
-  paths, masks and filters are counted per use, 32 filter primitives
-  counted per use, 15 s of render time (on a thread of its own; the
+  paths, masks and filters are counted per use, 32 units of filter work
+  counted per use (a primitive is one unit, a convolution one per 9
+  kernel entries, turbulence one per 8 octaves), 15 s of render time (on
+  a thread of its own; the
   deadline is checked before every node drawn — `<g>` layers are walked
   into, only a group with opacity, clip, mask, filter or blend mode is
   drawn in one piece —, and the op waits for that thread to end, so a

@@ -9,9 +9,13 @@
 //! - Limits: at most [`MAX_SVG_BYTES`] of UTF-8 markup, [`MAX_XML_NODES`]
 //!   XML nodes nested at most [`MAX_DEPTH`] deep, at most [`MAX_RENDER_NODES`]
 //!   nodes once `<use>` is expanded and again once patterns, clip paths,
-//!   masks and filters are counted per use, at most [`MAX_FILTER_PRIMITIVES`]
-//!   filter primitives counted per use too, and [`RENDER_BUDGET`] of render
-//!   time — checked before every node drawn: plain groups (`<g>` layers
+//!   masks and filters are counted per use, at most [`MAX_FILTER_COST`]
+//!   of filter work counted per use too (a primitive weighs what it costs
+//!   per pixel: a convolution its kernel size — the one primitive whose
+//!   cost its parameters can make unbounded —, turbulence its octaves), and
+//!   [`RENDER_BUDGET`] of render time — checked before every node drawn,
+//!   so it bounds a render only together with the limits above, which
+//!   bound what one node costs: plain groups (`<g>` layers
 //!   without opacity, clip, mask, filter or blend mode) are walked node by
 //!   node, only an isolated group is drawn in one piece. The op waits for
 //!   the render thread to end, so an abandoned render keeps the op's
@@ -28,6 +32,7 @@ use std::time::{Duration, Instant};
 
 use image::{DynamicImage, RgbaImage};
 use resvg::tiny_skia::{Pixmap, PixmapMut, Transform};
+use resvg::usvg::filtra_types::Primitive;
 use resvg::usvg::{self, Group, ImageHrefResolver, Node, Resolvers, Tree, roxmltree};
 
 use crate::ops::OpError;
@@ -42,10 +47,16 @@ pub(crate) const MAX_XML_NODES: u32 = 100_000;
 pub(crate) const MAX_DEPTH: u32 = 64;
 /// Most nodes rendered, references expanded.
 pub(crate) const MAX_RENDER_NODES: u64 = 100_000;
-/// Most filter primitives applied, counted per use: each one renders a
-/// layer of up to 5 × 5 canvases (`resvg`'s filter region cap), so they
-/// are what makes one node expensive.
-pub(crate) const MAX_FILTER_PRIMITIVES: u64 = 32;
+/// Most filter work applied, counted per use, in units of one cheap
+/// primitive (see [`primitive_cost`]): each primitive renders a layer of up
+/// to 5 × 5 canvases (`resvg`'s filter region cap), so filters are what
+/// makes one node expensive.
+pub(crate) const MAX_FILTER_COST: u64 = 32;
+/// Kernel entries of a convolution that cost one unit: a 3 × 3 kernel is
+/// as cheap as any other primitive.
+const CONVOLVE_UNIT: u64 = 9;
+/// Turbulence octaves that cost one unit (`filtra` stops at 24).
+const OCTAVES_UNIT: u64 = 8;
 /// Longest render.
 pub(crate) const RENDER_BUDGET: Duration = Duration::from_secs(15);
 /// The render thread's stack: `usvg` and `resvg` recurse per nesting level
@@ -96,9 +107,9 @@ fn render(data: &[u8], edge: u32, deadline: Instant) -> Result<Option<DynamicIma
             "more than {MAX_RENDER_NODES} rendered nodes"
         )));
     }
-    if cost.filters > MAX_FILTER_PRIMITIVES {
+    if cost.filters > MAX_FILTER_COST {
         return Err(limit(format!(
-            "more than {MAX_FILTER_PRIMITIVES} filter primitives"
+            "filters costing more than {MAX_FILTER_COST} primitives"
         )));
     }
     let size = tree.size();
@@ -259,8 +270,8 @@ fn href<'a>(node: roxmltree::Node<'a, '_>) -> Option<&'a str> {
         .and_then(|a| a.value().strip_prefix('#'))
 }
 
-/// What rendering a group costs: the nodes drawn and the filter
-/// primitives applied.
+/// What rendering a group costs: the nodes drawn and the filter work
+/// applied ([`primitive_cost`] units).
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 struct Cost {
     nodes: u64,
@@ -297,10 +308,12 @@ fn render_cost(group: &Group, memo: &mut HashMap<*const Group, Cost>, depth: u32
             filters: 0,
         });
         if let Node::Group(child) = node {
-            let primitives = child.filters().iter().map(|f| f.nodes().len() as u64);
+            let primitives = child.filters().iter().flat_map(|f| f.nodes());
             total.add(Cost {
                 nodes: 0,
-                filters: primitives.sum(),
+                filters: primitives
+                    .map(|n| primitive_cost(&n.primitive))
+                    .fold(0, u64::saturating_add),
             });
             total.add(render_cost(child, memo, depth + 1));
         }
@@ -308,6 +321,22 @@ fn render_cost(group: &Group, memo: &mut HashMap<*const Group, Cost>, depth: u32
     }
     memo.insert(std::ptr::from_ref(group), total);
     total
+}
+
+/// What one filter primitive costs per pixel of its region, in units of a
+/// cheap one. Only these two grow with their parameters in `filtra`:
+/// morphology is van Herk/Gil-Werman (independent of its radius), blurs
+/// are box blurs, lighting and displacement are per pixel; a convolution
+/// takes a multiply-add per kernel entry (its `order` is unbounded, a
+/// 1000 × 1000 kernel fits in 8 MiB) — a kernel whose entries do not match
+/// its order is a pass-through in `filtra`, so its length is the cost.
+fn primitive_cost(primitive: &Primitive<Group>) -> u64 {
+    let units = |n: u64, unit: u64| n.div_ceil(unit).max(1);
+    match primitive {
+        Primitive::ConvolveMatrix(c) => units(c.kernel.len() as u64, CONVOLVE_UNIT),
+        Primitive::Turbulence(t) => units(t.num_octaves.clamp(1, 24) as u64, OCTAVES_UNIT),
+        _ => 1,
+    }
 }
 
 #[cfg(test)]

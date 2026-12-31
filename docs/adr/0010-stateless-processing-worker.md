@@ -425,9 +425,16 @@ Decision 8 with the decision-4 rule (worker offline → wait, icons meanwhile).
    checked on the XML before `usvg` copies anything, so a `<use>` bomb never
    expands — and 100 000 nodes once patterns, clip paths, masks and filter
    images are counted per use (on the converted tree, so CSS-applied paints
-   count too), at most 32 filter primitives counted per use (each renders
-   a layer of up to 5 × 5 canvases — resvg's filter-region cap —, so they
-   are what makes one node expensive), and 15 s of render time: the
+   count too), at most 32 units of filter work counted per use (each
+   primitive renders a layer of up to 5 × 5 canvases — resvg's
+   filter-region cap —, so filters are what makes one node expensive; a
+   primitive weighs its per-pixel cost: one unit, a convolution one per 9
+   kernel entries — its `order` is otherwise unbounded, a 1000 × 1000
+   kernel fits in 8 MiB and would run for hours inside one node —,
+   turbulence one per 8 octaves; morphology, blurs, lighting and
+   displacement cost the same whatever their parameters in `filtra`), and
+   15 s of render time — checked between nodes, so it bounds a render
+   together with the limits above, which bound what one node costs: the
    drawing is rendered node by node on a thread of its own (64 MiB stack)
    with the deadline checked before every node — plain groups (an editor's
    `<g>` layer: no opacity, clip, mask, filter or blend mode) are walked
@@ -441,7 +448,15 @@ Decision 8 with the decision-4 rule (worker offline → wait, icons meanwhile).
    downscaled from it like any image. Markup that does not parse or
    declares no usable size is `none: true`; a file over a limit fails
    permanently (`task.last_error` says which), like an image over the pixel
-   limit.
+   limit — a later `thumbnails_backfill` of its type (a worker newly
+   announcing it) re-arms such a task like any settled one without
+   thumbnails, and it fails again unless the limits changed.
+   Content stored before #124 keeps the type detected then (a markup-less
+   `.svg` stays `image/svg+xml` by name, a `.stl` whatever `mime_guess`
+   said) until it is rewritten or rescanned; nothing re-detects it, which
+   is acceptable before the first release since the database is recreated
+   (#93) — a backfill of such an `.svg` renders `none`, and part 2's
+   `model/stl` backfill misses an older `.stl` typed otherwise.
 
 Validated by: `worker/src/ops/thumbnails/tests.rs` (fit maths, every
 size WebP at its long edge, no upscale, EXIF orientation, every format,
@@ -454,7 +469,9 @@ thumbnail size; nothing outside the file loaded — a local file, a URL, a
 `file:` URL and a data URL in `<image>` and `<feImage>` draw nothing,
 while usvg's default resolvers would draw the local file —; text not
 drawn; deep nesting, a `<use>` bomb, nested patterns and too many XML nodes
-and too many filter primitives refused as limits; undrawable markup none;
+and too much filter work refused as limits — also one convolution with a
+1000 × 1000 kernel, quickly, while 16 × 16 still renders —, primitive
+costs weighted by kernel size and octaves; undrawable markup none;
 a render past its deadline stops, also inside one layer group, and the op
 returns only after its thread ended; node-by-node drawing, nested plain
 and isolated groups included, equals `resvg::render`),

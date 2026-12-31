@@ -240,16 +240,80 @@ fn too_many_filter_primitives_are_refused() {
         r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10">
            <filter id="f"><feGaussianBlur stdDeviation="2"/></filter>"#,
     );
-    for _ in 0..=MAX_FILTER_PRIMITIVES {
+    for _ in 0..=MAX_FILTER_COST {
         svg.push_str(r#"<rect width="10" height="10" filter="url(#f)"/>"#);
     }
     svg.push_str("</svg>");
     let err = refused(&svg);
-    assert!(err.message.contains("filter primitives"), "{err}");
+    assert!(err.message.contains("filters costing"), "{err}");
 
     let few = svg.replacen(r#"<rect width="10" height="10" filter="url(#f)"/>"#, "", 2);
     let image = rasterize_within(few.into_bytes(), 32, Duration::from_secs(600));
     assert!(image.expect("within the limit").is_some());
+}
+
+/// A convolution with a large `order`, every entry present: one
+/// primitive, but a multiply-add per entry and pixel — refused before
+/// rendering, not run until the budget's next check.
+#[test]
+fn a_huge_convolution_kernel_is_refused_quickly() {
+    let order = 1000;
+    let kernel = "0 ".repeat(order * order);
+    let svg = format!(
+        r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10">
+           <filter id="f"><feConvolveMatrix order="{order}" kernelMatrix="{kernel}"/></filter>
+           <rect width="10" height="10" filter="url(#f)"/></svg>"#
+    );
+    assert!(svg.len() as u64 <= MAX_SVG_BYTES);
+    let started = Instant::now();
+    let err = refused(&svg);
+    assert!(err.message.contains("filters costing"), "{err}");
+    assert!(
+        started.elapsed() < Duration::from_secs(10),
+        "{:?}",
+        started.elapsed()
+    );
+
+    // A usual kernel, and the edge of the budget, still render.
+    let small = |order: usize| {
+        let kernel = "1 ".repeat(order * order);
+        format!(
+            r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10">
+               <filter id="f"><feConvolveMatrix order="{order}" kernelMatrix="{kernel}"/></filter>
+               <rect width="10" height="10" filter="url(#f)"/></svg>"#
+        )
+    };
+    for order in [3, 16] {
+        let image = rasterize_within(small(order).into_bytes(), 32, Duration::from_secs(600));
+        assert!(image.expect("within the limit").is_some(), "order {order}");
+    }
+    assert!(rasterize_within(small(17).into_bytes(), 32, Duration::from_secs(600)).is_err());
+}
+
+#[test]
+fn primitive_costs_weigh_kernels_and_octaves() {
+    use resvg::usvg::filtra_types::{ConvolveMatrix, Flood, Turbulence};
+    let convolve = |n: usize| {
+        primitive_cost(&Primitive::ConvolveMatrix(ConvolveMatrix {
+            kernel: vec![1.0; n],
+            ..ConvolveMatrix::default()
+        }))
+    };
+    assert_eq!(convolve(0), 1);
+    assert_eq!(convolve(9), 1);
+    assert_eq!(convolve(10), 2);
+    assert_eq!(convolve(1_000_000), 111_112);
+    let turbulence = |num_octaves: i32| {
+        primitive_cost(&Primitive::Turbulence(Turbulence {
+            num_octaves,
+            ..Turbulence::default()
+        }))
+    };
+    assert_eq!(turbulence(-3), 1);
+    assert_eq!(turbulence(8), 1);
+    assert_eq!(turbulence(9), 2);
+    assert_eq!(turbulence(1000), 3);
+    assert_eq!(primitive_cost(&Primitive::Flood(Flood::default())), 1);
 }
 
 #[test]
