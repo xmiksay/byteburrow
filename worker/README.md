@@ -174,7 +174,9 @@ src/
   ops/thumbnails.rs  the `thumbnails` op: decode (pixel limit), EXIF orientation,
               resize (long edge 128/384/1280, never upscaled), lossy WebP;
               the types it announces (`RENDERED_TYPES`)
-  ops/thumbnails/svg.rs  SVG rasterising (resvg, sandboxed, limits)
+  ops/thumbnails/svg.rs  SVG rasterising (resvg, sandboxed, limits;
+                         svg/expansion.rs <use> expansion,
+                         svg/memory.rs pixmap memory bound)
   ops/analyze.rs     the `analyze` op: colours on the CPU, the LLM call as its
               wait step; ops/analyze/colors.rs: palette naming (CIELAB ΔE)
   llm.rs      the chat-completions client and the keyword-list parser
@@ -214,14 +216,21 @@ It is sandboxed:
   nodes once `<use>` references are expanded and once patterns, clip
   paths, masks and filters are counted per use, 32 units of filter work
   counted per use (a primitive is one unit, a convolution one per 9
-  kernel entries, turbulence one per 8 octaves), 15 s of render time (on
+  kernel entries, turbulence one per 8 octaves), 128 MiB of pixmaps
+  alive at once (the canvas, a layer per group with opacity, clip, mask,
+  filter or blend mode, clip and mask pixmaps, pattern tiles and the
+  filter buffers, summed along each nesting chain and checked before
+  anything is drawn — nested filters around a huge shape, a filter under a
+  steep skew or a huge pattern tile are refused, not OOM-killed), 15 s of
+  render time (on
   a thread of its own; the
   deadline is checked before every node drawn — `<g>` layers are walked
   into, only a group with opacity, clip, mask, filter or blend mode is
   drawn in one piece —, and the op waits for that thread to end, so a
   render over budget keeps its capacity slot until it stops instead of
-  running on in the background). A file over a limit fails permanently
-  (`task.last_error` says which); markup that does not parse is "no
+  running on in the background). A file over a limit fails permanently,
+  by design, like a raster image over the pixel limit (`task.last_error`
+  says which; clients show the type icon as for no thumbnails); markup that does not parse is "no
   thumbnails".
 
 ## Audio and video

@@ -12,7 +12,10 @@
 //!   masks and filters are counted per use, at most [`MAX_FILTER_COST`]
 //!   of filter work counted per use too (a primitive weighs what it costs
 //!   per pixel: a convolution its kernel size — the one primitive whose
-//!   cost its parameters can make unbounded —, turbulence its octaves), and
+//!   cost its parameters can make unbounded —, turbulence its octaves),
+//!   at most [`memory::MAX_LIVE_BYTES`] of pixmaps alive at once (layers,
+//!   clip and mask pixmaps, pattern tiles and filter buffers along a
+//!   nesting chain, see [`memory`]), and
 //!   [`RENDER_BUDGET`] of render time — checked before every node drawn,
 //!   so it bounds a render only together with the limits above, which
 //!   bound what one node costs: plain groups (`<g>` layers
@@ -24,10 +27,14 @@
 //!   is the largest thumbnail size, whatever size it declares.
 //!
 //! Markup that does not parse, or declares no usable size, is "no
-//! thumbnail"; a file over a limit fails permanently, so `task.last_error`
-//! says why.
+//! thumbnail"; a file over a limit fails permanently by design (like a
+//! raster image over the pixel limit, #119), so `task.last_error` says
+//! why — clients show the type icon either way.
 
-use std::collections::{HashMap, HashSet};
+mod expansion;
+mod memory;
+
+use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
 use image::{DynamicImage, RgbaImage};
@@ -116,10 +123,16 @@ fn render(data: &[u8], edge: u32, deadline: Instant) -> Result<Option<DynamicIma
     let long = size.width().max(size.height());
     let side = |v: f32| ((v * edge as f32 / long).round() as u32).clamp(1, edge);
     let (w, h) = (side(size.width()), side(size.height()));
+    let transform = Transform::from_scale(w as f32 / size.width(), h as f32 / size.height());
+    if memory::peak_bytes(tree.root(), transform, w, h) > memory::MAX_LIVE_BYTES {
+        return Err(limit(format!(
+            "more than {} MiB of layers at once",
+            memory::MAX_LIVE_BYTES / (1024 * 1024)
+        )));
+    }
     let Some(mut pixmap) = Pixmap::new(w, h) else {
         return Ok(None);
     };
-    let transform = Transform::from_scale(w as f32 / size.width(), h as f32 / size.height());
     draw(tree.root(), transform, &mut pixmap.as_mut(), deadline)?;
     let image = RgbaImage::from_raw(w, h, pixmap.take_demultiplied())
         .ok_or_else(|| OpError::permanent("the SVG canvas has an unexpected size"))?;
@@ -182,7 +195,7 @@ fn parse(data: &[u8]) -> Result<Option<Tree>, OpError> {
         }
         Err(_) => return Ok(None),
     };
-    check_expansion(&doc)?;
+    expansion::check(&doc)?;
     let opt = usvg::Options {
         resources_dir: None,
         max_depth: MAX_DEPTH,
@@ -202,72 +215,6 @@ fn parse(data: &[u8]) -> Result<Option<Tree>, OpError> {
         ) => Err(limit(format!("nested deeper than {MAX_DEPTH}"))),
         Err(_) => Ok(None),
     }
-}
-
-/// Refuse a document nested deeper than [`MAX_DEPTH`] or whose `<use>`
-/// references expand to more than [`MAX_RENDER_NODES`] nodes — before
-/// `usvg` copies them (a few nested `<use>` fan-outs grow exponentially).
-fn check_expansion(doc: &roxmltree::Document) -> Result<(), OpError> {
-    let ids: HashMap<&str, roxmltree::Node> = doc
-        .descendants()
-        .filter_map(|n| n.attribute("id").map(|id| (id, n)))
-        .collect();
-    let mut walk = Expansion {
-        ids,
-        memo: HashMap::new(),
-        open: HashSet::new(),
-    };
-    match walk.size(doc.root_element(), 0) {
-        Some(n) if n <= MAX_RENDER_NODES => Ok(()),
-        Some(_) => Err(limit(format!(
-            "more than {MAX_RENDER_NODES} nodes once <use> is expanded"
-        ))),
-        None => Err(limit(format!("nested deeper than {MAX_DEPTH}"))),
-    }
-}
-
-struct Expansion<'a, 'input> {
-    ids: HashMap<&'a str, roxmltree::Node<'a, 'input>>,
-    memo: HashMap<roxmltree::NodeId, u64>,
-    /// Nodes being expanded: a reference back to one is a cycle, which
-    /// `usvg` drops.
-    open: HashSet<roxmltree::NodeId>,
-}
-
-impl<'a, 'input> Expansion<'a, 'input> {
-    /// The node count of `node` with its `<use>` targets expanded; `None`
-    /// past [`MAX_DEPTH`] levels (references count as a level, as in
-    /// `usvg`).
-    fn size(&mut self, node: roxmltree::Node<'a, 'input>, depth: u32) -> Option<u64> {
-        if depth > MAX_DEPTH {
-            return None;
-        }
-        if let Some(n) = self.memo.get(&node.id()) {
-            return Some(*n);
-        }
-        if !self.open.insert(node.id()) {
-            return Some(0);
-        }
-        let mut total: u64 = 1;
-        for child in node.children().filter(roxmltree::Node::is_element) {
-            total = total.saturating_add(self.size(child, depth + 1)?);
-        }
-        if node.tag_name().name() == "use"
-            && let Some(target) = href(node).and_then(|id| self.ids.get(id).copied())
-        {
-            total = total.saturating_add(self.size(target, depth + 1)?);
-        }
-        self.open.remove(&node.id());
-        self.memo.insert(node.id(), total);
-        Some(total)
-    }
-}
-
-/// The `#id` a `<use>` points at (`href` or `xlink:href`).
-fn href<'a>(node: roxmltree::Node<'a, '_>) -> Option<&'a str> {
-    node.attributes()
-        .find(|a| a.name() == "href")
-        .and_then(|a| a.value().strip_prefix('#'))
 }
 
 /// What rendering a group costs: the nodes drawn and the filter work

@@ -31,6 +31,7 @@ client = [
     "dep:dotenvy",
     "dep:futures-util",
     "dep:image",
+    "dep:filtra",
     "dep:resvg",
     "dep:rustls",
     "dep:secrecy",
@@ -64,6 +65,9 @@ image = { version = "0.25", default-features = false, features = ["bmp", "gif", 
 # SVG thumbnails (#124): pure-Rust rasteriser, no fonts (`text` off), no
 # raster images (`raster-images` off), no gzip (`svgz` off) — worker only.
 resvg = { version = "0.51", default-features = false, optional = true }
+# The filter buffers resvg's `filtra` plans, counted in the SVG memory
+# bound (#124) — the version resvg uses, no primitives of its own.
+filtra = { version = "0.1.1", default-features = false, optional = true }
 rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "std", "tls12"], optional = true }
 secrecy = { version = "0.10", optional = true }
 # Model file digests (#120).

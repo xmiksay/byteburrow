@@ -340,3 +340,135 @@ fn node_by_node_drawing_matches_resvgs_own() {
     );
     assert_eq!(ours.into_raw(), pixmap.take_demultiplied());
 }
+
+/// `count` groups with filter `f` nested around `inner`, on a 10 × 10 view.
+fn nested_filters(filter: &str, count: usize, inner: &str) -> String {
+    format!(
+        r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10">
+           <filter id="f">{filter}</filter>{}{inner}{}</svg>"#,
+        r#"<g filter="url(#f)">"#.repeat(count),
+        "</g>".repeat(count)
+    )
+}
+
+#[test]
+fn nested_filter_layers_around_a_huge_shape_are_refused_quickly() {
+    // Each layer may span 5 × 5 canvases, and all of them live at once.
+    let svg = nested_filters(
+        r#"<feOffset dx="1"/>"#,
+        MAX_FILTER_COST as usize,
+        r#"<rect x="-100" y="-100" width="300" height="300"/>"#,
+    );
+    let started = Instant::now();
+    let err = refused(&svg);
+    assert!(!err.retryable && err.message.contains("layers"), "{err}");
+    assert!(started.elapsed() < Duration::from_secs(5));
+}
+
+#[test]
+fn a_few_nested_filters_on_the_drawing_still_render() {
+    let svg = nested_filters(
+        r#"<feGaussianBlur stdDeviation="0.5"/>"#,
+        3,
+        r##"<rect width="10" height="10" fill="#ff0000"/>"##,
+    );
+    let image = draw(&svg).expect("an image");
+    assert_eq!(image.dimensions(), (1280, 1280));
+    assert!(!blank(&image));
+}
+
+#[test]
+fn a_filter_holding_many_results_at_once_is_refused() {
+    // Every flood stays alive until the merge reads it.
+    let floods: String = (0..30)
+        .map(|i| format!(r#"<feFlood flood-color="red" result="r{i}"/>"#))
+        .collect();
+    let nodes: String = (0..30)
+        .map(|i| format!(r#"<feMergeNode in="r{i}"/>"#))
+        .collect();
+    let many = nested_filters(
+        &format!("{floods}<feMerge>{nodes}</feMerge>"),
+        1,
+        r#"<rect width="10" height="10"/>"#,
+    );
+    let err = refused(&many);
+    assert!(err.message.contains("layers"), "{err}");
+
+    let few = nested_filters(
+        r#"<feFlood flood-color="red" result="a"/><feOffset in="SourceGraphic" result="b"/>
+           <feMerge><feMergeNode in="a"/><feMergeNode in="b"/></feMerge>"#,
+        1,
+        r#"<rect width="10" height="10"/>"#,
+    );
+    assert!(draw(&few).is_some_and(|image| !blank(&image)));
+}
+
+#[test]
+fn a_filter_under_a_steep_skew_is_refused() {
+    // The layer takes the skewed column's length: 57 times the canvas.
+    let svg = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10">
+        <filter id="f"><feOffset dx="1"/></filter>
+        <g transform="skewX(89)"><rect width="10" height="10" filter="url(#f)"/></g></svg>"#;
+    let err = refused(svg);
+    assert!(err.message.contains("layers"), "{err}");
+}
+
+#[test]
+fn a_huge_pattern_tile_is_refused() {
+    let svg = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10">
+        <pattern id="p" width="100000" height="100000" patternUnits="userSpaceOnUse">
+          <rect width="1" height="1"/></pattern>
+        <rect width="10" height="10" fill="url(#p)"/></svg>"#;
+    let err = refused(svg);
+    assert!(err.message.contains("layers"), "{err}");
+}
+
+#[test]
+fn memory_counts_the_canvas_and_each_live_layer() {
+    let tree = |svg: &str| parse(svg.as_bytes()).expect("parses").expect("an SVG tree");
+    let scale = Transform::from_scale(128.0, 128.0);
+    let canvas = 1280 * 1280 * 4;
+    let plain = tree(
+        r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10"><rect width="10" height="10"/></svg>"#,
+    );
+    assert_eq!(memory::peak_bytes(plain.root(), scale, 1280, 1280), canvas);
+    let one = tree(&nested_filters(
+        r#"<feOffset dx="1"/>"#,
+        1,
+        r#"<rect width="10" height="10"/>"#,
+    ));
+    let two = tree(&nested_filters(
+        r#"<feOffset dx="1"/>"#,
+        2,
+        r#"<rect width="10" height="10"/>"#,
+    ));
+    let one = memory::peak_bytes(one.root(), scale, 1280, 1280);
+    let two = memory::peak_bytes(two.root(), scale, 1280, 1280);
+    // A layer of the filter region (120 % of the drawing per side) or more.
+    assert!(one >= canvas + canvas * 144 / 100, "{one}");
+    assert!(two > one, "{two} > {one}");
+}
+
+/// `x` holds 30 000 shapes and refers to `y`, which refers back to `x`:
+/// walked from `x` first, `y` closes inside the open cycle, and its count
+/// then lacks `x` — so it must not be reused for the outer `<use>`.
+#[test]
+fn a_use_cycle_does_not_hide_a_fan_out() {
+    let cycle = |outer: usize| {
+        format!(
+            r##"<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink">
+                 <defs><g id="x">{}<use xlink:href="#y"/></g>
+                       <g id="y"><use xlink:href="#x"/></g></defs>{}</svg>"##,
+            "<rect/>".repeat(30_000),
+            r##"<use xlink:href="#y"/>"##.repeat(outer)
+        )
+    };
+    let svg = cycle(3);
+    let doc = roxmltree::Document::parse(&svg).expect("xml");
+    let err = expansion::check(&doc).expect_err("over the node limit");
+    assert!(err.message.contains("<use>"), "{err}");
+
+    let svg = cycle(1);
+    let doc = roxmltree::Document::parse(&svg).expect("xml");
+    expansion::check(&doc).expect("within the node limit");
+}

@@ -408,6 +408,13 @@ Decision 8 with the decision-4 rule (worker offline → wait, icons meanwhile).
      (`done`/`failed`) `thumbnails` task of such content that has no
      `thumbnail` row — one settled unrendered while no worker announced
      the type —, unless no worker announces the pattern any more by then.
+   - A writer reads the effective set under a shared transaction-scoped
+     advisory lock, held until it commits; a hello records its
+     announcement and queues its backfills in one transaction under the
+     exclusive lock. A write that read the set before the announcement
+     therefore commits first, and the backfill — visible only once the
+     announcement commits — finds its content; a write after reads the
+     new set. No content of a newly announced type is missed in between.
    The protocol is v3 for the announcement; `faces` and `analyze` keep
    their own fixed set, the raster types the worker decodes
    (`api::RASTER_TYPES`).
@@ -432,7 +439,21 @@ Decision 8 with the decision-4 rule (worker offline → wait, icons meanwhile).
    kernel entries — its `order` is otherwise unbounded, a 1000 × 1000
    kernel fits in 8 MiB and would run for hours inside one node —,
    turbulence one per 8 octaves; morphology, blurs, lighting and
-   displacement cost the same whatever their parameters in `filtra`), and
+   displacement cost the same whatever their parameters in `filtra`), at
+   most 128 MiB of pixmaps alive at once (`svg/memory.rs`, computed on the
+   converted tree before anything is drawn): the canvas, a layer per
+   isolated group — a filtered group's its layer bounding box at its
+   transform's scale, clipped to resvg's 5 × 5-canvas filter region only
+   while no filtered ancestor rotates or skews (that cap turns with the
+   transform), any other its transformed bounding box within the pixmap it
+   draws into —, a pixmap per clip path and mask, a tile per pattern use and
+   the intermediate buffers `filtra` plans for each filter (results kept
+   alive for a later read, such as many `feMerge` inputs, all count),
+   summed along each nesting chain, since a layer lives while its children
+   draw, the largest chain taken; so nested filtered groups around a huge
+   shape, a filter under a steep skew or a huge pattern tile are refused
+   instead of getting the worker OOM-killed on every retry, while a few
+   nested filters on the drawing render; and
    15 s of render time — checked between nodes, so it bounds a render
    together with the limits above, which bound what one node costs: the
    drawing is rendered node by node on a thread of its own (64 MiB stack)
@@ -444,11 +465,13 @@ Decision 8 with the decision-4 rule (worker offline → wait, icons meanwhile).
    the background. The canvas is the
    thumbnail: the drawing is scaled so its long edge is the `large` size
    (1280 px, vector art is drawn at that size whatever it declares, a huge
-   declared canvas costs nothing more), then the smaller sizes are
+   declared canvas costs nothing more — what filter regions, layers and
+   pattern tiles of the drawing cost is the memory bound's), then the smaller sizes are
    downscaled from it like any image. Markup that does not parse or
    declares no usable size is `none: true`; a file over a limit fails
-   permanently (`task.last_error` says which), like an image over the pixel
-   limit — a later `thumbnails_backfill` of its type (a worker newly
+   permanently **by design** (`task.last_error` says which), like an image
+   over the pixel limit (#119) — clients show the type icon as for "no
+   thumbnails", and the reason stays visible on the task — a later `thumbnails_backfill` of its type (a worker newly
    announcing it) re-arms such a task like any settled one without
    thumbnails, and it fails again unless the limits changed.
    Content stored before #124 keeps the type detected then (a markup-less
@@ -468,8 +491,13 @@ aspect, a 24 px icon drawn large, a huge declared canvas drawn at the
 thumbnail size; nothing outside the file loaded — a local file, a URL, a
 `file:` URL and a data URL in `<image>` and `<feImage>` draw nothing,
 while usvg's default resolvers would draw the local file —; text not
-drawn; deep nesting, a `<use>` bomb, nested patterns and too many XML nodes
-and too much filter work refused as limits — also one convolution with a
+drawn; deep nesting, a `<use>` bomb, a `<use>` cycle hiding a fan-out,
+nested patterns and too many XML nodes
+and too much filter work refused as limits; nested filter layers around a
+huge shape refused quickly, a filter holding many results at once, a
+filter under a steep skew and a huge pattern tile refused for memory, a
+few nested filters on the drawing still rendering, the canvas and each
+live layer counted — also one convolution with a
 1000 × 1000 kernel, quickly, while 16 × 16 still renders —, primitive
 costs weighted by kernel size and octaves; undrawable markup none;
 a render past its deadline stops, also inside one layer group, and the op
@@ -493,7 +521,8 @@ seen again backfills nothing; an offline worker's types still queue; a
 worker never assigned a type it did not announce, the announcing one gets
 it; a revoked worker's types stop counting; a task settled unrendered
 while its type was unannounced is re-armed by the backfill when the type
-returns),
+returns; an announcement waits for a write that read the set before it
+to commit),
 `src/storage/content_type/tests.rs` (`detect`: specific
 signatures over any name, weak signatures, TIFF → RAW by bytes then name,
 ISO-BMFF brands over the name, an unknown brand taking only a
