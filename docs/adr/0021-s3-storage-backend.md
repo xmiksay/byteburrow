@@ -424,18 +424,22 @@ Follow-ups from the review of #97.
    longer stops a whole storage (a root that cannot be listed is skipped
    the same way).
 2. **Markers of empty directories** are restored without a manifest — the
-   DB is the source of truth. Before restoring a set-aside root, recovery
-   finds the replaced destination directory: from the deepest directory
-   holding every set-aside object it walks up while the directory has no
-   marker (`HEAD <key>/`; the set-aside deleted every marker of the
-   destination, never its parent's). After a restore it writes the marker
-   of that directory and of every directory row below it, in one
-   transaction holding those rows `FOR SHARE` (parents first, the order
+   DB is the source of truth for which directories exist. When the
+   destination is a directory, the set-aside first writes one record into
+   its root, `<root>/.byteburrow-upload-dest`, whose body is the
+   destination's path (no storage path is a temp name, so no set-aside
+   object collides with it; it goes with the set-aside copies). Recovery
+   reads it, restores the objects, then writes the marker of that
+   directory and of every directory row below it, in one transaction
+   holding those rows `FOR SHARE` (parents first, the order
    `delete_subtree` locks in), so a concurrent remove waits and its
-   cleanup sees no row. A destination that held only empty directories
-   left no object to find it by; its markers stay missing (listings read
-   the rows). The test fake answers a `HEAD` of a marker like AWS (an
-   empty object; `s3s-fs` keeps markers as directories).
+   cleanup sees no row; it deletes the record only when every object was
+   restored or kept and the markers were written — a failure or a crash
+   midway is retried at the next start, and a destination of only empty
+   directories (no object to restore) is covered too. Recovery never
+   probes markers with `HEAD`: the test fake cannot tell a written marker
+   from a directory `s3s-fs` created as a parent (documented in
+   `s3/src/fake.rs`), where real servers answer 404.
 3. **Storage-row lock** (`src/storage/lock.rs`). `ensure_location_kept` ran
    outside the update's transaction, so a write could land between the
    check and the location change (a race older than #97). Now the update
@@ -453,8 +457,10 @@ Follow-ups from the review of #97.
    never wait for each other on the row; only `FOR UPDATE` conflicts with
    them. The lock also returns the row's location (local `path`, S3
    bucket + prefix): a write whose `Storage` handle was opened before a
-   location change committed is refused (`io::ErrorKind::Other`, "the
-   storage's location changed during the write") instead of writing rows
+   location change committed is refused (`io::ErrorKind::ResourceBusy`,
+   "the storage's location changed during the write"; REST, DAV and
+   Nextcloud answer 409 *… retry*, FTP 450 — a retry opens the storage at
+   its new location) instead of writing rows
    that name the old location — this closes the window where an S3 put
    staged its parts before its transaction began; its staged upload is
    aborted. A deleted storage is `NotFound`. The post-commit cleanup of
@@ -463,8 +469,16 @@ Follow-ups from the review of #97.
    **Lock order**: the storage row first, before any advisory path lock
    (seed 1) or `entry` row lock; the update takes the row, then only the
    bucket's advisory lock (seed 2), which writers never take — no cycle.
-   The update now waits for every write in flight (also an edit of only
-   the name), and writes wait for an update; updates are short and rare.
+   Only an update that **changes the location** (a local path, an S3
+   bucket or prefix) takes `FOR UPDATE`, and so waits for every write in
+   flight (an S3 move copies objects inside its transaction — minutes for
+   large ones) and makes new writes wait for it. Every other update (name,
+   description, DLNA, owners, endpoint, credentials) locks the row `FOR NO
+   KEY UPDATE` — what its `UPDATE` takes anyway, since it leaves the key
+   alone — which key-share locks do not conflict with: it never waits for
+   a write nor stalls one. The update takes `FOR NO KEY UPDATE` first and
+   upgrades to `FOR UPDATE` once it sees the location change against the
+   locked row; updates serialize on either.
 4. **Lock tests** prove a wait by polling `pg_blocking_pids` until the
    call blocks on the test's lock holder (`tests/integration/common/locks.rs`),
    never by sleep + `!is_finished()`, which passes without a lock too.
@@ -475,9 +489,15 @@ Follow-ups from the review of #97.
 
 Validated by: `tests/integration/s3_location_lock_integration.rs` (a
 location change waits for a write in flight and then refuses — the file is
-there; a write waits for a location change in flight and is then refused,
-no row, no object, its staged upload aborted; writes never wait for each
-other on the row), `s3_overwrite_integration.rs::startup_recovery_rewrites_markers_and_skips_a_failing_object`
+there; a REST write waits for a location change in flight and is then
+refused with 409, no row, no object, its staged upload aborted; writes
+never wait for each other on the row; an update that keeps the location
+never waits for a write), `storage_write_lock_integration.rs` (every write
+method — put, put_new, mkdir, rename, copy, remove on both backends,
+reconcile_path, forget, reconcile_rename and the re-hash on a local one —
+waits for a held `FOR UPDATE` and is refused with `ResourceBusy` once the
+location changed), `s3_overwrite_integration.rs::startup_recovery_rewrites_markers_and_skips_a_failing_object`
+and `::startup_recovery_rewrites_the_markers_of_an_empty_destination`
 (markers rewritten, a failing object skipped and retried at the next
 start), the lock-wait tests of `s3_overwrite_integration.rs` and
 `s3_admin_integration.rs` on `pg_blocking_pids`, and the unit tests in
