@@ -109,3 +109,43 @@ fn join_handles_empty_sides() {
     assert_eq!(join("p/", ""), "p");
     assert_eq!(join("/p", "/a/"), "p/a");
 }
+
+#[test]
+fn hrefs_map_back_to_their_storage_paths() {
+    let g = DavMount::gateway(store());
+    let id = "00000000-0000-0000-0000-000000000007";
+    for path in ["cal/we#ird ?100%.ics", "a b/c.vcf"] {
+        assert_eq!(g.path_of_href(&g.href(path, false)).as_deref(), Some(path));
+    }
+    assert_eq!(
+        g.path_of_href(&format!("https://h/dav/storage/{id}/x%20y.ics"))
+            .as_deref(),
+        Some("x y.ics")
+    );
+    assert_eq!(
+        g.path_of_href(&format!("/dav/storage/{id}/")).as_deref(),
+        Some("")
+    );
+    // Raw characters a URI cannot hold are taken as themselves.
+    for (raw, path) in [("a b/c d.ics", "a b/c d.ics"), ("ž {x}.vcf", "ž {x}.vcf")] {
+        assert_eq!(
+            g.path_of_href(&format!("/dav/storage/{id}/{raw}"))
+                .as_deref(),
+            Some(path)
+        );
+    }
+    for outside in [
+        "/dav/storage/00000000-0000-0000-0000-000000000008/x.ics",
+        "/dav/storage/00000000-0000-0000-0000-0000000000071/x.ics",
+        "/dav/storage/00000000-0000-0000-0000-000000000007/../x.ics",
+        "not a uri",
+    ] {
+        assert_eq!(g.path_of_href(outside), None, "{outside}");
+    }
+    let n = DavMount::nextcloud(store(), ROOT, "Family Photos", "shared");
+    assert_eq!(
+        n.path_of_href("/remote.php/dav/files/alice/Family%20Photos/a.jpg")
+            .as_deref(),
+        Some("shared/a.jpg")
+    );
+}

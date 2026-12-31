@@ -1,11 +1,12 @@
 //! WebDAV PROPFIND (RFC 4918 §9.1). The listing is confined like every
 //! other read (ADR 0016): the request path is authorized with
 //! [`storage_path_access`], and children come from [`Storage::list_visible`]
-//! bounded by its `within` — upload temp files hidden (and ignored names for
+//! bounded by that access — upload temp files hidden (and ignored names for
 //! share-bounded callers), a symlink reported as its target and dropped when
 //! broken or resolving outside the share (or storage) root. `Depth:
-//! infinity` is refused for everyone (403 `propfind-finite-depth`): the
-//! whole subtree would be buffered in memory.
+//! infinity` on a collection is refused for everyone (403
+//! `propfind-finite-depth`): the whole subtree would be buffered in memory;
+//! on a file it is Depth 0 (RFC 4918 §9.1).
 
 use axum::{
     body::Bytes,
@@ -31,7 +32,8 @@ const FINITE_DEPTH: &str = "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n\
 <D:error xmlns:D=\"DAV:\"><D:propfind-finite-depth/></D:error>";
 
 /// `PROPFIND` on `path`: the resource itself, plus its children for `Depth:
-/// 1` (also when the header is absent). `Depth: infinity` gets 403.
+/// 1` (also when the header is absent). `Depth: infinity` gets 403 on a
+/// collection and is Depth 0 on a file.
 pub(super) async fn propfind(
     auth: &Auth,
     state: &Arc<AppState>,
@@ -43,17 +45,18 @@ pub(super) async fn propfind(
 ) -> Result<Response, ApiError> {
     let storage = &mount.storage;
     let access = storage_path_access(auth, &storage.model, path, false, &state.db).await?;
-    let depth = parse_depth(headers);
-    if depth == 255 {
-        let xml = [(header::CONTENT_TYPE, "application/xml; charset=utf-8")];
-        return Ok((StatusCode::FORBIDDEN, xml, FINITE_DEPTH).into_response());
-    }
-    let pf = PropFind::parse(body);
-
     let stat = storage
         .stat_entry(path)
         .await
         .map_err(|e| map_io_to_api(e, path))?;
+    // RFC 4918 §9.1: on a non-collection `Depth: infinity` means Depth 0;
+    // only a collection's whole subtree is refused.
+    let depth = parse_depth(headers);
+    if depth == 255 && stat.is_dir() {
+        let xml = [(header::CONTENT_TYPE, "application/xml; charset=utf-8")];
+        return Ok((StatusCode::FORBIDDEN, xml, FINITE_DEPTH).into_response());
+    }
+    let pf = PropFind::parse(body);
     // The stored content type (`stat_stored`), read only when asked for.
     let content_type = if pf.wants("getcontenttype") && !stat.is_dir() {
         storage
@@ -85,7 +88,7 @@ pub(super) async fn propfind(
         // Merged with the rows: each child's stored content type, else
         // the display-only name hint of a file never read (`display_type`).
         let children = storage
-            .list_directory(&state.db, path, access.within())
+            .list_directory(&state.db, path, &access)
             .await
             .map_err(|e| internal(e.to_string()))?;
         // A child directory can be writable where its parent is not: a
@@ -142,9 +145,7 @@ pub(crate) fn build_response(
     writable: bool,
 ) -> DavResponse {
     let storage = &mount.storage;
-    // Percent-encoded: a name with `#`, `?`, `%` or a space must survive as
-    // one URL path (multistatus then XML-escapes it).
-    let href = mount.href(path, is_collection);
+    let at = DavResponse::at(mount, path, is_collection);
 
     let mut props = Vec::new();
 
@@ -219,7 +220,7 @@ pub(crate) fn build_response(
                 escape_html(&lock.owner),
                 expires_secs,
                 escape_html(&lock.token),
-                escape_html(&href),
+                escape_html(&at.href),
             );
             props.push(DavProp::raw("lockdiscovery", xml));
         } else {
@@ -240,9 +241,8 @@ pub(crate) fn build_response(
     }
 
     DavResponse {
-        href,
         missing: pf.missing(&props),
         props,
-        status: None,
+        ..at
     }
 }

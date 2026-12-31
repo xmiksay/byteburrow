@@ -13,6 +13,7 @@ mod audio_meta_integration;
 mod auth_integration;
 mod basic_auth_hardening_integration;
 mod content_type_integration;
+mod dav_href_integration;
 mod dav_integration;
 mod dav_read_integration;
 mod db_pool_integration;

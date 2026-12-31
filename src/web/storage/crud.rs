@@ -9,9 +9,9 @@ use crate::entity::storage::StorageBackend;
 use crate::entity::{entry, storage};
 use crate::storage::validate_storage_path;
 use crate::web::{
-    ApiError, AppState, ErrorResponse, MessageResponse, Page, Pagination, bad_request, conflict,
-    message, not_found, require_admin, require_group_exists, require_storage_access,
-    require_user_exists, storage_name_taken, storage_path_taken,
+    ApiError, AppState, ErrorResponse, MessageResponse, Page, Pagination, accessible_storages,
+    bad_request, conflict, message, not_found, require_admin, require_group_exists,
+    require_storage_access, require_user_exists, storage_name_taken, storage_path_taken,
 };
 use axum::{
     Json,
@@ -19,7 +19,7 @@ use axum::{
 };
 use sea_orm::{
     ActiveModelTrait, ColumnTrait, DatabaseConnection, EntityTrait, PaginatorTrait, QueryFilter,
-    QueryOrder, Set, TransactionTrait,
+    QueryOrder, QuerySelect, Set, TransactionTrait,
 };
 use std::sync::Arc;
 use tracing::instrument;
@@ -233,29 +233,19 @@ pub(super) async fn list_storages_handler(
     Query(pagination): Query<Pagination>,
     State(state): State<Arc<AppState>>,
 ) -> Result<Json<Page<StorageResponse>>, ApiError> {
-    let storages = storage::Entity::find()
-        .order_by_asc(storage::Column::Id)
-        .all(&state.db)
-        .await?;
-
-    // Access is enforced per-row in Rust (mirrors `require_storage_access`),
-    // so pagination is applied to the filtered set rather than at the SQL layer.
-    let mut accessible = Vec::with_capacity(storages.len());
-    for storage in storages {
-        if require_storage_access(&auth, &storage, &state.db)
-            .await
-            .is_ok()
-        {
-            accessible.push(StorageResponse::new(storage, auth.user.admin));
-        }
+    let mut find = storage::Entity::find().order_by_asc(storage::Column::Id);
+    if let Some(condition) = accessible_storages(&auth, &state.db).await? {
+        find = find.filter(condition);
     }
-
-    let total = accessible.len() as u64;
-    let start = (pagination.page_index() * pagination.per_page()) as usize;
-    let items = accessible
+    let total = find.clone().count(&state.db).await?;
+    let per_page = pagination.per_page();
+    let items = find
+        .offset(pagination.page_index() * per_page)
+        .limit(per_page)
+        .all(&state.db)
+        .await?
         .into_iter()
-        .skip(start)
-        .take(pagination.per_page() as usize)
+        .map(|s| StorageResponse::new(s, auth.user.admin))
         .collect();
 
     Ok(Json(Page::new(items, total, &pagination)))

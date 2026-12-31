@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { Share2, Copy, Trash, Clock, Lock, Globe, UserPlus } from '@lucide/vue'
 import { publicShareUrl } from '../../utils/url'
+import { currentExpiry } from '../../utils/shareExpiry'
 import type { Shared } from '../../types'
 
 defineProps<{
@@ -12,15 +13,6 @@ defineProps<{
 }>()
 
 const emit = defineEmits<{ edit: [share: Shared]; delete: [shareId: string] }>()
-
-const formatDate = (dateStr?: string | null) => {
-  if (!dateStr) return 'Never'
-  return new Date(dateStr).toLocaleDateString(undefined, {
-    month: 'short',
-    day: 'numeric',
-    year: 'numeric'
-  })
-}
 
 const copyToClipboard = (text: string) => {
   navigator.clipboard.writeText(text)
@@ -57,7 +49,7 @@ const getPublicLink = (token: string) => publicShareUrl(token)
           <div class="share-meta">
             <span class="meta-item">
               <Clock :size="12" />
-              {{ formatDate(share.expires_at) }}
+              {{ currentExpiry(share.expires_at).text }}
             </span>
             <span class="meta-item">
               <Lock :size="12" />

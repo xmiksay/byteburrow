@@ -5,7 +5,8 @@
 //! URL follows in #107.
 //!
 //! Failed token lookups are rate-limited per client IP (anti-guessing, router
-//! load); a valid link is never throttled.
+//! load); valid-link requests never count toward the limit (an IP over its
+//! miss budget is refused on valid links too).
 //! Every response — errors and the limiter's 429 included — is plain text
 //! for browsers, Kodi and wget, and carries `Cache-Control: no-cache`.
 

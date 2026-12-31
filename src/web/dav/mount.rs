@@ -7,12 +7,28 @@
 //! into a storage path.
 
 use axum::http::{HeaderMap, HeaderName};
+use percent_encoding::{AsciiSet, CONTROLS, utf8_percent_encode};
 
 use crate::storage::Storage;
 use crate::web::index::encode_path;
 use crate::web::{ApiError, bad_request, forbidden, safe_path};
 
 const H_DESTINATION: HeaderName = HeaderName::from_static("destination");
+
+/// Characters a URI never holds raw; an href naming one (a client that
+/// cached an unencoded href) has them encoded before parsing. `%`, `?` and
+/// `#` stay: they keep their URI meaning.
+const NOT_IN_URI: &AsciiSet = &CONTROLS
+    .add(b' ')
+    .add(b'"')
+    .add(b'<')
+    .add(b'>')
+    .add(b'\\')
+    .add(b'^')
+    .add(b'`')
+    .add(b'{')
+    .add(b'|')
+    .add(b'}');
 
 /// Why a write at the top level of the virtual root is refused (ADR 0017
 /// decision 4).
@@ -104,6 +120,21 @@ impl DavMount {
             href.push('/');
         }
         href
+    }
+
+    /// The storage path an href of this mount names (a CalDAV/CardDAV
+    /// multiget asks for objects by href): an absolute URI or path,
+    /// percent-decoded and validated like a request path. Lenient on input:
+    /// characters a URI cannot hold raw (a space, non-ASCII) are taken as
+    /// themselves. `None` when it is malformed or lies outside the mount.
+    pub fn path_of_href(&self, href: &str) -> Option<String> {
+        let href = utf8_percent_encode(href, NOT_IN_URI).to_string();
+        let path = safe_path::destination_path(href.as_bytes()).ok()?;
+        let rest = path.strip_prefix(self.root.as_str())?;
+        if !(rest.is_empty() || rest.starts_with('/')) {
+            return None;
+        }
+        Some(self.storage_path(rest))
     }
 
     /// The storage path the `Destination` header (COPY/MOVE) names; it

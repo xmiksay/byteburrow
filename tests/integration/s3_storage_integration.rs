@@ -83,7 +83,10 @@ fn put_stat_and_ranged_reads_come_from_rows_and_objects() {
             .err()
             .expect("past end");
         assert_eq!(eof.kind(), io::ErrorKind::UnexpectedEof);
-        let listed = storage.list_visible("docs", "").await.expect("list");
+        let listed = storage
+            .list_visible("docs", &byteburrow::storage::PathAccess::Storage)
+            .await
+            .expect("list");
         assert_eq!(listed.len(), 1);
         assert_eq!(listed[0].path, "docs/a b.pdf");
         assert_eq!(
@@ -99,7 +102,7 @@ fn put_stat_and_ranged_reads_come_from_rows_and_objects() {
         assert!(!storage.entry_exists("stray.txt").await);
         assert!(
             storage
-                .list_visible("", "")
+                .list_visible("", &byteburrow::storage::PathAccess::Storage)
                 .await
                 .expect("root")
                 .iter()
@@ -442,7 +445,7 @@ fn folders_are_rows_only_and_stray_markers_are_ignored() {
         storage.put_bytes(db, "f/sub/b.txt", b"b").await.expect("b");
         assert!(storage.stat("f/empty").await.expect("stat").is_dir());
         let names: Vec<String> = storage
-            .list_visible("f", "")
+            .list_visible("f", &byteburrow::storage::PathAccess::Storage)
             .await
             .expect("list")
             .into_iter()

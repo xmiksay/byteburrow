@@ -2,8 +2,10 @@
 //! for owners — a DAV sync client needs them — and hidden only from
 //! share-bounded callers, in the JSON listing, PROPFIND and the HTML index;
 //! a listing through a symlinked directory keeps the requested path; PROPFIND
-//! hrefs are percent-encoded and report one `creationdate` at Depth 0 and 1;
-//! an expired share shows its recipient neither the index nor the storage.
+//! hrefs are percent-encoded (the storage root's with one slash) and report
+//! one `creationdate` at Depth 0 and 1; `Depth: infinity` is refused only on
+//! a collection; a share of the storage root is still share-bounded; an
+//! expired share shows its recipient neither the index nor the storage.
 
 use crate::common;
 
@@ -226,14 +228,52 @@ fn propfind_hrefs_are_encoded_and_creationdate_is_stable() {
 }
 
 #[test]
-fn propfind_depth_infinity_is_refused_for_everyone() {
+fn propfind_depth_infinity_is_refused_only_on_a_collection() {
     runtime().block_on(async {
         let f = fixture().await;
         for who in [f.owner.clone(), f.recipient_dav()] {
             let (s, body) = f.propfind(&who, "album", "infinity").await;
             assert_eq!(s, StatusCode::FORBIDDEN, "{body}");
             assert!(body.contains("<D:propfind-finite-depth/>"), "{body}");
+            // RFC 4918 §9.1: on a file, infinity is Depth 0.
+            let (s, xml) = f.propfind(&who, "album/ok.txt", "infinity").await;
+            assert_eq!(s, StatusCode::MULTI_STATUS, "{xml}");
+            assert_eq!(xml.matches("<D:response>").count(), 1, "{xml}");
+            assert!(xml.contains("/album/ok.txt</D:href>"), "{xml}");
         }
+    });
+}
+
+#[test]
+fn the_storage_root_href_has_one_trailing_slash() {
+    runtime().block_on(async {
+        let f = fixture().await;
+        let (s, xml) = f.propfind(&f.owner, "", "1").await;
+        assert_eq!(s, StatusCode::MULTI_STATUS, "{xml}");
+        let root = format!("/dav/storage/{}/", f.stor.id);
+        assert!(xml.contains(&format!("<D:href>{root}</D:href>")), "{xml}");
+        assert!(
+            xml.contains(&format!("<D:href>{root}album/</D:href>")),
+            "{xml}"
+        );
+        assert!(!xml.contains(&format!("{root}/")), "{xml}");
+    });
+}
+
+#[test]
+fn a_share_of_the_storage_root_is_still_share_bounded() {
+    runtime().block_on(async {
+        let f = fixture().await;
+        let whole = make_user(&f.db, "ls_rootshare", "pw").await;
+        share_dir(&f.db, &f.stor, "", &whole, false).await;
+        let listed = f.entries(&bearer(&f.db, &whole).await, "album").await;
+        assert!(listed.contains(&"album/ok.txt".into()), "{listed:?}");
+        assert!(!listed.iter().any(|p| p.contains(".git")), "{listed:?}");
+        let dav = basic(&whole.username, "pw");
+        let (s, xml) = f.propfind(&dav, "album", "1").await;
+        assert_eq!(s, StatusCode::MULTI_STATUS, "{xml}");
+        assert!(xml.contains("/album/ok.txt</D:href>"), "{xml}");
+        assert!(!xml.contains(".git"), "{xml}");
     });
 }
 

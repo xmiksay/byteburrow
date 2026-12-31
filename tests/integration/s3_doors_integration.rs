@@ -338,7 +338,7 @@ fn nextcloud_chunked_upload_keeps_its_chunks_in_the_bucket() {
         let storage = Storage::open(stor.clone(), db);
         assert!(
             storage
-                .list_visible("", "")
+                .list_visible("", &byteburrow::storage::PathAccess::Storage)
                 .await
                 .expect("list")
                 .iter()

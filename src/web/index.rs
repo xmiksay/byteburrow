@@ -12,7 +12,7 @@
 
 use crate::auth::Auth;
 use crate::entity::entry::EntryType;
-use crate::storage::{DirectoryEntry, Storage, format_size};
+use crate::storage::{DirectoryEntry, PathAccess, Storage, format_size};
 use crate::web::content::{read_err, stat_response};
 use crate::web::safe_path::Wildcard;
 use crate::web::scope::Scope;
@@ -148,7 +148,7 @@ pub async fn browse(
     method: &Method,
     headers: &HeaderMap,
 ) -> Result<Response, ApiError> {
-    let (path, within) = scope.read_bounded(client, &state.db).await?;
+    let (path, access) = scope.read_bounded(client, &state.db).await?;
     let stat = scope
         .storage
         .stat_stored(&state.db, &path)
@@ -161,7 +161,7 @@ pub async fn browse(
         EntryType::Directory => {
             let listed = scope
                 .storage
-                .list_visible(&path, &within)
+                .list_visible(&path, &access)
                 .await
                 .map_err(read_err)?;
             let entries = scope.storage.with_rows(&state.db, &path, listed).await?;
@@ -243,9 +243,9 @@ pub async fn dav_listing(
     state: &AppState,
     storage: &Storage,
     path: &str,
-    within: &str,
+    access: &PathAccess,
 ) -> Result<Response, ApiError> {
-    let listed = storage.list_visible(path, within).await.map_err(read_err)?;
+    let listed = storage.list_visible(path, access).await.map_err(read_err)?;
     let entries = storage.with_rows(&state.db, path, listed).await?;
     let title = format!("Index of {}/{path}", storage.model.name);
     render_listing(&state.jinja, &title, !path.is_empty(), &entries)

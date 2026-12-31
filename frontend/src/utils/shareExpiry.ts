@@ -1,5 +1,8 @@
-/** The longest expiry the server accepts (100 years). */
-export const MAX_EXPIRES_IN_DAYS = 36500
+/**
+ * The longest expiry the server accepts (100 years): the `maximum` of
+ * `expires_in_days` in the OpenAPI schema, injected at build time.
+ */
+export const MAX_EXPIRES_IN_DAYS: number = __MAX_EXPIRES_IN_DAYS__
 
 /**
  * `expires_in_days` of a share request from the dialog's "Expiration (days)"
@@ -22,15 +25,24 @@ export function isInvalidExpiry(days: number | string | null): boolean {
 }
 
 /**
- * A share's current `expires_at` (an RFC 3339 UTC timestamp) for
- * display: "Never" when unset, and whether it has already passed.
+ * A server timestamp as a `Date`, read as UTC: one without a zone designator
+ * (`2026-06-01T12:00:00`) would otherwise be local time to `new Date`.
+ */
+export function serverTime(timestamp: string): Date {
+  const zoned = /(Z|[+-]\d{2}:?\d{2})$/i.test(timestamp)
+  return new Date(zoned ? timestamp : `${timestamp}Z`)
+}
+
+/**
+ * A share's current `expires_at` for display — the one place it is read
+ * ({@link serverTime}): "Never" when unset, and whether it has already passed.
  */
 export function currentExpiry(
   expiresAt: string | null | undefined,
   now: Date = new Date(),
 ): { text: string; expired: boolean } {
   if (!expiresAt) return { text: 'Never', expired: false }
-  const at = new Date(expiresAt)
+  const at = serverTime(expiresAt)
   return {
     text: at.toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' }),
     expired: at <= now,

@@ -1,8 +1,129 @@
-//! XML helpers shared by the CalDAV and CardDAV `REPORT` handlers.
+//! The CalDAV and CardDAV `REPORT`s (`*-query`, `*-multiget`) and their XML
+//! helpers: both dialects store one object per file, so one implementation
+//! serves both, parameterised by an [`ObjectKind`]. Every response names its
+//! object through [`DavResponse::at`], so a REPORT href is encoded exactly
+//! like a PROPFIND href of the same file.
 
+use axum::http::StatusCode;
+use axum::response::{IntoResponse, Response};
+use std::sync::Arc;
+
+use crate::auth::Auth;
+use crate::entity::entry::EntryType;
+use crate::web::content::read_err;
+use crate::web::{ApiError, AppState, require_storage_path_access, storage_path_access};
 use crate::xml::push_general_ref;
 use quick_xml::Reader;
 use quick_xml::events::Event;
+
+use super::mount::DavMount;
+use super::util::{DavProp, DavResponse, multistatus};
+
+/// The object resources a collection holds: CalDAV's `.ics` files or
+/// CardDAV's `.vcf` files.
+pub struct ObjectKind {
+    /// File extension of an object, with the dot.
+    pub extension: &'static str,
+    pub content_type: &'static str,
+    /// The property carrying an object's body when the REPORT asks for it.
+    pub data_prop: &'static str,
+}
+
+/// `*-query`: every object resource directly inside the collection `path`
+/// that a PROPFIND of it would list ([`crate::storage::Storage::list_visible`]
+/// bounded by the caller's access: no symlink resolving outside the share,
+/// no ignored names for a share-bounded caller — ADR 0016). Filters are not
+/// evaluated (clients filter themselves). A collection that cannot be listed
+/// answers like a read ([`read_err`]): missing or a file 404, a moved
+/// storage 409.
+pub async fn query(
+    auth: &Auth,
+    state: &Arc<AppState>,
+    mount: &DavMount,
+    path: &str,
+    body: &[u8],
+    kind: &ObjectKind,
+) -> Result<Response, ApiError> {
+    let storage = &mount.storage;
+    let access = storage_path_access(auth, &storage.model, path, false, &state.db).await?;
+    let want_data = body_contains(body, kind.data_prop);
+    let entries = storage
+        .list_visible(path, &access)
+        .await
+        .map_err(read_err)?;
+    let mut responses = Vec::new();
+    for e in entries {
+        if e.entry_type != EntryType::File || !e.path.ends_with(kind.extension) {
+            continue;
+        }
+        let Ok(data) = storage.read_file(&e.path).await else {
+            continue;
+        };
+        responses.push(DavResponse {
+            props: object_props(kind, want_data.then_some(&data)),
+            ..DavResponse::at(mount, &e.path, false)
+        });
+    }
+    Ok(multistatus(&responses).into_response())
+}
+
+/// `*-multiget`: the objects at the listed `<href>`s, each authorized on its
+/// own; one that is unreadable or not authorized is a `404` named by its
+/// canonical href ([`DavResponse::at`]), one outside this mount (or the
+/// collection itself) a `404` echoing the client's href — every requested
+/// href gets a response (RFC 4791 §7.9).
+pub async fn multiget(
+    auth: &Auth,
+    state: &Arc<AppState>,
+    mount: &DavMount,
+    body: &[u8],
+    kind: &ObjectKind,
+) -> Result<Response, ApiError> {
+    let storage = &mount.storage;
+    let want_data = body_contains(body, kind.data_prop);
+    let mut responses = Vec::new();
+    for href in extract_hrefs(body) {
+        let Some(path) = mount.path_of_href(&href).filter(|p| !p.is_empty()) else {
+            responses.push(DavResponse {
+                href,
+                status: Some(StatusCode::NOT_FOUND),
+                ..DavResponse::default()
+            });
+            continue;
+        };
+        let at = DavResponse::at(mount, &path, false);
+        let allowed = require_storage_path_access(auth, &storage.model, &path, &state.db)
+            .await
+            .is_ok();
+        let data = match allowed {
+            true => storage.read_file(&path).await.ok(),
+            false => None,
+        };
+        responses.push(match data {
+            Some(data) => DavResponse {
+                props: object_props(kind, want_data.then_some(&data)),
+                ..at
+            },
+            None => DavResponse {
+                status: Some(StatusCode::NOT_FOUND),
+                ..at
+            },
+        });
+    }
+    Ok(multistatus(&responses).into_response())
+}
+
+/// An object's properties: its content type, and its body when asked for.
+fn object_props(kind: &ObjectKind, data: Option<&Vec<u8>>) -> Vec<DavProp> {
+    let mut props = vec![DavProp::text("getcontenttype", kind.content_type)];
+    if let Some(data) = data {
+        props.push(DavProp::text(
+            kind.data_prop,
+            String::from_utf8_lossy(data).into_owned(),
+        ));
+    }
+    props
+}
 
 /// Extract the local name of the REPORT's root element (e.g.
 /// `calendar-query`, `addressbook-multiget`).

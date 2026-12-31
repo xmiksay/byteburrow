@@ -16,152 +16,42 @@ use std::sync::Arc;
 
 use crate::auth::Auth;
 use crate::storage::Storage;
-use crate::web::{ApiError, AppState, internal, require_storage_path_access};
+use crate::web::{ApiError, AppState};
 
-use super::report::{body_contains, extract_hrefs, parse_report_element};
-use super::util::{DavProp, DavResponse, multistatus};
+use super::mount::DavMount;
+use super::report::{self, ObjectKind, parse_report_element};
 
 /// Marker file placed in an address book collection's directory.
 pub const ADDRESSBOOK_MARKER: &str = ".carddav-addressbook";
+
+/// An address object resource (a vCard).
+const ADDRESS_OBJECT: ObjectKind = ObjectKind {
+    extension: ".vcf",
+    content_type: "text/vcard",
+    data_prop: "address-data",
+};
 
 /// Dispatcher for CardDAV `REPORT` requests. Called as the fallback from
 /// [`super::caldav::report_dispatcher`] when the report isn't a CalDAV one.
 pub async fn report_dispatcher(
     auth: &Auth,
     state: &Arc<AppState>,
-    storage: &Storage,
+    mount: &DavMount,
     path: &str,
     body: &[u8],
 ) -> Result<Response, ApiError> {
-    let report = parse_report_element(body);
-    match report.as_deref() {
-        Some("addressbook-query") => addressbook_query(auth, state, storage, path, body).await,
+    let kind = parse_report_element(body);
+    match kind.as_deref() {
+        Some("addressbook-query") => {
+            report::query(auth, state, mount, path, body, &ADDRESS_OBJECT).await
+        }
         Some("addressbook-multiget") => {
-            addressbook_multiget(auth, state, storage, path, body).await
+            report::multiget(auth, state, mount, body, &ADDRESS_OBJECT).await
         }
         _ => Err(crate::web::bad_request(format!(
-            "Unsupported REPORT: {report:?}"
+            "Unsupported REPORT: {kind:?}"
         ))),
     }
-}
-
-/// `REPORT addressbook-query` — return matching vCard resources within an
-/// address book collection.
-async fn addressbook_query(
-    auth: &Auth,
-    state: &Arc<AppState>,
-    storage: &Storage,
-    path: &str,
-    body: &[u8],
-) -> Result<Response, ApiError> {
-    require_storage_path_access(auth, &storage.model, path, &state.db).await?;
-
-    let want_address_data = body_contains(body, "address-data");
-    let hrefs = object_resources_in(storage, path).await?;
-
-    let mut responses = Vec::new();
-    for rel in hrefs {
-        let Ok(data) = storage.read_file(&rel).await else {
-            continue;
-        };
-        let mut props = vec![DavProp::text("getcontenttype", "text/vcard")];
-        if want_address_data {
-            props.push(DavProp::text(
-                "address-data",
-                String::from_utf8_lossy(&data).into_owned(),
-            ));
-        }
-        responses.push(DavResponse {
-            href: format!("/dav/storage/{}/{}", storage.model.id, rel),
-            props,
-            status: None,
-            missing: Vec::new(),
-        });
-    }
-
-    let (_, hdrs, xml) = multistatus(&responses);
-    Ok((StatusCode::MULTI_STATUS, hdrs, xml).into_response())
-}
-
-/// `REPORT addressbook-multiget` — return the vcards at the explicitly listed
-/// `<href>`s.
-async fn addressbook_multiget(
-    auth: &Auth,
-    state: &Arc<AppState>,
-    storage: &Storage,
-    _path: &str,
-    body: &[u8],
-) -> Result<Response, ApiError> {
-    let want_address_data = body_contains(body, "address-data");
-    let requested_hrefs = extract_hrefs(body);
-
-    let mut responses = Vec::new();
-    for h in requested_hrefs {
-        let rel = match h.split("/dav/storage/").nth(1) {
-            Some(rest) => {
-                let (_, rel) = rest.split_once('/').unwrap_or((rest, ""));
-                rel
-            }
-            None => "",
-        };
-        if rel.is_empty() {
-            continue;
-        }
-        if require_storage_path_access(auth, &storage.model, rel, &state.db)
-            .await
-            .is_err()
-        {
-            responses.push(DavResponse {
-                href: h.clone(),
-                props: vec![],
-                status: Some(StatusCode::NOT_FOUND),
-                missing: Vec::new(),
-            });
-            continue;
-        }
-        match storage.read_file(rel).await {
-            Ok(data) => {
-                let mut props = vec![DavProp::text("getcontenttype", "text/vcard")];
-                if want_address_data {
-                    props.push(DavProp::text(
-                        "address-data",
-                        String::from_utf8_lossy(&data).into_owned(),
-                    ));
-                }
-                responses.push(DavResponse {
-                    href: h,
-                    props,
-                    status: None,
-                    missing: Vec::new(),
-                });
-            }
-            Err(_) => responses.push(DavResponse {
-                href: h,
-                props: vec![],
-                status: Some(StatusCode::NOT_FOUND),
-                missing: Vec::new(),
-            }),
-        }
-    }
-
-    let (_, hdrs, xml) = multistatus(&responses);
-    Ok((StatusCode::MULTI_STATUS, hdrs, xml).into_response())
-}
-
-/// Enumerate `.vcf` files directly inside the address book collection `path`.
-async fn object_resources_in(storage: &Storage, path: &str) -> Result<Vec<String>, ApiError> {
-    let entries = storage
-        .list_directory_fs(path)
-        .await
-        .map_err(|e| internal(e.to_string()))?;
-    Ok(entries
-        .into_iter()
-        .filter(|e| {
-            matches!(e.entry_type, crate::entity::entry::EntryType::File)
-                && e.path.ends_with(".vcf")
-        })
-        .map(|e| e.path)
-        .collect())
 }
 
 /// Create an address book collection at `path`: a directory containing the

@@ -143,6 +143,21 @@ pub struct DavResponse {
     pub missing: Vec<(String, String)>,
 }
 
+impl DavResponse {
+    /// The response naming storage path `path` of `mount` — the one way a
+    /// storage-backed multistatus (PROPFIND, PROPPATCH, CalDAV and CardDAV
+    /// `REPORT`) writes an href: absolute and percent-encoded
+    /// ([`DavMount::href`]; a name with `#`, `?`, `%` or a space survives as
+    /// one URL path), a collection ending in `/`. [`multistatus`] then
+    /// XML-escapes it.
+    pub fn at(mount: &super::mount::DavMount, path: &str, collection: bool) -> Self {
+        Self {
+            href: mount.href(path, collection),
+            ..Self::default()
+        }
+    }
+}
+
 /// The WebDAV property namespace.
 pub const DAV_NS: &str = "DAV:";
 /// The `oc:` (ownCloud) property namespace the Nextcloud clients use.

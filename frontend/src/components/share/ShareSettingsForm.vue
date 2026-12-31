@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { Share2, Globe, UserPlus, Users as GroupsIcon } from '@lucide/vue'
-import { isInvalidExpiry } from '../../utils/shareExpiry'
+import { isInvalidExpiry, MAX_EXPIRES_IN_DAYS } from '../../utils/shareExpiry'
 import { canSubmitShare, type ShareSettings } from '../../utils/shareSettings'
 import UserSelect from '../UserSelect.vue'
 import GroupSelect from '../GroupSelect.vue'
@@ -62,7 +62,7 @@ const emit = defineEmits<{ submit: [] }>()
           Current: {{ currentExpiry.text }}{{ currentExpiry.expired ? ' (expired)' : '' }}
         </span>
         <span v-if="isInvalidExpiry(settings.expiresInDays)" class="expiry-expired">
-          Enter 0 or a positive number of days (at most 36500)
+          Enter 0 or a positive number of days (at most {{ MAX_EXPIRES_IN_DAYS }})
         </span>
       </div>
       <input

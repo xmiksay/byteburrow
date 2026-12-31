@@ -153,7 +153,7 @@ pub(crate) async fn dispatch_mount(
             super::caldav::mkcalendar(auth, state, storage, path).await
         }
         "REPORT" if !mount.is_nextcloud() => {
-            super::caldav::report_dispatcher(auth, state, storage, path, body.as_ref()).await
+            super::caldav::report_dispatcher(auth, state, mount, path, body.as_ref()).await
         }
         _ => Err(bad_request(format!("Unsupported DAV method: {method}"))),
     }
@@ -192,7 +192,8 @@ pub fn parse_depth(headers: &HeaderMap) -> u8 {
         .unwrap_or(1)
     // RFC 4918 §9.1 makes infinity the PROPFIND default, but a whole subtree
     // would be buffered in memory: an absent Depth means 1, and PROPFIND
-    // refuses an explicit infinity (`propfind-finite-depth`).
+    // refuses an explicit infinity only on a collection
+    // (`propfind-finite-depth`); on a file it is Depth 0.
 }
 
 // ---------------------------------------------------------------------------
