@@ -34,6 +34,10 @@ where
     }
 
     pub(super) async fn pasv(&mut self) -> Outcome {
+        if self.epsv_all {
+            // RFC 2428: after `EPSV ALL` only `EPSV` opens a data port.
+            return Err(Reply::new(503, "EPSV ALL given, use EPSV"));
+        }
         let host = self.shared.passive_host.as_deref();
         let Some(ip) = passive::announce(host, self.local.ip()).await else {
             return Err(Reply::new(425, "No IPv4 address to announce, use EPSV"));
@@ -54,7 +58,7 @@ where
             .passive
             .take()
             .ok_or_else(|| Reply::new(425, "Use PASV or EPSV first"))?;
-        let stream = passive::accept(listener, self.peer.ip())
+        let stream = passive::accept(listener, self.peer.ip(), self.shared.accept_timeout)
             .await
             .map_err(|_| Reply::new(425, "Cannot open the data connection"))?;
         self.reply(&Reply::new(150, "Opening data connection"))

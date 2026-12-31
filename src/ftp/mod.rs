@@ -36,6 +36,10 @@ use session::DropAuth;
 /// after this many seconds.
 pub const IDLE_SESSION_TIMEOUT_SECS: u64 = 300;
 
+/// How long a transfer command waits for the client's passive data
+/// connection, in seconds.
+pub const PASSIVE_ACCEPT_TIMEOUT_SECS: u64 = 30;
+
 /// How the FTP server runs (from [`crate::config::Config`]).
 #[derive(Debug, Clone)]
 pub struct FtpSettings {
@@ -50,6 +54,10 @@ pub struct FtpSettings {
     /// after this many seconds ([`IDLE_SESSION_TIMEOUT_SECS`]; shorter in
     /// tests).
     pub idle_timeout_secs: u64,
+    /// A transfer command answers `425` when the client's data connection
+    /// does not arrive within this many seconds
+    /// ([`PASSIVE_ACCEPT_TIMEOUT_SECS`]; shorter in tests).
+    pub accept_timeout_secs: u64,
 }
 
 /// Parse a passive port range `first-last` (e.g. `50000-50009`).
@@ -82,6 +90,7 @@ struct Shared {
     ports: passive::Ports,
     passive_host: Option<String>,
     idle_timeout: Duration,
+    accept_timeout: Duration,
 }
 
 /// Serve FTP drops on `listener` until the server fails. Failed logins
@@ -103,6 +112,7 @@ pub async fn serve(
         ports: passive::Ports::new(settings.passive_ports.clone()),
         passive_host: settings.passive_host.clone(),
         idle_timeout,
+        accept_timeout: Duration::from_secs(settings.accept_timeout_secs),
     });
     tracing::info!(addr = ?local, passive_ports = ?settings.passive_ports, "FTP server listening");
     listen::accept_loop(listener, shared).await

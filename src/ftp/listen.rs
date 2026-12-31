@@ -68,14 +68,17 @@ pub(super) async fn accept_loop(listener: TcpListener, shared: Arc<Shared>) -> a
             }
         };
         let shared = shared.clone();
-        tokio::spawn(async move {
+        // The connection logs where the server logs (the global subscriber
+        // in production, a capturing one in the log test).
+        let connection = async move {
             let _permit = permit;
             let span = tracing::info_span!("ftp", %peer);
             let served = control::serve(stream, peer, local, shared);
             if let Err(e) = tracing::Instrument::instrument(served, span).await {
                 tracing::debug!(%peer, error = %e, "FTP control connection ended");
             }
-        });
+        };
+        tokio::spawn(tracing::instrument::WithSubscriber::with_current_subscriber(connection));
     }
 }
 

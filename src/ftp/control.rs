@@ -50,6 +50,8 @@ pub(super) struct Conn<S> {
     pub(super) cwd: String,
     /// The listener of the last `PASV`/`EPSV`, taken by the next transfer.
     pub(super) passive: Option<TcpListener>,
+    /// `EPSV ALL` was given: `PASV` is refused from then on (RFC 2428).
+    pub(super) epsv_all: bool,
     /// The `RNFR` path, valid for the very next command only.
     rename_from: Option<String>,
 }
@@ -80,6 +82,7 @@ where
         auth: Auth::Fresh,
         cwd: String::new(),
         passive: None,
+        epsv_all: false,
         rename_from: None,
     };
     conn.reply(&Reply::new(220, GREETING)).await?;
@@ -103,6 +106,7 @@ where
             }
         };
         let Some(command) = proto::parse(&line) else {
+            conn.passive = None;
             conn.reply(&Reply::new(500, "Syntax error")).await?;
             continue;
         };
@@ -135,10 +139,18 @@ where
         })
     }
 
+    /// Send `reply` within the idle timeout: a client that sends commands
+    /// but never reads the replies must not hold its place in the cap
+    /// forever once the socket buffers are full. `TimedOut` ends the
+    /// connection.
     pub(super) async fn reply(&mut self, reply: &Reply) -> std::io::Result<()> {
         let stream = self.io.get_mut();
-        stream.write_all(reply.to_wire().as_bytes()).await?;
-        stream.flush().await
+        let sent = tokio::time::timeout(self.shared.idle_timeout, async {
+            stream.write_all(reply.to_wire().as_bytes()).await?;
+            stream.flush().await
+        })
+        .await;
+        sent.unwrap_or_else(|_| Err(std::io::ErrorKind::TimedOut.into()))
     }
 
     /// Reply and go on.
@@ -173,9 +185,15 @@ where
                 self.reply(&Reply::new(221, "Goodbye")).await?;
                 Ok(Flow::Close)
             }
-            // Never reads or touches anything (`RETR` included).
-            Command::Unsupported(_) => self.send(Reply::new(502, "Command not implemented")).await,
+            // Never reads or touches anything (`RETR` included). A refused
+            // command uses up the `PASV` like a refused `STOR` does: a data
+            // connection opened for it must never serve a later transfer.
+            Command::Unsupported(_) => {
+                self.passive = None;
+                self.send(Reply::new(502, "Command not implemented")).await
+            }
             Command::MissingArgument(_) => {
+                self.passive = None;
                 self.send(Reply::new(501, "Syntax error in arguments"))
                     .await
             }
@@ -287,6 +305,7 @@ where
             }
             Command::Pasv => self.pasv().await?,
             Command::Epsv(Some(arg)) if arg.trim().eq_ignore_ascii_case("ALL") => {
+                self.epsv_all = true;
                 Reply::new(200, "EPSV ALL ok")
             }
             Command::Epsv(_) => self.epsv().await?,

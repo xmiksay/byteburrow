@@ -45,23 +45,40 @@ pub async fn start_idle(
     max_upload_bytes: u64,
     idle_timeout_secs: u64,
 ) -> SocketAddr {
+    let settings = FtpSettings {
+        max_upload_bytes,
+        idle_timeout_secs,
+        ..settings()
+    };
+    let (addr, server) = server(db, limiter, settings).await;
+    tokio::spawn(server);
+    addr
+}
+
+/// The production settings, on the test passive port range.
+pub fn settings() -> FtpSettings {
+    FtpSettings {
+        passive_ports: 41000..=41999,
+        passive_host: None,
+        max_upload_bytes: u64::MAX,
+        idle_timeout_secs: byteburrow::ftp::IDLE_SESSION_TIMEOUT_SECS,
+        accept_timeout_secs: byteburrow::ftp::PASSIVE_ACCEPT_TIMEOUT_SECS,
+    }
+}
+
+/// An FTP server with `settings` on an ephemeral port: its control address
+/// and the future that runs it (for the caller to spawn).
+pub async fn server(
+    db: &DatabaseConnection,
+    limiter: &'static RateLimiter,
+    settings: FtpSettings,
+) -> (SocketAddr, impl Future<Output = anyhow::Result<()>> + use<>) {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
         .await
         .expect("bind FTP");
     let addr = listener.local_addr().expect("FTP addr");
-    let settings = FtpSettings {
-        passive_ports: 41000..=41999,
-        passive_host: None,
-        max_upload_bytes,
-        idle_timeout_secs,
-    };
-    tokio::spawn(byteburrow::ftp::serve(
-        listener,
-        settings,
-        db.clone(),
-        limiter,
-    ));
-    addr
+    let server = byteburrow::ftp::serve(listener, settings, db.clone(), limiter);
+    (addr, server)
 }
 
 /// A drop of `owner` on `folder` of `stor`: (FTP username, password).

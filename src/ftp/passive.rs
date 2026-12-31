@@ -2,7 +2,7 @@
 //! a listener on a free port of the configured range, bound to the address
 //! the client reached the control connection on, that accepts one data
 //! connection — only from the control connection's peer address, within
-//! [`ACCEPT_TIMEOUT`].
+//! the accept timeout (`FtpSettings::accept_timeout_secs`).
 
 use std::io;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
@@ -12,8 +12,9 @@ use std::time::Duration;
 
 use tokio::net::{TcpListener, TcpStream};
 
-/// How long a transfer command waits for the client's data connection.
-pub const ACCEPT_TIMEOUT: Duration = Duration::from_secs(30);
+/// How long resolving a DNS-name `passive_host` may take before a `PASV`
+/// gives up with `425`: a hung resolver must not stall the command.
+const RESOLVE_TIMEOUT: Duration = Duration::from_secs(3);
 
 /// The passive port range, handed out round-robin so a port just closed is
 /// not the next one tried.
@@ -57,9 +58,10 @@ impl Ports {
 }
 
 /// The IPv4 address a `227` reply announces: `passive_host` (an IPv4
-/// address or a DNS name, resolved now) or else the address the client
-/// reached the control connection on. `None` when there is none (an IPv6
-/// control connection: the client must use `EPSV`).
+/// address or a DNS name, resolved now within [`RESOLVE_TIMEOUT`]) or else
+/// the address the client reached the control connection on. `None` when
+/// there is none (an IPv6 control connection: the client must use `EPSV`;
+/// a name that does not resolve in time to an IPv4 address).
 pub async fn announce(passive_host: Option<&str>, local: IpAddr) -> Option<Ipv4Addr> {
     let Some(host) = passive_host else {
         return match local.to_canonical() {
@@ -70,7 +72,10 @@ pub async fn announce(passive_host: Option<&str>, local: IpAddr) -> Option<Ipv4A
     if let Ok(v4) = host.parse::<Ipv4Addr>() {
         return Some(v4);
     }
-    let found = tokio::net::lookup_host((host, 0)).await.ok()?;
+    let found = tokio::time::timeout(RESOLVE_TIMEOUT, tokio::net::lookup_host((host, 0)))
+        .await
+        .ok()?
+        .ok()?;
     found.into_iter().find_map(|a| match a.ip() {
         IpAddr::V4(v4) => Some(v4),
         IpAddr::V6(_) => None,
@@ -78,11 +83,16 @@ pub async fn announce(passive_host: Option<&str>, local: IpAddr) -> Option<Ipv4A
 }
 
 /// Accept the data connection of the control connection's `peer` on
-/// `listener`, within [`ACCEPT_TIMEOUT`]. A connection from any other
-/// address is closed at once (it could be anyone on the LAN racing the
-/// client to the announced port) and the wait goes on.
-pub async fn accept(listener: TcpListener, peer: IpAddr) -> io::Result<TcpStream> {
-    let deadline = tokio::time::Instant::now() + ACCEPT_TIMEOUT;
+/// `listener`, within `timeout` (`TimedOut` after it; the listener is
+/// closed either way). A connection from any other address is closed at
+/// once (it could be anyone on the LAN racing the client to the announced
+/// port) and the wait goes on.
+pub async fn accept(
+    listener: TcpListener,
+    peer: IpAddr,
+    timeout: Duration,
+) -> io::Result<TcpStream> {
+    let deadline = tokio::time::Instant::now() + timeout;
     let mut warned = false;
     loop {
         let (stream, from) = tokio::time::timeout_at(deadline, listener.accept())
@@ -163,7 +173,8 @@ mod tests {
             tokio::time::sleep(Duration::from_millis(100)).await;
             TcpStream::connect(addr).await
         };
-        let (accepted, client) = tokio::join!(accept(listener, loopback), client);
+        let (accepted, client) =
+            tokio::join!(accept(listener, loopback, Duration::from_secs(5)), client);
         let (accepted, client) = (accepted.expect("the peer"), client.expect("connect"));
         assert_eq!(
             accepted.peer_addr().expect("peer"),
@@ -174,5 +185,17 @@ mod tests {
         assert!(matches!(closed, Ok(0) | Err(_)), "the stranger was dropped");
         assert!(same_host("::ffff:127.0.0.1".parse().expect("ip"), loopback));
         assert!(!same_host("127.0.0.2".parse().expect("ip"), loopback));
+    }
+
+    #[tokio::test]
+    async fn no_data_connection_in_time_is_a_timeout() {
+        let loopback = IpAddr::V4(Ipv4Addr::LOCALHOST);
+        let listener = TcpListener::bind((loopback, 0)).await.expect("bind");
+        let addr = listener.local_addr().expect("addr");
+        let waited = accept(listener, loopback, Duration::from_millis(50)).await;
+        let err = waited.expect_err("nobody connected");
+        assert_eq!(err.kind(), io::ErrorKind::TimedOut);
+        // The listener is closed: its port takes no connection any more.
+        assert!(TcpStream::connect(addr).await.is_err());
     }
 }

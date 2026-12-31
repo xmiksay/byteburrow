@@ -6,8 +6,11 @@
 //! parses, the pre-login idle timeout and the `421` of a second session
 //! freeing its place in the connection cap.
 
-use crate::common::ftp::{MAX_FAILURES, login, make_drop, put, start, start_idle};
+use crate::common::ftp::{
+    MAX_FAILURES, login, make_drop, put, server, settings, start, start_idle,
+};
 use crate::common::{make_storage, make_user, runtime, test_db};
+use byteburrow::ftp::FtpSettings;
 use byteburrow::ftp::{MAX_CONNECTIONS, MAX_LINE};
 use byteburrow::web::rate_limit::RateLimiter;
 use std::net::SocketAddr;
@@ -63,6 +66,25 @@ impl Raw {
         assert!(reply.starts_with("230 "), "{reply:?}");
         raw
     }
+}
+
+/// The port of a `229` reply.
+fn epsv_port(reply: &str) -> u16 {
+    reply
+        .split("|||")
+        .nth(1)
+        .and_then(|p| p.split('|').next())
+        .and_then(|p| p.parse().ok())
+        .unwrap_or_else(|| panic!("an EPSV port in {reply:?}"))
+}
+
+/// Open a passive port with `EPSV` and connect to it.
+async fn epsv_connect(raw: &mut Raw) -> TcpStream {
+    let reply = raw.ask("EPSV").await;
+    let port = epsv_port(&reply);
+    TcpStream::connect(SocketAddr::from(([127, 0, 0, 1], port)))
+        .await
+        .expect("data connection")
 }
 
 fn limiter() -> &'static RateLimiter {
@@ -139,6 +161,9 @@ fn session_free_commands_and_the_unsupported_ones() {
             "{reply:?}"
         );
         assert!(raw.ask("EPSV ALL").await.starts_with("200 "));
+        let reply = raw.ask("PASV").await;
+        assert!(reply.starts_with("503 "), "PASV after EPSV ALL: {reply:?}");
+        assert!(raw.ask("EPSV").await.starts_with("229 "));
         assert_eq!(
             raw.ask("PWD").await,
             "257 \"/\" is the current directory\r\n"
@@ -191,13 +216,7 @@ fn the_data_connection_is_taken_only_from_the_control_peer() {
         let addr = start(db).await;
         let mut raw = Raw::login(addr, &user, &pass).await;
 
-        let reply = raw.ask("EPSV").await;
-        let port: u16 = reply
-            .split("|||")
-            .nth(1)
-            .and_then(|p| p.split('|').next())
-            .and_then(|p| p.parse().ok())
-            .unwrap_or_else(|| panic!("an EPSV port in {reply:?}"));
+        let port = epsv_port(&raw.ask("EPSV").await);
         let data_addr = SocketAddr::from(([127, 0, 0, 1], port));
         let stranger = TcpSocket::new_v4().expect("socket");
         stranger
@@ -301,6 +320,76 @@ fn a_refused_second_session_frees_its_place_in_the_cap() {
             assert!(std::time::Instant::now() < deadline, "never freed");
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
+        let _ = std::fs::remove_dir_all(root);
+    });
+}
+
+/// A refused command uses up the `PASV`: the data connection opened for a
+/// `RETR` (`502`) never serves the next `STOR`, which needs a new `PASV`.
+#[test]
+fn a_refused_command_uses_up_the_passive_port() {
+    runtime().block_on(async {
+        let db = test_db().await;
+        let owner = make_user(db, "ftp_stale", "account-pass").await;
+        let (stor, root) = make_storage(db, &owner).await;
+        let (user, pass) = make_drop(db, &owner, &stor, "").await;
+        let addr = start(db).await;
+        let mut raw = Raw::login(addr, &user, &pass).await;
+
+        for refused in ["RETR a.pdf", "MLSD", "STOR", "RNTO"] {
+            let stale = epsv_connect(&mut raw).await;
+            let reply = raw.ask(refused).await;
+            assert!(reply.starts_with("50"), "{refused}: {reply:?}");
+            drop(stale);
+            let reply = raw.ask("STOR stale.pdf").await;
+            assert!(reply.starts_with("425 "), "after {refused}: {reply:?}");
+        }
+        let mut data = epsv_connect(&mut raw).await;
+        assert!(raw.ask("STOR fresh.pdf").await.starts_with("150 "));
+        data.write_all(b"%PDF-1.4 fresh").await.expect("data");
+        data.shutdown().await.expect("shutdown");
+        assert!(raw.line().await.starts_with("226 "));
+        assert!(!root.join("stale.pdf").exists());
+        let _ = std::fs::remove_dir_all(root);
+    });
+}
+
+/// A transfer whose data connection never comes answers `425` after the
+/// accept timeout and closes the passive listener: the session goes on and
+/// the one passive port of the range is free for the next `EPSV`.
+#[test]
+fn a_data_connection_that_never_comes_times_out_with_425() {
+    runtime().block_on(async {
+        let db = test_db().await;
+        let owner = make_user(db, "ftp_accept", "account-pass").await;
+        let (stor, root) = make_storage(db, &owner).await;
+        let (user, pass) = make_drop(db, &owner, &stor, "").await;
+        let settings = FtpSettings {
+            passive_ports: 42077..=42077,
+            accept_timeout_secs: 1,
+            ..settings()
+        };
+        let (addr, serve) = server(db, limiter(), settings).await;
+        tokio::spawn(serve);
+        let mut raw = Raw::login(addr, &user, &pass).await;
+
+        assert_eq!(epsv_port(&raw.ask("EPSV").await), 42077);
+        let started = std::time::Instant::now();
+        let reply = tokio::time::timeout(Duration::from_secs(10), raw.ask("STOR late.pdf"))
+            .await
+            .expect("answered after the accept timeout");
+        assert!(reply.starts_with("425 "), "{reply:?}");
+        assert!(started.elapsed() >= Duration::from_millis(900));
+        assert!(raw.ask("NOOP").await.starts_with("200 "));
+        let mut data = epsv_connect(&mut raw).await;
+        assert!(raw.ask("STOR late.pdf").await.starts_with("150 "));
+        data.write_all(b"%PDF-1.4 late").await.expect("data");
+        data.shutdown().await.expect("shutdown");
+        assert!(raw.line().await.starts_with("226 "));
+        assert_eq!(
+            std::fs::read(root.join("late.pdf")).expect("stored"),
+            b"%PDF-1.4 late"
+        );
         let _ = std::fs::remove_dir_all(root);
     });
 }
