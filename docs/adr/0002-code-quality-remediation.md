@@ -39,4 +39,4 @@ its items live in the issue tracker:
   item 1 (`src/web/storage/` split, and the 400-line file cap of `make lint`,
   #91).
 - Obsolete: item 3 — the plugin system was removed (#88, ADR 0010).
-- Open, tracked as an issue: item 2.
+- Open: item 2 (#146).
