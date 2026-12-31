@@ -12,6 +12,7 @@ import {
 } from '@lucide/vue'
 import { storageService } from '../services/storage'
 import { publicShareUrl } from '../utils/url'
+import { currentExpiry } from '../utils/shareExpiry'
 import type { Shared } from '../types'
 import GlobalShareEditDialog from './GlobalShareEditDialog.vue'
 
@@ -55,15 +56,6 @@ const revokeShare = async (shareId: string) => {
   }
 }
 
-const formatDate = (dateStr?: string | null) => {
-  if (!dateStr) return 'Never'
-  return new Date(dateStr).toLocaleString()
-}
-
-const isExpired = (dateStr?: string | null) => {
-  if (!dateStr) return false
-  return new Date(dateStr) < new Date()
-}
 
 const openEditDialog = (share: Shared) => {
   selectedShareForEdit.value = share
@@ -119,7 +111,7 @@ onMounted(fetchShares)
     </div>
 
     <div v-else class="shares-list fade-in">
-      <div v-for="share in shares" :key="share.id" class="share-card glass-panel" :class="{ expired: isExpired(share.expires_at) }">
+      <div v-for="share in shares" :key="share.id" class="share-card glass-panel" :class="{ expired: currentExpiry(share.expires_at).expired }">
         <div class="share-main">
           <div class="item-info">
             <div class="item-icon">
@@ -143,7 +135,7 @@ onMounted(fetchShares)
           <div class="share-options">
             <div class="option-stat">
               <Clock :size="14" />
-              <span>Expires: {{ formatDate(share.expires_at) }}</span>
+              <span>Expires: {{ currentExpiry(share.expires_at).text }}</span>
             </div>
             <div class="option-stat">
               <span class="permission-tag" :class="{ 'can-write': share.can_write }">

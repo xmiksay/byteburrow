@@ -1,5 +1,20 @@
 import { describe, it, expect } from 'vitest'
-import { currentExpiry, expiresInDaysPayload, isInvalidExpiry } from './shareExpiry'
+import spec from '../../openapi.json'
+import {
+  MAX_EXPIRES_IN_DAYS,
+  currentExpiry,
+  expiresInDaysPayload,
+  isInvalidExpiry,
+  serverTime,
+} from './shareExpiry'
+
+describe('MAX_EXPIRES_IN_DAYS', () => {
+  it('is the maximum of expires_in_days in the OpenAPI schema', () => {
+    const field = spec.components.schemas.ShareEntryRequest.properties.expires_in_days
+    expect(MAX_EXPIRES_IN_DAYS).toBe(field.maximum)
+    expect(MAX_EXPIRES_IN_DAYS).toBe(36500)
+  })
+})
 
 describe('expiresInDaysPayload', () => {
   it('omits an untouched or empty field, so an update keeps the expiry', () => {
@@ -39,5 +54,15 @@ describe('currentExpiry', () => {
     expect(currentExpiry('2026-06-01T11:59:00Z', now).expired).toBe(true)
     expect(currentExpiry('2026-06-01T12:01:00Z', now).expired).toBe(false)
     expect(currentExpiry('2026-06-01T13:59:00+02:00', now).expired).toBe(true)
+  })
+
+  it('reads a timestamp without a zone as UTC, never local time', () => {
+    expect(serverTime('2026-06-01T12:00:00').toISOString()).toBe('2026-06-01T12:00:00.000Z')
+    expect(serverTime('2026-06-01T12:00:00.5').toISOString()).toBe('2026-06-01T12:00:00.500Z')
+    expect(serverTime('2026-06-01T14:00:00+02:00').toISOString()).toBe('2026-06-01T12:00:00.000Z')
+    expect(serverTime('2026-06-01T14:00:00+0200').toISOString()).toBe('2026-06-01T12:00:00.000Z')
+    expect(serverTime('2026-06-01T12:00:00z').toISOString()).toBe('2026-06-01T12:00:00.000Z')
+    expect(currentExpiry('2026-06-01T11:59:00', now).expired).toBe(true)
+    expect(currentExpiry('2026-06-01T12:01:00', now).expired).toBe(false)
   })
 })
