@@ -4,10 +4,10 @@
 //! reverse proxy already sent a well-formed one — 1–64 characters of
 //! `[A-Za-z0-9._-]`; anything else is dropped and replaced, never a 400, so a
 //! client cannot inject arbitrary text into the logs), echoed on the response
-//! and recorded on the
-//! request's tracing span. Errors logged while handling the request — e.g. the
-//! detail behind a generic 500 body ([`crate::web::INTERNAL_BODY`]) — therefore
-//! carry the same id the client sees, so a report can be matched to the log.
+//! and recorded on the request's tracing span. Errors logged while handling
+//! the request — e.g. the detail behind a generic 500 body
+//! ([`crate::web::INTERNAL_BODY`]) — therefore carry the same id the client
+//! sees, so a report can be matched to the log.
 //! A public share token in the path (`/s/{token}/…`) is logged as is: it
 //! identifies the share, it is not a secret (ADR 0016).
 
