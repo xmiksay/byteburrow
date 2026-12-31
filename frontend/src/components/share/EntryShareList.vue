@@ -14,7 +14,6 @@ defineProps<{
 
 const emit = defineEmits<{ edit: [share: Shared]; delete: [shareId: string] }>()
 
-
 const copyToClipboard = (text: string) => {
   navigator.clipboard.writeText(text)
   alert('Link copied to clipboard!')
