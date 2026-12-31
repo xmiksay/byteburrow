@@ -46,7 +46,9 @@ pub async fn fixtures() -> anyhow::Result<()> {
         admin_group.name, admin_group.id
     );
 
-    let hashed = Auth::hash_password("admin").map_err(|_| anyhow!("Failed to hash password"))?;
+    let hashed = Auth::hash_password("admin")
+        .await
+        .map_err(|_| anyhow!("Failed to hash password"))?;
     let admin_user = user::ActiveModel {
         username: Set("admin".to_string()),
         name: Set("Administrator".to_string()),

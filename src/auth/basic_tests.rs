@@ -10,7 +10,7 @@ use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
 
 #[test]
 fn verify_password_accepts_correct_argon2_hash() {
-    let hash = Auth::hash_password("hunter2").expect("hashing should succeed");
+    let hash = Auth::hash_password_sync("hunter2").expect("hashing should succeed");
     assert!(verify_password("hunter2", &hash));
     assert!(!verify_password("wrong-password", &hash));
 }
@@ -92,7 +92,7 @@ async fn make_user(db: &sea_orm::DatabaseConnection, password: &str) -> user::Mo
         name: Set(name.clone()),
         description: Set(None),
         username: Set(name),
-        password: Set(Auth::hash_password(password).expect("hash password")),
+        password: Set(Auth::hash_password_sync(password).expect("hash password")),
         enabled: Set(true),
         admin: Set(false),
         ..Default::default()
@@ -163,7 +163,7 @@ fn password_change_invalidates_cache_entry() {
         auth("old-pass").await.expect("old password works");
 
         let mut am: user::ActiveModel = u.clone().into();
-        am.password = Set(Auth::hash_password("new-pass").expect("hash"));
+        am.password = Set(Auth::hash_password_sync("new-pass").expect("hash"));
         am.update(db).await.expect("update password");
 
         let err = auth("old-pass").await.expect_err("old password rejected");

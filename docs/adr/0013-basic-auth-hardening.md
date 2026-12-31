@@ -72,3 +72,19 @@ All password verification — the Basic-auth path of the `Auth` extractor and
 - **Follow-up:** per-device app passwords for DAV clients (revocable,
   scope-limited credentials so the account password never sits in a phone's
   DAV settings) are the next step of this ADR and get their own ADR.
+
+## Review 2026-12-31 (#100)
+
+- **Hashing off the runtime too.** `Auth::hash_password` (user create and
+  update, password change, `byteburrow user add`, `fixtures`) now runs Argon2
+  in `spawn_blocking` like verification (decision 1);
+  `Auth::hash_password_sync` remains for tests and code off the runtime.
+  Validated by `src/auth/tests.rs` (`hash_password_off_runtime_verifies`).
+- **Known limitation — failures without a client IP.** A failed credential
+  is counted in the `ip:` bucket only when the client IP is known
+  (`resolve_ip_address`). A Bearer app password (or a worker token used
+  outside `/api/worker/…`) carries no username, so with no IP its failure is
+  counted in no bucket at all and is never answered with 429. Accepted as is:
+  every listener is served with `ConnectInfo`, so the TCP peer is always
+  known in practice — only in-process tests run without one —, and guessing
+  a 256-bit app password is not a practical threat.

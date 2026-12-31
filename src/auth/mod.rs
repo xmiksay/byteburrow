@@ -118,8 +118,23 @@ impl Auth {
 
     /// Hash a password with Argon2id and a fresh per-user random salt,
     /// returning a self-describing PHC string (algorithm + params + salt +
-    /// hash all encoded together).
-    pub fn hash_password(password: &str) -> Result<String, AuthError> {
+    /// hash all encoded together). Argon2 is deliberately expensive (tens of
+    /// ms, 19 MiB), so it runs in `spawn_blocking`, never on a runtime worker
+    /// — like verification (ADR 0013).
+    pub async fn hash_password(password: &str) -> Result<String, AuthError> {
+        let password = zeroize::Zeroizing::new(password.to_owned());
+        tokio::task::spawn_blocking(move || Self::hash_password_sync(&password))
+            .await
+            .unwrap_or_else(|e| {
+                tracing::error!("password hashing task failed: {e}");
+                Err(AuthError::PasswordHashFailed)
+            })
+    }
+
+    /// [`Auth::hash_password`] on the calling thread — only for code that
+    /// is not on an async runtime worker (tests, code outside a runtime).
+    #[doc(hidden)]
+    pub fn hash_password_sync(password: &str) -> Result<String, AuthError> {
         use argon2::Argon2;
         use argon2::password_hash::PasswordHasher;
 

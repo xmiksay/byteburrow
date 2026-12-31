@@ -49,7 +49,7 @@ async fn create_test_user(
         name: Set(username.to_string()),
         description: Set(None),
         username: Set(username.to_string()),
-        password: Set(Auth::hash_password(password).expect("hash password")),
+        password: Set(Auth::hash_password_sync(password).expect("hash password")),
         enabled: Set(enabled),
         admin: Set(false),
         ..Default::default()

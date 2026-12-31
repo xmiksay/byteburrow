@@ -185,6 +185,7 @@ async fn create_user_handler(
 
     // Hash password
     let password_hash = Auth::hash_password(payload.password.expose_secret())
+        .await
         .map_err(|_| internal("Failed to hash password"))?;
 
     let new_user = user::ActiveModel {
@@ -276,6 +277,7 @@ async fn update_user_handler(
     }
     if let Some(password) = payload.password {
         active_user.password = Set(Auth::hash_password(password.expose_secret())
+            .await
             .map_err(|_| internal("Failed to hash password"))?);
     }
     if let Some(enabled) = payload.enabled {

@@ -163,8 +163,6 @@ Phase 2 is complete.
 - #103 Storage option `follow_external_symlinks` (off by default; read and write through symlinks that leave the storage root).
 - #107 SPA view of public shares on its own URL, on the `/api/share/…` JSON API (`/s/{token}/` stays the plain HTML index).
 
-## Minor follow-ups (any time) — #100, #110, #112
+## Minor follow-ups (any time) — #110, #112
 
-- Validate a client-supplied `x-request-id` (length/charset).
-- `Auth::hash_password` in `web/user.rs` runs Argon2 on async threads — move to `spawn_blocking`.
-- Bearer app-password failures without a client IP are not counted.
+#100 is done: client `x-request-id` validated (replaced when malformed), Argon2 hashing off the runtime, the Bearer-without-IP gap documented (ADR 0013, review 2026-12-31).
