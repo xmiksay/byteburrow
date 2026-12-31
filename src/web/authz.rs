@@ -115,29 +115,6 @@ pub async fn accessible_storages(
     ))
 }
 
-/// The ids of the storages the caller can access ([`accessible_storages`]):
-/// `None` for an admin (all of them), else the ids, in one query whatever
-/// the number of storages.
-pub async fn accessible_storage_ids(
-    auth: &Auth,
-    db: &DatabaseConnection,
-) -> Result<Option<Vec<Uuid>>, ApiError> {
-    use crate::entity::storage;
-    use sea_orm::{EntityTrait, QueryFilter, QuerySelect};
-
-    let Some(condition) = accessible_storages(auth, db).await? else {
-        return Ok(None);
-    };
-    let ids = storage::Entity::find()
-        .select_only()
-        .column(storage::Column::Id)
-        .filter(condition)
-        .into_tuple()
-        .all(db)
-        .await?;
-    Ok(Some(ids))
-}
-
 /// The user is the storage's default owner.
 fn is_owner(storage: &crate::entity::storage::Model, user_id: Uuid) -> bool {
     storage.default_user == user_id

@@ -9,7 +9,7 @@ Deep reference for ByteBurrow's module layout, request flow, and key patterns. S
   - `mod.rs` — `routes()` assembles every route (API under `/api` with a JSON 404 fallback, DAV, public links `/s/`, Swagger, SPA fallback); `run()` adds the CSRF/CORS/security-header layers and serves it. Integration tests that need the real nesting use `routes()`. The rest of the web core sits beside it, one concern per file and re-exported from `web` so handlers keep using `crate::web::…` / `super::…`:
     - `error.rs` — `ApiError` + its `IntoResponse`, `ErrorResponse`, `MessageResponse` / `message(..)`, the `bad_request(..)`, `forbidden(..)`, … constructors and `INTERNAL_BODY`
     - `pagination.rs` — `Pagination` (`?page=&per_page=`, clamped) and the `Page<T>` envelope
-    - `authz.rs` — `require_admin`, `user_group_ids`, `require_storage_access`, `accessible_storage_ids` (every storage the caller can access, one query — `GET /api/storage`), `storage_path_access` (returns `storage::PathAccess`) / `require_storage_path[_write]_access`, `require_entry_owner`
+    - `authz.rs` — `require_admin`, `user_group_ids`, `require_storage_access`, `accessible_storages` (every storage the caller can access as one `Condition` — owned/default-group storages or a `SELECT DISTINCT entry.storage_id` subquery over the received shares —, which `GET /api/storage` filters, counts and pages by in SQL), `storage_path_access` (returns `storage::PathAccess`) / `require_storage_path[_write]_access`, `require_entry_owner`
     - `db.rs` — `*_name_taken` / `storage_path_taken`, `insert_or_err` / `save_or_err`, `apply_optional`, `require_{user,group,contact}_exists`
     - `security.rs` — the stateless CSRF guard (`Sec-Fetch-Site`, `Origin` fallback), `security_headers` (nosniff, frame-deny, no-referrer, CSP, HSTS on https) and `build_cors_layer`
     - `openapi.rs` — the `ApiDoc` derive and `openapi_json()`; `meta.rs` — `health` / `version`; `frontend.rs` — the `rust_embed` `frontend/dist` assets and the SPA fallback
@@ -368,7 +368,8 @@ ownership to avoid IDOR — the `Auth` extractor only proves *who* the caller
 is, not that they may act on the requested resource:
 - `require_storage_access(&auth, &storage, &db)` — storage *metadata* only
   (`GET /api/storage/{id}`; `GET /api/storage` applies the same rule to
-  every storage in one query, `accessible_storage_ids`). Grants access to
+  every storage at once as the `accessible_storages` condition, filtered,
+  counted and paged in SQL). Grants access to
   admins, the storage's default owner/group, and anyone holding an unexpired
   share (by user or by group) on any entry in that storage. Does not gate content — never use it to authorize a handler
   that reads or mutates a specific path.

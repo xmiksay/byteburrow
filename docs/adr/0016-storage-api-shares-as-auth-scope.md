@@ -51,7 +51,8 @@ PROPFIND href; a multiget resolves it back and answers an href outside
 the mount with a 404 echoing it),
 `tests/integration/storage_access_integration.rs` (a share to one of the
 caller's groups grants storage access, another group's or an expired one
-does not; `accessible_storage_ids` agrees with `require_storage_access`);
+does not; the `accessible_storages` condition agrees with
+`require_storage_access`);
 unit tests in `src/web/content.rs`,
 `src/web/index.rs`, `src/web/scope.rs`, `src/web/dav/mount_tests.rs`,
 `src/web/safe_path.rs`, `src/web/rate_limit.rs`, `src/storage/read_tests.rs` and `frontend/src/utils/url.test.ts`, `frontend/src/utils/shareExpiry.test.ts`
@@ -193,9 +194,9 @@ else: the browsable index (relative links, Kodi), raw file bytes (`<img>`,
   and no ignored name. Only an unexpired share
   grants a recipient anything (`shared::Model::is_expired`) — nor lists its
   storage (`has_share_for_storage`: one join, no entry-id list;
-  `GET /api/storage` asks for all the caller's storages at once,
-  `accessible_storage_ids`, with one `SELECT DISTINCT entry.storage_id` over
-  the received shares).
+  `GET /api/storage` filters, counts and pages all the caller's storages
+  in SQL by the `accessible_storages` condition, whose received shares are
+  one `SELECT DISTINCT entry.storage_id` subquery).
 - Content reached by hash — photos, faces, meta — follows the same scope
   (#109, ADR 0005): `web::access::ContentAccess`. Thumbnails are public by
   content hash (ADR 0010 decision 8).
