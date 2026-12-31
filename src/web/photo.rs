@@ -11,7 +11,7 @@ pub(crate) use search::{__path_search_photos, search_photos};
 
 use crate::auth::Auth;
 use crate::entity::{entry, photo};
-use crate::web::access::ContentAccess;
+use crate::web::access::{ContentAccess, OnIoError};
 use crate::web::{ApiError, AppState, ErrorResponse, bad_request};
 use axum::{
     Json, Router,
@@ -28,7 +28,11 @@ use uuid::Uuid;
 #[derive(Debug, Serialize, utoipa::ToSchema)]
 pub struct PhotoResponse {
     pub hash: String,
+    /// Storage of the entry the photo is shown at — one the caller may
+    /// change when they may change any (`can_write`).
     pub storage_id: Option<Uuid>,
+    /// Storage path of that entry (`null` for an admin's photo no entry
+    /// references).
     pub path: Option<String>,
     pub latitude: Option<f64>,
     pub longitude: Option<f64>,
@@ -48,6 +52,11 @@ pub struct PhotoResponse {
     pub colors: Vec<PhotoColor>,
     /// Stored thumbnails exist (`/thumbnail/{hash}/{size}`, every size).
     pub has_thumbnail: bool,
+    /// The caller may change what hangs on the photo — its tags (#112): an
+    /// admin, or an entry carrying it in a storage the caller reaches whole
+    /// or under a writable share root (and resolving inside it). Then
+    /// `storage_id`/`path` name such an entry, the one to change tags at.
+    pub can_write: bool,
 }
 
 pub fn router() -> Router<Arc<AppState>> {
@@ -79,9 +88,11 @@ fn newest_first(find: Select<photo::Entity>) -> Select<photo::Entity> {
 
 /// The photos matching `which` and `wanted` that `access` reaches, newest
 /// first, each with one entry the caller reaches (an admin also sees
-/// photos no entry references). One query joins photos to the entries the caller may read
+/// photos no entry references), preferring one the caller may change. One
+/// query joins photos to the entries the caller may read
 /// ([`ContentAccess::entry_filter`]); share-only entries must also resolve
-/// inside their share root (each root resolved once for the whole list).
+/// inside their share root (each root resolved once for the whole list; an
+/// unreadable root is skipped, [`OnIoError::Skip`]).
 async fn photos_where(
     access: &mut ContentAccess,
     db: &sea_orm::DatabaseConnection,
@@ -120,7 +131,10 @@ async fn photos_where(
     let mut analyses = filter::analyses(db, hashes).await?;
     let mut out = Vec::with_capacity(grouped.len());
     for (p, entries) in grouped {
-        let reached = access.first_reachable(&entries, false, db).await?;
+        let found = access
+            .reachable_preferring_write(&entries, OnIoError::Skip, db)
+            .await?;
+        let reached = found.map(|(e, _)| e);
         if reached.is_none() && !(entries.is_empty() && admin) {
             continue;
         }
@@ -136,6 +150,7 @@ async fn photos_where(
             date: p.date,
             keywords: analysis.keywords,
             colors: analysis.colors,
+            can_write: admin || found.is_some_and(|(_, w)| w),
         });
     }
     Ok(out)

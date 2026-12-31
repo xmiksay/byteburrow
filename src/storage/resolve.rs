@@ -39,22 +39,29 @@ impl Storage {
     #[instrument]
     pub async fn resolve_safe_path(&self, sub_path: &str) -> io::Result<PathBuf> {
         self.local_only()?;
-        if is_temp_name(sub_path) {
-            return Err(io::Error::new(
-                io::ErrorKind::NotFound,
-                "in-progress upload temp path",
-            ));
-        }
-        let root = tokio::fs::canonicalize(&self.model.path)
+        refuse_temp(sub_path)?;
+        let root = self.canonical_root().await?;
+        self.resolve_in(&root, sub_path).await
+    }
+
+    /// The canonical storage root, an error naming it when inaccessible.
+    pub(super) async fn canonical_root(&self) -> io::Result<PathBuf> {
+        tokio::fs::canonicalize(&self.model.path)
             .await
             .map_err(|e| {
                 io::Error::new(
                     e.kind(),
                     format!("storage root '{}' inaccessible: {}", self.model.path, e),
                 )
-            })?;
+            })
+    }
 
-        let candidate = self.join_sub_path(&root, sub_path);
+    /// [`Self::resolve_safe_path`] against `root`, the storage root already
+    /// canonicalized ([`Self::canonical_root`]), so a caller probing many
+    /// paths canonicalizes it once.
+    pub(super) async fn resolve_in(&self, root: &Path, sub_path: &str) -> io::Result<PathBuf> {
+        refuse_temp(sub_path)?;
+        let candidate = self.join_sub_path(root, sub_path);
         let canonical = tokio::fs::canonicalize(&candidate).await.map_err(|e| {
             io::Error::new(
                 e.kind(),
@@ -62,7 +69,7 @@ impl Storage {
             )
         })?;
 
-        if !canonical.starts_with(&root) {
+        if !canonical.starts_with(root) {
             return Err(io::Error::new(
                 io::ErrorKind::PermissionDenied,
                 "resolved path escapes storage root",
@@ -80,14 +87,7 @@ impl Storage {
     #[instrument]
     pub async fn resolve_safe_path_lexical(&self, sub_path: &str) -> io::Result<PathBuf> {
         self.local_only()?;
-        let root = tokio::fs::canonicalize(&self.model.path)
-            .await
-            .map_err(|e| {
-                io::Error::new(
-                    e.kind(),
-                    format!("storage root '{}' inaccessible: {}", self.model.path, e),
-                )
-            })?;
+        let root = self.canonical_root().await?;
 
         let candidate = self.join_sub_path(&root, sub_path);
 
@@ -152,4 +152,15 @@ impl Storage {
         }
         full
     }
+}
+
+/// An in-progress upload temp path resolves `NotFound` ([`is_temp_name`]).
+fn refuse_temp(sub_path: &str) -> io::Result<()> {
+    if is_temp_name(sub_path) {
+        return Err(io::Error::new(
+            io::ErrorKind::NotFound,
+            "in-progress upload temp path",
+        ));
+    }
+    Ok(())
 }

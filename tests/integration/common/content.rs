@@ -168,6 +168,28 @@ impl Content {
         can_write: bool,
         expires_at: Option<chrono::DateTime<chrono::Utc>>,
     ) {
+        let recipients = (users.to_vec(), groups.to_vec());
+        self.insert_share(path, recipients, can_write, expires_at, None)
+            .await;
+    }
+
+    /// A read-only public link on the entry at `path`; returns its token.
+    pub async fn token_share(&self, path: &str) -> String {
+        let token = format!("tok{}", uniq()).replace('_', "");
+        let recipients = (vec![], vec![]);
+        self.insert_share(path, recipients, false, None, Some(token.clone()))
+            .await;
+        token
+    }
+
+    async fn insert_share(
+        &self,
+        path: &str,
+        (users, groups): (Vec<Uuid>, Vec<Uuid>),
+        can_write: bool,
+        expires_at: Option<chrono::DateTime<chrono::Utc>>,
+        token: Option<String>,
+    ) {
         let e = entry::Entity::find()
             .filter(entry::Column::StorageId.eq(self.stor.id))
             .filter(entry::Column::Path.eq(path))
@@ -178,10 +200,10 @@ impl Content {
         shared::ActiveModel {
             path_id: Set(e.id),
             owner_id: Set(self.owner.id),
-            token: Set(None),
+            token: Set(token),
             can_write: Set(can_write),
-            user_ids: Set(users.to_vec()),
-            group_ids: Set(groups.to_vec()),
+            user_ids: Set(users),
+            group_ids: Set(groups),
             expires_at: Set(expires_at),
             created_at: Set(Utc::now()),
             ..Default::default()
@@ -228,6 +250,15 @@ impl Content {
     /// Fixture contents among the caller's undated photos, with the path
     /// each one is shown at.
     pub async fn photos(&self, auth: &str) -> HashMap<&'static str, String> {
+        self.photo_rows(auth)
+            .await
+            .into_iter()
+            .map(|(key, (path, _))| (key, path))
+            .collect()
+    }
+
+    /// [`Self::photos`] with each photo's `can_write`.
+    pub async fn photo_rows(&self, auth: &str) -> HashMap<&'static str, (String, bool)> {
         let (s, body) = self.get(auth, "/api/photo").await;
         assert_eq!(s, StatusCode::OK, "{body}");
         let v: serde_json::Value = serde_json::from_str(&body).expect("json");
@@ -236,7 +267,8 @@ impl Content {
             .iter()
             .filter_map(|p| {
                 let key = self.key_of(p["hash"].as_str()?)?;
-                Some((key, p["path"].as_str().unwrap_or_default().to_string()))
+                let path = p["path"].as_str().unwrap_or_default().to_string();
+                Some((key, (path, p["can_write"].as_bool().expect("can_write"))))
             })
             .collect()
     }
@@ -260,6 +292,28 @@ impl Content {
             }
         }
         keys
+    }
+
+    /// Fixture contents whose face [`Self::cluster`] samples for the caller
+    /// (`None`: the cluster is not listed).
+    pub async fn cluster_keys(&self, auth: &str) -> Option<BTreeSet<&'static str>> {
+        let (s, body) = self
+            .get(auth, "/api/face/clusters?per_page=200&sample=12")
+            .await;
+        assert_eq!(s, StatusCode::OK, "{body}");
+        let v: serde_json::Value = serde_json::from_str(&body).expect("json");
+        let cluster = v["items"]
+            .as_array()
+            .expect("items")
+            .iter()
+            .find(|c| c["id"].as_str() == Some(self.cluster.to_string().as_str()))?;
+        let faces = cluster["faces"].as_array().expect("faces");
+        Some(
+            faces
+                .iter()
+                .filter_map(|f| self.key_of(f["hash"].as_str()?))
+                .collect(),
+        )
     }
 
     /// Status of the meta of content `key`.

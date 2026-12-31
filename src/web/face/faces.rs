@@ -6,7 +6,7 @@ use super::{
 use crate::auth::Auth;
 use crate::entity::face;
 use crate::face::sync_face_meta;
-use crate::web::access::ContentAccess;
+use crate::web::access::{ContentAccess, OnIoError};
 use crate::web::{
     ApiError, AppState, ErrorResponse, MessageResponse, Page, Pagination, bad_request, message,
     require_admin, require_contact_exists,
@@ -89,7 +89,10 @@ pub(super) async fn list_faces_handler(
     let total = paginator.num_items().await?;
     let mut faces = paginator.fetch_page(pagination.page_index()).await?;
     let hashes: Vec<Vec<u8>> = faces.iter().map(|f| f.hash.clone()).collect();
-    if let Some(reachable) = access.reachable_hashes(&hashes, false, &state.db).await? {
+    if let Some(reachable) = access
+        .reachable_hashes(&hashes, false, OnIoError::Skip, &state.db)
+        .await?
+    {
         faces.retain(|f| reachable.contains(&f.hash));
     }
     let items = faces.into_iter().map(FaceResponse::from).collect();

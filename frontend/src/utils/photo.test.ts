@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { groupPhotosByDate, photoYears, photoMonths, dateInputValue, formatPhotoDate } from './photo'
+import { groupPhotosByDate, photoYears, photoMonths, dateInputValue, formatPhotoDate, photoTagTarget } from './photo'
 import type { Photo } from '../types'
 
 const photo = (hash: string, date?: string): Photo => ({ hash, date, keywords: [] }) as unknown as Photo
@@ -49,5 +49,23 @@ describe('dateInputValue', () => {
     expect(dateInputValue(2024, null, null)).toBe('2024-01-01')
     expect(dateInputValue(2024, 3, null)).toBe('2024-03-01')
     expect(dateInputValue(2024, 3, 7)).toBe('2024-03-07')
+  })
+})
+
+describe('photoTagTarget', () => {
+  const shown = (can_write: boolean, storage_id: string | null, path: string | null): Photo =>
+    ({ hash: 'h', can_write, storage_id, path }) as unknown as Photo
+
+  it('is the shown entry when the caller may write there', () => {
+    expect(photoTagTarget(shown(true, 's1', 'docs/a.jpg'))).toEqual({ storageId: 's1', path: 'docs/a.jpg' })
+  })
+
+  it('is null for a read-only photo', () => {
+    expect(photoTagTarget(shown(false, 's1', 'docs/a.jpg'))).toBeNull()
+  })
+
+  it('is null for a writable photo no entry is shown for', () => {
+    expect(photoTagTarget(shown(true, null, null))).toBeNull()
+    expect(photoTagTarget(shown(true, 's1', null))).toBeNull()
   })
 })

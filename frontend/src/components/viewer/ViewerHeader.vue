@@ -6,7 +6,8 @@ import { getBasename } from '../../utils/file'
 withDefaults(defineProps<{
   entry: DirectoryEntry
   tagName: (tagId: string) => string
-  isAdmin: boolean
+  /** Show the tag button: the caller may change the entry's tags. */
+  canTag: boolean
   canFullscreen?: boolean
 }>(), { canFullscreen: true })
 
@@ -44,7 +45,7 @@ const emit = defineEmits<{ tags: []; close: [] }>()
         <Info :size="20" />
       </button>
 
-      <button v-if="isAdmin" class="btn-icon" @click="emit('tags')" title="Manage Tags">
+      <button v-if="canTag" class="btn-icon" @click="emit('tags')" title="Manage Tags">
         <TagIcon :size="20" />
       </button>
 

@@ -19,12 +19,15 @@
 //! root ([`ContentAccess::first_reachable`], each root resolved once per
 //! request). Listings apply that check to the rows they return; a paginated
 //! face list counts its `total` by the SQL rule, so a page may come back
-//! short.
+//! short. A real I/O error resolving a share root (or an entry below it) is
+//! a 500 in a single-item check or a face mutation (naming a cluster too)
+//! and, in a listing, logged with that root (or entry) skipped
+//! ([`OnIoError`]); EACCES only hides what it guards.
 
 use uuid::Uuid;
 mod resolve;
 
-pub use resolve::RootCache;
+pub use resolve::{OnIoError, RootCache};
 
 use crate::auth::Auth;
 use crate::entity::{entry, shared, storage};
@@ -189,11 +192,13 @@ impl ContentAccess {
     /// the caller really reaches: any for an admin, one in a whole storage,
     /// or one under a share root that also resolves inside it (a symlink in
     /// the share pointing elsewhere does not count). A share root that is
-    /// gone reaches nothing; an I/O error resolving one is a 500.
+    /// gone or unresolvable reaches nothing; a real I/O error resolving one
+    /// is handled by `on_err`.
     pub async fn first_reachable<'a>(
         &mut self,
         candidates: impl IntoIterator<Item = &'a entry::Model>,
         write: bool,
+        on_err: OnIoError,
         db: &DatabaseConnection,
     ) -> Result<Option<&'a entry::Model>, ApiError> {
         let Self::Scoped {
@@ -212,7 +217,7 @@ impl ContentAccess {
                 .filter(|r| r.storage_id == e.storage_id && covers(&r.path, &e.path))
             {
                 if resolved
-                    .within(e.storage_id, &root.path, &e.path, db)
+                    .within(e.storage_id, &root.path, &e.path, on_err, db)
                     .await?
                 {
                     return Ok(Some(e));
@@ -225,11 +230,14 @@ impl ContentAccess {
     /// Of `hashes` (already passing [`Self::hash_filter`]), those the caller
     /// really reaches ([`Self::first_reachable`]); `None` when every one is
     /// (no share root is involved). One query over at most `hashes.len()`
-    /// hashes — callers pass one page.
+    /// hashes — callers pass one page. A real I/O error is handled by
+    /// `on_err`: [`OnIoError::Skip`] in a listing, [`OnIoError::Fail`] when
+    /// the hashes are about to be changed (naming a cluster).
     pub async fn reachable_hashes(
         &mut self,
         hashes: &[Vec<u8>],
         write: bool,
+        on_err: OnIoError,
         db: &DatabaseConnection,
     ) -> Result<Option<HashSet<Vec<u8>>>, ApiError> {
         if self.roots(write).next().is_none() || hashes.is_empty() {
@@ -247,7 +255,11 @@ impl ContentAccess {
         }
         let mut reachable = HashSet::new();
         for (hash, entries) in &by_hash {
-            if self.first_reachable(entries, write, db).await?.is_some() {
+            if self
+                .first_reachable(entries, write, on_err, db)
+                .await?
+                .is_some()
+            {
                 reachable.insert(hash.clone());
             }
         }
@@ -255,7 +267,8 @@ impl ContentAccess {
     }
 
     /// Whether the caller reaches `hash` (`write`: may change what hangs on
-    /// it — tags, faces). An admin always does.
+    /// it — tags, faces). An admin always does. A single-item check: a real
+    /// I/O error is a 500 ([`OnIoError::Fail`]).
     pub async fn reaches_hash(
         &mut self,
         hash: &[u8],
@@ -271,7 +284,7 @@ impl ContentAccess {
             .all(db)
             .await?;
         Ok(self
-            .first_reachable(&candidates, write, db)
+            .first_reachable(&candidates, write, OnIoError::Fail, db)
             .await?
             .is_some())
     }

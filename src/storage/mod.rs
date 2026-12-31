@@ -10,6 +10,7 @@ use tokio::fs;
 use tracing::instrument;
 use uuid::Uuid;
 
+mod bound;
 mod content_type;
 mod copy;
 mod expected;
@@ -27,6 +28,7 @@ mod temp;
 pub mod thumbnail;
 mod write;
 mod write_error;
+pub use bound::ShareBound;
 pub use content_type::detect;
 pub(crate) use content_type::{SNIFF_LEN, display_type, same_extension};
 pub use expected::Expected;

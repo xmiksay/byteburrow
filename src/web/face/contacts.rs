@@ -1,6 +1,7 @@
 //! Contacts — named people faces are matched to (#26). The list is global
 //! and open to every logged-in user; its face counts cover only faces the
-//! caller sees (#109). Creating, renaming and deleting are admin-only.
+//! caller sees by the SQL rule (#109, [`ContactResponse`]). Creating,
+//! renaming and deleting are admin-only.
 
 use super::{FACE_HASH, queue_followups};
 use crate::auth::Auth;
@@ -25,16 +26,20 @@ use std::collections::{BTreeSet, HashMap};
 use std::sync::Arc;
 use uuid::Uuid;
 
-// The counts cover only faces the caller sees (#109).
 /// A named person faces can be matched to.
 #[derive(Debug, Serialize, utoipa::ToSchema)]
 pub struct ContactResponse {
     pub id: Uuid,
     pub name: String,
-    /// Faces of this contact that are confirmed exemplars.
+    /// Faces of this contact that are confirmed exemplars — only faces the
+    /// caller sees by the SQL rule (#109: an entry carrying the face's file
+    /// in a storage they reach whole or under one of their share roots).
+    /// Symlinks are not resolved, so with a symlink leaving a share this is
+    /// an upper bound of what the face list shows them.
     pub confirmed_faces: i64,
     /// Faces carrying this contact as a (confirmed, pinned, or suggested)
-    /// label.
+    /// label — only faces the caller sees by the SQL rule (#109, as
+    /// `confirmed_faces`; an upper bound with a symlink leaving a share).
     pub total_faces: i64,
 }
 
@@ -69,8 +74,24 @@ pub(super) async fn list_contacts_handler(
         .order_by_asc(contact::Column::Name)
         .all(&state.db)
         .await?;
-    // (confirmed, total) labeled faces per contact, counted in SQL over the
-    // faces the caller sees (by the SQL rule, like the face list's `total`).
+    let access = ContentAccess::load(&auth, &state.db).await?;
+    let counts = face_counts(&access, None, &state.db).await?;
+    Ok(Json(
+        contacts
+            .into_iter()
+            .map(|c| with_counts(c, &counts))
+            .collect(),
+    ))
+}
+
+/// (confirmed, total) labeled faces per contact (only `only`, if given),
+/// counted in SQL over the faces `access` sees by the SQL rule, like the
+/// face list's `total`.
+async fn face_counts(
+    access: &ContentAccess,
+    only: Option<Uuid>,
+    db: &sea_orm::DatabaseConnection,
+) -> Result<HashMap<Uuid, (i64, i64)>, ApiError> {
     let mut counts = face::Entity::find()
         .select_only()
         .column(face::Column::ContactId)
@@ -81,32 +102,30 @@ pub(super) async fn list_contacts_handler(
         .column_as(Expr::cust("COUNT(*)"), "total")
         .filter(face::Column::ContactId.is_not_null())
         .group_by(face::Column::ContactId);
-    let access = ContentAccess::load(&auth, &state.db).await?;
+    if let Some(id) = only {
+        counts = counts.filter(face::Column::ContactId.eq(id));
+    }
     if let Some(f) = access.hash_filter(FACE_HASH, false) {
         counts = counts.filter(f);
     }
-    let counts: HashMap<Uuid, (i64, i64)> = counts
+    Ok(counts
         .into_tuple::<(Uuid, i64, i64)>()
-        .all(&state.db)
+        .all(db)
         .await?
         .into_iter()
         .map(|(id, confirmed, total)| (id, (confirmed, total)))
-        .collect();
+        .collect())
+}
 
-    Ok(Json(
-        contacts
-            .into_iter()
-            .map(|c| {
-                let (confirmed_faces, total_faces) = counts.get(&c.id).copied().unwrap_or_default();
-                ContactResponse {
-                    id: c.id,
-                    name: c.name,
-                    confirmed_faces,
-                    total_faces,
-                }
-            })
-            .collect(),
-    ))
+/// `c` as a response, with its counts from [`face_counts`] (none: zero).
+fn with_counts(c: contact::Model, counts: &HashMap<Uuid, (i64, i64)>) -> ContactResponse {
+    let (confirmed_faces, total_faces) = counts.get(&c.id).copied().unwrap_or_default();
+    ContactResponse {
+        id: c.id,
+        name: c.name,
+        confirmed_faces,
+        total_faces,
+    }
 }
 
 /// Create a contact (a named person)
@@ -197,13 +216,9 @@ pub(super) async fn update_contact_handler(
     let mut active: contact::ActiveModel = existing.into();
     active.name = Set(name);
     let updated = active.update(&state.db).await?;
-
-    Ok(Json(ContactResponse {
-        id: updated.id,
-        name: updated.name,
-        confirmed_faces: 0,
-        total_faces: 0,
-    }))
+    let access = ContentAccess::load(&auth, &state.db).await?;
+    let counts = face_counts(&access, Some(updated.id), &state.db).await?;
+    Ok(Json(with_counts(updated, &counts)))
 }
 
 /// Delete a contact. Its faces go back to the machine's pool (no label,
@@ -273,3 +288,7 @@ async fn contact_name_taken(
         .await?
         .is_some())
 }
+
+#[cfg(test)]
+#[path = "contacts_tests.rs"]
+mod tests;

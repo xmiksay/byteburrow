@@ -5036,7 +5036,7 @@
           "confirmed_faces": {
             "type": "integer",
             "format": "int64",
-            "description": "Faces of this contact that are confirmed exemplars."
+            "description": "Faces of this contact that are confirmed exemplars — only faces the\ncaller sees by the SQL rule (#109: an entry carrying the face's file\nin a storage they reach whole or under one of their share roots).\nSymlinks are not resolved, so with a symlink leaving a share this is\nan upper bound of what the face list shows them."
           },
           "id": {
             "type": "string",
@@ -5048,7 +5048,7 @@
           "total_faces": {
             "type": "integer",
             "format": "int64",
-            "description": "Faces carrying this contact as a (confirmed, pinned, or suggested)\nlabel."
+            "description": "Faces carrying this contact as a (confirmed, pinned, or suggested)\nlabel — only faces the caller sees by the SQL rule (#109, as\n`confirmed_faces`; an upper bound with a symlink leaving a share)."
           }
         }
       },
@@ -6549,9 +6549,14 @@
           "hash",
           "keywords",
           "colors",
-          "has_thumbnail"
+          "has_thumbnail",
+          "can_write"
         ],
         "properties": {
+          "can_write": {
+            "type": "boolean",
+            "description": "The caller may change what hangs on the photo — its tags (#112): an\nadmin, or an entry carrying it in a storage the caller reaches whole\nor under a writable share root (and resolving inside it). Then\n`storage_id`/`path` name such an entry, the one to change tags at."
+          },
           "colors": {
             "type": "array",
             "items": {
@@ -6599,7 +6604,8 @@
             "type": [
               "string",
               "null"
-            ]
+            ],
+            "description": "Storage path of that entry (`null` for an admin's photo no entry\nreferences)."
           },
           "place": {
             "type": [
@@ -6613,7 +6619,8 @@
               "string",
               "null"
             ],
-            "format": "uuid"
+            "format": "uuid",
+            "description": "Storage of the entry the photo is shown at — one the caller may\nchange when they may change any (`can_write`)."
           }
         }
       },

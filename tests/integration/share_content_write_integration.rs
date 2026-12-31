@@ -4,6 +4,8 @@
 //! the caller does not see is 404, exactly like a missing one. A share
 //! token reaches files only — no photo, face, contact or meta API — and
 //! neither `/api/share/…` nor `/s/{token}/` carries a face or contact name.
+//! A photo's `can_write` says whether the caller may change its tags, at the
+//! path it is shown at (#112).
 
 use crate::common;
 
@@ -166,6 +168,42 @@ fn a_share_token_reaches_no_face_contact_photo_or_meta() {
                 assert!(!body.contains(leak), "{uri} leaks {leak:?}: {body}");
             }
         }
+        c.cleanup();
+    });
+}
+
+#[test]
+fn photos_carry_can_write_from_the_callers_write_access() {
+    runtime().block_on(async {
+        let c = content().await;
+        let r = make_user(&c.db, "cs_can_write", "pw").await;
+        c.share("docs", &[r.id], &[], false, None).await;
+        c.share("photos", &[r.id], &[], true, None).await;
+        // [dup] is read-only at docs/dup.jpg but writable here: shown here.
+        c.share("private/dup.jpg", &[r.id], &[], true, None).await;
+        let auth = bearer(&c.db, &r).await;
+        let rows = c.photo_rows(&auth).await;
+        assert_eq!(rows["a"], ("docs/a.jpg".to_string(), false));
+        assert_eq!(rows["b"], ("photos/b.jpg".to_string(), true));
+        assert_eq!(rows["c"], ("photos/sub/c.jpg".to_string(), true));
+        assert_eq!(rows["dup"], ("private/dup.jpg".to_string(), true));
+        assert_eq!(rows.len(), 4, "{rows:?}");
+        // The flag is what the tag route answers at that path.
+        let h = [("authorization", auth.as_str())];
+        for (key, (path, can_write)) in &rows {
+            let uri = format!("/api/storage/{}/entries/tags?path={path}", c.stor.id);
+            let (s, text) = c.call("PUT", &uri, &h, Some(json!({ "tags": [] }))).await;
+            let want = if *can_write {
+                StatusCode::OK
+            } else {
+                StatusCode::FORBIDDEN
+            };
+            assert_eq!(s, want, "{key} at {path}: {text}");
+        }
+
+        let owner = bearer(&c.db, &c.owner).await;
+        let rows = c.photo_rows(&owner).await;
+        assert!(rows.values().all(|(_, w)| *w), "{rows:?}");
         c.cleanup();
     });
 }

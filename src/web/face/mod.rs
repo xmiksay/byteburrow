@@ -29,7 +29,7 @@ use crate::auth::Auth;
 use crate::entity::face;
 use crate::job::queue;
 use crate::web::access::ContentAccess;
-use crate::web::{ApiError, AppState, not_found};
+use crate::web::{ApiError, AppState, forbidden, not_found};
 use axum::{
     Router,
     routing::{delete, get, post, put},
@@ -166,9 +166,13 @@ async fn writable_face(
         .one(&state.db)
         .await?
         .ok_or_else(|| not_found("Face", face_id))?;
-    if !access.reaches_hash(&face.hash, false, &state.db).await? {
-        return Err(not_found("Face", face_id));
+    // Write first: the usual caller may change it, so one check decides;
+    // only a denial pays for the read check that tells 403 from 404.
+    if access.reaches_hash(&face.hash, true, &state.db).await? {
+        return Ok(face);
     }
-    access.require_hash(&face.hash, true, &state.db).await?;
-    Ok(face)
+    if access.reaches_hash(&face.hash, false, &state.db).await? {
+        return Err(forbidden("Access denied to this content"));
+    }
+    Err(not_found("Face", face_id))
 }

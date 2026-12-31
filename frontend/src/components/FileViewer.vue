@@ -93,7 +93,7 @@ onMounted(fetchTags)
         v-model:fullscreen="isFullscreen"
         :entry="entry"
         :tag-name="getTagName"
-        :is-admin="!!user?.admin"
+        :can-tag="!!user?.admin"
         @tags="showTagsModal = true"
         @close="emit('close')"
       >

@@ -6,8 +6,9 @@ import { storageService } from '../services/storage'
 import type { Tag, DirectoryEntry, Storage } from '../types'
 
 const props = withDefaults(defineProps<{
-  storage: Storage
-  entry: DirectoryEntry
+  /** Only the id and the path are used: the photo library passes no full rows. */
+  storage: Pick<Storage, 'id'>
+  entry: Pick<DirectoryEntry, 'path' | 'tags'>
   submitLabel?: string
   submittingLabel?: string
 }>(), {

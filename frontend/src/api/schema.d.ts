@@ -1141,7 +1141,11 @@ export interface components {
         ContactResponse: {
             /**
              * Format: int64
-             * @description Faces of this contact that are confirmed exemplars.
+             * @description Faces of this contact that are confirmed exemplars — only faces the
+             *     caller sees by the SQL rule (#109: an entry carrying the face's file
+             *     in a storage they reach whole or under one of their share roots).
+             *     Symlinks are not resolved, so with a symlink leaving a share this is
+             *     an upper bound of what the face list shows them.
              */
             confirmed_faces: number;
             /** Format: uuid */
@@ -1150,7 +1154,8 @@ export interface components {
             /**
              * Format: int64
              * @description Faces carrying this contact as a (confirmed, pinned, or suggested)
-             *     label.
+             *     label — only faces the caller sees by the SQL rule (#109, as
+             *     `confirmed_faces`; an upper bound with a symlink leaving a share).
              */
             total_faces: number;
         };
@@ -1836,6 +1841,13 @@ export interface components {
         };
         PhotoResponse: {
             /**
+             * @description The caller may change what hangs on the photo — its tags (#112): an
+             *     admin, or an entry carrying it in a storage the caller reaches whole
+             *     or under a writable share root (and resolving inside it). Then
+             *     `storage_id`/`path` name such an entry, the one to change tags at.
+             */
+            can_write: boolean;
+            /**
              * @description Up to three dominant colours, most frequent first (#121,
              *     `meta.custom.colors`).
              */
@@ -1857,6 +1869,10 @@ export interface components {
             latitude?: number | null;
             /** Format: double */
             longitude?: number | null;
+            /**
+             * @description Storage path of that entry (`null` for an admin's photo no entry
+             *     references).
+             */
             path?: string | null;
             /**
              * @description Human-readable location resolved from the EXIF coordinates by the
@@ -1864,7 +1880,11 @@ export interface components {
              *     provider is configured / resolves it.
              */
             place?: string | null;
-            /** Format: uuid */
+            /**
+             * Format: uuid
+             * @description Storage of the entry the photo is shown at — one the caller may
+             *     change when they may change any (`can_write`).
+             */
             storage_id?: string | null;
         };
         /** @description One page of a library search: the [`Page`] envelope plus `filtered`. */
