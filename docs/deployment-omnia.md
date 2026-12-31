@@ -23,7 +23,8 @@ workflow — git revision `f86fd03` (`cargo install cross --git
 https://github.com/cross-rs/cross --rev f86fd03bb70b4c6802847c18087e21391498b0b4
 --locked`); the 0.2.5 release's older images carry a GCC that aws-lc-sys may reject.
 `Cross.toml` pins that revision's `:main` images by digest (x86_64
-`sha256:94255640…`, armv7 `sha256:56895ccd…`, built 2026-12-18), so a later
+`sha256:94255640…`, armv7 `sha256:56895ccd…`, aarch64 `sha256:77f8bf8e…`,
+built 2026-12-18), so a later
 `:main` push cannot change a build; bump the digests together with
 `CROSS_REV`.
 Before pushing the first `v*` tag, run the workflow once by hand (Actions →

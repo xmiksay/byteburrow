@@ -1,7 +1,7 @@
 export CARGO_BUILD_JOBS ?= 4
 
 .DEFAULT_GOAL := help
-.PHONY: help build build-musl build-armv7 cross-build cross-build-worker build-worker-musl worker-build worker-run worker-test s3-test run dev frontend-install frontend-dev frontend-build frontend-dist-stub \
+.PHONY: help build build-musl build-armv7 build-aarch64 cross-build cross-build-worker build-worker-musl worker-build worker-run worker-test s3-test run dev frontend-install frontend-dev frontend-build frontend-dist-stub \
         check fmt fmt-check clippy file-size-check no-tmp-check lint frontend-typecheck frontend-lint \
         test test-guard test-unit test-integration test-backend test-frontend frontend-test test-list verify coverage install-hooks \
         openapi-spec openapi-generate openapi-check \
@@ -31,6 +31,9 @@ build-musl: frontend-build ## Static x86_64 musl release binary (frontend embedd
 
 build-armv7: frontend-build ## Static ARMv7 musl release binary for the Turris Omnia (frontend embedded, via cross)
 	$(MAKE) cross-build TARGET=armv7-unknown-linux-musleabihf
+
+build-aarch64: frontend-build ## Static aarch64 musl release binary for ARM64 NAS/servers (frontend embedded, via cross)
+	$(MAKE) cross-build TARGET=aarch64-unknown-linux-musl
 
 ## --- Processing worker (worker/, ADR 0010) ---
 

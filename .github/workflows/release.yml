@@ -1,8 +1,8 @@
 name: Release
 
-# Static musl binaries (#92, #105). A `v*` tag builds both core targets and
-# the x86_64 processing worker (#118; it runs on a PC, never on the router)
-# and publishes a GitHub Release with the tarballs and SHA256SUMS; a manual run
+# Static musl binaries (#92, #105, #137). A `v*` tag builds the core targets
+# (x86_64, ARMv7, aarch64) and the x86_64 processing worker (#118; it runs on
+# a PC, never on the router) and publishes a GitHub Release with the tarballs and SHA256SUMS; a manual run
 # only builds them (artifacts on the run, no release). PR CI (ci.yml) does
 # not build these.
 on:
@@ -26,6 +26,7 @@ jobs:
         target:
           - x86_64-unknown-linux-musl
           - armv7-unknown-linux-musleabihf
+          - aarch64-unknown-linux-musl
     steps:
       - uses: actions/checkout@v4
 
