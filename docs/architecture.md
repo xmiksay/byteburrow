@@ -50,13 +50,15 @@ Deep reference for ByteBurrow's module layout, request flow, and key patterns. S
     implementation in `report.rs` (per `ObjectKind`: extension, content
     type, data property; a `*-query` lists the collection through
     `Storage::list_visible` bounded by the caller's `PathAccess`, like
-    PROPFIND; a multiget decodes each requested href back to a
-    storage path, `DavMount::path_of_href`, and answers an href outside the
-    mount with a 404 echoing it); `util.rs` holds the
+    PROPFIND, and answers a collection it cannot list like a read —
+    `content::read_err`, missing or a file 404; a multiget decodes each
+    requested href back to a storage path, `DavMount::path_of_href` — raw
+    characters a URI cannot hold, such as a space, encoded first —, and
+    answers an href outside the mount with a 404 echoing it); `util.rs` holds the
     XML (de)serialization and `207 Multi-Status` rendering, and
     `DavResponse::at` — the one way a storage-backed multistatus (PROPFIND,
     PROPPATCH, REPORT) writes an href: the mount's percent-encoded href,
-    the storage root `/dav/storage/{id}/`; `lock.rs` the
+    a collection with a trailing `/`, the storage root `/dav/storage/{id}/`; `lock.rs` the
     in-memory lock manager (shadowed to `dav_lock`, rehydrated at startup); `destination.rs` parses the COPY/MOVE `Destination` header
     (percent-decoded, validated, same storage only — cross-storage COPY/MOVE
     is a 400). MOVE needs write access on source and destination, COPY read

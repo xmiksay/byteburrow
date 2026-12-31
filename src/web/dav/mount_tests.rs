@@ -126,6 +126,14 @@ fn hrefs_map_back_to_their_storage_paths() {
         g.path_of_href(&format!("/dav/storage/{id}/")).as_deref(),
         Some("")
     );
+    // Raw characters a URI cannot hold are taken as themselves.
+    for (raw, path) in [("a b/c d.ics", "a b/c d.ics"), ("ž {x}.vcf", "ž {x}.vcf")] {
+        assert_eq!(
+            g.path_of_href(&format!("/dav/storage/{id}/{raw}"))
+                .as_deref(),
+            Some(path)
+        );
+    }
     for outside in [
         "/dav/storage/00000000-0000-0000-0000-000000000008/x.ics",
         "/dav/storage/00000000-0000-0000-0000-0000000000071/x.ics",

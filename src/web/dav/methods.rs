@@ -280,12 +280,18 @@ pub(super) async fn proppatch_handler(
     let storage = &mount.storage;
     require_storage_path_access(auth, &storage.model, path, &state.db).await?;
 
+    // Named like PROPFIND names it: a collection's href ends in `/`.
+    let stat = storage
+        .stat_entry(path)
+        .await
+        .map_err(|e| map_io_to_api(e, path))?;
+
     // We don't persist arbitrary dead properties — the filesystem is the
     // source of truth for the live ones we expose. Per RFC 4918 §15 we must
     // still return a 207 acknowledging the request.
     let resp = DavResponse {
         status: Some(StatusCode::OK),
-        ..DavResponse::at(mount, path, false)
+        ..DavResponse::at(mount, path, stat.is_dir())
     };
     let (_, hdrs, xml) = multistatus(&[resp]);
     Ok((StatusCode::MULTI_STATUS, hdrs, xml).into_response())

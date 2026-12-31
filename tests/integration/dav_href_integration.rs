@@ -1,7 +1,9 @@
 //! One href encoding for every DAV multistatus (#110): PROPPATCH and the
 //! CalDAV/CardDAV REPORTs name a file exactly as PROPFIND does — percent-
 //! encoded through `DavResponse::at` —, and a multiget resolves such an
-//! encoded href back to the file.
+//! encoded href back to the file — also one a client cached unencoded.
+//! A collection is named with its trailing `/` by PROPPATCH too, and a
+//! `*-query` of a collection that cannot be listed answers like a read.
 
 use crate::common;
 
@@ -20,8 +22,8 @@ struct Fixture {
     owner: String,
 }
 
-/// `cal/` holds `{ODD}.ics`, `book/` holds `{ODD}.vcf`, both owned by the
-/// caller.
+/// `cal/` holds `{ODD}.ics`, `book/` holds `{ODD}.vcf`, `raw/` holds
+/// `a b.ics`, all owned by the caller.
 async fn fixture() -> Fixture {
     let db = test_db().await.clone();
     let owner = make_user(&db, "href_owner", "pw").await;
@@ -33,6 +35,12 @@ async fn fixture() -> Fixture {
         std::fs::create_dir_all(root.join(dir)).expect("mkdir");
         std::fs::write(root.join(format!("{dir}/{ODD}.{ext}")), body).expect("write");
     }
+    std::fs::create_dir_all(root.join("raw")).expect("mkdir");
+    std::fs::write(
+        root.join("raw/a b.ics"),
+        "BEGIN:VCALENDAR\r\nEND:VCALENDAR\r\n",
+    )
+    .expect("write");
     Fixture {
         base: format!("/dav/storage/{}", stor.id),
         owner: bearer(&db, &owner).await,
@@ -64,6 +72,8 @@ impl Fixture {
     }
 }
 
+const PROPPATCH: &str = r#"<?xml version="1.0"?><D:propertyupdate xmlns:D="DAV:"><D:set><D:prop><x:a xmlns:x="urn:x">1</x:a></D:prop></D:set></D:propertyupdate>"#;
+
 fn hrefs(xml: &str) -> Vec<&str> {
     xml.split("<D:href>")
         .skip(1)
@@ -75,15 +85,67 @@ fn hrefs(xml: &str) -> Vec<&str> {
 fn proppatch_names_the_file_like_propfind() {
     runtime().block_on(async {
         let f = fixture().await;
-        let href = f
-            .propfind_href("cal", &format!("{ODD_ENCODED}.ics"))
-            .await;
-        let body = r#"<?xml version="1.0"?><D:propertyupdate xmlns:D="DAV:"><D:set><D:prop><x:a xmlns:x="urn:x">1</x:a></D:prop></D:set></D:propertyupdate>"#;
+        let href = f.propfind_href("cal", &format!("{ODD_ENCODED}.ics")).await;
         let (s, xml) = f
-            .dav("PROPPATCH", &format!("cal/{ODD_ENCODED}.ics"), "0", body)
+            .dav(
+                "PROPPATCH",
+                &format!("cal/{ODD_ENCODED}.ics"),
+                "0",
+                PROPPATCH,
+            )
             .await;
         assert_eq!(s, StatusCode::MULTI_STATUS, "{xml}");
         assert_eq!(hrefs(&xml), [href.as_str()], "{xml}");
+        std::fs::remove_dir_all(&f.root).ok();
+    });
+}
+
+#[test]
+fn proppatch_names_a_collection_like_propfind() {
+    runtime().block_on(async {
+        let f = fixture().await;
+        let (s, xml) = f.dav("PROPFIND", "cal", "0", "").await;
+        assert_eq!(s, StatusCode::MULTI_STATUS, "{xml}");
+        let dir = format!("{}/cal/", f.base);
+        assert_eq!(hrefs(&xml), [dir.as_str()], "{xml}");
+        let (s, xml) = f.dav("PROPPATCH", "cal", "0", PROPPATCH).await;
+        assert_eq!(s, StatusCode::MULTI_STATUS, "{xml}");
+        assert_eq!(hrefs(&xml), [dir.as_str()], "{xml}");
+        // A missing resource has nothing to patch.
+        let (s, _) = f.dav("PROPPATCH", "gone", "0", PROPPATCH).await;
+        assert_eq!(s, StatusCode::NOT_FOUND);
+        std::fs::remove_dir_all(&f.root).ok();
+    });
+}
+
+#[test]
+fn query_of_an_unlistable_collection_answers_like_a_read() {
+    runtime().block_on(async {
+        let f = fixture().await;
+        let query = r#"<?xml version="1.0"?><C:calendar-query xmlns:D="DAV:" xmlns:C="urn:ietf:params:xml:ns:caldav"><D:prop><D:getetag/></D:prop></C:calendar-query>"#;
+        for path in ["gone", "raw/a%20b.ics"] {
+            let (s, body) = f.dav("REPORT", path, "1", query).await;
+            assert_eq!(s, StatusCode::NOT_FOUND, "{path}: {body}");
+        }
+        std::fs::remove_dir_all(&f.root).ok();
+    });
+}
+
+#[test]
+fn multiget_accepts_an_unencoded_href() {
+    runtime().block_on(async {
+        let f = fixture().await;
+        let raw = format!("{}/raw/a b.ics", f.base);
+        let multiget = format!(
+            r#"<?xml version="1.0"?><C:calendar-multiget xmlns:D="DAV:" xmlns:C="urn:ietf:params:xml:ns:caldav"><D:prop><C:calendar-data/></D:prop><D:href>{raw}</D:href></C:calendar-multiget>"#
+        );
+        let (s, xml) = f.dav("REPORT", "raw", "1", &multiget).await;
+        assert_eq!(s, StatusCode::MULTI_STATUS, "{xml}");
+        // Answered with the canonical, encoded href.
+        let href = format!("{}/raw/a%20b.ics", f.base);
+        assert_eq!(hrefs(&xml), [href.as_str()], "{xml}");
+        assert!(xml.contains("BEGIN:VCALENDAR"), "{xml}");
+        assert!(!xml.contains("404"), "{xml}");
         std::fs::remove_dir_all(&f.root).ok();
     });
 }

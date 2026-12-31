@@ -10,7 +10,8 @@ use std::sync::Arc;
 
 use crate::auth::Auth;
 use crate::entity::entry::EntryType;
-use crate::web::{ApiError, AppState, internal, require_storage_path_access, storage_path_access};
+use crate::web::content::read_err;
+use crate::web::{ApiError, AppState, require_storage_path_access, storage_path_access};
 use crate::xml::push_general_ref;
 use quick_xml::Reader;
 use quick_xml::events::Event;
@@ -32,7 +33,9 @@ pub struct ObjectKind {
 /// that a PROPFIND of it would list ([`crate::storage::Storage::list_visible`]
 /// bounded by the caller's access: no symlink resolving outside the share,
 /// no ignored names for a share-bounded caller — ADR 0016). Filters are not
-/// evaluated (clients filter themselves).
+/// evaluated (clients filter themselves). A collection that cannot be listed
+/// answers like a read ([`read_err`]): missing or a file 404, a moved
+/// storage 409.
 pub async fn query(
     auth: &Auth,
     state: &Arc<AppState>,
@@ -47,7 +50,7 @@ pub async fn query(
     let entries = storage
         .list_visible(path, &access)
         .await
-        .map_err(|e| internal(e.to_string()))?;
+        .map_err(read_err)?;
     let mut responses = Vec::new();
     for e in entries {
         if e.entry_type != EntryType::File || !e.path.ends_with(kind.extension) {

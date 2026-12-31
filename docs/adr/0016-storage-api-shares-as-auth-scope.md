@@ -47,8 +47,10 @@ slash, one `creationdate` at Depth 0 and 1, `Depth: infinity` → 403
 share shows its recipient neither the index nor the storage),
 `tests/integration/dav_href_integration.rs` (PROPPATCH and the CalDAV/CardDAV
 `*-query`/`*-multiget` REPORTs name a file needing percent-encoding with the
-PROPFIND href; a multiget resolves it back and answers an href outside
-the mount with a 404 echoing it),
+PROPFIND href, a collection with its trailing `/`; a multiget resolves it
+back — also an href a client cached unencoded — and answers an href outside
+the mount with a 404 echoing it; a `*-query` of a missing collection or a
+file is a 404),
 `tests/integration/storage_access_integration.rs` (a share to one of the
 caller's groups grants storage access, another group's or an expired one
 does not; the `accessible_storages` condition agrees with
@@ -185,9 +187,11 @@ else: the browsable index (relative links, Kodi), raw file bytes (`<img>`,
   `Depth` means 1. Every multistatus naming a storage path — PROPFIND,
   PROPPATCH, CalDAV and CardDAV REPORT — builds its href through one helper
   (`DavResponse::at`, the mount's percent-encoded href; the storage root is
-  `/dav/storage/{id}/`), so a client sees one URL per file; a multiget
-  decodes the requested hrefs back to storage paths and answers every one
-  (an href outside the mount: a 404 echoing it, RFC 4791 §7.9). A
+  `/dav/storage/{id}/`, a collection ends in `/`), so a client sees one URL
+  per file; a multiget decodes the requested hrefs back to storage paths —
+  lenient on input: characters a URI cannot hold raw, such as a space, are
+  taken as themselves — and answers every one (an href outside the mount:
+  a 404 echoing it, RFC 4791 §7.9). A
   `*-query` REPORT lists its collection like PROPFIND does
   (`Storage::list_visible` bounded by the caller's `PathAccess`), so a
   recipient reads no object through a symlink resolving outside the share
