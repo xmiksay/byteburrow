@@ -11,7 +11,7 @@ use std::io;
 use std::ops::Range;
 
 use anyhow::Context;
-use byteburrow_worker::api::{AudioMetaResult, is_media};
+use byteburrow_worker::api::{AudioMetaResult, PLAYLIST_TYPES, is_media};
 use byteburrow_worker::media::{self, RangeReader};
 use futures_util::TryStreamExt;
 use sea_orm::sea_query::OnConflict;
@@ -23,7 +23,8 @@ use super::queue;
 use crate::entity::{audio, video};
 use crate::storage::Storage;
 
-/// The content types the backfill queues `audio_meta` for (`is_media`).
+/// The content types the backfill queues `audio_meta` for (`is_media`:
+/// these, playlists excepted).
 const MEDIA_PATTERNS: [&str; 2] = ["audio/%", "video/%"];
 
 /// The content types the backfill queues cover-art `thumbnails` for
@@ -34,15 +35,16 @@ const COVER_PATTERNS: [&str; 1] = ["audio/%"];
 /// none, and `thumbnails` for every audio hash that has none; returns how
 /// many hashes were visited.
 pub async fn backfill(db: &DatabaseConnection) -> anyhow::Result<usize> {
-    let meta = super::backfill::enqueue_missing(db, queue::KIND_AUDIO_META, &MEDIA_PATTERNS);
+    use super::backfill::enqueue_missing;
+    let meta = enqueue_missing(db, queue::KIND_AUDIO_META, &MEDIA_PATTERNS, &PLAYLIST_TYPES);
     let meta = meta.await?;
-    let covers = super::backfill::enqueue_missing(db, queue::KIND_THUMBNAILS, &COVER_PATTERNS);
+    let covers = enqueue_missing(db, queue::KIND_THUMBNAILS, &COVER_PATTERNS, &PLAYLIST_TYPES);
     Ok(meta + covers.await?)
 }
 
 /// Core's own run (no worker alive): the content `hash` is located, probed
-/// on a blocking thread — a local file directly, an S3 object by ranged
-/// reads — and stored. Unreferenced content and other types are a no-op;
+/// on a blocking thread — a local file or an S3 object, both by ranged
+/// reads under one budget — and stored. Unreferenced content and other types are a no-op;
 /// with no matching entry the task fails transiently.
 pub(super) async fn run(db: &DatabaseConnection, hash: &[u8]) -> anyhow::Result<()> {
     let (storage, path, size, content_type) = match locate(db, hash, is_media).await? {
@@ -73,13 +75,28 @@ pub(super) async fn run(db: &DatabaseConnection, hash: &[u8]) -> anyhow::Result<
         let full_path = storage.resolve_safe_path(&path).await?;
         tokio::task::spawn_blocking(move || {
             let file = std::fs::File::open(full_path)?;
-            Ok::<_, io::Error>(media::probe(io::BufReader::new(file), content_type))
+            let size = file.metadata()?.len();
+            let reader = RangeReader::new(size, read_at(file));
+            Ok::<_, io::Error>(media::probe(reader, content_type))
         })
         .await
         .context("media probe panicked")??
     };
     store(db, hash, &result, None).await?;
     Ok(())
+}
+
+/// The ranges of a local file, for a [`RangeReader`]: core reads a local
+/// file like a worker's or an S3 storage's content, so the same read
+/// budget bounds what a crafted file can make the probe read.
+fn read_at(file: std::fs::File) -> impl FnMut(Range<u64>) -> io::Result<Vec<u8>> {
+    use std::os::unix::fs::FileExt;
+    move |r: Range<u64>| {
+        let len = usize::try_from(r.end - r.start).map_err(io::Error::other)?;
+        let mut buf = vec![0; len];
+        file.read_exact_at(&mut buf, r.start)?;
+        Ok(buf)
+    }
 }
 
 /// The bytes `range` of `path` (an S3 object).
@@ -187,3 +204,6 @@ async fn persist(
     }
     Ok(())
 }
+
+#[cfg(test)]
+mod tests;

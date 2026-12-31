@@ -28,22 +28,15 @@ async fn exported(ctx: &Ctx<'_>) -> Result<Vec<storage::Model>> {
         .await?)
 }
 
-/// The libraries, then every exported storage.
+/// The libraries (without `childCount`, see [`super::library`]), then
+/// every exported storage.
 pub(super) async fn root(ctx: &Ctx<'_>, page: Page) -> Result<Listing> {
     let storages = exported(ctx).await?;
     let total = (LIBRARIES.len() + storages.len()) as u64;
     let mut objects = Vec::new();
     for i in page.window(total) {
         let object = match LIBRARIES.get(i) {
-            Some(lib) => {
-                let count = match lib {
-                    ObjectId::Photos => super::photos::children(ctx, lib, Page::COUNT_ONLY).await,
-                    ObjectId::Music => super::music::children(ctx, lib, Page::COUNT_ONLY).await,
-                    _ => super::movies::children(ctx, lib, Page::COUNT_ONLY).await,
-                };
-                let n = count?.total;
-                library(&ObjectId::Root, lib.clone(), Some(n))
-            }
+            Some(lib) => library(&ObjectId::Root, lib.clone(), None),
             None => {
                 let s = &storages[i - LIBRARIES.len()];
                 let id = ObjectId::Storage(s.id);

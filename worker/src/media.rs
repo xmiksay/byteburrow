@@ -20,7 +20,7 @@ mod mp4;
 mod reader;
 
 pub use audio::cover;
-pub use reader::RangeReader;
+pub use reader::{BUDGET, RangeReader};
 
 /// The tags of audio content, the probe of video content (by the detected
 /// `content_type`); empty for anything else and on any parse failure.

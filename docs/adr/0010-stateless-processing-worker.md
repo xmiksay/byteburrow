@@ -647,7 +647,10 @@ For the UPnP/DLNA Music and Movies libraries (ADR 0022).
    `queue::enqueue_thumbnails` (so also on a rename that re-detects the type
    and by the per-file `force` re-run) for audio and video content
    (`api::is_media`: `audio/*`, `video/*` as `storage::detect` stores
-   them), and assigned for those types only (`web/worker/assign.rs`).
+   them, playlists excepted — `api::PLAYLIST_TYPES`, `.m3u`/`.pls`/… typed
+   by extension, are text, no media; also out of the backfill and the
+   cover-art `thumbnails`), and assigned for those types only
+   (`web/worker/assign.rs`).
 2. **Shared extraction** (`byteburrow_worker::media`, in the light `api`
    feature like `exif`, so core's fallback and the worker produce the same
    result): audio tags and properties with `lofty` 0.26 (pure Rust, no
@@ -668,9 +671,9 @@ For the UPnP/DLNA Music and Movies libraries (ADR 0022).
    over ranged content requests (256 KiB blocks, four cached, at most
    128 MiB fetched per task — a crafted file cannot make it read a whole
    video); a failed request fails the task (retryable, or dropped on a lost
-   lease) whatever the parser made of it. Core's fallback opens a local
-   file directly and reads an S3 object through the same `RangeReader`
-   over `Storage::read_range` (`block_on` from the probe's blocking thread;
+   lease) whatever the parser made of it. Core's fallback reads a local
+   file (positioned reads) and an S3 object (`Storage::read_range`)
+   through the same `RangeReader` and its 128 MiB budget (`block_on` from the probe's blocking thread;
    the runner's thread drives the runtime meanwhile).
 4. **Result and storage** — **dedicated tables** (user decision, #99), not
    `meta.custom`: `TaskResult::AudioMeta` `{audio?, video?}`, validated by

@@ -203,7 +203,11 @@ fn container(
     })
 }
 
-/// A library container child of `parent`.
+/// A library container child of `parent`. The fixed grouping containers
+/// (Photos, Music, Movies and their views) are listed with no `childCount`
+/// — optional in DIDL-Lite — because counting their children would run
+/// every grouping's aggregation just to list them; their own
+/// `BrowseMetadata` and `BrowseDirectChildren` still count exactly.
 fn library(parent: &ObjectId, id: ObjectId, child_count: Option<u64>) -> Object {
     let (title, class) = label(&id);
     container(&id, parent.to_string(), title, class, child_count)

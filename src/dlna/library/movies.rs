@@ -32,10 +32,7 @@ pub(super) async fn children(ctx: &Ctx<'_>, id: &ObjectId, page: Page) -> Result
                 total: all.len() as u64,
             };
             for i in page.window(listing.total) {
-                let n = Box::pin(children(ctx, &all[i], Page::COUNT_ONLY))
-                    .await?
-                    .total;
-                listing.objects.push(library(id, all[i].clone(), Some(n)));
+                listing.objects.push(library(id, all[i].clone(), None));
             }
             Ok(listing)
         }

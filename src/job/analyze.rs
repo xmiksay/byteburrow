@@ -16,7 +16,7 @@ use super::queue;
 /// has no `analyze` task; returns how many hashes were visited. Like the
 /// face backfill (`face::backfill`).
 pub async fn backfill(db: &DatabaseConnection) -> anyhow::Result<usize> {
-    super::backfill::enqueue_missing(db, queue::KIND_ANALYZE, &THUMBNAIL_TYPES).await
+    super::backfill::enqueue_missing(db, queue::KIND_ANALYZE, &THUMBNAIL_TYPES, &[]).await
 }
 
 /// Store `result` for `hash` and complete the task `leased` (task id,

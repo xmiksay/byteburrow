@@ -87,7 +87,13 @@ which ByteBurrow has had no metadata so far.
   grouped counts over a whole media family, so `Browse` actions are
   served one at a time (a semaphore in `DlnaServer`): a TV paging through
   the libraries holds at most one connection and never starves the SPA.
-  The grouped containers (Artists, Albums, Genres, photo years and months,
+  The fixed grouping containers (Photos, Music and Movies in the root;
+  Artists, Albums, Genres and All tracks; All movies and By date) are
+  listed without `childCount` (optional in DIDL-Lite), so listing the root,
+  *Music* or *Movies* runs no aggregation; their own `BrowseMetadata` and
+  `BrowseDirectChildren` still count exactly. Folders and keyed
+  containers keep it (their count comes with the listing query). The
+  grouped containers (Artists, Albums, Genres, photo years and months,
   Movies by date) still recompute their groups on every page; the manual
   test times them on the Omnia, and if they are slow the next step is
   `LIMIT`/`OFFSET` with `count(*) OVER ()` in SQL or a short-lived cache
@@ -147,7 +153,8 @@ How the code realizes each decision:
      common hook, and a marker derived from the tables (`max(entry.id)`,
      row counts) misses renames and re-tags while costing scans on the
      Omnia.
-   - `didl.rs` writes DIDL-Lite: containers with `childCount`, items with
+   - `didl.rs` writes DIDL-Lite: containers with `childCount` (none on
+     the fixed grouping containers, see Consequences), items with
      `upnp:class` by media kind, the music tags, `res` with `size`,
      `duration`, `resolution` and `protocolInfo`, and `upnp:albumArtURI`.
    - `media.rs` serves `GET`/`HEAD /media/{entry_id}` through
@@ -215,7 +222,9 @@ How the code realizes each decision:
      time.
    - Indexes (migration `m20261230_000011_dlna_media`): every
      library query lists one media family with the constant condition
-     `entry_type = 'file' AND content_type LIKE '<family>/%'` — never a
+     `entry_type = 'file' AND content_type LIKE '<family>/%'` (audio and
+     video without their playlist types, `api::PLAYLIST_TYPES` — `.m3u`,
+     `.pls`, … are no tracks; the folder tree skips them too) — never a
      bound value, which a partial index cannot match —, and each family
      has a partial `entry` index with exactly that predicate over the base
      name (`lower(regexp_replace(path, '^.*/', ''))`, `id`), the by-name

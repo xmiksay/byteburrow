@@ -22,16 +22,34 @@ pub const RECORDED_RANGE: std::ops::RangeInclusive<i64> = -2_208_988_800..=7_258
 /// The containers a video probe names.
 pub const CONTAINERS: [&str; 4] = ["mp4", "quicktime", "matroska", "webm"];
 
+/// Playlist types (`.m3u`, `.m3u8`, `.pls`, `.wax`, `.m4u`/`.mxu`, typed by
+/// extension): text naming other files, no media of their own — no
+/// `audio_meta`, no cover art, no DLNA track or movie.
+pub const PLAYLIST_TYPES: [&str; 6] = [
+    "audio/mpegurl",
+    "audio/x-mpegurl",
+    "audio/scpls",
+    "audio/x-scpls",
+    "audio/x-ms-wax",
+    "video/vnd.mpegurl",
+];
+
+/// Whether `content_type` is a playlist ([`PLAYLIST_TYPES`]).
+pub fn is_playlist(content_type: &str) -> bool {
+    PLAYLIST_TYPES.contains(&content_type)
+}
+
 /// Whether content of `content_type` gets an `audio_meta` task.
 pub fn is_media(content_type: &str) -> bool {
-    content_type.starts_with("audio/") || content_type.starts_with("video/")
+    (content_type.starts_with("audio/") || content_type.starts_with("video/"))
+        && !is_playlist(content_type)
 }
 
 /// Whether content of `content_type` gets a `thumbnails` task for its
 /// embedded cover art (audio only; the worker renders the picture like an
 /// image, no cover = no thumbnails).
 pub fn has_cover_art(content_type: &str) -> bool {
-    content_type.starts_with("audio/")
+    content_type.starts_with("audio/") && !is_playlist(content_type)
 }
 
 /// An `audio_meta` result: `audio` for audio content, `video` for video
@@ -202,5 +220,11 @@ mod tests {
         assert!(is_media("audio/mpeg") && is_media("video/mp4"));
         assert!(!is_media("image/jpeg") && !is_media("application/ogg"));
         assert!(has_cover_art("audio/flac") && !has_cover_art("video/mp4"));
+        for playlist in PLAYLIST_TYPES {
+            assert!(
+                !is_media(playlist) && !has_cover_art(playlist),
+                "{playlist}"
+            );
+        }
     }
 }

@@ -1,12 +1,13 @@
 //! #99 (ADR 0022), beyond the main fixture of `dlna_integration`: Music
 //! grouped by the album artist (a compilation stays one album, two artists'
 //! albums of one name stay two) and an S3 storage browsed and streamed
-//! with `Range` through the read API.
+//! with `Range` through the read API; playlists are no media.
 
 use crate::common;
 
 use axum::body::Body;
 use axum::http::{Request, StatusCode, header};
+use byteburrow::entity::{entry, task};
 use byteburrow::migration::Migrator;
 use byteburrow::storage::Storage;
 use byteburrow_worker::media::fixtures::mp3;
@@ -14,7 +15,7 @@ use common::dlna::{HOST, children, server, settle, storage_of};
 use common::s3::FakeS3;
 use common::scratch::scratch_db_with;
 use common::*;
-use sea_orm::{ActiveModelTrait, ColumnTrait, EntityTrait, QueryFilter, Set};
+use sea_orm::{ActiveModelTrait, ColumnTrait, EntityTrait, PaginatorTrait, QueryFilter, Set};
 use sea_orm_migration::MigratorTrait;
 
 fn song(tags: &[(&str, &str)]) -> Vec<u8> {
@@ -93,6 +94,76 @@ fn music_goes_by_the_album_artist() {
             ["U", "V"],
             "one unknown album, whoever the artist"
         );
+        let _ = std::fs::remove_dir_all(root);
+    });
+}
+
+/// Playlists are typed audio or video by extension but hold no media: no
+/// track, no folder item, no media URL, no `audio_meta` or cover-art task.
+#[test]
+fn playlists_are_no_media() {
+    runtime().block_on(async {
+        let (_scratch, db) = scratch_db_with(test_db().await, 4).await;
+        Migrator::up(&db, None).await.expect("migrate");
+        let (shown, root) = storage_of(&db, true).await;
+        let playlists = [
+            ("a.m3u", "#EXTM3U\nsong.mp3\n", "audio/x-mpegurl"),
+            ("b.m3u8", "#EXTM3U\nsong.mp3\n", "audio/x-mpegurl"),
+            ("c.pls", "[playlist]\nFile1=song.mp3\n", "audio/scpls"),
+        ];
+        for (path, text, _) in &playlists {
+            shown
+                .put_bytes(&db, path, text.as_bytes())
+                .await
+                .expect("put");
+        }
+        shown
+            .put_bytes(&db, "song.mp3", &song(&[("TIT2", "Song")]))
+            .await
+            .expect("put");
+        settle(&db).await;
+        let app = &server(&db);
+
+        for (path, _, content_type) in &playlists {
+            let row = entry::Entity::find()
+                .filter(entry::Column::StorageId.eq(shown.model.id))
+                .filter(entry::Column::Path.eq(*path))
+                .one(&db)
+                .await
+                .expect("query")
+                .expect("entry");
+            assert_eq!(row.content_type.as_deref(), Some(*content_type), "{path}");
+            let queued = task::Entity::find()
+                .filter(task::Column::Hash.eq(row.hash.clone().expect("hashed")))
+                .filter(task::Column::Kind.is_in(["audio_meta", "thumbnails"]))
+                .all(&db)
+                .await
+                .expect("tasks");
+            assert!(queued.is_empty(), "{path}: {queued:?}");
+            let req = Request::builder()
+                .uri(format!("/media/{}", row.id))
+                .header(header::HOST, HOST)
+                .body(Body::empty())
+                .expect("request");
+            assert_eq!(send(app.clone(), req).await.0, StatusCode::NOT_FOUND);
+        }
+        assert_eq!(children(app, "music/tracks").await.titles(), ["Song"]);
+        let folder = children(app, &format!("s:{}", shown.model.id)).await;
+        assert_eq!(folder.titles(), ["Song"]);
+
+        // Nor does the backfill queue them.
+        let kind = byteburrow::job::queue::KIND_AUDIO_META_BACKFILL;
+        let rearm = byteburrow::job::queue::OnExisting::Rearm;
+        byteburrow::job::queue::enqueue(&db, &[], kind, serde_json::json!({}), "", rearm)
+            .await
+            .expect("arm");
+        assert_eq!(run_task(&db, &[], kind, "").await.status, "done");
+        let media_tasks = task::Entity::find()
+            .filter(task::Column::Kind.is_in(["audio_meta", "thumbnails"]))
+            .count(&db)
+            .await
+            .expect("count");
+        assert_eq!(media_tasks, 2, "the song's audio_meta and cover art only");
         let _ = std::fs::remove_dir_all(root);
     });
 }

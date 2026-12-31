@@ -1,7 +1,8 @@
 //! One-off task backfills for content stored before a kind existed
 //! (`analyze_backfill` #121, `audio_meta_backfill` #99): queue `kind` for
 //! every referenced hash whose detected content type matches one of the
-//! `LIKE` patterns and that has no task of that kind yet, in keyset pages.
+//! `LIKE` patterns (and is none of the excluded types) and that has no
+//! task of that kind yet, in keyset pages.
 
 use sea_orm::{DatabaseConnection, DbBackend, FromQueryResult, Statement, TransactionTrait};
 
@@ -16,12 +17,14 @@ pub(crate) async fn enqueue_missing(
     db: &DatabaseConnection,
     kind: &str,
     type_patterns: &[&str],
+    excluded: &[&str],
 ) -> anyhow::Result<usize> {
     #[derive(FromQueryResult)]
     struct Hash {
         hash: Vec<u8>,
     }
     let patterns: Vec<String> = type_patterns.iter().map(|t| t.to_string()).collect();
+    let excluded: Vec<String> = excluded.iter().map(|t| t.to_string()).collect();
     let mut after: Option<Vec<u8>> = None;
     let mut visited = 0;
     loop {
@@ -29,6 +32,7 @@ pub(crate) async fn enqueue_missing(
             DbBackend::Postgres,
             "SELECT DISTINCT hash FROM entry \
              WHERE hash IS NOT NULL AND content_type LIKE ANY($1) \
+               AND content_type <> ALL($5) \
                AND ($2::bytea IS NULL OR hash > $2) \
                AND NOT EXISTS (SELECT 1 FROM task t \
                    WHERE t.hash = entry.hash AND t.kind = $4) \
@@ -38,6 +42,7 @@ pub(crate) async fn enqueue_missing(
                 after.clone().into(),
                 PAGE.into(),
                 kind.into(),
+                excluded.clone().into(),
             ],
         ))
         .all(db)

@@ -308,6 +308,27 @@ fn browsing_the_root_folders_and_every_library() {
             "Unknown artist"
         );
 
+        // The fixed grouping containers are listed without childCount (no
+        // aggregation just to list them); their own metadata counts.
+        for lib_child in &root.objects[..3] {
+            assert_eq!(lib_child.child_count, None, "{lib_child:?}");
+        }
+        assert!(lib_music.objects.iter().all(|o| o.child_count.is_none()));
+        let movies = children(app, "movies").await;
+        assert!(movies.objects.iter().all(|o| o.child_count.is_none()));
+        for (id, n) in [
+            ("photos", 2),
+            ("music", 4),
+            ("movies", 2),
+            ("music/artists", 3),
+            ("music/tracks", 4),
+            ("movies/date", 1),
+        ] {
+            assert_eq!(metadata(app, id).await.child_count, Some(n), "{id}");
+        }
+        let artists_page = browse(app, "music/artists", "BrowseDirectChildren", 0, 1).await;
+        assert_eq!((artists_page.returned, artists_page.total), (1, 3));
+
         // Album art once the content has thumbnails.
         thumbnail::ActiveModel {
             hash: Set(a_entry.hash.clone().expect("hashed")),

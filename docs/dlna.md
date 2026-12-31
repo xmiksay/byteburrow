@@ -180,9 +180,9 @@ VLC:
    the read API in chunks; a browse answers at most 500 objects). Note the
    numbers in the PR or issue. Also time a `BrowseDirectChildren` of
    *Music* and of *Music → Artists* on a library of tens of thousands of
-   tracks (each counts or groups the whole audio family for `childCount`;
-   if it takes seconds, cache the group lists per family or drop
-   `childCount` there) and note the timings.
+   tracks (*Music* lists its views without `childCount`, so it should be
+   instant; *Artists* groups the whole audio family) and note the
+   timings.
    Time the other grouped containers the same way on a realistic library
    (tens of thousands of photos and tracks): the root, *Music → Albums*,
    *Music → Genres*, *Photos* (years) and a year's months, *Movies → By

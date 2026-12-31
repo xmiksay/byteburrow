@@ -82,7 +82,8 @@ async fn cm_scpd() -> Response {
 /// `http://{Host}` when the request's `Host` is a plain host\[:port\] (the
 /// listener's port added when it names none — some clients leave it out),
 /// else the announced address: URLs in answers point where the client
-/// already reached the server.
+/// already reached the server. An unbracketed IPv6 address (`fe80::1`)
+/// cannot take a port, so it gets the announced address too.
 fn base(server: &DlnaServer, headers: &HeaderMap) -> String {
     headers
         .get(header::HOST)
@@ -91,6 +92,7 @@ fn base(server: &DlnaServer, headers: &HeaderMap) -> String {
             !h.is_empty()
                 && h.bytes()
                     .all(|b| b.is_ascii_alphanumeric() || b".-:[]".contains(&b))
+                && (h.starts_with('[') || h.matches(':').count() <= 1)
         })
         .map_or_else(
             || server.base.clone(),
@@ -178,5 +180,7 @@ mod tests {
         assert_eq!(base_of("[fe80::1]"), "http://[fe80::1]:8200");
         assert_eq!(base_of("[fe80::1]:8200"), "http://[fe80::1]:8200");
         assert_eq!(base_of("bad host"), "http://192.168.1.2:8200");
+        assert_eq!(base_of("fe80::1"), "http://192.168.1.2:8200");
+        assert_eq!(base_of("fe80::1:8200"), "http://192.168.1.2:8200");
     }
 }

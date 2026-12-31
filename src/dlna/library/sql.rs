@@ -7,12 +7,10 @@ use chrono::{DateTime, Utc};
 use sea_orm::{DatabaseConnection, DbBackend, DbErr, FromQueryResult, Statement, Value};
 use uuid::Uuid;
 
-/// `alias` holds a media file (image, audio or video).
+/// `alias` holds a media file (image, audio or video; no playlist).
 pub(super) fn media(alias: &str) -> String {
-    format!(
-        "({alias}.content_type LIKE 'image/%' OR {alias}.content_type LIKE 'audio/%' \
-         OR {alias}.content_type LIKE 'video/%')"
-    )
+    let [image, audio, video] = [Family::Image, Family::Audio, Family::Video].map(|f| f.on(alias));
+    format!("({image} OR ({audio}) OR ({video}))")
 }
 
 /// The base name of entry `e`.
@@ -26,8 +24,8 @@ const FROM: &str = "FROM entry e JOIN storage s ON s.id = e.storage_id AND s.dln
 /// by its oldest entry of the library's family (`{family}` — the other
 /// entries are restricted to it too, so both sides read only the family's
 /// partial index, never the whole table).
-fn first_of_hash(family: &str) -> String {
-    let family = family.replace("e.", "e2.");
+fn first_of_hash(family: Family) -> String {
+    let family = family.on("e2");
     format!(
         "NOT EXISTS (SELECT 1 FROM entry e2 \
          JOIN storage s2 ON s2.id = e2.storage_id AND s2.dlna \
@@ -61,12 +59,25 @@ impl Family {
     /// The family as a constant condition: literally the predicate of the
     /// family's partial `entry` indexes (migration 000011), which the
     /// planner can only match against constants, never a bound value.
+    /// Playlists (`PLAYLIST_TYPES`) are typed audio or video but hold no
+    /// media.
     fn condition(self) -> &'static str {
         match self {
             Self::Image => "e.content_type LIKE 'image/%'",
-            Self::Audio => "e.content_type LIKE 'audio/%'",
-            Self::Video => "e.content_type LIKE 'video/%'",
+            Self::Audio => {
+                "e.content_type LIKE 'audio/%' AND e.content_type NOT IN ('audio/mpegurl', \
+                 'audio/x-mpegurl', 'audio/scpls', 'audio/x-scpls', 'audio/x-ms-wax')"
+            }
+            Self::Video => {
+                "e.content_type LIKE 'video/%' AND e.content_type <> 'video/vnd.mpegurl'"
+            }
         }
+    }
+
+    /// [`Self::condition`] over the entry alias `alias`.
+    fn on(self, alias: &str) -> String {
+        self.condition()
+            .replace("e.content_type", &format!("{alias}.content_type"))
     }
 }
 
@@ -75,7 +86,7 @@ impl Filter {
     pub fn library(family: Family) -> Self {
         let mut f = Self::default();
         f.and(family.condition().to_string());
-        f.and(first_of_hash(family.condition()));
+        f.and(first_of_hash(family));
         f
     }
 
@@ -230,3 +241,6 @@ pub(super) async fn item(db: &DatabaseConnection, id: Uuid) -> Result<Option<Ite
     filter.and(format!("e.id = {placeholder}"));
     Ok(items(db, &filter, "e.id", 0, 1).await?.pop())
 }
+
+#[cfg(test)]
+mod tests;

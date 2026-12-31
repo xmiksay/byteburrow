@@ -10,7 +10,8 @@
 //! entries instead of the whole table —, over the base name the by-name
 //! listings sort on (All tracks' fallback, Movies by name, Undated photos);
 //! videos also over `modified_at`, the date of Movies by date without a
-//! container date.
+//! container date. Playlists (`.m3u`, `.pls`, … typed audio or video by
+//! extension) are no media and outside every family.
 
 use sea_orm_migration::prelude::*;
 
@@ -52,11 +53,12 @@ CREATE INDEX idx_photo_date ON photo (date);
 CREATE INDEX idx_entry_image_name ON entry ((lower(regexp_replace(path, '^.*/', ''))), id)
     WHERE entry_type = 'file' AND content_type LIKE 'image/%';
 CREATE INDEX idx_entry_audio_name ON entry ((lower(regexp_replace(path, '^.*/', ''))), id)
-    WHERE entry_type = 'file' AND content_type LIKE 'audio/%';
+    WHERE entry_type = 'file' AND content_type LIKE 'audio/%' AND content_type NOT IN ('audio/mpegurl',
+        'audio/x-mpegurl', 'audio/scpls', 'audio/x-scpls', 'audio/x-ms-wax');
 CREATE INDEX idx_entry_video_name ON entry ((lower(regexp_replace(path, '^.*/', ''))), id)
-    WHERE entry_type = 'file' AND content_type LIKE 'video/%';
+    WHERE entry_type = 'file' AND content_type LIKE 'video/%' AND content_type <> 'video/vnd.mpegurl';
 CREATE INDEX idx_entry_video_modified_at ON entry (modified_at)
-    WHERE entry_type = 'file' AND content_type LIKE 'video/%';
+    WHERE entry_type = 'file' AND content_type LIKE 'video/%' AND content_type <> 'video/vnd.mpegurl';
 "#;
 
 const DOWN: &str = r#"
