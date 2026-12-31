@@ -1,6 +1,8 @@
 //! The S3 backend of a storage (ADR 0021). The `entry` rows are the tree —
-//! stat, listings and existence read them — and the bucket holds the bytes
-//! (`<prefix>/<path>`) plus empty directory markers (`<prefix>/<dir>/`).
+//! stat, listings and existence read them — and the bucket holds only the
+//! files' bytes (`<prefix>/<path>`). A directory is a row, never an object:
+//! in the bucket a folder exists only through its files' keys, and a
+//! `<prefix>/<dir>/` marker someone else wrote is ignored.
 //! The `Storage` methods dispatch here when the storage's backend is S3.
 
 mod aside;

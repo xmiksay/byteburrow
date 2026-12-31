@@ -4,31 +4,25 @@
 //! ended leaves the rows of the destination (rolled back) while their
 //! objects exist only under `<prefix>/.byteburrow-upload-ow-{uuid}/`. Each
 //! such object whose path still has a file row of the object's size and
-//! hash is copied back to its key (its ancestors' markers rewritten) and
-//! deleted from the temp prefix; then, when the set-aside root records a
-//! destination directory (`aside::DEST_RECORD`), every directory row under
-//! it gets its marker back (the set-aside deleted them, and the rows are
-//! the tree), and the record goes once that and every object succeeded —
-//! so a failure or a crash midway is retried at the next start, and a
-//! destination of only empty directories is covered too. Anything else —
+//! hash is copied back to its key and deleted from the temp prefix; a
+//! failure or a crash midway is retried at the next start. Directories need
+//! nothing: they are rows only, and a key ending in `/` (a directory marker
+//! an older version or another tool wrote) is ignored. Anything else —
 //! the move committed after all, or the file was written again since — is
 //! left where it is and logged (docs/s3-storage.md). An object that fails (a
 //! transient S3 or DB error) is logged and skipped; the next start retries
 //! it.
 
 use futures_util::StreamExt;
-use sea_orm::{
-    ColumnTrait, DatabaseConnection, DbBackend, EntityTrait, FromQueryResult, QueryFilter,
-    Statement,
-};
+use sea_orm::{ColumnTrait, DatabaseConnection, EntityTrait, QueryFilter};
 use sha2::{Digest, Sha256};
 use std::io;
 
-use super::aside::{DEST_RECORD, in_use};
+use super::aside::in_use;
 use super::upload::copy;
 use super::{Client, delete_all};
 use crate::entity::storage::{self, StorageBackend};
-use crate::storage::rows::{descendants_pattern, find_row, lock_path_row, parent_of};
+use crate::storage::rows::{find_row, lock_path_row};
 use crate::storage::write::WriteError;
 use crate::storage::{Storage, TMP_PREFIX};
 
@@ -59,7 +53,7 @@ pub fn spawn_recover(db: DatabaseConnection) {
 
 /// The storage path key `key` names below the set-aside root whose
 /// listing prefix is `base` (`<root key>/`); `None` for anything else
-/// (another prefix, a marker).
+/// (another prefix, a key ending in `/`).
 fn original_path(base: &str, key: &str) -> Option<String> {
     let rel = key.strip_prefix(base)?;
     (!rel.is_empty() && !rel.ends_with('/')).then(|| rel.to_string())
@@ -95,14 +89,9 @@ impl Storage {
         root: &str,
     ) -> io::Result<usize> {
         let base = client.dir_prefix(root);
-        let record = client.key(&format!("{root}/{}", *DEST_RECORD));
-        let mut top = None;
         let mut objects = Vec::new();
         for meta in byteburrow_s3::list_all(client.s3(), &base).await? {
-            if meta.key == record {
-                let body = body_of(client, &meta.key).await?;
-                top = Some(String::from_utf8(body).map_err(io::Error::other)?);
-            } else if let Some(rel) = original_path(&base, &meta.key)
+            if let Some(rel) = original_path(&base, &meta.key)
                 .filter(|rel| client.key(&format!("{root}/{rel}")) == meta.key)
             {
                 objects.push((meta, rel));
@@ -123,21 +112,6 @@ impl Storage {
         if restored > 0 {
             tracing::warn!(storage = %self.model.id, root, restored,
                 "Restored S3 objects set aside by an overwrite interrupted by a crash");
-        }
-        if let Some(top) = top {
-            match self.s3_restore_markers(db, client, &top).await {
-                Ok(n) => tracing::info!(storage = %self.model.id, top, markers = n,
-                    "Rewrote the directory markers of an overwritten S3 destination"),
-                Err(e) => {
-                    failed += 1;
-                    tracing::warn!(storage = %self.model.id, top, error = %e,
-                        "Rewriting the directory markers of an overwritten S3 destination \
-                         failed; retried at the next start");
-                }
-            }
-            if failed == 0 {
-                delete_all(client, vec![record]).await?;
-            }
         }
         if kept > 0 {
             tracing::warn!(storage = %self.model.id, root, kept,
@@ -180,61 +154,11 @@ impl Storage {
         if !claimed(&row) || row.hash.as_deref() != Some(&hash[..]) {
             return Ok(false);
         }
-        let mut at = parent_of(rel);
-        while let Some(dir) = at {
-            client.put_marker(dir).await?;
-            at = parent_of(dir);
-        }
         copy(client, &backup.key, &client.key(rel), row.size).await?;
         txn.commit().await?;
         delete_all(client, vec![backup.key.clone()]).await?;
         Ok(true)
     }
-
-    /// Write the marker of directory `top` and of every directory row
-    /// below it — the set-aside deleted them all — under share locks on
-    /// those rows (parents first, as `delete_subtree` locks), so a
-    /// concurrent remove waits and its cleanup sees no row; how many.
-    async fn s3_restore_markers(
-        &self,
-        db: &DatabaseConnection,
-        client: &Client,
-        top: &str,
-    ) -> Result<usize, WriteError> {
-        #[derive(FromQueryResult)]
-        struct Dir {
-            path: String,
-        }
-        let txn = self.begin_write(db).await?;
-        let dirs = Dir::find_by_statement(Statement::from_sql_and_values(
-            DbBackend::Postgres,
-            "SELECT path FROM entry WHERE storage_id = $1 AND entry_type = 'directory' \
-                 AND (path = $2 OR path LIKE $3 ESCAPE '\\') \
-             ORDER BY path COLLATE \"C\" FOR SHARE",
-            [
-                self.model.id.into(),
-                top.into(),
-                descendants_pattern(top).into(),
-            ],
-        ))
-        .all(&txn)
-        .await?;
-        for dir in &dirs {
-            client.put_marker(&dir.path).await?;
-        }
-        txn.commit().await?;
-        Ok(dirs.len())
-    }
-}
-
-/// The body of the (small) object at `key`.
-async fn body_of(client: &Client, key: &str) -> io::Result<Vec<u8>> {
-    let mut stream = client.s3().get_object(key, None).await?.body;
-    let mut body = Vec::new();
-    while let Some(chunk) = stream.next().await {
-        body.extend_from_slice(&chunk?);
-    }
-    Ok(body)
 }
 
 /// SHA-256 of the object at `key`.

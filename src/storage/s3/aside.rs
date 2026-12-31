@@ -7,12 +7,8 @@
 //! copies are deleted. A destination is never lost: a restore that fails
 //! keeps the set-aside copies and logs where they are, and a crash before
 //! commit leaves them for the recovery at `serve` startup (`recover.rs`).
-//! When the destination is a directory, the set-aside root also holds a
-//! record of its path ([`DEST_RECORD`]), written before anything is moved:
-//! the recovery rewrites the markers of that directory's rows from it, also
-//! when the destination held only empty directories.
+//! Only file objects are set aside: directories are rows only.
 
-use bytes::Bytes;
 use std::collections::HashSet;
 use std::io;
 use std::sync::{LazyLock, Mutex, MutexGuard};
@@ -22,11 +18,6 @@ use super::{Client, delete_all};
 use crate::storage::rows::Deleted;
 use crate::storage::{Storage, TMP_PREFIX};
 
-/// The name, inside a set-aside root, of the object whose body is the path
-/// of the replaced destination directory. No storage path is a temp name,
-/// so no set-aside object has it.
-pub(super) static DEST_RECORD: LazyLock<String> = LazyLock::new(|| format!("{TMP_PREFIX}dest"));
-
 /// The objects of a replaced destination, set aside under `root`.
 pub(super) struct Aside {
     /// Storage-relative temp directory, `.byteburrow-upload-ow-{uuid}`.
@@ -34,8 +25,6 @@ pub(super) struct Aside {
     /// Files whose objects were copied to `root` (absent objects skipped),
     /// with their rows' sizes.
     files: Vec<(String, i64)>,
-    /// Directories whose markers were deleted, parents first.
-    dirs: Vec<String>,
 }
 
 /// The set-aside roots of overwrites running in this process: the startup
@@ -58,13 +47,12 @@ impl Drop for Aside {
 }
 
 impl Aside {
-    fn new(dirs: Vec<String>) -> Self {
+    fn new() -> Self {
         let root = format!("{TMP_PREFIX}ow-{}", uuid::Uuid::new_v4());
         active().insert(root.clone());
         Self {
             root,
             files: Vec::new(),
-            dirs,
         }
     }
 
@@ -72,44 +60,25 @@ impl Aside {
         format!("{}/{path}", self.root)
     }
 
-    /// The set-aside copies and the destination record, if any.
+    /// The keys of the set-aside copies.
     fn backups(&self, client: &Client) -> Vec<String> {
-        let record = (!self.dirs.is_empty()).then(|| self.backup(&DEST_RECORD));
         self.files
             .iter()
-            .map(|(f, _)| self.backup(f))
-            .chain(record)
-            .map(|p| client.key(&p))
+            .map(|(f, _)| client.key(&self.backup(f)))
             .collect()
     }
 }
 
 impl Storage {
-    /// Set the objects of the deleted destination rows `dest` (the subtree
-    /// at `to`, parents first) aside; `None` when there is no destination.
-    /// On an error nothing is left changed.
-    pub(super) async fn s3_set_aside(
-        &self,
-        dest: &[Deleted],
-        to: &str,
-    ) -> io::Result<Option<Aside>> {
-        if dest.is_empty() {
+    /// Set the objects of the deleted destination rows `dest` aside; `None`
+    /// when the destination holds no file. On an error nothing is left
+    /// changed.
+    pub(super) async fn s3_set_aside(&self, dest: &[Deleted]) -> io::Result<Option<Aside>> {
+        if dest.iter().all(Deleted::is_dir) {
             return Ok(None);
         }
         let client = self.s3_client()?;
-        let mut aside = Aside::new(
-            dest.iter()
-                .filter(|d| d.is_dir())
-                .map(|d| d.path.clone())
-                .collect(),
-        );
-        // The destination's own path, never a row's: any directory row
-        // means the destination is a directory.
-        if !aside.dirs.is_empty() {
-            let record = client.key(&aside.backup(&DEST_RECORD));
-            let body = Bytes::from(to.to_owned());
-            client.s3().put_object(&record, body, false).await?;
-        }
+        let mut aside = Aside::new();
         for file in dest.iter().filter(|d| !d.is_dir()) {
             let backup = client.key(&aside.backup(&file.path));
             match copy(client, &client.key(&file.path), &backup, file.size).await {
@@ -123,15 +92,7 @@ impl Storage {
             }
         }
         let originals = aside.files.iter().map(|(f, _)| client.key(f)).collect();
-        let cleared = async {
-            delete_all(client, originals).await?;
-            for dir in aside.dirs.iter().rev() {
-                client.delete_marker(dir).await?;
-            }
-            io::Result::Ok(())
-        }
-        .await;
-        if let Err(e) = cleared {
+        if let Err(e) = delete_all(client, originals).await {
             self.s3_restore(aside).await;
             return Err(e);
         }
@@ -139,21 +100,12 @@ impl Storage {
     }
 
     /// A rename/copy failed before commit, its locks still held: delete the
-    /// objects and markers it wrote at `targets` (no row pointed at them, or
-    /// the destination's were set aside) and restore `aside`.
-    pub(super) async fn s3_undo(&self, targets: &[(bool, String)], aside: Option<Aside>) {
+    /// objects it wrote at the file paths `targets` (no row pointed at them,
+    /// or the destination's were set aside) and restore `aside`.
+    pub(super) async fn s3_undo(&self, targets: &[String], aside: Option<Aside>) {
         let undone = async {
             let client = self.s3_client()?;
-            let files = targets
-                .iter()
-                .filter(|(dir, _)| !dir)
-                .map(|(_, p)| client.key(p))
-                .collect();
-            delete_all(client, files).await?;
-            for (_, dir) in targets.iter().filter(|(dir, _)| *dir).rev() {
-                client.delete_marker(dir).await?;
-            }
-            io::Result::Ok(())
+            delete_all(client, targets.iter().map(|p| client.key(p)).collect()).await
         }
         .await;
         if let Err(e) = undone {
@@ -165,14 +117,11 @@ impl Storage {
         }
     }
 
-    /// Put set-aside objects back at their keys (markers parents first),
-    /// then delete the set-aside copies. On an error they stay, logged.
+    /// Put set-aside objects back at their keys, then delete the set-aside
+    /// copies. On an error they stay, logged.
     async fn s3_restore(&self, aside: Aside) {
         let restored = async {
             let client = self.s3_client()?;
-            for dir in &aside.dirs {
-                client.put_marker(dir).await?;
-            }
             for (file, size) in &aside.files {
                 let backup = client.key(&aside.backup(file));
                 copy(client, &backup, &client.key(file), *size).await?;

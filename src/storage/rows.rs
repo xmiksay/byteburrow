@@ -215,20 +215,9 @@ impl Storage {
         db: &C,
         path: &str,
     ) -> Result<Option<Uuid>, DbErr> {
-        Ok(self.ensure_ancestors_created(db, path).await?.0)
-    }
-
-    /// [`Self::ensure_ancestors`], also returning the ancestors whose rows
-    /// it created (an S3 storage writes their marker objects).
-    pub(crate) async fn ensure_ancestors_created<C: ConnectionTrait>(
-        &self,
-        db: &C,
-        path: &str,
-    ) -> Result<(Option<Uuid>, Vec<String>), DbErr> {
         let mut parent_id = None;
-        let mut created = Vec::new();
         let Some(parent) = parent_of(path) else {
-            return Ok((None, created));
+            return Ok(None);
         };
         let mut end = 0;
         for segment in parent.split('/') {
@@ -250,9 +239,7 @@ impl Storage {
             // then finds nothing): insert again.
             let mut row = None;
             for _ in 0..3 {
-                if self.insert_dir_row(db, dir, parent_id, modified_at).await? {
-                    created.push(dir.to_string());
-                }
+                self.insert_dir_row(db, dir, parent_id, modified_at).await?;
                 row = entry::Model::find_by_statement(Statement::from_sql_and_values(
                     DbBackend::Postgres,
                     "SELECT * FROM entry WHERE storage_id = $1 AND path = $2 FOR KEY SHARE",
@@ -268,37 +255,36 @@ impl Storage {
                 row.ok_or_else(|| DbErr::RecordNotFound(format!("ancestor {dir} vanished")))?;
             parent_id = Some(row.id);
         }
-        Ok((parent_id, created))
+        Ok(parent_id)
     }
 
-    /// Insert a directory row at `dir` unless one exists; whether it did.
+    /// Insert a directory row at `dir` unless one exists.
     async fn insert_dir_row<C: ConnectionTrait>(
         &self,
         db: &C,
         dir: &str,
         parent_id: Option<Uuid>,
         modified_at: DateTime<Utc>,
-    ) -> Result<bool, DbErr> {
-        let done = db
-            .execute_raw(Statement::from_sql_and_values(
-                DbBackend::Postgres,
-                "INSERT INTO entry (id, storage_id, user_id, group_id, parent_id, path, \
+    ) -> Result<(), DbErr> {
+        db.execute_raw(Statement::from_sql_and_values(
+            DbBackend::Postgres,
+            "INSERT INTO entry (id, storage_id, user_id, group_id, parent_id, path, \
                  entry_type, notify, size, modified_at, created_at) \
              VALUES ($8, $1, $2, $3, $4, $5, 'directory', false, 0, $6, $7) \
              ON CONFLICT (storage_id, path) DO NOTHING",
-                [
-                    self.model.id.into(),
-                    self.model.default_user.into(),
-                    self.model.default_group.into(),
-                    parent_id.into(),
-                    dir.into(),
-                    modified_at.into(),
-                    Utc::now().into(),
-                    crate::entity::new_id().into(),
-                ],
-            ))
-            .await?;
-        Ok(done.rows_affected() > 0)
+            [
+                self.model.id.into(),
+                self.model.default_user.into(),
+                self.model.default_group.into(),
+                parent_id.into(),
+                dir.into(),
+                modified_at.into(),
+                Utc::now().into(),
+                crate::entity::new_id().into(),
+            ],
+        ))
+        .await?;
+        Ok(())
     }
 
     /// Delete the row at `path` and every descendant, with their pending

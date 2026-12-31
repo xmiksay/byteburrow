@@ -127,8 +127,10 @@ impl FakeS3 {
             .then(|| std::fs::read(&path).expect("read object"))
     }
 
-    /// Whether a directory exists at `key`: a marker object for `s3s-fs`,
-    /// or the parent of an object (see the limitation in `fake.rs`).
+    /// Whether a directory exists at `key` on the fake's disk: a marker
+    /// object (`key/`) was written, or an object below it exists or existed
+    /// (`s3s-fs` keeps emptied parents). For a folder that never held a
+    /// file, `false` proves no marker was written.
     pub fn is_dir(&self, key: &str) -> bool {
         self.bucket_dir().join(key).is_dir()
     }

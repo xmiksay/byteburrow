@@ -1,7 +1,7 @@
 //! `rename` and `copy` of an S3 storage (ADR 0021 decision 5): per-object
 //! server-side copies, not atomic. Inside the transaction — rows written,
-//! locks held — every object of the source subtree is copied to its new
-//! key; the transaction commits; a move then deletes the old keys
+//! locks held — every file object of the source subtree is copied to its
+//! new key (directories are rows only); the transaction commits; a move then deletes the old keys
 //! ([`Storage::s3_cleanup`]). A failure before commit leaves the old state:
 //! the copies are deleted while the locks are still held, and a retry
 //! starts over. `overwrite` deletes the destination's rows in the same
@@ -48,7 +48,7 @@ impl Storage {
         }
         self.s3_precheck_pair(db, from, to, overwrite).await?;
         let txn = self.begin_write(db).await?;
-        let (parent_id, created) = self.ensure_ancestors_created(&txn, to).await?;
+        let parent_id = self.ensure_ancestors(&txn, to).await?;
         self.s3_require_dirs(&txn, to).await?;
         let row = self.lock_pair(&txn, from, to).await?;
         let row = row.ok_or_else(|| WriteError::Io(io::ErrorKind::NotFound.into()))?;
@@ -58,12 +58,9 @@ impl Storage {
         self.move_rows(&txn, row.id, from, to, parent_id).await?;
         let queued = self.retype_moved(&txn, &row, &stale, to, from).await?;
         let orphans = gc_hashes(&txn, stale).await?;
-        let targets: Vec<(bool, String)> = subtree
-            .iter()
-            .map(|r| (r.is_directory(), moved(&r.path, from, to)))
-            .collect();
-        let aside = self.s3_set_aside(&dest, to).await?;
-        if let Err(e) = self.s3_copy_objects(&subtree, from, to, &created).await {
+        let targets: Vec<String> = files(&subtree).map(|r| moved(&r.path, from, to)).collect();
+        let aside = self.s3_set_aside(&dest).await?;
+        if let Err(e) = self.s3_copy_objects(&subtree, from, to).await {
             self.s3_undo(&targets, aside).await;
             return Err(e.into());
         }
@@ -75,10 +72,7 @@ impl Storage {
             self.s3_drop_aside(aside).await;
         }
         remove_thumbnails(db, &orphans).await;
-        let old = subtree
-            .into_iter()
-            .map(|r| (r.is_directory(), r.path))
-            .collect();
+        let old = files(&subtree).map(|r| r.path.clone()).collect();
         self.s3_cleanup(db, old).await;
         if queued {
             queue::wake();
@@ -102,7 +96,7 @@ impl Storage {
         }
         self.s3_precheck_pair(db, from, to, overwrite).await?;
         let txn = self.begin_write(db).await?;
-        let (top_parent, created) = self.ensure_ancestors_created(&txn, to).await?;
+        let top_parent = self.ensure_ancestors(&txn, to).await?;
         self.s3_require_dirs(&txn, to).await?;
         lock_path_row(&txn, self.model.id, to).await?;
         let dest = self.s3_take_destination(&txn, to, overwrite).await?;
@@ -153,12 +147,14 @@ impl Storage {
             if let (Some(hash), Some(t)) = (&src.hash, content_type) {
                 queue::enqueue_content(&txn, hash, t).await?;
             }
-            targets.push((src.is_directory(), dst.clone()));
+            if src.entry_type == EntryType::File {
+                targets.push(dst.clone());
+            }
             ids.insert(dst, row.id);
         }
         let orphans = gc_hashes(&txn, stale).await?;
-        let aside = self.s3_set_aside(&dest, to).await?;
-        if let Err(e) = self.s3_copy_objects(&source, from, to, &created).await {
+        let aside = self.s3_set_aside(&dest).await?;
+        if let Err(e) = self.s3_copy_objects(&source, from, to).await {
             self.s3_undo(&targets, aside).await;
             return Err(e.into());
         }
@@ -217,29 +213,26 @@ impl Storage {
         Ok(self.delete_subtree(txn, to).await?)
     }
 
-    /// Copy the objects of `subtree` (rows under `from`) to their keys under
-    /// `to` and write the markers of its directories and of `created`.
+    /// Copy the file objects of `subtree` (rows under `from`) to their keys
+    /// under `to`.
     async fn s3_copy_objects(
         &self,
         subtree: &[entry::Model],
         from: &str,
         to: &str,
-        created: &[String],
     ) -> io::Result<()> {
         let client = self.s3_client()?;
-        self.s3_markers(created).await?;
-        for row in subtree {
-            let dst = moved(&row.path, from, to);
-            match row.entry_type {
-                EntryType::File => {
-                    copy(client, &client.key(&row.path), &client.key(&dst), row.size).await?
-                }
-                EntryType::Directory => client.put_marker(&dst).await?,
-                EntryType::Symlink => {}
-            }
+        for row in files(subtree) {
+            let dst = client.key(&moved(&row.path, from, to));
+            copy(client, &client.key(&row.path), &dst, row.size).await?;
         }
         Ok(())
     }
+}
+
+/// The file rows of `rows`: the only ones with an object.
+fn files(rows: &[entry::Model]) -> impl Iterator<Item = &entry::Model> {
+    rows.iter().filter(|r| r.entry_type == EntryType::File)
 }
 
 /// The rows at `path` and below, parents first; `lock` is appended (a

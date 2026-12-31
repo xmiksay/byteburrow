@@ -100,7 +100,6 @@ contract!(
     if_none_match_refuses_an_existing_key,
     keys_are_sent_exactly,
     listed_keys_keep_whitespace_and_control_characters,
-    directory_markers_are_written_and_deleted,
     listings_paginate_and_group_by_delimiter,
     copies_are_server_side,
     multipart_uploads_appear_only_when_completed,
@@ -263,24 +262,6 @@ async fn listed_keys_keep_whitespace_and_control_characters(c: &dyn S3Client) {
             .contains(&" top".to_string()),
         "a top-level folder starting with a space"
     );
-}
-
-async fn directory_markers_are_written_and_deleted(c: &dyn S3Client) {
-    c.put_object("dir/", Bytes::new(), false)
-        .await
-        .expect("marker");
-    c.put_object("dir/sub dir/", Bytes::new(), false)
-        .await
-        .expect("nested marker");
-    let marker = c.head_object("dir/sub dir/").await.expect("head marker");
-    assert_eq!(marker.size, 0);
-    c.delete_object("dir/sub dir/")
-        .await
-        .expect("delete nested");
-    let gone = c.head_object("dir/sub dir/").await.expect_err("deleted");
-    assert!(gone.is_not_found(), "{gone}");
-    c.delete_object("dir/").await.expect("delete marker");
-    c.delete_object("dir/").await.expect("absent is fine");
 }
 
 async fn listings_paginate_and_group_by_delimiter(c: &dyn S3Client) {

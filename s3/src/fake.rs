@@ -10,15 +10,9 @@
 //! `AccessDenied` (its uploads are owned by an access key; the fake has only
 //! one, so it can only mean the upload is gone), AWS with 404 `NoSuchUpload`;
 //! and it accepts part number 0, which AWS refuses (400 `InvalidArgument`).
-//! `s3s-fs` keeps a directory marker (`d/`) as a directory and answers a
-//! `HEAD` of it 404; the wrapper answers it like AWS, as an empty object.
-//! **Limitation**: it cannot tell a written marker from a directory
-//! `s3s-fs` created implicitly as the parent of a nested object, so a
-//! `HEAD d/` answers 200 for both, where AWS, MinIO and Garage answer 404
-//! unless the marker was written. Core never relies on a marker `HEAD`
-//! (the rows are the tree; recovery reads its destination record), and a
-//! test that checks a marker must check one no object implies.
-//! [`Faults`] lose answers on purpose (the client's retries) or refuse
+//! **Limitation**: `s3s-fs` keeps objects as files, so keys ending in `/`
+//! (directory markers, which ByteBurrow never writes) do not behave as on
+//! AWS. [`Faults`] lose answers on purpose (the client's retries) or refuse
 //! reads of, or copies to, chosen keys.
 
 use hyper_util::rt::{TokioExecutor, TokioIo};
@@ -29,7 +23,7 @@ use s3s::dto::*;
 use s3s::service::S3ServiceBuilder;
 use s3s::{S3, S3Request, S3Response, S3Result};
 use std::collections::HashSet;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 
@@ -88,9 +82,8 @@ fn no_such_upload(e: s3s::S3Error) -> s3s::S3Error {
     }
 }
 
-/// `s3s-fs` (rooted at the path) with listings URL-encoded when asked,
-/// markers answering `HEAD`, and [`Faults`].
-struct UrlListing(s3s_fs::FileSystem, Arc<Faults>, PathBuf);
+/// `s3s-fs` with listings URL-encoded when asked and [`Faults`].
+struct UrlListing(s3s_fs::FileSystem, Arc<Faults>);
 
 macro_rules! fake_s3 {
     ($($op:ident($input:ident) -> $output:ident;)*) => {
@@ -144,32 +137,6 @@ macro_rules! fake_s3 {
                 self.0.copy_object(req).await
             }
 
-            async fn head_object(
-                &self,
-                req: S3Request<HeadObjectInput>,
-            ) -> S3Result<S3Response<HeadObjectOutput>> {
-                let marker = req
-                    .input
-                    .key
-                    .ends_with('/')
-                    .then(|| self.2.join(&req.input.bucket).join(&req.input.key));
-                match self.0.head_object(req).await {
-                    Err(e) if *e.code() == s3s::S3ErrorCode::NoSuchKey => {
-                        let modified = marker
-                            .and_then(|m| std::fs::metadata(m).ok())
-                            .filter(|m| m.is_dir())
-                            .and_then(|m| m.modified().ok())
-                            .ok_or(e)?;
-                        Ok(S3Response::new(HeadObjectOutput {
-                            content_length: Some(0),
-                            last_modified: Some(Timestamp::from(modified)),
-                            ..Default::default()
-                        }))
-                    }
-                    other => other,
-                }
-            }
-
             async fn upload_part(
                 &self,
                 req: S3Request<UploadPartInput>,
@@ -221,6 +188,7 @@ macro_rules! fake_s3 {
 
 fake_s3! {
     head_bucket(HeadBucketInput) -> HeadBucketOutput;
+    head_object(HeadObjectInput) -> HeadObjectOutput;
     put_object(PutObjectInput) -> PutObjectOutput;
     delete_object(DeleteObjectInput) -> DeleteObjectOutput;
     delete_objects(DeleteObjectsInput) -> DeleteObjectsOutput;
@@ -245,7 +213,7 @@ pub async fn serve_with(
     faults: Arc<Faults>,
 ) -> (String, tokio::task::JoinHandle<()>) {
     let fs = s3s_fs::FileSystem::new(root).expect("s3s-fs root");
-    let mut builder = S3ServiceBuilder::new(UrlListing(fs, faults, root.to_path_buf()));
+    let mut builder = S3ServiceBuilder::new(UrlListing(fs, faults));
     builder.set_auth(SimpleAuth::from_single(access_key, secret_key));
     let service = builder.build();
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0")

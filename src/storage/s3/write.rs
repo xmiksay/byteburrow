@@ -1,7 +1,9 @@
 //! `put`, `mkdir` and `remove` of an S3 storage (ADR 0021 decision 5): the
 //! ADR 0011 order — DB statements first, the backend step last before
-//! commit — with S3 steps: completing the staged upload, writing markers.
-//! Objects of removed paths are deleted after commit ([`Storage::s3_cleanup`]).
+//! commit — with one S3 step: completing the staged upload. Directories
+//! are rows only, never objects (no `dir/` markers: in the bucket a folder
+//! exists only through its files' keys). Objects of removed files are
+//! deleted after commit ([`Storage::s3_cleanup`]).
 
 use chrono::{DateTime, SubsecRound, Utc};
 use futures_util::Stream;
@@ -88,7 +90,7 @@ impl Storage {
         let content_type = detect(rel, &staged.header);
         let hash = staged.hash.clone();
         let txn = self.begin_write(db).await?;
-        let (parent_id, created) = self.ensure_ancestors_created(&txn, rel).await?;
+        let parent_id = self.ensure_ancestors(&txn, rel).await?;
         self.s3_require_dirs(&txn, rel).await?;
         let old = lock_path_row(&txn, self.model.id, rel).await?;
         if old
@@ -124,13 +126,12 @@ impl Storage {
             .await?;
         let orphans = gc_hashes(&txn, stale).await?;
         queue::enqueue_content(&txn, &hash, content_type).await?;
-        // The backend last: markers, then the object appears at its key. A
+        // The backend last: the object appears at its key. A
         // replace whose commit fails after `finish` — or whose `finish`
         // succeeded on the server while its response was lost, so the
         // transaction rolls back — leaves the new bytes under the old row
         // (ADR 0021 Consequences: no scan repairs it).
         let client = self.s3_client()?;
-        self.s3_markers(&created).await?;
         staged.commit(client, replace).await?;
         txn.commit().await?;
         remove_thumbnails(db, &orphans).await;
@@ -138,7 +139,7 @@ impl Storage {
         Ok(row)
     }
 
-    /// [`Storage::mkdir`] of an S3 storage: rows, then marker objects.
+    /// [`Storage::mkdir`] of an S3 storage: rows only.
     pub(crate) async fn s3_mkdir(
         &self,
         db: &DatabaseConnection,
@@ -153,13 +154,12 @@ impl Storage {
         }
         check_segments(rel)?;
         let txn = self.begin_write(db).await?;
-        let (parent_id, mut created) = self.ensure_ancestors_created(&txn, rel).await?;
+        let parent_id = self.ensure_ancestors(&txn, rel).await?;
         self.s3_require_dirs(&txn, rel).await?;
         let row = match lock_path_row(&txn, self.model.id, rel).await? {
             Some(old) if old.entry_type == EntryType::Directory => old,
             Some(_) => return Err(already_exists()),
             None => {
-                created.push(rel.to_string());
                 self.upsert_row(
                     &txn,
                     NewRow {
@@ -175,7 +175,6 @@ impl Storage {
                 .await?
             }
         };
-        self.s3_markers(&created).await?;
         txn.commit().await?;
         Ok(row)
     }
@@ -203,13 +202,17 @@ impl Storage {
         let orphans = gc_hashes(&txn, hashes).await?;
         txn.commit().await?;
         remove_thumbnails(db, &orphans).await;
-        let gone = deleted.into_iter().map(|d| (d.is_dir(), d.path)).collect();
+        let gone = deleted
+            .into_iter()
+            .filter(|d| !d.is_dir())
+            .map(|d| d.path)
+            .collect();
         self.s3_cleanup(db, gone).await;
         Ok(())
     }
 
-    /// Delete the objects (files) and markers (directories) of `paths`,
-    /// which a committed transaction removed or moved away — skipping any
+    /// Delete the objects of the file paths `paths`, which a committed
+    /// transaction removed or moved away — skipping any
     /// that has a row again. Each batch holds the advisory locks (the ones
     /// `lock_path_row` takes for a path without a row) of its paths *and of
     /// their ancestors*: a put or mkdir of the same path locks that path, a
@@ -221,8 +224,8 @@ impl Storage {
     /// (allowed once no entry is left) and a write recreates a path at the
     /// new location, that path's old object counts as live and stays as
     /// garbage under the old prefix — never a loss.
-    pub(crate) async fn s3_cleanup(&self, db: &DatabaseConnection, mut paths: Vec<(bool, String)>) {
-        paths.sort_by(|a, b| a.1.cmp(&b.1));
+    pub(crate) async fn s3_cleanup(&self, db: &DatabaseConnection, mut paths: Vec<String>) {
+        paths.sort();
         for batch in paths.chunks(CLEANUP_BATCH) {
             if let Err(e) = self.s3_cleanup_batch(db, batch).await {
                 tracing::warn!(storage = %self.model.id, error = %e, count = batch.len(),
@@ -234,15 +237,14 @@ impl Storage {
     async fn s3_cleanup_batch(
         &self,
         db: &DatabaseConnection,
-        batch: &[(bool, String)],
+        batch: &[String],
     ) -> Result<(), WriteError> {
         #[derive(FromQueryResult)]
         struct Live {
             path: String,
         }
         let id = self.model.id;
-        let paths: Vec<String> = batch.iter().map(|(_, p)| p.clone()).collect();
-        let keys: Vec<String> = lock_paths(&paths)
+        let keys: Vec<String> = lock_paths(batch)
             .into_iter()
             .map(|p| format!("{id}:{p}"))
             .collect();
@@ -257,7 +259,7 @@ impl Storage {
         let live: Vec<String> = Live::find_by_statement(Statement::from_sql_and_values(
             DbBackend::Postgres,
             "SELECT path FROM entry WHERE storage_id = $1 AND path = ANY($2)",
-            [id.into(), paths.into()],
+            [id.into(), batch.to_vec().into()],
         ))
         .all(&txn)
         .await?
@@ -265,27 +267,13 @@ impl Storage {
         .map(|l| l.path)
         .collect();
         let client = self.s3_client()?;
-        let gone = batch.iter().filter(|(_, p)| !live.contains(p));
-        let files = gone
-            .clone()
-            .filter(|(dir, _)| !dir)
-            .map(|(_, p)| client.key(p))
+        let files = batch
+            .iter()
+            .filter(|p| !live.contains(p))
+            .map(|p| client.key(p))
             .collect();
         delete_all(client, files).await?;
-        // Deepest first: a store backed by directories removes empty ones.
-        for (_, dir) in gone.filter(|(dir, _)| *dir).rev() {
-            client.delete_marker(dir).await?;
-        }
         txn.commit().await?;
-        Ok(())
-    }
-
-    /// Write the marker objects of `dirs`.
-    pub(super) async fn s3_markers(&self, dirs: &[String]) -> io::Result<()> {
-        let client = self.s3_client()?;
-        for dir in dirs {
-            client.put_marker(dir).await?;
-        }
         Ok(())
     }
 
