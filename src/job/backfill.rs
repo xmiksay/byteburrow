@@ -9,7 +9,7 @@ use sea_orm::{DatabaseConnection, DbBackend, FromQueryResult, Statement, Transac
 use super::queue::{self, OnExisting};
 
 /// Hashes enqueued per transaction.
-const PAGE: i64 = 500;
+pub(super) const PAGE: i64 = 500;
 
 /// Queue `kind` for the matching hashes; returns how many were visited (an
 /// unreferenced one is skipped, not queued).

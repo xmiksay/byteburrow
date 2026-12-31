@@ -20,7 +20,10 @@
 //!   task settled unrendered while no worker announced the type.
 
 use byteburrow_worker::api::{is_playlist, type_matches};
-use sea_orm::{ConnectionTrait, DatabaseConnection, DbBackend, DbErr, FromQueryResult, Statement};
+use sea_orm::{
+    ConnectionTrait, DatabaseConnection, DbBackend, DbErr, FromQueryResult, Statement,
+    TransactionTrait,
+};
 use serde_json::json;
 
 use super::queue::{self, OnExisting};
@@ -146,33 +149,88 @@ pub async fn backfill(db: &DatabaseConnection, pattern: &str) -> anyhow::Result<
     let playlists = byteburrow_worker::api::PLAYLIST_TYPES;
     let visited =
         super::backfill::enqueue_missing(db, queue::KIND_THUMBNAILS, &like, &playlists).await?;
-    let excluded: Vec<String> = playlists.iter().map(|t| t.to_string()).collect();
-    let rearmed = db
-        .execute_raw(Statement::from_sql_and_values(
-            DbBackend::Postgres,
-            "UPDATE task SET status = 'pending', attempts = 0, next_attempt_at = now(), \
-                 last_error = NULL, lease_until = NULL \
-             WHERE kind = $1 AND status IN ('done', 'failed') \
-               AND NOT EXISTS (SELECT 1 FROM thumbnail th WHERE th.hash = task.hash) \
-               AND EXISTS (SELECT 1 FROM entry e WHERE e.hash = task.hash \
-                   AND e.content_type LIKE $2 AND e.content_type <> ALL($3))",
-            [
-                queue::KIND_THUMBNAILS.into(),
-                like[0].into(),
-                excluded.into(),
-            ],
-        ))
-        .await?
-        .rows_affected();
+    let rearmed = rearm_unrendered(db, like[0], &playlists).await?;
     if rearmed > 0 {
         tracing::info!(
             pattern,
             rearmed,
             "Re-armed settled thumbnails without output"
         );
-        queue::wake();
     }
-    Ok(visited + rearmed as usize)
+    Ok(visited + rearmed)
+}
+
+/// Re-arm the settled (`done`/`failed`) `thumbnails` tasks of content of a
+/// type matching `like` (none of `excluded`) that has no thumbnail, in
+/// keyset pages; each page under the hash locks, and only for content
+/// still referenced — so a concurrent GC never leaves a re-armed task
+/// behind, as in `backfill::enqueue_missing`. Returns how many were
+/// re-armed.
+async fn rearm_unrendered(
+    db: &DatabaseConnection,
+    like: &str,
+    excluded: &[&str],
+) -> anyhow::Result<usize> {
+    #[derive(FromQueryResult)]
+    struct Hash {
+        hash: Vec<u8>,
+    }
+    const UNRENDERED: &str = "kind = $1 AND status IN ('done', 'failed') \
+        AND NOT EXISTS (SELECT 1 FROM thumbnail th WHERE th.hash = task.hash)";
+    let excluded: Vec<String> = excluded.iter().map(|t| t.to_string()).collect();
+    let mut after: Option<Vec<u8>> = None;
+    let mut rearmed = 0;
+    loop {
+        let page = Hash::find_by_statement(Statement::from_sql_and_values(
+            DbBackend::Postgres,
+            format!(
+                "SELECT hash FROM task WHERE {UNRENDERED} \
+                   AND ($2::bytea IS NULL OR hash > $2) \
+                   AND EXISTS (SELECT 1 FROM entry e WHERE e.hash = task.hash \
+                       AND e.content_type LIKE $3 AND e.content_type <> ALL($4)) \
+                 ORDER BY hash LIMIT $5"
+            ),
+            [
+                queue::KIND_THUMBNAILS.into(),
+                after.clone().into(),
+                like.into(),
+                excluded.clone().into(),
+                super::backfill::PAGE.into(),
+            ],
+        ))
+        .all(db)
+        .await?;
+        let Some(last) = page.last() else { break };
+        after = Some(last.hash.clone());
+        let txn = db.begin().await?;
+        let hashes: Vec<&[u8]> = page.iter().map(|h| h.hash.as_slice()).collect();
+        queue::lock_hashes(&txn, &hashes).await?;
+        let mut referenced: Vec<Vec<u8>> = Vec::with_capacity(hashes.len());
+        for hash in hashes {
+            if crate::storage::lock_referenced(&txn, hash).await? {
+                referenced.push(hash.to_vec());
+            }
+        }
+        let done = txn
+            .execute_raw(Statement::from_sql_and_values(
+                DbBackend::Postgres,
+                format!(
+                    "UPDATE task SET status = 'pending', attempts = 0, \
+                         next_attempt_at = now(), last_error = NULL, lease_until = NULL \
+                     WHERE {UNRENDERED} AND hash = ANY($2)"
+                ),
+                [queue::KIND_THUMBNAILS.into(), referenced.into()],
+            ))
+            .await?
+            .rows_affected();
+        txn.commit().await?;
+        rearmed += done as usize;
+        if done > 0 {
+            queue::wake();
+        }
+        tokio::task::yield_now().await;
+    }
+    Ok(rearmed)
 }
 
 #[cfg(test)]
