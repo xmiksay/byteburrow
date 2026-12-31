@@ -63,7 +63,7 @@ pub(crate) async fn locate(
                 .read_file_prefix(&entry.path, SNIFF_LEN)
                 .await
                 .with_context(|| format!("reading file header for metadata: {}", entry.path))?;
-            let content_type = detect(&entry.path, &header);
+            let content_type = detect(&entry.path, &header, stat.size);
             let found = Source::File {
                 storage: Box::new(storage),
                 path: entry.path,

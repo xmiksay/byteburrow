@@ -114,7 +114,7 @@ impl Storage {
             (EntryType::File, Some(stored)) => stored,
             (EntryType::File, None) => {
                 let head = self.read_file_prefix(path, SNIFF_LEN).await?;
-                detect(path, &head).to_string()
+                detect(path, &head, stat.size).to_string()
             }
             _ => String::new(),
         };

@@ -84,7 +84,7 @@ pub(super) async fn trigger_hash_handler(
                     .read_file_prefix(rel, crate::storage::SNIFF_LEN)
                     .await;
                 let content_type = match (header, row.content_type.as_deref()) {
-                    (Ok(header), _) => crate::storage::detect(&row.path, &header),
+                    (Ok(header), _) => crate::storage::detect(&row.path, &header, stat.size),
                     (Err(e), Some(stored)) => {
                         tracing::warn!(path = rel, "header unreadable, keeping stored type: {e}");
                         stored

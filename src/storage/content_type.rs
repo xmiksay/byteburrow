@@ -13,15 +13,19 @@
 //!    ZIP → office document/package by name, else `application/zip`; OLE
 //!    → legacy Office by name; RIFF → WebP/WAVE/AVI; an ID3v2 tag → the
 //!    audio format its name says (FLAC, AAC, MP3), else `audio/mpeg`.
-//! 3. Bytes recognising nothing (text, unknown) → by extension, but only
-//!    for a type without a signature (text, JSON, SVG, source code, …):
+//! 3. Text-borne formats told by their content (#124, `sniff`): SVG by its
+//!    markup, STL as an ASCII solid or, under a `.stl` name, a
+//!    size-consistent binary mesh.
+//! 4. Bytes recognising nothing (text, unknown) → by extension, but only
+//!    for a type without a signature (text, JSON, source code, …):
 //!    every format in [`SIGNED`] or a container family always starts with
 //!    magic bytes [`by_bytes`] knows, so their absence proves the file is
 //!    not one, whatever its name — a text named `fake.jpg` or an empty
-//!    `x.nef` is no image. PDF and MPEG audio are not in [`SIGNED`]: their
-//!    signature may sit after leading bytes (junk before `%PDF-`, padding
-//!    before an MP3 frame), so a missing one proves nothing.
-//! 4. Nothing → `application/octet-stream`.
+//!    `x.nef` is no image; neither is a `.svg`/`.stl` rule 3 rejected. PDF
+//!    and MPEG audio are not in [`SIGNED`]: their signature may sit after
+//!    leading bytes (junk before `%PDF-`, padding before an MP3 frame), so a
+//!    missing one proves nothing.
+//! 5. Nothing → `application/octet-stream`.
 //!
 //! [`detect`] is the only source of a *stored* type and of what queues
 //! tasks. Readers showing a file whose bytes were never read use
@@ -29,20 +33,22 @@
 
 use std::path::Path;
 
-/// How many leading bytes [`detect`] looks at: the longest rule (the
-/// compatible brands of an ISO-BMFF `ftyp` box) fits; large media is never
-/// loaded just to type it.
-pub(crate) const SNIFF_LEN: u64 = 64;
+/// How many leading bytes [`detect`] looks at: the longest rules (an SVG
+/// prolog before its `<svg`, the first facet of an ASCII STL) fit; large
+/// media is never loaded just to type it.
+pub(crate) const SNIFF_LEN: u64 = 512;
 
 const OCTET_STREAM: &str = "application/octet-stream";
 
 /// The content type of a file named `name` (a path; only its extension
-/// counts) whose first bytes are `header` (at most [`SNIFF_LEN`]; empty
-/// only for an empty file).
-pub fn detect(name: &str, header: &[u8]) -> &'static str {
+/// counts) of `size` bytes whose first bytes are `header` (at most
+/// [`SNIFF_LEN`]; empty only for an empty file).
+pub fn detect(name: &str, header: &[u8], size: u64) -> &'static str {
     let ext = extension(name);
     let ext = ext.as_deref();
     by_bytes(header, ext)
+        .or_else(|| sniff::svg(header, ext, size))
+        .or_else(|| sniff::stl(header, ext, size))
         .or_else(|| ext.filter(|e| !has_signature(e)).and_then(by_extension))
         .unwrap_or(OCTET_STREAM)
 }
@@ -98,7 +104,7 @@ fn by_extension(ext: &str) -> Option<&'static str> {
 }
 
 /// Types `mime_guess` does not know or gets wrong (it calls `.cbz` RAR).
-const EXTRA_TYPES: [(&str, &str); 8] = [
+const EXTRA_TYPES: [(&str, &str); 9] = [
     ("3fr", "image/x-hasselblad-3fr"),
     ("cbz", "application/vnd.comicbook+zip"),
     ("iiq", "image/x-phaseone-iiq"),
@@ -107,16 +113,17 @@ const EXTRA_TYPES: [(&str, &str); 8] = [
     ("numbers", "application/vnd.apple.numbers"),
     ("pages", "application/vnd.apple.pages"),
     ("srw", "image/x-samsung-srw"),
+    ("stl", "model/stl"),
 ];
 
-/// Whether files named `.ext` always carry magic bytes [`by_bytes`]
-/// recognises: a container family member, or a format with its own
-/// signature. Without them such a name proves nothing.
+/// Whether files named `.ext` always carry content [`by_bytes`] or `sniff`
+/// recognises: a container family member, a format with its own signature
+/// or a sniffed one. Without it such a name proves nothing.
 fn has_signature(ext: &str) -> bool {
     [&TIFF_RAW[..], &ZIP_BASED, &OLE_BASED, &ISO_BMFF]
         .iter()
         .any(|family| family.contains(&ext))
-        || by_extension(ext).is_some_and(|t| SIGNED.contains(&t))
+        || by_extension(ext).is_some_and(|t| SIGNED.contains(&t) || sniff::SNIFFED.contains(&t))
 }
 
 /// The specific types [`by_bytes`] names by a signature of their own that
@@ -374,5 +381,6 @@ fn is_bzip2(data: &[u8]) -> bool {
         )
 }
 
+mod sniff;
 #[cfg(test)]
 mod tests;

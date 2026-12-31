@@ -1,0 +1,113 @@
+use super::super::{OCTET_STREAM, detect};
+use super::{STL, SVG};
+
+/// `detect` of a whole file (`size` = the header's length).
+fn whole(name: &str, data: &[u8]) -> &'static str {
+    detect(name, data, data.len() as u64)
+}
+
+/// A binary STL: an 80-byte header, the count and `n` zeroed triangles.
+fn binary_stl(header: &[u8], n: u32) -> Vec<u8> {
+    let mut out = header.to_vec();
+    out.resize(80, 0);
+    out.extend_from_slice(&n.to_le_bytes());
+    out.resize(84 + 50 * n as usize, 0);
+    out
+}
+
+#[test]
+fn svg_markup_decides_whatever_the_name() {
+    for data in [
+        &b"<svg xmlns=\"http://www.w3.org/2000/svg\"/>"[..],
+        b"\xEF\xBB\xBF  <svg>",
+        b"<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!-- Generator -->\n<svg\n width=\"1\">",
+        b"<?xml version=\"1.0\"?><!DOCTYPE svg PUBLIC \"-//W3C//DTD SVG 1.1//EN\" \
+          \"http://www.w3.org/Graphics/SVG/1.1/DTD/svg11.dtd\"><svg>",
+        b"<!DOCTYPE svg [ <!ENTITY ns \"http://x\"> ]>\n<svg/>",
+    ] {
+        for name in ["logo.svg", "logo.txt", "noext", "drawing.xml"] {
+            assert_eq!(
+                whole(name, data),
+                SVG,
+                "{name} {:?}",
+                String::from_utf8_lossy(data)
+            );
+        }
+    }
+}
+
+#[test]
+fn a_prolog_past_the_header_leaves_the_svg_name_to_decide() {
+    let mut data = b"<?xml version=\"1.0\"?>\n<!-- ".to_vec();
+    data.resize(512, b'x');
+    let size = 4096;
+    assert_eq!(detect("big.svg", &data, size), SVG);
+    assert_eq!(detect("big.xml", &data, size), "text/xml");
+    // The whole file ended in the prolog: there is no SVG element.
+    assert_eq!(
+        detect("short.svg", b"<?xml version=\"1.0\"?>", 21),
+        OCTET_STREAM
+    );
+}
+
+#[test]
+fn a_svg_name_without_svg_markup_is_no_svg() {
+    for data in [
+        &b"<html><svg></svg></html>"[..],
+        b"<svgfoo/>",
+        b"plain text <svg>",
+        b"<?xml version=\"1.0\"?><feed/>",
+        b"<svg\0binary",
+        b"",
+    ] {
+        assert_eq!(
+            whole("x.svg", data),
+            OCTET_STREAM,
+            "{:?}",
+            String::from_utf8_lossy(data)
+        );
+    }
+    assert_eq!(whole("page.html", b"<html><svg/></html>"), "text/html");
+}
+
+#[test]
+fn an_ascii_solid_with_a_facet_is_stl_whatever_the_name() {
+    let data = b"solid cube\n  facet normal 0 0 1\n    outer loop\n";
+    for name in ["cube.stl", "cube.txt", "noext"] {
+        assert_eq!(whole(name, data), STL, "{name}");
+    }
+    assert_eq!(whole("empty.txt", b"  SOLID x\nENDSOLID x\n"), STL);
+    // `solid` alone is ordinary text unless the name says STL.
+    assert_eq!(whole("notes.txt", b"solid evidence, no mesh"), "text/plain");
+    assert_eq!(whole("part.stl", b"solid part\n"), STL);
+    assert_eq!(whole("notes.txt", b"solidarity facet normal"), "text/plain");
+}
+
+#[test]
+fn a_binary_stl_is_told_by_its_name_and_a_consistent_size() {
+    for n in [0, 1, 12] {
+        let data = binary_stl(b"Exported from a CAD tool", n);
+        assert_eq!(whole("part.stl", &data), STL, "{n} triangles");
+        assert_eq!(whole("PART.STL", &data), STL);
+        assert_eq!(whole("part.bin", &data), OCTET_STREAM, "no name, no STL");
+        // Truncated or padded: the count does not match the size.
+        assert_eq!(
+            detect("part.stl", &data, data.len() as u64 + 1),
+            OCTET_STREAM
+        );
+    }
+    // A binary header starting with "solid" (some exporters write it).
+    let data = binary_stl(b"solid \0\0\0", 3);
+    assert_eq!(whole("part.stl", &data), STL);
+    // Only the header is sniffed; the size comes from the file.
+    let big = binary_stl(b"", 1000);
+    assert_eq!(detect("big.stl", &big[..512], big.len() as u64), STL);
+    assert_eq!(whole("short.stl", &[0; 83]), OCTET_STREAM);
+}
+
+#[test]
+fn magic_bytes_still_win_over_a_stl_name() {
+    let mut jpeg = b"\xFF\xD8\xFF\xE0".to_vec();
+    jpeg.resize(84 + 50, 0);
+    assert_eq!(whole("x.stl", &jpeg), "image/jpeg");
+}

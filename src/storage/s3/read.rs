@@ -74,7 +74,7 @@ impl Storage {
                 Some(t) => t.clone(),
                 None => {
                     let head = self.s3_head(norm(path), stat.size, SNIFF_LEN).await?;
-                    detect(path, &head).to_string()
+                    detect(path, &head, stat.size).to_string()
                 }
             },
             _ => String::new(),
