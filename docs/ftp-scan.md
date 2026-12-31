@@ -43,17 +43,19 @@ anything above it.
   attempted drop only when it exists, never the raw username.
 - **One session per drop.** A drop has at most one logged-in FTP session
   at a time. A second login with the same drop while the first session is
-  open is refused with `421` and the connection closed (it does not count
-  as a failed login). The slot is
+  open is refused with `530` — for now; `421` comes with our own FTP server
+  (#142) — and the connection stays open but not logged in. The refusal
+  does not count as a failed login. The slot is
   free again as soon as the first session ends: `QUIT`, a closed or reset
   connection, or the 5-minute idle timeout. A printer that left a dead
   connection behind can therefore log in again after at most 5 minutes —
   or 10 when it died in the middle of an upload: an upload that receives
-  nothing for 5 minutes fails (nothing of it is kept), and the session
+  nothing for 5 minutes of waiting fails (nothing of it is kept), and the session
   then times out 5 minutes later.
 - **At most 8 connections.** The server serves at most 8 control
   connections at once, logged in or not. One more is answered
-  `421 Too many connections` and closed.
+  `421 Too many connections` and closed. Refused connections are logged
+  at most once a minute, with their number.
 - **Access is checked continuously.** The drop's owner must be able to
   write the folder, as owner, admin, default-group member or recipient of a
   writable share. This is checked when the drop is created, at every login
@@ -198,7 +200,7 @@ printer:
    because the upload is streamed in 64 KiB chunks. Note the numbers in the
    PR or issue.
 9. **Session limit:** while the printer (or `lftp`) is logged in, log in
-   with the same drop from a laptop: refused (`421`). After `quit` on the
+   with the same drop from a laptop: refused (`530`). After `quit` on the
    first, the laptop logs in.
 10. **Rate limit:** from a laptop, log in with a wrong password 10 times
    within a minute (using another name, not the printer's drop). The next

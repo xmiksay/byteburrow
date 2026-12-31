@@ -190,6 +190,10 @@ Follow-ups from the #96 review. Owner decisions (#129):
 1. **At most one logged-in session per drop**, plus a small global cap of
    **8 concurrent control connections** against floods of unauthenticated
    connections. No requests-per-minute or bytes-per-minute limits for now.
+   A second login of a drop was to get `421`; revised: **no vendored or
+   patched libunftp** — until libunftp is replaced it gets libunftp's
+   **`530`** (still one session per drop, the refusal not counted as a
+   failed login); `421` comes with our own minimal FTP server (#142).
 2. **The raw username never appears in libunftp's logs.**
 3. **`DELE`/`RNFR` re-check the session's (row id, hash) and act under one
    path/row lock**, so a replace between the check and the action is never
@@ -211,26 +215,23 @@ How the code realizes them:
      a FIN or RST (a scanner losing power or Wi-Fi) would hold its session,
      and the slot, until a restart: `DropBackend::put` reads the data
      connection through `Stalled` (`src/ftp/stall.rs`), which fails the
-     upload once no byte arrived for the idle timeout; the write path
+     upload once its reader waited the idle timeout for a byte — only time
+     spent waiting counts, not time the write path is busy with the last
+     chunk (an S3 part upload, a DB wait) and does not read; the write path
      drops its temp file, the transfer ends and the idle timeout closes
      the session — the slot is back at most two idle timeouts (10 min)
-     after the client went silent. A second login is refused with `421`
-     and the connection closed; it is not a failed login (the credential
-     was valid) and never fills a limiter bucket. Slots are per server;
-     `serve` runs one.
-   - **libunftp is vendored and patched for the `421`**
-     (`vendor/libunftp`, `[patch.crates-io]` in `Cargo.toml`). libunftp
-     0.27 turns every error of the authenticator, the user-detail provider
-     and the storage backend's `enter` into one `AuthFailed` message,
-     answered `530 Authentication failed`; no hook sends anything else to a
-     `PASS`. The vendored copy is 0.27.2 plus one change: an
-     authentication error whose source is `libunftp::auth::LoginRefused`
-     (the provider returns `UserDetailError::with_source(…,
-     LoginRefused(…))`) is answered `421 <reason>`, the control loop then
-     exits and the connection closes; libunftp's own failed-login policy
-     does not count it. Its `[[test]]` targets are not vendored and its
-     `deprecated` lints are allowed. Drop the patch once upstream maps such
-     an error itself.
+     after the client went silent. A second login is refused with `530`
+     (the provider's `UserDetailError`); the connection stays, not logged
+     in, until the client quits or the idle timeout. It is not a failed
+     login (the credential was valid): our limiter counts only in the
+     authenticator, and libunftp's own failed-login policy is off. Slots
+     are per server; `serve` runs one.
+   - **Why `530`, not `421`.** libunftp 0.27 turns every error of the
+     authenticator, the user-detail provider and the storage backend's
+     `enter` into one `AuthFailed` message, answered
+     `530 Authentication failed`; no hook sends anything else to a `PASS`.
+     libunftp stays an unmodified crates.io dependency (owner, #129), so
+     `421` waits for our own FTP server (#142).
    - Global (`src/ftp/listen.rs`): ByteBurrow runs its own accept loop and
      hands each connection to libunftp's `Server::service` while it holds
      one of `MAX_CONNECTIONS` (8) semaphore permits, released when the
@@ -238,6 +239,10 @@ How the code realizes them:
      `421 Too many connections, try again later` and closed at once: one
      non-blocking write into the fresh socket's empty send buffer, no task
      and no wait, so a flood of refused connections holds nothing open.
+     Refusals are logged at most once a minute (`warn`, with the number of
+     refused connections since the last line; a count held back is logged
+     when a connection is accepted again), so a flood does not flood the
+     log or the Omnia's flash.
      Each accepted connection is logged with its peer address (`info`). An
      accept error of one connection or a passing shortage (file
      descriptors, buffers) is logged and retried after 100 ms; one of the
@@ -274,15 +279,18 @@ How the code realizes them:
    (put, rename, copy, remove, reconcile) takes the same lock, so a replace
    either committed before the check — and is seen — or waits until the
    remove or rename committed. A mismatch is `PermissionDenied`, `550`
-   over FTP, and the session forgets the path. `RNFR` keeps its immediate
+   over FTP, and the session forgets the path. A source gone by then
+   (removed through the write path or outside ByteBurrow) is the same
+   refusal, not `NotFound`, so the session forgets it too. `RNFR` keeps its immediate
    unlocked check (it answers before `RNTO` arrives); `RNTO` re-checks
    under the lock. Both storage backends implement it.
 
 Validated in code by:
 
 - `tests/integration/ftp_limits_integration.rs`: a second session of a
-  drop is refused with `421` and its connection closed (more often than
-  the limiter allows failures, and a correct login then still works),
+  drop is refused with `530` and its connection stays not logged in (more
+  often than the limiter allows failures, neither the `ftp:<name>` nor the
+  `ip:` bucket is full afterwards, and a correct login then still works),
   another drop is unaffected, and the
   slot comes back after `QUIT`, a disconnect without `QUIT`, a reset (RST)
   and the idle timeout, and after an upload stalled with both sockets
@@ -299,12 +307,16 @@ Validated in code by:
   its turn in queue order: `DELE` behind the replace answers `550` (the
   replace kept the row, its content stays); `RNTO` ahead of it moves the
   upload and the replace writes a new row at the old path. On S3 `remove_expected`/`rename_expected`
-  refuse a stale row and act on the current one.
-- Unit tests: `src/storage/expected_tests.rs` (row and disk matching),
+  refuse a stale row and act on the current one. `rename_expected` of a
+  source already removed (write path, local and S3; outside ByteBurrow,
+  local) is refused like a replaced one.
+- Unit tests: `src/storage/expected_tests.rs` (row and disk matching; a
+  gone source is a change only for a conditional write),
   `src/ftp/session.rs` (one slot per drop, freed with the session; a
   session's `Debug` names no other drop), `src/ftp/listen.rs` (which accept
-  errors end the loop), `src/ftp/stall.rs` (a stalled read fails, a slow
-  but moving one does not),
+  errors end the loop; refusals logged once per interval with a count),
+  `src/ftp/stall.rs` (a stalled read fails, a slow but moving one does
+  not, time the reader is not polled does not count),
   `src/ftp/log_tests.rs` (dropped records and key) and
   `src/cli/tests.rs` (the default filter keeps libunftp's records and
   never prints the username, its spans included).
