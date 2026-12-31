@@ -6,8 +6,9 @@
 //!   attempts / 60 s / IP.
 //! - **Share-token lookups** (`/api/share/…` with `X-Share-Token`, public
 //!   links `/s/{token}/…`; ADR 0016): only failed lookups (unknown or expired
-//!   token) count, 60 / 60 s / IP; a valid link is never throttled
-//!   ([`share_token_lookup`]).
+//!   token) count, 60 / 60 s / IP; valid-link requests never count toward
+//!   the limit (an IP over its miss budget is refused on valid links too;
+//!   [`share_token_lookup`]).
 //!
 //! # Implementation
 //!
@@ -187,9 +188,10 @@ fn client_ip(
 /// - an IP already over its miss budget gets 429 before the lookup runs;
 /// - a miss (404 unknown, 410 expired — not a database error, which is the
 ///   server's fault) is recorded synchronously before it is returned;
-/// - a hit records and holds nothing, so Kodi, `wget -r` or a seeking video
-///   player over a valid link is never throttled, however many requests it
-///   has in flight, and a cancelled request leaves no trace.
+/// - a hit records and holds nothing, so requests of Kodi, `wget -r` or a
+///   seeking video player over a valid link never count toward the limit,
+///   however many it has in flight (an IP over its miss budget is refused
+///   on valid links too), and a cancelled request leaves no trace.
 ///
 /// Concurrent misses from one IP may all pass the budget check before the
 /// first is recorded. That is accepted: a token has 122 random bits, so the
