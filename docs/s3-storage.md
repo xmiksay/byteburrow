@@ -180,9 +180,9 @@ uploads, moves and deletions in flight (a steady stream of writes can
 delay it: new writes still start while it waits), and once it holds the
 lock a write that starts waits for it and is then refused (409 —
 FTP 450 — *the storage's location changed during the write, retry*; a
-retry writes to the new location; #133). An edit that keeps the location
-(name, description, DLNA, owners, endpoint, credentials) never waits for
-writes. Change the endpoint or the credentials only to reach the same data
+retry writes to the new location; #133). Every edit takes that lock, also
+one that keeps the location (name, description, DLNA, owners, endpoint,
+credentials), so it too waits for writes in flight. Change the endpoint or the credentials only to reach the same data
 — another address of the same server, a rotated key.
 
 **Large moves and the DB pool**: moving or copying a folder copies each

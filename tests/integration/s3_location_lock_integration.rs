@@ -5,8 +5,8 @@
 //! flight (and then refuses, the write's file being there), a write waits
 //! for a location change in flight (and then is refused with 409, its
 //! handle naming the old location), writes never wait for each other, and
-//! an update that keeps the location (`FOR NO KEY UPDATE`) never waits for
-//! a write. Waits are proven by polling `pg_blocking_pids`
+//! every update — one that keeps the location too — waits for a write in
+//! flight (`FOR UPDATE`, the owner decision). Waits are proven by polling `pg_blocking_pids`
 //! (`common::locks`), never by sleeps. Every write path takes the lock:
 //! `storage_write_lock_integration.rs`.
 
@@ -182,7 +182,7 @@ fn writes_never_wait_for_each_other_on_the_storage_row() {
 }
 
 #[test]
-fn an_update_that_keeps_the_location_never_waits_for_a_write() {
+fn an_update_that_keeps_the_location_waits_for_a_write_too() {
     runtime().block_on(async {
         let db = &own_pool().await;
         let s3 = FakeS3::start().await;
@@ -191,40 +191,34 @@ fn an_update_that_keeps_the_location_never_waits_for_a_write() {
         let model = s3.make_storage(db, &owner, "loc-d").await;
         let uri = format!("/api/storage/{}", model.id);
 
-        // What a write in flight holds.
-        let write = db.begin().await.expect("begin");
-        write
-            .execute_raw(Statement::from_sql_and_values(
-                DbBackend::Postgres,
-                "SELECT 1 FROM storage WHERE id = $1 FOR KEY SHARE",
-                [model.id.into()],
-            ))
-            .await
-            .expect("key share");
-        let body = serde_json::json!({ "description": "renamed", "dlna": true });
-        let edit = call(db, &auth, Method::PUT, &uri, body);
-        let (s, text) = tokio::time::timeout(Duration::from_secs(30), edit)
-            .await
-            .expect("not blocked by the write");
-        assert_eq!(s, StatusCode::OK, "{text}");
-        // Same bucket and prefix: still no location change.
-        let body = serde_json::json!({ "s3": s3.request_json("loc-d") });
-        let same = call(db, &auth, Method::PUT, &uri, body);
-        let (s, text) = tokio::time::timeout(Duration::from_secs(30), same)
-            .await
-            .expect("not blocked by the write");
-        assert_eq!(s, StatusCode::OK, "{text}");
-
-        // A location change does wait for it.
-        let change = {
-            let (db, auth, uri) = (db.clone(), auth.clone(), uri.clone());
-            let body = serde_json::json!({ "s3": s3.request_json("loc-d2") });
-            tokio::spawn(async move { call(&db, &auth, Method::PUT, &uri, body).await })
-        };
-        wait_blocked_by(db, backend_pid(&write).await).await;
-        write.commit().await.expect("release");
-        let (s, text) = change.await.expect("join");
-        assert_eq!(s, StatusCode::OK, "{text}");
+        // Each edit runs while a write is in flight: description + DLNA,
+        // the same bucket and prefix, then another prefix. Every one waits
+        // for the write's `FOR KEY SHARE` and succeeds once it commits.
+        let bodies = [
+            serde_json::json!({ "description": "renamed", "dlna": true }),
+            serde_json::json!({ "s3": s3.request_json("loc-d") }),
+            serde_json::json!({ "s3": s3.request_json("loc-d2") }),
+        ];
+        for body in bodies {
+            let write = db.begin().await.expect("begin");
+            write
+                .execute_raw(Statement::from_sql_and_values(
+                    DbBackend::Postgres,
+                    "SELECT 1 FROM storage WHERE id = $1 FOR KEY SHARE",
+                    [model.id.into()],
+                ))
+                .await
+                .expect("key share");
+            let edit = {
+                let (db, auth, uri) = (db.clone(), auth.clone(), uri.clone());
+                tokio::spawn(async move { call(&db, &auth, Method::PUT, &uri, body).await })
+            };
+            wait_blocked_by(db, backend_pid(&write).await).await;
+            assert!(!edit.is_finished(), "the edit waits for the write");
+            write.commit().await.expect("release");
+            let (s, text) = edit.await.expect("join");
+            assert_eq!(s, StatusCode::OK, "{text}");
+        }
         assert_eq!(prefix_of(db, model.id).await.as_deref(), Some("loc-d2"));
     });
 }

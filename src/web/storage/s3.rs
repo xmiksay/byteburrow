@@ -153,7 +153,7 @@ pub fn bucket_lock_key(bucket: &str) -> String {
 }
 
 /// Whether `s` names the bucket and prefix S3 storage `model` already has.
-pub fn same_location(model: &storage::Model, s: &S3Settings) -> bool {
+fn same_location(model: &storage::Model, s: &S3Settings) -> bool {
     model.s3_bucket.as_deref() == Some(s.bucket.as_str())
         && model.s3_prefix.as_deref().unwrap_or_default() == s.prefix
 }

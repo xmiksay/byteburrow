@@ -12,9 +12,8 @@
 //! rows would name keys (or files) that are not at the new location.
 //! While the update still waits, new key-share lockers are not queued
 //! behind it, so a steady stream of writes can delay a location change —
-//! accepted for an admin operation. An update that keeps
-//! the location takes only `FOR NO KEY UPDATE`, which key-share locks do
-//! not conflict with, so a rename of the storage never waits for writes.
+//! accepted for an admin operation. Every update takes `FOR UPDATE`, one
+//! that keeps the location too (owner decision), so it waits for writes.
 //!
 //! Lock order: the storage row first, before any advisory path lock or
 //! `entry` row lock, and the update takes no path lock, so the two never

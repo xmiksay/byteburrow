@@ -440,7 +440,12 @@ Follow-ups from the review of #97.
    cleanup sees no row; it deletes the record only when every object was
    restored or kept and the markers were written — a failure or a crash
    midway is retried at the next start, and a destination of only empty
-   directories (no object to restore) is covered too. Recovery never
+   directories (no object to restore) is covered too. That transaction
+   makes one marker `PUT` per directory row while it holds the storage row
+   `FOR KEY SHARE` and those rows `FOR SHARE`: with a large destination
+   tree or a slow endpoint, removes in that subtree and a location change
+   of the storage wait for the whole run — accepted, since it runs only
+   in the background after a crash at `serve` start. Recovery never
    probes markers with `HEAD`: the test fake cannot tell a written marker
    from a directory `s3s-fs` created as a parent (documented in
    `s3/src/fake.rs`), where real servers answer 404.
@@ -481,23 +486,15 @@ Follow-ups from the review of #97.
    finish first, later ones find the storage gone (`NotFound`). Deleting
    the rows first would deadlock with a writer that holds the key-share
    lock and waits for one of those rows.
-   Only an update that **changes the location** (a local path, an S3
-   bucket or prefix) takes `FOR UPDATE`, and so waits for every write in
-   flight (an S3 move copies objects inside its transaction — minutes for
-   large ones); once it holds the lock, new writes wait for it. While it
-   still waits, Postgres lets new key-share lockers through (they are
-   compatible with the holders, not queued behind the waiting update), so
-   a steady stream of writes can delay a location change — accepted for an
-   admin operation. Every other update (name,
-   description, DLNA, owners, endpoint, credentials) locks the row `FOR NO
-   KEY UPDATE` — what its `UPDATE` takes anyway, since it leaves the key
-   alone — which key-share locks do not conflict with: it never waits for
-   a write nor stalls one. The update takes `FOR NO KEY UPDATE` first and
-   upgrades to `FOR UPDATE` once it sees the location change against the
-   locked row; updates serialize on either. This refines the owner
-   decision's unconditional `FOR UPDATE`: an update that keeps the
-   location has nothing for `ensure_location_kept` to check, so no write
-   can land between a check and a change either way.
+   **Every update locks the row `FOR UPDATE`** (the owner decision), the
+   location change (a local path, an S3 bucket or prefix) and any other
+   edit (name, description, DLNA, owners, endpoint, credentials) alike, so
+   every update waits for every write in flight (an S3 move copies objects
+   inside its transaction — minutes for large ones), and once it holds the
+   lock new writes wait for it; updates serialize on it. While it still
+   waits, Postgres lets new key-share lockers through (they are compatible
+   with the holders, not queued behind the waiting update), so a steady
+   stream of writes can delay an update — accepted for an admin operation.
 4. **Lock tests** prove a wait by polling `pg_blocking_pids` until the
    call blocks on the test's lock holder (`tests/integration/common/locks.rs`),
    never by sleep + `!is_finished()`, which passes without a lock too.
@@ -511,7 +508,7 @@ location change waits for a write in flight and then refuses — the file is
 there; a REST write waits for a location change in flight and is then
 refused with 409, no row, no object, its staged upload aborted; writes
 never wait for each other on the row; an update that keeps the location
-never waits for a write), `storage_write_lock_integration.rs` (every write
+waits for a write too), `storage_write_lock_integration.rs` (every write
 method — put, put_new, mkdir, rename, copy, remove on both backends,
 reconcile_path, forget, reconcile_rename and the re-hash on a local one —
 waits for a held `FOR UPDATE` and is refused with `ResourceBusy` once the

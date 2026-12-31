@@ -156,21 +156,13 @@ pub(super) async fn update_storage_handler(
         )?;
     }
 
-    // Every write holds `FOR KEY SHARE` on the row (`storage::lock`). A
-    // location change locks it `FOR UPDATE`: the check below and the change
-    // commit with no write in flight, and a write that starts once it is
-    // held waits, then sees the new location and is refused. Any other edit
-    // keeps `FOR NO KEY UPDATE` (what its `UPDATE` takes anyway): writes
-    // never wait for it, nor it for them. Updates queue on either.
+    // Every write holds `FOR KEY SHARE` on the row (`storage::lock`); the
+    // update locks it `FOR UPDATE` (owner decision, #133): it waits for every
+    // write in flight, the check below and the change commit with no write
+    // in between, and a write that starts once it is held waits, then sees
+    // the new location (if it changed) and is refused. Updates queue on it.
     let txn = state.db.begin().await?;
-    let mut locked = lock_row(&txn, storage_id, LockType::NoKeyUpdate).await?;
-    let moves = match &s3_settings {
-        Some(settings) => !s3::same_location(&locked, settings),
-        None => new_local_path.is_some_and(|p| p != locked.path),
-    };
-    if moves {
-        locked = lock_row(&txn, storage_id, LockType::Update).await?;
-    }
+    let locked = lock_row(&txn, storage_id).await?;
     if let Some(settings) = &s3_settings {
         s3::ensure_location_kept(&txn, &locked, settings).await?;
         s3::ensure_unique_locked(&txn, settings, Some(storage_id)).await?;
@@ -181,14 +173,13 @@ pub(super) async fn update_storage_handler(
     Ok(Json(StorageResponse::new(updated_storage, true)))
 }
 
-/// Storage `id`'s row, locked `lock` for the rest of `txn`.
+/// Storage `id`'s row, locked `FOR UPDATE` for the rest of `txn`.
 async fn lock_row(
     txn: &sea_orm::DatabaseTransaction,
     id: Uuid,
-    lock: LockType,
 ) -> Result<storage::Model, ApiError> {
     storage::Entity::find_by_id(id)
-        .lock(lock)
+        .lock(LockType::Update)
         .one(txn)
         .await?
         .ok_or_else(|| not_found("Storage", id))

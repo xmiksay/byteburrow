@@ -150,7 +150,7 @@ fn a_failed_overwriting_copy_keeps_the_destination() {
 #[test]
 fn a_copy_waits_for_a_replace_of_its_source() {
     runtime().block_on(async {
-        let db = test_db().await;
+        let db = &own_pool().await;
         let s3 = FakeS3::start().await;
         let storage = s3_storage(db, &s3, "race").await;
         storage.put_bytes(db, "src.txt", b"old").await.expect("src");
@@ -474,7 +474,9 @@ fn an_overwriting_move_records_its_destination() {
 
         s3.faults.failing_copies.lock().expect("faults").clear();
         for dir in ["rr/t/a/b", "rr/t/e"] {
-            let _ = std::fs::remove_dir(s3.bucket_dir().join(dir));
+            std::fs::remove_dir(s3.bucket_dir().join(dir))
+                .expect("marker present after the failed restore");
+            assert!(!s3.is_dir(dir), "{dir} marker removed");
         }
         let restored = storage.s3_recover_asides(db).await.expect("recover");
         assert_eq!(restored, 1);
