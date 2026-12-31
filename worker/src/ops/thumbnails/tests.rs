@@ -199,3 +199,58 @@ fn the_op_fetches_the_content_and_returns_every_size() {
         .expect("no failure");
     assert_eq!(out, Output::Json(TaskResult::Thumbnails { none: true }));
 }
+
+/// Serves byte ranges of `data` (an audio file's cover is read by ranges).
+struct Ranged(Vec<u8>);
+
+impl CoreData for Ranged {
+    fn content(
+        &self,
+        _task_id: uuid::Uuid,
+        range: Option<std::ops::Range<u64>>,
+        _limit: u64,
+    ) -> Result<Vec<u8>, OpError> {
+        let r = range.expect("audio is read by ranges");
+        Ok(self.0[r.start as usize..r.end as usize].to_vec())
+    }
+}
+
+#[test]
+fn an_audio_files_cover_art_becomes_its_thumbnails() {
+    use crate::media::fixtures::mp3;
+    let cover = encoded(
+        DynamicImage::ImageRgb8(RgbImage::from_pixel(600, 300, Rgb([10, 20, 30]))),
+        ImageFormat::Png,
+    );
+    let song = mp3(&[("TIT2", "x")], Some(&cover), 5);
+    let task = Assignment {
+        content_type: "audio/mpeg".into(),
+        size: song.len() as u64,
+        ..assignment(0)
+    };
+    let Output::Thumbnails(parts) = Thumbnails(ThumbnailSettings::default())
+        .run(&task, &Ranged(song))
+        .unwrap()
+    else {
+        panic!("renditions expected");
+    };
+    assert_eq!(
+        sizes(&parts),
+        [
+            ("large", (600, 300)),
+            ("small", (384, 192)),
+            ("mini", (128, 64))
+        ]
+    );
+    let bare = mp3(&[("TIT2", "x")], None, 5);
+    let task = Assignment {
+        size: bare.len() as u64,
+        ..task
+    };
+    assert_eq!(
+        Thumbnails(ThumbnailSettings::default())
+            .run(&task, &Ranged(bare))
+            .unwrap(),
+        Output::Json(TaskResult::Thumbnails { none: true })
+    );
+}

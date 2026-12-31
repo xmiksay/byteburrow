@@ -1,5 +1,7 @@
 use uuid::Uuid;
 pub(crate) mod analyze;
+pub(crate) mod audio_meta;
+mod backfill;
 mod exif_remote;
 pub(crate) mod metadata;
 pub mod queue;
@@ -149,6 +151,7 @@ async fn execute(db: &DatabaseConnection, task: &task::Model) -> anyhow::Result<
             Storage::rehash_entry(db, entry_id).await?;
         }
         queue::KIND_METADATA => metadata::extract_metadata(db, &task.hash).await?,
+        queue::KIND_AUDIO_META => audio_meta::run(db, &task.hash).await?,
         queue::KIND_GEOCODE => {
             // Best effort: a provider outage must never fail the task (the
             // lookup memoizes failures itself).
@@ -177,6 +180,10 @@ async fn execute(db: &DatabaseConnection, task: &task::Model) -> anyhow::Result<
         queue::KIND_ANALYZE_BACKFILL => {
             let visited = analyze::backfill(db).await?;
             info!(visited, "Analyze task backfill complete");
+        }
+        queue::KIND_AUDIO_META_BACKFILL => {
+            let visited = audio_meta::backfill(db).await?;
+            info!(visited, "Audio/video metadata backfill complete");
         }
         queue::KIND_FACE_BACKFILL => {
             let model = queue::faces_model(&task.params_key)

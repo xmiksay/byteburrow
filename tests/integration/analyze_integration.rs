@@ -161,7 +161,7 @@ fn a_result_is_validated_and_stored_beside_the_other_meta() {
                 StatusCode::BAD_REQUEST
             );
         }
-        let thumbs = r#"{"v":1,"kind":"thumbnails","none":true}"#.to_string();
+        let thumbs = r#"{"v":2,"kind":"thumbnails","none":true}"#.to_string();
         assert_eq!(
             post(db, &task, &token, thumbs).await,
             StatusCode::BAD_REQUEST

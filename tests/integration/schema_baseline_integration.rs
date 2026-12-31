@@ -15,8 +15,9 @@ use byteburrow::web::dav::lock::persist_lock;
 use sea_orm::{ActiveModelTrait, ConnectionTrait, EntityTrait, FromQueryResult, Set, Statement};
 use sea_orm_migration::MigratorTrait;
 
-const TABLES: [&str; 19] = [
+const TABLES: [&str; 21] = [
     "app_password",
+    "audio",
     "contact",
     "dav_lock",
     "entry",
@@ -34,6 +35,7 @@ const TABLES: [&str; 19] = [
     "thumbnail",
     "token",
     "user",
+    "video",
     "worker",
 ];
 
@@ -242,7 +244,15 @@ fn every_id_is_a_rust_generated_uuid_v7() {
              WHERE table_schema = current_schema() AND column_name = 'id' ORDER BY 1",
         )
         .await;
-        let keyless = ["face_embedding", "meta", "photo", "thumbnail", "token"];
+        let keyless = [
+            "audio",
+            "face_embedding",
+            "meta",
+            "photo",
+            "thumbnail",
+            "token",
+            "video",
+        ];
         assert_eq!(tables.len() + keyless.len(), TABLES.len(), "{tables:?}");
         for table in tables {
             let counts = strings(

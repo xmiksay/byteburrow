@@ -123,6 +123,17 @@ pub struct Config {
     /// one the client reached the control connection on.
     #[serde(default)]
     pub ftp_passive_host: Option<String>,
+    /// HTTP listen address of the UPnP/DLNA media server (ADR 0022, #99),
+    /// e.g. `0.0.0.0:8200`; unset or empty = no DLNA server ([`Self::dlna`]).
+    #[serde(default)]
+    pub dlna_addr: Option<String>,
+    /// The name TVs show for the server (default `ByteBurrow`).
+    #[serde(default = "defaults::dlna_name")]
+    pub dlna_name: String,
+    /// IPv4 address put into SSDP `LOCATION` and used as the multicast
+    /// interface; unset = the one routing to the SSDP group.
+    #[serde(default)]
+    pub dlna_announce_ip: Option<String>,
 }
 
 mod defaults {
@@ -177,6 +188,9 @@ mod defaults {
     }
     pub fn ftp_passive_ports() -> String {
         "50000-50009".to_string()
+    }
+    pub fn dlna_name() -> String {
+        "ByteBurrow".to_string()
     }
 }
 
@@ -274,7 +288,18 @@ impl Config {
             );
         }
         self.ftp()?;
+        self.dlna()?;
         Ok(())
+    }
+
+    /// The DLNA server's settings; `None` while `dlna_addr` is unset or
+    /// empty (DLNA off).
+    pub fn dlna(&self) -> anyhow::Result<Option<crate::dlna::DlnaSettings>> {
+        crate::dlna::DlnaSettings::parse(
+            self.dlna_addr.as_deref(),
+            &self.dlna_name,
+            self.dlna_announce_ip.as_deref(),
+        )
     }
 
     /// The FTP server's listen address and settings; `None` while

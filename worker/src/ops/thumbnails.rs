@@ -2,6 +2,8 @@
 //! first frame —, TIFF, BMP), apply its EXIF orientation and encode every
 //! [`THUMBNAIL_SIZES`] rendition as lossy WebP: the long edge at most the
 //! size's, aspect kept, never upscaled. Runs on the op's blocking thread.
+//! For audio content (#99) the picture rendered is its embedded cover art;
+//! an audio file without one completes with no thumbnails.
 //!
 //! Content that does not decode as an image (an image signature over
 //! corrupt or truncated data, `storage::detect`) completes with no thumbnails
@@ -15,7 +17,8 @@ use image::{DynamicImage, ImageDecoder, ImageReader, Limits};
 
 use super::{CoreData, MAX_FULL_BYTES, Op, OpError, Output};
 use crate::api::{
-    Assignment, KIND_THUMBNAILS, MAX_THUMBNAIL_BYTES, THUMBNAIL_SIZES, TaskResult, is_webp,
+    Assignment, KIND_THUMBNAILS, MAX_THUMBNAIL_BYTES, THUMBNAIL_SIZES, TaskResult, has_cover_art,
+    is_webp,
 };
 
 /// The op's knobs (`BYTEBURROW_WORKER__THUMBNAIL_*`).
@@ -45,6 +48,15 @@ impl Op for Thumbnails {
     }
 
     fn run(&self, task: &Assignment, core: &dyn CoreData) -> Result<Output, OpError> {
+        if has_cover_art(&task.content_type) {
+            // An audio file's embedded cover art (#99), read by ranges.
+            let cover = super::audio_meta::read_with(task, core, crate::media::cover)?;
+            let _span = tracing::info_span!("cover_art", task_id = %task.task_id).entered();
+            return Ok(match cover.map(|c| render(&c, &self.0)).transpose()? {
+                Some(Some(parts)) => Output::Thumbnails(parts),
+                _ => Output::Json(TaskResult::Thumbnails { none: true }),
+            });
+        }
         if task.size > MAX_FULL_BYTES {
             return Err(OpError::permanent(format!(
                 "the image ({} bytes) is over the worker's {} MiB read limit",

@@ -142,9 +142,21 @@ Phase 2 is complete.
    vectors, S3 XML, the `S3Client` trait, HTTP and in-memory clients, one
    contract suite against both); lifts the 5 GiB cap (UploadPartCopy) and
    adds `If-None-Match: *` to `put_new` (ADR 0021 amendment 2026-12-30).
-6. #98 **S3 API export** of a storage (new ADR) — next; reuses `s3/`'s
-   `sigv4` and `xml`.
-7. #99 **UPnP/DLNA** media access (new ADR).
+6. #98 **S3 API export** of a storage (new ADR) — **postponed**; the
+   decisions are recorded on the issue. Will reuse `s3/`'s `sigv4` and
+   `xml`.
+7. ~~#99 **UPnP/DLNA** media access (ADR 0022).~~ Done, pending manual
+   validation — `src/dlna/`: our own minimal MediaServer:1 (SSDP, device
+   and service descriptions, ContentDirectory `Browse` and
+   ConnectionManager over SOAP, DIDL-Lite), off unless
+   `BYTEBURROW__DLNA_ADDR`, LAN only, no login, read-only, exposing only
+   storages flagged `dlna`: their folder trees plus Photos (year → month),
+   Music (artist → album, album, genre, all tracks) and Movies (name, date);
+   media streamed through the read API with `Range` and the DLNA headers.
+   The new `audio_meta` op (worker, with a core fallback and a backfill)
+   fills the `audio` and `video` tables; audio cover art becomes the
+   audio's thumbnails (ADR 0010 amendment 2026-12-30). ADR 0022 stays
+   Proposed until the TV/VLC test of `docs/dlna.md` passes.
 
 ## Backlog (unscheduled)
 

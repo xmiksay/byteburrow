@@ -174,6 +174,7 @@ onMounted(() => {
             <th>Description</th>
             <th>Default User</th>
             <th>Default Group</th>
+            <th>DLNA</th>
             <th>Actions</th>
           </tr>
         </thead>
@@ -196,6 +197,14 @@ onMounted(() => {
             </td>
             <td>
               <span class="badge">{{ getGroupName(storage.default_group) }}</span>
+            </td>
+            <td>
+              <span
+                :class="['badge', storage.dlna ? 'success' : 'muted']"
+                :title="storage.dlna ? 'Exposed read-only to the LAN over UPnP/DLNA' : 'Not exposed over UPnP/DLNA'"
+              >
+                {{ storage.dlna ? 'On' : 'Off' }}
+              </span>
             </td>
             <td>
               <div class="actions">
@@ -300,6 +309,17 @@ onMounted(() => {
           />
         </div>
       </div>
+
+      <div class="form-group checkbox">
+        <label>
+          <input type="checkbox" v-model="formData.dlna" />
+          <span>DLNA</span>
+        </label>
+        <p class="hint">
+          When the DLNA server is enabled, this storage is exposed read-only, without a password,
+          to everyone on the LAN.
+        </p>
+      </div>
     </EditDialog>
   </div>
 </template>
@@ -317,5 +337,11 @@ onMounted(() => {
   border-radius: 8px;
   color: var(--text-primary);
   font-size: 0.875rem;
+}
+
+.hint {
+  margin: 0;
+  font-size: 0.75rem;
+  color: var(--text-secondary);
 }
 </style>

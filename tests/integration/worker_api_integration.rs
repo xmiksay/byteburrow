@@ -229,7 +229,7 @@ fn a_worker_reaches_only_tasks_leased_to_it() {
         assert!(headers.contains_key(header::CONTENT_RANGE));
 
         let good = serde_json::json!({
-            "v": 1, "kind": "metadata", "latitude": 50.5, "longitude": 14.25,
+            "v": 2, "kind": "metadata", "latitude": 50.5, "longitude": 14.25,
             "date_unix": 1_623_758_400, "custom": { "exif": { "make": "Worker" } }
         })
         .to_string();
@@ -252,7 +252,7 @@ fn a_worker_reaches_only_tasks_leased_to_it() {
         .await;
         assert_eq!(status, StatusCode::BAD_REQUEST, "JSON only");
         let bogus =
-            serde_json::json!({ "v": 1, "kind": "metadata", "latitude": 100.0 }).to_string();
+            serde_json::json!({ "v": 2, "kind": "metadata", "latitude": 100.0 }).to_string();
         let (status, _, _) = call(
             db,
             Method::POST,
@@ -369,7 +369,7 @@ fn a_result_for_a_task_re_armed_while_leased_leaves_it_pending() {
         assert_eq!((leased.status.as_str(), leased.attempts), ("leased", 0));
 
         let result = format!("/api/worker/tasks/{}/result", task.id);
-        let body = serde_json::json!({ "v": 1, "kind": "metadata" }).to_string();
+        let body = serde_json::json!({ "v": 2, "kind": "metadata" }).to_string();
         let (status, _, body) = call(
             db,
             Method::POST,

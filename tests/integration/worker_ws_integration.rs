@@ -214,6 +214,7 @@ fn a_real_worker_processes_a_metadata_task_end_to_end() {
             served,
             [
                 queue::KIND_ANALYZE,
+                queue::KIND_AUDIO_META,
                 queue::KIND_METADATA,
                 queue::KIND_THUMBNAILS
             ],
@@ -436,6 +437,7 @@ fn ops_added_while_connected_are_announced_by_reconnecting() {
             served().await,
             [
                 queue::KIND_ANALYZE,
+                queue::KIND_AUDIO_META,
                 queue::KIND_METADATA,
                 queue::KIND_THUMBNAILS
             ]

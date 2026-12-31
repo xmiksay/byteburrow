@@ -315,3 +315,33 @@ fn on_a_terminal_only_yes_confirms() {
     }
     assert!(confirm::decide(false, true, "drop", || Err(std::io::Error::other("eof"))).is_err());
 }
+
+#[test]
+fn storage_dlna_flag_and_switch_parse() {
+    use super::storage::{StorageCommand, Switch};
+    let add = |extra: &[&'static str]| {
+        let mut args = vec![
+            "storage", "add", "media", "--user", "u", "--group", "g", "--path", "/srv",
+        ];
+        args.extend_from_slice(extra);
+        command(&args)
+    };
+    assert!(matches!(
+        add(&["--dlna"]),
+        Command::Storage {
+            command: StorageCommand::Add { dlna: true, .. }
+        }
+    ));
+    assert!(matches!(
+        add(&[]),
+        Command::Storage {
+            command: StorageCommand::Add { dlna: false, .. }
+        }
+    ));
+    assert!(matches!(
+        command(&["storage", "dlna", "media", "off"]),
+        Command::Storage { command: StorageCommand::Dlna { storage, state: Switch::Off } }
+            if storage == "media"
+    ));
+    assert!(parse(&["storage", "dlna", "media", "maybe"]).is_err());
+}

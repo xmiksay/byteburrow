@@ -634,3 +634,99 @@ be aborted, blocking `ureq`, and runs out under its timeout without
 posting; every spawn has a run number, so a late event of a cancelled run
 never touches the same task assigned again) and `src/web/photo/filter.rs` (the SPA's palette equals
 `api::PALETTE`).
+
+## Amendment (2026-12-30, #99): audio tags and video probe (`audio_meta`)
+
+For the UPnP/DLNA Music and Movies libraries (ADR 0022).
+
+1. **One kind, `audio_meta`** (`api::KIND_AUDIO_META`), in `WORKER_KINDS`
+   **and** in `CORE_KINDS`: like `metadata` (amendment 2026-12-28,
+   decision 5), core's runner runs it itself only while no worker
+   announcing it was seen within `WORKER_GRACE_SECS`
+   (`queue::claimable_core_kinds`). It is queued by
+   `queue::enqueue_thumbnails` (so also on a rename that re-detects the type
+   and by the per-file `force` re-run) for audio and video content
+   (`api::is_media`: `audio/*`, `video/*` as `storage::detect` stores
+   them, playlists excepted — `api::PLAYLIST_TYPES`, `.m3u`/`.pls`/… typed
+   by extension, are text, no media; also out of the backfill and the
+   cover-art `thumbnails`), and assigned for those types only
+   (`web/worker/assign.rs`).
+2. **Shared extraction** (`byteburrow_worker::media`, in the light `api`
+   feature like `exif`, so core's fallback and the worker produce the same
+   result): audio tags and properties with `lofty` 0.26 (pure Rust, no
+   default features — no ID3v2 compression, no `flate2`): title, artist,
+   album, album artist, track and disc number, genre, year (the tag's date,
+   else a leading four-digit `Year`), duration, and whether any picture is
+   embedded; text has control characters removed, is trimmed and cut to 256
+   characters (`api::clean_text`), numbers out of range are dropped. Video:
+   our own light probe — MP4/QuickTime walks the top-level boxes by their
+   headers and reads only `moov` (≤ 32 MiB): `mvhd` for duration and
+   creation time, the `tkhd` of the first track whose `hdlr` is `vide` for
+   the resolution; Matroska/WebM reads the EBML header's DocType and walks
+   the segment up to the first cluster: `Info` (TimestampScale, Duration,
+   DateUTC) and `Tracks` (the first video track's PixelWidth/Height). Any
+   other format (AVI, MPEG-TS, …) and any parse failure are *no data*: the
+   task completes with an empty result.
+3. **Reads** go through `Read + Seek`: the worker's `media::RangeReader`
+   over ranged content requests (256 KiB blocks, four cached, at most
+   128 MiB fetched per task — a crafted file cannot make it read a whole
+   video); a failed request fails the task (retryable, or dropped on a lost
+   lease) whatever the parser made of it. Core's fallback reads a local
+   file (positioned reads) and an S3 object (`Storage::read_range`)
+   through the same `RangeReader` and its 128 MiB budget (`block_on` from the probe's blocking thread;
+   the runner's thread drives the runtime meanwhile).
+4. **Result and storage** — **dedicated tables** (user decision, #99), not
+   `meta.custom`: `TaskResult::AudioMeta` `{audio?, video?}`, validated by
+   core (`AudioMetaResult::validate`: clean text, track/disc 1–9999, year
+   1–9999, duration ≤ 100 days, sides 1–65535, a known container,
+   `recorded_at` within 1900–2200 — else 400, nothing stored) and stored by
+   `job::audio_meta::store` in one transaction fenced like every result
+   (under the hash lock, only while an entry references the content, the
+   task completed in the same transaction): upserts (`ActiveModel` +
+   `ON CONFLICT (hash)`) of `audio` (`hash` PK, `title`, `artist`,
+   `album`, `album_artist`, `track`, `disc`, `genre`, `year`,
+   `duration_ms`, `has_cover`; indexes `(COALESCE(album_artist, artist),
+   album)`, `album`, `genre`) and `video` (`hash` PK, `container`, `duration_ms`, `width`,
+   `height`, `recorded_at`; index `recorded_at`) — migration
+   `m20261230_000011_dlna_media`. Both are garbage-collected with the
+   content (`storage::gc`).
+5. **Cover art as the audio's thumbnails**: an audio file also gets a
+   `thumbnails` task (worker-only, as before). For audio content the
+   `thumbnails` op renders the embedded picture (the front cover, else the
+   first) through the same decoder and WebP renditions as an image, stored
+   as the thumbnails of the audio hash (`thumbnail` row, public route); no
+   picture is `none: true`. Core never decodes the picture, so the
+   fallback only records `has_cover`. A worker of an older release would
+   decode the audio as an image and report `none: true`, marking the cover
+   art done without thumbnails, so this bumps the protocol to **v2**
+   (`api::PROTOCOL_VERSION`): core and workers are upgraded together, an
+   older worker cannot connect. The tags read keeps the pictures in memory
+   for `has_cover` (lofty 0.26 cannot tell a picture is there without
+   reading it — `read_cover_art(false)` drops the frames, and its global
+   allocation limit would fail the whole parse); it is transient, one task
+   at a time on the Omnia's core fallback (`TASK_CONCURRENCY` 1).
+6. **Backfill**: `audio_meta_backfill`, a one-off core task queued at
+   `serve` start (`queue::enqueue_backfill`, like `analyze_backfill`, which
+   now shares `job::backfill::enqueue_missing`), queues `audio_meta` for
+   every referenced audio or video hash that has none, and `thumbnails`
+   (the embedded cover art) for every audio hash that has none — audio
+   stored before #99 was not thumbnailable, so it never got that task.
+
+Validated by (#99): `worker/src/api/audio_meta.rs` (text cleaning,
+validation, media types), `worker/src/media/tests.rs` and
+`worker/src/media/reader.rs` (an ID3v2.4 MP3 with every tag and its cover,
+a FLAC's Vorbis comments and STREAMINFO duration, an MP4 probed past its
+media data, WebM/Matroska up to the first cluster, unknown and broken
+content without data, a large MP4 probed through two ranged blocks,
+out-of-range values dropped, block caching and fetch errors),
+`worker/src/ops/audio_meta.rs` (the op's result; a lost lease fails the
+task), `src/job/queue/tests.rs` (`audio_meta` deferred to a live worker
+serving it, independently of `metadata`),
+`tests/integration/audio_meta_integration.rs` (queued with cover-art
+thumbnails for audio, never `analyze`; core's run on a local file and on an
+S3 object; the video row; GC of both rows; a worker result validated, a
+foreign kind refused, stored once and fenced; the backfill re-queues
+both `audio_meta` and the cover-art `thumbnails`;
+core runs it only while no worker serving it is alive) and
+`tests/integration/schema_baseline_integration.rs` (the new tables follow
+the naming conventions).

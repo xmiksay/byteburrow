@@ -5163,6 +5163,10 @@
               "null"
             ]
           },
+          "dlna": {
+            "type": "boolean",
+            "description": "Expose it read-only to the LAN over UPnP/DLNA (ADR 0022; default\n`false`)."
+          },
           "ignore_patterns": {
             "type": [
               "string",
@@ -6217,7 +6221,8 @@
                 "default_user",
                 "default_group",
                 "ignore_patterns",
-                "backend"
+                "backend",
+                "dlna"
               ],
               "properties": {
                 "backend": {
@@ -6236,6 +6241,10 @@
                     "string",
                     "null"
                   ]
+                },
+                "dlna": {
+                  "type": "boolean",
+                  "description": "Exposed read-only to the LAN by the UPnP/DLNA server (ADR 0022)."
                 },
                 "id": {
                   "type": "string",
@@ -6937,7 +6946,8 @@
           "default_user",
           "default_group",
           "ignore_patterns",
-          "backend"
+          "backend",
+          "dlna"
         ],
         "properties": {
           "backend": {
@@ -6956,6 +6966,10 @@
               "string",
               "null"
             ]
+          },
+          "dlna": {
+            "type": "boolean",
+            "description": "Exposed read-only to the LAN by the UPnP/DLNA server (ADR 0022)."
           },
           "id": {
             "type": "string",
@@ -7076,6 +7090,13 @@
               "string",
               "null"
             ]
+          },
+          "dlna": {
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "description": "Expose it read-only to the LAN over UPnP/DLNA (ADR 0022)."
           },
           "ignore_patterns": {
             "type": [

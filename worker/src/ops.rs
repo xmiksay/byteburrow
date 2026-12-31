@@ -1,6 +1,7 @@
 //! The worker's ops: one per task kind it runs. An op is a type
 //! implementing [`Op`], listed in [`all`] — metadata, thumbnails (#119),
-//! faces (#120), analyze (#121: colours + keywords). Ops run on a blocking
+//! faces (#120), analyze (#121: colours + keywords), audio_meta (#99:
+//! audio tags, video probe). Ops run on a blocking
 //! thread and reach core's data only through [`CoreData`]; an op that then
 //! waits on another service (the LLM) returns that wait as [`Staged::Wait`].
 
@@ -15,9 +16,11 @@ use crate::exif;
 use crate::llm::Llm;
 
 mod analyze;
+mod audio_meta;
 pub mod faces;
 mod thumbnails;
 pub use analyze::Analyze;
+pub use audio_meta::AudioMeta;
 pub use faces::{FaceSettings, Faces};
 pub use thumbnails::{ThumbnailSettings, Thumbnails};
 
@@ -134,6 +137,7 @@ pub fn all(
             max_pixels: thumbnails.max_pixels,
             llm,
         }),
+        Arc::new(AudioMeta),
     ];
     if let Some(faces) = faces {
         ops.push(Arc::new(faces));
@@ -319,7 +323,8 @@ mod tests {
             [
                 KIND_METADATA,
                 crate::api::KIND_THUMBNAILS,
-                crate::api::KIND_ANALYZE
+                crate::api::KIND_ANALYZE,
+                crate::api::KIND_AUDIO_META
             ]
         );
     }

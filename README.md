@@ -20,6 +20,7 @@ A modern, high-performance personal cloud storage and file management system bui
 ### 📱 Access from devices
 - **WebDAV / CalDAV / CardDAV** gateway at `/dav/storage/{id}/`, with per-device app passwords.
 - **Scan-to-FTP** for office printers and scanners: per-device *FTP drops* — upload-only credentials chrooted to one folder (no download, no overwrite), managed in the settings or with `byteburrow ftp`; plain FTP for the LAN only, off by default — setup, printer and firewall guide in [docs/ftp-scan.md](docs/ftp-scan.md) (ADR 0018; awaiting a printer test).
+- **UPnP/DLNA media server** for TVs and players (VLC, Kodi): the folder tree of the storages an admin flags `dlna`, plus Photos (by year and month), Music (by artist, album and genre, from the audio tags) and Movies (by name and date); streamed with Range, no transcoding; read-only, no login, LAN only, off by default — setup, firewall and test checklist in [docs/dlna.md](docs/dlna.md) (ADR 0022; awaiting a TV test).
 - **Nextcloud Android app** photo/video auto-upload: Login Flow v2 issues an app password per phone, the storages appear as folders, large videos upload in chunks streamed to disk — setup and test guide in [docs/nextcloud-app.md](docs/nextcloud-app.md) (ADR 0017; awaiting a phone test).
 
 ### 🛡️ Security & Administration
@@ -140,7 +141,10 @@ BYTEBURROW__TRUST_FORWARDED_HEADERS=false
 | `BYTEBURROW__FTP_ADDR` | No | (unset: FTP off) | Listen address of the scan-to-FTP server, e.g. `0.0.0.0:2121` — LAN only, never forward it ([docs/ftp-scan.md](docs/ftp-scan.md)) |
 | `BYTEBURROW__FTP_PASSIVE_PORTS` | No | `50000-50009` | Passive data ports to open in the LAN firewall |
 | `BYTEBURROW__FTP_PASSIVE_HOST` | No | (connection address) | Address announced in `PASV` replies (IPv4 or DNS name) |
-| `BYTEBURROW__WORKER_GRACE_SECS` | No | `120` | Core leaves EXIF extraction to processing workers while one serving it was connected within this many seconds; `0` never waits, otherwise at least `60` |
+| `BYTEBURROW__DLNA_ADDR` | No | (unset: DLNA off) | HTTP listen address of the UPnP/DLNA media server — the host's LAN address, e.g. `192.168.1.1:8200` (`0.0.0.0:8200` listens on every interface and logs a warning); also binds UDP 1900 (SSDP) — LAN only, never forward it ([docs/dlna.md](docs/dlna.md)) |
+| `BYTEBURROW__DLNA_NAME` | No | `ByteBurrow` | The server name TVs show |
+| `BYTEBURROW__DLNA_ANNOUNCE_IP` | No | (the interface routing to 239.255.255.250) | IPv4 address announced in SSDP `LOCATION` and used for multicast; must be a LAN address (on a router: its LAN address) |
+| `BYTEBURROW__WORKER_GRACE_SECS` | No | `120` | Core leaves EXIF extraction and audio/video metadata to processing workers while one serving it was connected within this many seconds; `0` never waits, otherwise at least `60` |
 2. Run migrations (the server also applies pending ones on startup):
 ```bash
 cargo run -- migrate up
@@ -152,8 +156,8 @@ cargo run            # same as: cargo run -- serve
 ```
 
 `byteburrow` is the server binary; `byteburrow --help` lists the subcommands
-(`serve`, `migrate`, `user`, `face`, `photo`, `worker`, `ftp`, `db`,
-`openapi`, `fixtures`). Commands that drop data (`fixtures`, `migrate
+(`serve`, `migrate`, `user`, `face`, `photo`, `worker`, `ftp`, `storage`,
+`db`, `openapi`, `fixtures`). Commands that drop data (`fixtures`, `migrate
 down|fresh|refresh|reset`), `worker revoke` and `ftp revoke` need `--yes`, or
 a typed `yes` when run on a terminal.
 

@@ -1,6 +1,6 @@
 //! Garbage collection of per-content data (ADR 0011 decision 6): when the
-//! last entry referencing a hash goes away, its meta, photo, faces, tasks and
-//! thumbnail row go in the same transaction, its thumbnail files after commit
+//! last entry referencing a hash goes away, its meta, photo, audio, video,
+//! faces, tasks and thumbnail row go in the same transaction, its thumbnail files after commit
 //! (only for hashes that had a row: files exist only while one claims them).
 
 use sea_orm::{
@@ -9,10 +9,10 @@ use sea_orm::{
 };
 use uuid::Uuid;
 
-use crate::entity::{entry, meta, photo, storage, thumbnail};
+use crate::entity::{audio, entry, meta, photo, storage, thumbnail, video};
 
-/// Of `hashes`, delete the per-content data (meta, photo, faces with their
-/// embeddings,
+/// Of `hashes`, delete the per-content data (meta, photo, audio, video,
+/// faces with their embeddings,
 /// thumbnail, tasks) of those no entry references any more, in the caller's
 /// transaction (ADR 0011 decision 6). Returns the orphaned hashes that had a
 /// `thumbnail` row, so their files can be removed after commit
@@ -39,6 +39,14 @@ pub(crate) async fn gc_hashes<C: ConnectionTrait>(
         .await?;
     photo::Entity::delete_many()
         .filter(photo::Column::Hash.is_in(orphans.clone()))
+        .exec(db)
+        .await?;
+    audio::Entity::delete_many()
+        .filter(audio::Column::Hash.is_in(orphans.clone()))
+        .exec(db)
+        .await?;
+    video::Entity::delete_many()
+        .filter(video::Column::Hash.is_in(orphans.clone()))
         .exec(db)
         .await?;
     delete_faces(db, &orphans).await?;
@@ -104,7 +112,9 @@ pub(crate) async fn lock_referenced<C: ConnectionTrait>(
 
 /// Re-run the per-content processing of `hash` of the detected
 /// `content_type` (force mode of the per-file hash endpoint): `metadata`,
-/// and `thumbnails` + `analyze` + `faces` for a thumbnailable type. Re-armed under
+/// and the per-type work of `queue::enqueue_thumbnails` (`thumbnails` +
+/// `analyze` + `faces` for an image, `audio_meta` for audio and video, and
+/// cover-art `thumbnails` for audio). Re-armed under
 /// [`lock_referenced`], so a GC
 /// that dropped the last reference meanwhile does not leave a task for gone
 /// content.
