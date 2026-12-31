@@ -1,70 +1,95 @@
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, ref } from 'vue'
-import { ChevronLeft, ChevronRight, MapPin, Tag as TagIcon, X } from '@lucide/vue'
-import type { Photo } from '../../types'
-import { getBasename, thumbSrc } from '../../utils/file'
-import { formatPhotoDate, photoTagTarget } from '../../utils/photo'
-import { storageService } from '../../services/storage'
-import TagDialog from '../TagDialog.vue'
-import { rawUrl } from '../../utils/url'
-import Thumb from '../Thumb.vue'
-import FileIcon from '../FileIcon.vue'
-import PhotoColorDots from './PhotoColorDots.vue'
+import { computed, onMounted, onUnmounted, ref } from "vue";
+import {
+  ChevronLeft,
+  ChevronRight,
+  MapPin,
+  Tag as TagIcon,
+  X,
+} from "@lucide/vue";
+import type { Photo } from "../../types";
+import { getBasename, thumbSrc } from "../../utils/file";
+import { formatPhotoDate, photoTagTarget } from "../../utils/photo";
+import { photoService } from "../../services/photo";
+import { errorMessage } from "../../utils/errors";
+import TagDialog from "../TagDialog.vue";
+import { rawUrl } from "../../utils/url";
+import Thumb from "../Thumb.vue";
+import FileIcon from "../FileIcon.vue";
+import PhotoColorDots from "./PhotoColorDots.vue";
 
 const props = defineProps<{
   /** The photos to step through, in display order. */
-  photos: Photo[]
-}>()
+  photos: Photo[];
+}>();
 
-const photo = defineModel<Photo | null>({ required: true })
+const photo = defineModel<Photo | null>({ required: true });
 
 const index = computed(() => {
-  if (!photo.value) return -1
-  return props.photos.findIndex(p => p.hash === photo.value!.hash)
-})
+  if (!photo.value) return -1;
+  return props.photos.findIndex((p) => p.hash === photo.value!.hash);
+});
 
 const originalUrl = computed(() =>
-  photo.value?.storage_id && photo.value.path ? rawUrl(photo.value.storage_id, photo.value.path) : null,
-)
+  photo.value?.storage_id && photo.value.path
+    ? rawUrl(photo.value.storage_id, photo.value.path)
+    : null,
+);
 
 // Tags are changed at the entry the photo is shown at, when the caller may write there (#112).
-const tagTarget = computed(() => (photo.value ? photoTagTarget(photo.value) : null))
-const tagging = ref<{ storageId: string; path: string; tags: string[] } | null>(null)
+const tagTarget = computed(() =>
+  photo.value ? photoTagTarget(photo.value) : null,
+);
+const tagging = ref<{ storageId: string; path: string; tags: string[] } | null>(
+  null,
+);
 
 const openTags = async () => {
-  const target = tagTarget.value
-  if (!target || !photo.value) return
-  const meta = await storageService.getMetaHex(photo.value.hash)
-  tagging.value = { ...target, tags: meta?.tags ?? [] }
-}
+  const target = tagTarget.value;
+  if (!target || !photo.value) return;
+  try {
+    tagging.value = {
+      ...target,
+      tags: await photoService.tags(photo.value.hash),
+    };
+  } catch (err) {
+    alert("Failed to load tags: " + errorMessage(err));
+  }
+};
 
 const prev = () => {
-  if (index.value > 0) photo.value = props.photos[index.value - 1]
-}
+  if (index.value > 0) photo.value = props.photos[index.value - 1];
+};
 
 const next = () => {
-  if (index.value >= 0 && index.value < props.photos.length - 1) photo.value = props.photos[index.value + 1]
-}
+  if (index.value >= 0 && index.value < props.photos.length - 1)
+    photo.value = props.photos[index.value + 1];
+};
 
 const close = () => {
-  photo.value = null
-}
+  photo.value = null;
+};
 
 const onKeydown = (e: KeyboardEvent) => {
-  if (!photo.value || tagging.value) return
-  if (e.key === 'ArrowLeft') prev()
-  else if (e.key === 'ArrowRight') next()
-  else if (e.key === 'Escape') close()
-}
+  if (!photo.value || tagging.value) return;
+  if (e.key === "ArrowLeft") prev();
+  else if (e.key === "ArrowRight") next();
+  else if (e.key === "Escape") close();
+};
 
-onMounted(() => window.addEventListener('keydown', onKeydown))
-onUnmounted(() => window.removeEventListener('keydown', onKeydown))
+onMounted(() => window.addEventListener("keydown", onKeydown));
+onUnmounted(() => window.removeEventListener("keydown", onKeydown));
 </script>
 
 <template>
   <div v-if="photo" class="lightbox-overlay" @click.self="close">
     <div class="lightbox-top-actions">
-      <button v-if="tagTarget" class="lightbox-close" title="Manage Tags" @click="openTags">
+      <button
+        v-if="tagTarget"
+        class="lightbox-close"
+        title="Manage Tags"
+        @click="openTags"
+      >
         <TagIcon :size="24" />
       </button>
       <button class="lightbox-close" @click="close">
@@ -74,7 +99,11 @@ onUnmounted(() => window.removeEventListener('keydown', onKeydown))
     <button v-if="index > 0" class="lightbox-nav lightbox-prev" @click="prev">
       <ChevronLeft :size="28" />
     </button>
-    <button v-if="index < photos.length - 1" class="lightbox-nav lightbox-next" @click="next">
+    <button
+      v-if="index < photos.length - 1"
+      class="lightbox-nav lightbox-next"
+      @click="next"
+    >
       <ChevronRight :size="28" />
     </button>
     <div class="lightbox-content">
@@ -90,20 +119,28 @@ onUnmounted(() => window.removeEventListener('keydown', onKeydown))
           category="image"
           :alt="photo.hash"
         >
-          <template #fallback><FileIcon category="image" :size="96" class="photo-placeholder" /></template>
+          <template #fallback
+            ><FileIcon category="image" :size="96" class="photo-placeholder"
+          /></template>
         </Thumb>
       </div>
     </div>
     <div class="lightbox-info glass-panel">
-      <p v-if="photo.path" class="lightbox-name">{{ getBasename(photo.path) }}</p>
-      <p v-if="photo.date" class="lightbox-date">{{ formatPhotoDate(photo.date) }}</p>
+      <p v-if="photo.path" class="lightbox-name">
+        {{ getBasename(photo.path) }}
+      </p>
+      <p v-if="photo.date" class="lightbox-date">
+        {{ formatPhotoDate(photo.date) }}
+      </p>
       <p v-if="photo.latitude && photo.longitude" class="lightbox-gps">
         <MapPin :size="12" />
         {{ photo.latitude.toFixed(4) }}, {{ photo.longitude.toFixed(4) }}
       </p>
       <PhotoColorDots v-if="photo.colors.length > 0" :colors="photo.colors" />
       <div v-if="photo.keywords.length > 0" class="lightbox-keywords">
-        <span v-for="kw in photo.keywords" :key="kw" class="keyword-pill">{{ kw }}</span>
+        <span v-for="kw in photo.keywords" :key="kw" class="keyword-pill">{{
+          kw
+        }}</span>
       </div>
     </div>
     <TagDialog
@@ -237,7 +274,7 @@ onUnmounted(() => window.removeEventListener('keydown', onKeydown))
   align-items: center;
   gap: 4px;
   color: var(--accent-color);
-  font-family: 'JetBrains Mono', monospace;
+  font-family: "JetBrains Mono", monospace;
   font-size: 0.75rem;
 }
 
