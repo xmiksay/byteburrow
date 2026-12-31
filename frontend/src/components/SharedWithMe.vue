@@ -277,7 +277,7 @@ onMounted(() => {
       v-if="selectedMediaFile && selectedShare"
       :storage="shareStorage"
       :entry="selectedMediaFile"
-      :can-write="rowActions.includes('tags')"
+      :can-write="canWrite"
       @close="selectedMediaFile = null"
     />
 
