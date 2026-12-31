@@ -133,7 +133,8 @@ FTP, worker content).
    keeps it unless a new one is given. The backend of a storage cannot be
    changed after creation, and the bucket and prefix of an S3 storage
    cannot change while it has entries (409): the rows name keys there and
-   no scan rebuilds them. The endpoint and credentials may change — only
+   no scan rebuilds them. *Amended (#133): checked under the storage
+   row's lock, see the amendment 2026-12-31.* The endpoint and credentials may change — only
    to reach the same data (another address of the same server, a rotated
    key).
 9. **Credentials at rest**: `storage.s3_secret_access_key` holds
@@ -173,7 +174,8 @@ FTP, worker content).
   startup (`s3/recover.rs`, in the background): each set-aside object whose
   path still has a file row with the object's hash is copied back under
   the path's lock (its ancestors' markers rewritten; markers of empty
-  directories are not restored — reads use the rows); any other object —
+  directories are not restored — reads use the rows. *Amended (#133):
+  they are, see the amendment 2026-12-31*); any other object —
   the move committed after all, or the path was written again — is kept
   and logged, for the admin to delete (docs/s3-storage.md). One window is
   worse: a `put` that **replaces** an existing file completes the upload
@@ -407,3 +409,76 @@ Consequences:
   succeed. x86_64: static-pie, 28.3 MB stripped; armv7: ELF 32-bit ARM
   EABI5, statically linked, 22.9 MB stripped (25 MB with `object_store`).
   RSS on the Omnia is still part of the manual checklist.
+
+## Amendment 2026-12-31: recovery robustness and the storage-row lock (#133)
+
+Follow-ups from the review of #97.
+
+1. **Startup recovery** (`s3/recover.rs`): a set-aside object is compared
+   with its path's file row by **size** first and hashed **before** the
+   transaction (the row is checked again under the path's lock), so no
+   transaction stays open while up to 5 TiB are downloaded, and a kept
+   object of another size is never hashed again at the next start. An
+   object that fails (transient S3 or DB error) is **logged and skipped**;
+   the others are restored and the next start retries it — one failure no
+   longer stops a whole storage (a root that cannot be listed is skipped
+   the same way).
+2. **Markers of empty directories** are restored without a manifest — the
+   DB is the source of truth. Before restoring a set-aside root, recovery
+   finds the replaced destination directory: from the deepest directory
+   holding every set-aside object it walks up while the directory has no
+   marker (`HEAD <key>/`; the set-aside deleted every marker of the
+   destination, never its parent's). After a restore it writes the marker
+   of that directory and of every directory row below it, in one
+   transaction holding those rows `FOR SHARE` (parents first, the order
+   `delete_subtree` locks in), so a concurrent remove waits and its
+   cleanup sees no row. A destination that held only empty directories
+   left no object to find it by; its markers stay missing (listings read
+   the rows). The test fake answers a `HEAD` of a marker like AWS (an
+   empty object; `s3s-fs` keeps markers as directories).
+3. **Storage-row lock** (`src/storage/lock.rs`). `ensure_location_kept` ran
+   outside the update's transaction, so a write could land between the
+   check and the location change (a race older than #97). Now the update
+   (`PUT /api/storage/{id}`) locks the storage row `FOR UPDATE` in its
+   transaction and runs the check there (it also runs once early, before
+   the connection check, as a cheap refusal). Every write transaction of
+   the `Storage` write path — put, put_new, mkdir, rename, copy, remove, the
+   reconcile/scan writes (`reconcile_path`, `forget`, `reconcile_rename`),
+   the re-hash, the set-aside recovery, and so the Nextcloud chunk assembly
+   and FTP, which write through `put` — begins with `Storage::begin_write`:
+   `SELECT … FROM storage WHERE id = $1 FOR KEY SHARE`. **`FOR KEY SHARE`,
+   not `FOR SHARE`**: key-share locks never conflict with each other (nor
+   with the key-share lock the `entry → storage` foreign key takes, nor
+   with a plain `UPDATE` that leaves the key alone), so concurrent writes
+   never wait for each other on the row; only `FOR UPDATE` conflicts with
+   them. The lock also returns the row's location (local `path`, S3
+   bucket + prefix): a write whose `Storage` handle was opened before a
+   location change committed is refused (`io::ErrorKind::Other`, "the
+   storage's location changed during the write") instead of writing rows
+   that name the old location — this closes the window where an S3 put
+   staged its parts before its transaction began; its staged upload is
+   aborted. A deleted storage is `NotFound`. The post-commit cleanup of
+   removed objects takes no row lock: it deletes keys at the location the
+   rows it removed named.
+   **Lock order**: the storage row first, before any advisory path lock
+   (seed 1) or `entry` row lock; the update takes the row, then only the
+   bucket's advisory lock (seed 2), which writers never take — no cycle.
+   The update now waits for every write in flight (also an edit of only
+   the name), and writes wait for an update; updates are short and rare.
+4. **Lock tests** prove a wait by polling `pg_blocking_pids` until the
+   call blocks on the test's lock holder (`tests/integration/common/locks.rs`),
+   never by sleep + `!is_finished()`, which passes without a lock too.
+5. **Chunked-upload lookups** (`web/nextcloud/chunk_store.rs`): the
+   storages a user's upload directories may live on are filtered in SQL
+   (`id IN (…)` from `ContentAccess`), loaded once per request and passed
+   to `find` and `pending_others` — `MKCOL` loaded `ContentAccess` twice.
+
+Validated by: `tests/integration/s3_location_lock_integration.rs` (a
+location change waits for a write in flight and then refuses — the file is
+there; a write waits for a location change in flight and is then refused,
+no row, no object, its staged upload aborted; writes never wait for each
+other on the row), `s3_overwrite_integration.rs::startup_recovery_rewrites_markers_and_skips_a_failing_object`
+(markers rewritten, a failing object skipped and retried at the next
+start), the lock-wait tests of `s3_overwrite_integration.rs` and
+`s3_admin_integration.rs` on `pg_blocking_pids`, and the unit tests in
+`storage/lock.rs` and `s3/recover.rs`.

@@ -83,8 +83,17 @@ check ignores the endpoint, so it also catches two names of one server.
 At every start `serve` looks for leftover
 `<prefix>/.byteburrow-upload-ow-{uuid}/` prefixes in each S3 storage. An
 object there whose path (the part after the `ow-…/`) still has a file
-entry with the same SHA-256 is copied back to `<prefix>/<path>` and
-removed from the temp prefix (log: *Restored S3 objects set aside …*).
+entry of the same size and SHA-256 is copied back to `<prefix>/<path>` and
+removed from the temp prefix (log: *Restored S3 objects set aside …*);
+the size is compared first, so a kept object of another size is never
+downloaded again. After a restore the directory markers of the replaced
+folder and of every folder entry below it are written again (the entries
+are the truth; log: *Rewrote the directory markers …*) — a replaced folder
+that held only empty folders left no object to find it by, so its markers
+stay missing (harmless: listings read the entries). An object that cannot
+be restored now (a transient S3 or database error) is logged (*Restoring a
+set-aside S3 object failed …*, with its key) and skipped; the other
+objects are restored, and the next start tries it again.
 Objects no entry claims — the move committed before the crash, or the
 file was written again since — stay and are logged (*Set-aside S3
 objects no entry claims are kept …*, with the storage id and the
@@ -163,7 +172,10 @@ Rotating `BYTEBURROW__SECRET_KEY` makes it unreadable — re-enter it.
 
 Once the storage has files its **bucket and prefix are fixed** (an edit is
 refused with 409): the database names the keys, and nothing rescans a
-bucket. Change the endpoint or the credentials only to reach the same data
+bucket. The check runs with the storage row locked, so an edit waits for
+uploads, moves and deletions in flight, and a write that starts during the
+edit waits for it and is then refused if the location changed (the client
+retries; #133). Change the endpoint or the credentials only to reach the same data
 — another address of the same server, a rotated key.
 
 **Large moves and the DB pool**: moving or copying a folder copies each
