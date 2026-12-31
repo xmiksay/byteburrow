@@ -85,18 +85,18 @@ pub async fn require_storage_access(
     Err(forbidden("Access denied to this storage"))
 }
 
-/// The storages the caller can access — the same rule as
-/// [`require_storage_access`] for every storage at once: `None` for an
-/// admin (all of them), else the ids, in one query whatever the number of
-/// storages (the share branch is a `SELECT DISTINCT entry.storage_id` over
-/// the received shares joined to their entries).
-pub async fn accessible_storage_ids(
+/// The storages the caller can access, as a filter on `storage` — the same
+/// rule as [`require_storage_access`] for every storage at once: `None` for
+/// an admin (all of them), else owned / default-group storages or one in
+/// the `SELECT DISTINCT entry.storage_id` over the received shares joined
+/// to their entries. Lets a listing filter, count and paginate in SQL.
+pub async fn accessible_storages(
     auth: &Auth,
     db: &DatabaseConnection,
-) -> Result<Option<Vec<Uuid>>, ApiError> {
+) -> Result<Option<sea_orm::sea_query::Condition>, ApiError> {
     use crate::entity::{entry, storage};
     use sea_orm::sea_query::Condition;
-    use sea_orm::{ColumnTrait, EntityTrait, QueryFilter, QuerySelect, QueryTrait};
+    use sea_orm::{ColumnTrait, QuerySelect, QueryTrait};
 
     if auth.user.admin {
         return Ok(None);
@@ -108,14 +108,30 @@ pub async fn accessible_storage_ids(
         .column(entry::Column::StorageId)
         .distinct()
         .into_query();
+    Ok(Some(
+        Condition::any()
+            .add(access::whole_storages(user_id, &groups))
+            .add(storage::Column::Id.in_subquery(shared)),
+    ))
+}
+
+/// The ids of the storages the caller can access ([`accessible_storages`]):
+/// `None` for an admin (all of them), else the ids, in one query whatever
+/// the number of storages.
+pub async fn accessible_storage_ids(
+    auth: &Auth,
+    db: &DatabaseConnection,
+) -> Result<Option<Vec<Uuid>>, ApiError> {
+    use crate::entity::storage;
+    use sea_orm::{EntityTrait, QueryFilter, QuerySelect};
+
+    let Some(condition) = accessible_storages(auth, db).await? else {
+        return Ok(None);
+    };
     let ids = storage::Entity::find()
         .select_only()
         .column(storage::Column::Id)
-        .filter(
-            Condition::any()
-                .add(access::whole_storages(user_id, &groups))
-                .add(storage::Column::Id.in_subquery(shared)),
-        )
+        .filter(condition)
         .into_tuple()
         .all(db)
         .await?;

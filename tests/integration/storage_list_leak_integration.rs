@@ -311,6 +311,28 @@ fn list_storages_is_paginated_and_caps_per_page() {
         );
         assert!(body["total_pages"].as_u64().unwrap() >= 3);
 
+        // Paging in SQL: consecutive pages hold distinct storages, in id
+        // order, and every one shows up exactly once.
+        let total = body["total"].as_u64().unwrap();
+        let mut ids = Vec::new();
+        for page in 1..=total + 1 {
+            let req = Request::builder()
+                .uri(format!("/?page={page}&per_page=1"))
+                .header("Authorization", format!("Bearer {token}"))
+                .body(Body::empty())
+                .unwrap();
+            let body = body_json(app.clone().oneshot(req).await.unwrap()).await;
+            assert_eq!(body["total"].as_u64(), Some(total));
+            for item in body["items"].as_array().expect("items array") {
+                ids.push(item["id"].as_str().expect("id").to_string());
+            }
+        }
+        assert_eq!(ids.len() as u64, total, "the page past the end is empty");
+        let mut sorted = ids.clone();
+        sorted.sort();
+        sorted.dedup();
+        assert_eq!(sorted, ids, "pages are distinct and in id order");
+
         // An oversized per_page is clamped to the server's hard cap (200).
         let req = Request::builder()
             .uri("/?per_page=99999")
