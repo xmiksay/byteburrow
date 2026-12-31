@@ -21,6 +21,7 @@ use tokio::fs;
 use tokio::io::AsyncWriteExt;
 
 use super::Storage;
+use super::expected::{Expected, changed};
 use super::gc::{gc_hashes, remove_thumbnails};
 use super::rows::{NewRow, find_row, lock_path_row, norm, parent_of};
 use super::temp::{TempGuard, is_temp_name, rename_noreplace, temp_path};
@@ -288,13 +289,23 @@ impl Storage {
     /// [`io::ErrorKind::NotFound`].
     pub async fn remove(&self, db: &DatabaseConnection, path: &str) -> Result<(), WriteError> {
         let path = path.to_string();
-        self.detached(db, |s, db| async move { s.remove_now(&db, &path).await })
-            .await
+        self.detached(
+            db,
+            |s, db| async move { s.remove_now(&db, &path, None).await },
+        )
+        .await
     }
 
-    async fn remove_now(&self, db: &DatabaseConnection, path: &str) -> Result<(), WriteError> {
+    /// [`Self::remove`]; with `expected` only while the path still holds
+    /// that file ([`Self::remove_expected`]).
+    pub(super) async fn remove_now(
+        &self,
+        db: &DatabaseConnection,
+        path: &str,
+        expected: Option<&Expected>,
+    ) -> Result<(), WriteError> {
         if self.is_s3() {
-            return self.s3_remove(db, path).await;
+            return self.s3_remove(db, path, expected).await;
         }
         let rel = norm(path);
         if rel.is_empty() {
@@ -315,12 +326,19 @@ impl Storage {
         let on_disk =
             parent_exists && not_found_as_none(fs::symlink_metadata(&full).await)?.is_some();
         if !on_disk {
+            if expected.is_some() {
+                return Err(changed());
+            }
             if find_row(db, self.model.id, rel).await?.is_none() {
                 return Err(io::Error::from(io::ErrorKind::NotFound).into());
             }
             return self.forget(db, rel).await;
         }
         let txn = self.begin_write(db).await?;
+        if let Some(expected) = expected {
+            let row = lock_path_row(&txn, self.model.id, rel).await?;
+            self.check_expected(row.as_ref(), rel, expected).await?;
+        }
         let hashes = self.delete_rows(&txn, rel).await?;
         let orphans = gc_hashes(&txn, hashes).await?;
         remove_fs(&full).await?;

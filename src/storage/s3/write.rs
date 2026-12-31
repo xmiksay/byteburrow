@@ -18,7 +18,7 @@ use crate::job::queue;
 use crate::storage::gc::{gc_hashes, remove_thumbnails};
 use crate::storage::rows::{NewRow, find_row, lock_path_row, norm, parent_of};
 use crate::storage::write::{WriteError, already_exists, invalid};
-use crate::storage::{Storage, detect, is_temp_name};
+use crate::storage::{Expected, Storage, detect, is_temp_name};
 
 /// Paths cleaned up per transaction (each holds one advisory lock).
 const CLEANUP_BATCH: usize = 256;
@@ -185,6 +185,7 @@ impl Storage {
         &self,
         db: &DatabaseConnection,
         path: &str,
+        expected: Option<&Expected>,
     ) -> Result<(), WriteError> {
         let rel = norm(path);
         if rel.is_empty() {
@@ -194,6 +195,10 @@ impl Storage {
             return Err(io::Error::from(io::ErrorKind::NotFound).into());
         }
         let txn = self.begin_write(db).await?;
+        if let Some(expected) = expected {
+            let row = lock_path_row(&txn, self.model.id, rel).await?;
+            self.check_expected(row.as_ref(), rel, expected).await?;
+        }
         let deleted = self.delete_subtree(&txn, rel).await?;
         if deleted.is_empty() {
             return Err(io::Error::from(io::ErrorKind::NotFound).into());

@@ -345,3 +345,57 @@ fn storage_dlna_flag_and_switch_parse() {
     ));
     assert!(parse(&["storage", "dlna", "media", "maybe"]).is_err());
 }
+
+/// The default log filter keeps libunftp's records (through `ftp::log`)
+/// but never the raw FTP username (#129): the `username` key is dropped,
+/// and libunftp's spans — whose fields carry the session, username
+/// included — stay off.
+#[test]
+fn the_default_log_filter_keeps_libunftp_records_without_the_username() {
+    use std::io::{self, Write};
+    use std::sync::{Arc, Mutex};
+    use tracing_subscriber::layer::SubscriberExt;
+
+    #[derive(Clone, Default)]
+    struct Buf(Arc<Mutex<Vec<u8>>>);
+    impl Write for Buf {
+        fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+            self.0.lock().expect("buffer").extend_from_slice(bytes);
+            Ok(bytes.len())
+        }
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    let buf = Buf::default();
+    let writer = buf.clone();
+    let filter = tracing_subscriber::EnvFilter::try_new(super::serve::DEFAULT_LOG_FILTER)
+        .expect("a valid filter");
+    let fmt = tracing_subscriber::fmt::layer()
+        .with_ansi(false)
+        .with_writer(move || writer.clone());
+    let subscriber = tracing_subscriber::registry().with(filter).with(fmt);
+    tracing::subscriber::with_default(subscriber, || {
+        let logger = slog::Logger::root(
+            crate::ftp::log::TracingDrain,
+            slog::o!("username" => "hunter2"),
+        );
+        let span = tracing::info_span!(
+            target: "libunftp::server::controlchan::commands::stor",
+            "handle",
+            session = "Session { username: Some(\"hunter2\") }"
+        );
+        let _entered = span.enter();
+        slog::info!(logger, "STOR: stored a file");
+        slog::debug!(logger, "Control channel reply");
+    });
+    let out = String::from_utf8(buf.0.lock().expect("buffer").clone()).expect("utf-8");
+    assert!(out.contains("STOR: stored a file"), "{out}");
+    assert!(out.contains(crate::ftp::log::TARGET), "{out}");
+    assert!(!out.contains("hunter2"), "{out}");
+    assert!(
+        !out.contains("Control channel reply"),
+        "debug is off: {out}"
+    );
+}

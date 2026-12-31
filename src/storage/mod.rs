@@ -12,6 +12,7 @@ use uuid::Uuid;
 
 mod content_type;
 mod copy;
+mod expected;
 mod gc;
 mod hash;
 mod listing;
@@ -28,6 +29,7 @@ mod write;
 mod write_error;
 pub use content_type::detect;
 pub(crate) use content_type::{SNIFF_LEN, display_type, same_extension};
+pub use expected::Expected;
 pub use gc::purge_storage;
 pub use lock::{StorageMoved, is_storage_moved};
 pub use read::{ByteStream, ObjectStat, etag};

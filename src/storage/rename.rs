@@ -7,6 +7,7 @@ use sea_orm::{ColumnTrait, DatabaseConnection, EntityTrait, QueryFilter};
 use tokio::fs;
 
 use super::Storage;
+use super::expected::{Expected, gone_is_changed};
 use super::gc::{gc_hashes, remove_thumbnails};
 use super::rows::{lock_path_row, norm, parent_of};
 use super::temp::{is_temp_name, rename_noreplace};
@@ -30,34 +31,41 @@ impl Storage {
     ) -> Result<(), WriteError> {
         let (from, to) = (from.to_string(), to.to_string());
         self.detached(db, move |s, db| async move {
-            s.rename_now(&db, &from, &to, overwrite).await
+            s.rename_now(&db, &from, &to, overwrite, None).await
         })
         .await
     }
 
-    async fn rename_now(
+    /// [`Self::rename`]; with `expected` only while `from` still holds
+    /// that file ([`Self::rename_expected`]).
+    pub(super) async fn rename_now(
         &self,
         db: &DatabaseConnection,
         from: &str,
         to: &str,
         overwrite: bool,
+        expected: Option<&Expected>,
     ) -> Result<(), WriteError> {
         if self.is_s3() {
-            return self.s3_rename(db, from, to, overwrite).await;
+            return self.s3_rename(db, from, to, overwrite, expected).await;
         }
         let (from, to) = (norm(from), norm(to));
         check_pair(from, to)?;
         if from == to {
             return Ok(());
         }
-        let (_, src_stat) = self.resolve_entry(from).await?;
-        let src_full = self.resolve_safe_path_lexical(from).await?;
+        let gone = |e: io::Error| gone_is_changed(e.into(), expected);
+        let (_, src_stat) = self.resolve_entry(from).await.map_err(gone)?;
+        let src_full = self.resolve_safe_path_lexical(from).await.map_err(gone)?;
         let dst_full = self.prepare_destination(to).await?;
         self.destination_stat(to, overwrite).await?; // fail early
 
         let txn = self.begin_write(db).await?;
         let parent_id = self.ensure_ancestors(&txn, to).await?;
         let row = self.lock_pair(&txn, from, to).await?;
+        if let Some(expected) = expected {
+            self.check_expected(row.as_ref(), from, expected).await?;
+        }
         let row_missing = row.is_none();
         // Re-checked under the destination lock: a put/mkdir/copy creating
         // `to` meanwhile is not silently replaced.

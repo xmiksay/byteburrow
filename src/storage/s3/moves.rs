@@ -17,13 +17,14 @@ use super::upload::copy;
 use super::write::{check_segments, now};
 use crate::entity::entry::{self, EntryType};
 use crate::job::queue;
+use crate::storage::expected::gone_is_changed;
 use crate::storage::gc::{gc_hashes, remove_thumbnails};
 use crate::storage::rename::check_pair;
 use crate::storage::rows::{
     Deleted, NewRow, descendants_pattern, find_row, lock_path, lock_path_row, norm, parent_of,
 };
 use crate::storage::write::{WriteError, already_exists};
-use crate::storage::{SNIFF_LEN, Storage, detect, same_extension};
+use crate::storage::{Expected, SNIFF_LEN, Storage, detect, same_extension};
 use sea_orm::FromQueryResult;
 
 /// Where `path` (`from` or below it) lands under `to`.
@@ -38,6 +39,7 @@ impl Storage {
         from: &str,
         to: &str,
         overwrite: bool,
+        expected: Option<&Expected>,
     ) -> Result<(), WriteError> {
         let (from, to) = (norm(from), norm(to));
         check_pair(from, to)?;
@@ -46,11 +48,16 @@ impl Storage {
         if from == to {
             return Ok(());
         }
-        self.s3_precheck_pair(db, from, to, overwrite).await?;
+        self.s3_precheck_pair(db, from, to, overwrite)
+            .await
+            .map_err(|e| gone_is_changed(e, expected))?;
         let txn = self.begin_write(db).await?;
         let parent_id = self.ensure_ancestors(&txn, to).await?;
         self.s3_require_dirs(&txn, to).await?;
         let row = self.lock_pair(&txn, from, to).await?;
+        if let Some(expected) = expected {
+            self.check_expected(row.as_ref(), from, expected).await?;
+        }
         let row = row.ok_or_else(|| WriteError::Io(io::ErrorKind::NotFound.into()))?;
         let dest = self.s3_take_destination(&txn, to, overwrite).await?;
         let stale: Vec<Vec<u8>> = dest.iter().filter_map(|d| d.hash.clone()).collect();

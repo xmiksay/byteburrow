@@ -22,7 +22,7 @@ anything above it.
 | `MKD` | yes, below the folder (`550` if the name exists) |
 | `CWD`, `PWD`, `LIST`, `NLST`, `MLSD`, `SIZE`, `MDTM` | yes, inside the folder |
 | `APPE` | only as a plain upload of a **new** name (like `STOR`); appending to an existing file gives `550` |
-| `DELE`, `RNFR`/`RNTO` | only on files **this FTP session** uploaded and nobody replaced since (a printer's retry or rename-after-upload). Anything else gives `550`, and so does `RNTO` onto an existing name — also one created outside ByteBurrow in the meantime (the move is atomic, never replacing). |
+| `DELE`, `RNFR`/`RNTO` | only on files **this FTP session** uploaded and nobody replaced since (a printer's retry or rename-after-upload). Anything else gives `550`, and so does `RNTO` onto an existing name — also one created outside ByteBurrow in the meantime (the move is atomic, never replacing). A file replaced while the `DELE`/`RNTO` runs is never removed or moved: the check and the action happen under one lock. |
 | `RETR` (download), `SITE MD5`, `RMD`, `REST`+`STOR` (resume) | no (`550`) |
 | `..` above the folder, a path through a symlink | no (`550`). Symlinks are not listed. |
 | Active mode (`PORT`/`EPRT`) | no. Passive mode only (`PASV`/`EPSV`). |
@@ -41,6 +41,21 @@ anything above it.
   begins with its first failure; the block ends when that window runs out
   (more attempts while blocked do not extend it). Log lines name the
   attempted drop only when it exists, never the raw username.
+- **One session per drop.** A drop has at most one logged-in FTP session
+  at a time. A second login with the same drop while the first session is
+  open is refused with `530` — for now; `421` comes with our own FTP server
+  (#142) — and the connection stays open but not logged in. The refusal
+  does not count as a failed login. The slot is
+  free again as soon as the first session ends: `QUIT`, a closed or reset
+  connection, or the 5-minute idle timeout. A printer that left a dead
+  connection behind can therefore log in again after at most 5 minutes —
+  or 10 when it died in the middle of an upload: an upload that receives
+  nothing for 5 minutes of waiting fails (nothing of it is kept), and the session
+  then times out 5 minutes later.
+- **At most 8 connections.** The server serves at most 8 control
+  connections at once, logged in or not. One more is answered
+  `421 Too many connections` and closed. Refused connections are logged
+  at most once a minute, with their number.
 - **Access is checked continuously.** The drop's owner must be able to
   write the folder, as owner, admin, default-group member or recipient of a
   writable share. This is checked when the drop is created, at every login
@@ -66,7 +81,8 @@ BYTEBURROW__FTP_PASSIVE_PORTS=50000-50009
 `serve` binds the control port at startup. A port that is taken or not
 allowed is a startup error that names `BYTEBURROW__FTP_ADDR`. A file is
 limited by `BYTEBURROW__MAX_UPLOAD_BYTES` (`552` when it is over the limit).
-An idle connection is closed after 5 minutes.
+An idle connection is closed after 5 minutes, and an upload that
+receives no data for 5 minutes fails.
 
 ### Firewall (Turris Omnia / OpenWrt)
 
@@ -136,11 +152,19 @@ leaves nothing behind.
 
 ### Troubleshooting
 
-The FTP server library logs under the target `libunftp`, at `info` by
-default (transfer errors, data-connection problems). For passive-mode or
-data-channel trouble, raise it:
-`RUST_LOG=byteburrow=debug,tower_http=debug,sea_orm=info,sqlx=warn,libunftp=debug`.
+The FTP server library (libunftp) logs under the target
+`byteburrow::ftp::libunftp`, at `info` by default (transfer errors,
+data-connection problems). For passive-mode or data-channel trouble, raise
+it:
+`RUST_LOG=byteburrow=debug,tower_http=debug,sea_orm=info,sqlx=warn,libunftp=off,byteburrow::ftp::libunftp=debug`.
 `RUST_LOG` replaces the whole default filter, so keep the other targets.
+
+The raw FTP username never appears in the log: a printer or a person may
+type a password into the user field. ByteBurrow logs a login with the
+drop's name only when such a drop exists. Of libunftp's own records, those
+of its `PASS` handler, its `username` key and its debug record of the
+`USER` command are dropped. Keep `libunftp=off`: libunftp's tracing spans
+carry the session, username included, in their fields.
 
 ## Manual test checklist (validates ADR 0018)
 
@@ -175,7 +199,10 @@ printer:
    `lftp`, uploads a file of a few hundred MB. The server's RSS stays flat,
    because the upload is streamed in 64 KiB chunks. Note the numbers in the
    PR or issue.
-9. **Rate limit:** from a laptop, log in with a wrong password 10 times
+9. **Session limit:** while the printer (or `lftp`) is logged in, log in
+   with the same drop from a laptop: refused (`530`). After `quit` on the
+   first, the laptop logs in.
+10. **Rate limit:** from a laptop, log in with a wrong password 10 times
    within a minute (using another name, not the printer's drop). The next
    login from the laptop is refused for a minute, even with the right
    password. The printer, on another IP, keeps working.
