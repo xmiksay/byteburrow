@@ -1,9 +1,11 @@
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted } from 'vue'
-import { ChevronLeft, ChevronRight, MapPin, X } from '@lucide/vue'
+import { computed, onMounted, onUnmounted, ref } from 'vue'
+import { ChevronLeft, ChevronRight, MapPin, Tag as TagIcon, X } from '@lucide/vue'
 import type { Photo } from '../../types'
 import { getBasename, thumbSrc } from '../../utils/file'
-import { formatPhotoDate } from '../../utils/photo'
+import { formatPhotoDate, photoTagTarget } from '../../utils/photo'
+import { storageService } from '../../services/storage'
+import TagDialog from '../TagDialog.vue'
 import { rawUrl } from '../../utils/url'
 import Thumb from '../Thumb.vue'
 import FileIcon from '../FileIcon.vue'
@@ -25,6 +27,17 @@ const originalUrl = computed(() =>
   photo.value?.storage_id && photo.value.path ? rawUrl(photo.value.storage_id, photo.value.path) : null,
 )
 
+// Tags are changed at the entry the photo is shown at, when the caller may write there (#112).
+const tagTarget = computed(() => (photo.value ? photoTagTarget(photo.value) : null))
+const tagging = ref<{ storageId: string; path: string; tags: string[] } | null>(null)
+
+const openTags = async () => {
+  const target = tagTarget.value
+  if (!target || !photo.value) return
+  const meta = await storageService.getMetaHex(photo.value.hash)
+  tagging.value = { ...target, tags: meta?.tags ?? [] }
+}
+
 const prev = () => {
   if (index.value > 0) photo.value = props.photos[index.value - 1]
 }
@@ -38,7 +51,7 @@ const close = () => {
 }
 
 const onKeydown = (e: KeyboardEvent) => {
-  if (!photo.value) return
+  if (!photo.value || tagging.value) return
   if (e.key === 'ArrowLeft') prev()
   else if (e.key === 'ArrowRight') next()
   else if (e.key === 'Escape') close()
@@ -51,6 +64,9 @@ onUnmounted(() => window.removeEventListener('keydown', onKeydown))
 <template>
   <div v-if="photo" class="lightbox-overlay" @click.self="close">
     <div class="lightbox-top-actions">
+      <button v-if="tagTarget" class="lightbox-close" title="Manage Tags" @click="openTags">
+        <TagIcon :size="24" />
+      </button>
       <button class="lightbox-close" @click="close">
         <X :size="24" />
       </button>
@@ -90,6 +106,12 @@ onUnmounted(() => window.removeEventListener('keydown', onKeydown))
         <span v-for="kw in photo.keywords" :key="kw" class="keyword-pill">{{ kw }}</span>
       </div>
     </div>
+    <TagDialog
+      v-if="tagging"
+      :storage="{ id: tagging.storageId }"
+      :entry="{ path: tagging.path, tags: tagging.tags }"
+      @close="tagging = null"
+    />
   </div>
 </template>
 

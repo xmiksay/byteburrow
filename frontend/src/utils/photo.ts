@@ -56,3 +56,11 @@ export const dateInputValue = (year: number | null, month: number | null, day: n
   if (day === null) return `${y}-${m}-01`
   return `${y}-${m}-${String(day).padStart(2, '0')}`
 }
+
+/**
+ * Where the caller can change a photo's tags: the entry it is shown at, when the server says they
+ * may write there (`can_write`, #112 — admins, whole-storage users and writable-share recipients);
+ * `null` otherwise, or for a photo no entry is shown for.
+ */
+export const photoTagTarget = (photo: Photo): { storageId: string; path: string } | null =>
+  photo.can_write && photo.storage_id && photo.path ? { storageId: photo.storage_id, path: photo.path } : null

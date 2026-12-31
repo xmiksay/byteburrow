@@ -16,6 +16,8 @@ const { user } = useAuth()
 const props = defineProps<{
   storage: Storage
   entry: DirectoryEntry
+  /** The caller may change the entry's tags (a writable share, #112); admins always may. */
+  canWrite?: boolean
 }>()
 
 const emit = defineEmits(['close'])
@@ -47,7 +49,7 @@ onMounted(fetchTags)
         v-model:fullscreen="isFullscreen"
         :entry="entry"
         :tag-name="getTagName"
-        :is-admin="!!user?.admin"
+        :can-tag="!!user?.admin || canWrite"
         :can-fullscreen="isVideo || isImg"
         @tags="showTagsModal = true"
         @close="emit('close')"
