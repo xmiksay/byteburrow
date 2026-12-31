@@ -1,9 +1,10 @@
 //! FTP connection limits (#129, ADR 0018 amendment): one logged-in session
-//! per drop, its slot given back however the session ends, and at most
-//! `MAX_CONNECTIONS` control connections, logged in or not.
+//! per drop (a second login is `530` until our own FTP server, #142), its
+//! slot given back however the session ends, and at most `MAX_CONNECTIONS`
+//! control connections, logged in or not.
 
 use crate::common::ftp::{
-    MAX_FAILURES, code, login, login_eventually, make_drop, start, start_idle,
+    MAX_FAILURES, code, login, login_eventually, make_drop, start, start_idle, start_with,
 };
 use crate::common::{make_storage, make_user, runtime, test_db};
 use byteburrow::ftp::MAX_CONNECTIONS;
@@ -21,15 +22,22 @@ fn a_drop_has_one_session_and_gets_it_back_when_the_session_ends() {
         let (stor, root) = make_storage(db, &owner).await;
         let (user, pass) = make_drop(db, &owner, &stor, "").await;
         let (other, other_pass) = make_drop(db, &owner, &stor, "").await;
-        let addr = start(db).await;
+        let limiter: &'static RateLimiter = Box::leak(Box::new(RateLimiter::new(
+            MAX_FAILURES,
+            Duration::from_secs(60),
+        )));
+        let addr = start_with(db, limiter, u64::MAX).await;
 
         let mut first = login(addr, &user, &pass).await.expect("first session");
         // More refusals than the limiter allows failures: a refused second
-        // session is no failed login.
+        // session is no failed login, neither of the drop nor of the IP.
         for _ in 0..=MAX_FAILURES {
-            assert_eq!(code(login(addr, &user, &pass).await), 421, "second");
+            assert_eq!(code(login(addr, &user, &pass).await), 530, "second");
         }
-        second_login_refused_and_closed(addr, &user, &pass).await;
+        second_login_refused(addr, &user, &pass).await;
+        for bucket in [format!("ftp:{user}"), "ip:127.0.0.1".to_owned()] {
+            assert!(!limiter.is_limited(&bucket), "{bucket} counted a refusal");
+        }
         let mut other_session = login(addr, &other, &other_pass)
             .await
             .expect("another drop is independent");
@@ -104,9 +112,9 @@ async fn connect(addr: SocketAddr) -> BufReader<TcpStream> {
     BufReader::new(TcpStream::connect(addr).await.expect("connect"))
 }
 
-/// A second session's `PASS` gets `421`, then the server closes the
-/// connection.
-async fn second_login_refused_and_closed(addr: SocketAddr, user: &str, pass: &str) {
+/// A second session's `PASS` gets `530` and the connection stays, not
+/// logged in (libunftp cannot answer `421`; #142).
+async fn second_login_refused(addr: SocketAddr, user: &str, pass: &str) {
     let mut conn = connect(addr).await;
     assert!(greeting(&mut conn).await.starts_with("220"));
     let login = format!("USER {user}\r\nPASS {pass}\r\n");
@@ -116,10 +124,10 @@ async fn second_login_refused_and_closed(addr: SocketAddr, user: &str, pass: &st
         .expect("send");
     assert!(greeting(&mut conn).await.starts_with("331"), "USER");
     let reply = greeting(&mut conn).await;
-    assert!(reply.starts_with("421 "), "{reply:?}");
-    let mut rest = String::new();
-    conn.read_to_string(&mut rest).await.expect("closed");
-    assert_eq!(rest, "", "nothing after 421");
+    assert!(reply.starts_with("530 "), "{reply:?}");
+    conn.get_mut().write_all(b"PWD\r\n").await.expect("send");
+    let reply = greeting(&mut conn).await;
+    assert!(reply.starts_with("530 "), "not logged in: {reply:?}");
 }
 
 /// Log in over a raw control connection (once the drop's previous session

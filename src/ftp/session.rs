@@ -8,7 +8,6 @@ use std::fmt;
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use async_trait::async_trait;
-use libunftp::auth::LoginRefused;
 use sea_orm::DatabaseConnection;
 use unftp_core::auth::{
     AuthenticationError, Authenticator, Credentials, Principal, UserDetail, UserDetailError,
@@ -196,15 +195,13 @@ impl UserDetailProvider for DropAuth {
             .username
             .parse()
             .map_err(|_| UserDetailError::Generic("not an FTP drop id".into()))?;
-        // A valid credential: never counted as a failed login. The patched
-        // libunftp (vendor/libunftp) answers a `LoginRefused` with 421 and
-        // closes the connection.
+        // A valid credential: never counted as a failed login (our limiter
+        // counts only in `authenticate`; libunftp's own failed-login policy
+        // is off). libunftp answers it 530 and keeps the connection
+        // unauthenticated; 421 needs our own FTP server (#142).
         let slot = self.active.claim(drop_id).ok_or_else(|| {
             tracing::warn!(%drop_id, "FTP login refused: the drop already has a session");
-            UserDetailError::with_source(
-                "session limit",
-                LoginRefused("The FTP drop already has a session".into()),
-            )
+            UserDetailError::Generic("the FTP drop already has a session".into())
         })?;
         tracing::info!(%drop_id, "FTP drop logged in");
         Ok(DropSession::new(slot))
