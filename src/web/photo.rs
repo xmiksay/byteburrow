@@ -131,17 +131,10 @@ async fn photos_where(
     let mut analyses = filter::analyses(db, hashes).await?;
     let mut out = Vec::with_capacity(grouped.len());
     for (p, entries) in grouped {
-        let writable = access
-            .first_reachable(&entries, true, OnIoError::Skip, db)
+        let found = access
+            .reachable_preferring_write(&entries, OnIoError::Skip, db)
             .await?;
-        let reached = match writable {
-            Some(e) => Some(e),
-            None => {
-                access
-                    .first_reachable(&entries, false, OnIoError::Skip, db)
-                    .await?
-            }
-        };
+        let reached = found.map(|(e, _)| e);
         if reached.is_none() && !(entries.is_empty() && admin) {
             continue;
         }
@@ -157,7 +150,7 @@ async fn photos_where(
             date: p.date,
             keywords: analysis.keywords,
             colors: analysis.colors,
-            can_write: admin || writable.is_some(),
+            can_write: admin || found.is_some_and(|(_, w)| w),
         });
     }
     Ok(out)
