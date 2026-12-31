@@ -387,18 +387,25 @@ How the code realizes them:
   `A`, `A N`, `I` and `L 8`; data are stored as sent in every type (no
   ASCII line-end conversion). `RNTO` must directly follow its `RNFR`
   (`503` otherwise). The connection is generic over its stream
-  (`AsyncRead + AsyncWrite`), so FTPS can hand in a TLS stream.
+  (`AsyncRead + AsyncWrite`), so FTPS can hand in a TLS stream. Replies
+  (the `150` of a transfer too) are written within the idle timeout: a
+  client that sends commands but never reads the replies loses the
+  connection instead of holding its place in the cap.
 - **Passive mode** (`src/ftp/passive.rs`, `src/ftp/transfer.rs`): `PASV`/
   `EPSV` bind a listener on the first free port of the range (handed out
   round-robin) on the address the client reached the control connection
   on, replacing an earlier one; `PASV` announces
   `BYTEBURROW__FTP_PASSIVE_HOST` (an IPv4 address, or a DNS name resolved
-  at each `PASV`) or that address (`425` on an IPv6 control connection:
-  use `EPSV`); `EPSV ALL` is `200`. `STOR`, `LIST` and `NLST` take the
-  listener (one transfer per `PASV`, also when the command is refused, so
-  a stale data connection never serves a later transfer), check the
-  target first, then accept within 30 s (`passive::ACCEPT_TIMEOUT`, `425`
-  after) a connection **from the control connection's peer address only**
+  at each `PASV` within 3 s) or that address (`425` on an IPv6 control
+  connection — use `EPSV` — or a name not resolved in time); `EPSV ALL`
+  is `200` and refuses `PASV` (`503`) for the rest of the connection
+  (RFC 2428). `STOR`, `LIST` and `NLST` take the listener (one transfer
+  per `PASV`, also when the command is refused, and so does every refused
+  command — a `502`, a `501`, an unparsable line —, so a stale data
+  connection never serves a later transfer), check the target first, then
+  accept within 30 s (`FtpSettings::accept_timeout_secs` =
+  `PASSIVE_ACCEPT_TIMEOUT_SECS`, `425` after, the listener closed) a
+  connection **from the control connection's peer address only**
   — any other is closed at once and the wait goes on (logged once) —, then
   answer `150`, transfer and answer `226` (or the write path's refusal).
   `LIST` and `NLST` write their lines within the idle timeout (`426`
@@ -424,7 +431,13 @@ How the code realizes them:
   `byteburrow=debug,tower_http=debug,sea_orm=info,sqlx=warn`: every FTP
   record is ours. Logins log the drop name only when such a drop exists
   (`credential::loggable_name`), connections the peer address, commands
-  the verb only.
+  the verb only. A connection's task logs through the server's subscriber
+  (`with_current_subscriber`), which lets a test capture a real session's
+  log.
+- **Size.** Before/after numbers of the armv7 binary and of idle and
+  one-session RSS on the Omnia are pending the manual Omnia test
+  ([`docs/deployment-omnia.md`](../deployment-omnia.md),
+  `scripts/measure-rss.sh`); none were measured for this change.
 
 Validated in code by:
 
@@ -436,8 +449,9 @@ Validated in code by:
   replies and the `ls -l` line format (recent and old dates).
 - `src/ftp/passive.rs`: the round-robin port order (incl. a one-port range
   and the top of the port space), the announced address (setting, DNS
-  name, local IPv4, IPv4-mapped, none for IPv6), and a data connection
-  from another address (127.0.0.2) closed while the peer's is accepted.
+  name, local IPv4, IPv4-mapped, none for IPv6), a data connection
+  from another address (127.0.0.2) closed while the peer's is accepted,
+  and the accept timeout (`TimedOut`, the listener closed).
 - `src/ftp/path.rs`, `src/ftp/backend_tests.rs`, `src/ftp/session.rs`,
   `src/ftp/listen.rs`, `src/ftp/stall.rs` as before (resolve from the
   current directory, reply codes of write and read errors).
@@ -452,7 +466,16 @@ Validated in code by:
   the passive port dropped while the client's upload is stored; `LIST`
   lines parsed by suppaftp's `ls -l` parser (name, size, type) and `LIST`
   of one file; the pre-login idle timeout (`421`, closed); a refused
-  second session's `421` freeing its place in a full cap.
+  second session's `421` freeing its place in a full cap; `PASV` refused
+  after `EPSV ALL`; a data connection opened before a refused `RETR`,
+  `MLSD`, `STOR` or `RNTO` never serving the next `STOR` (`425`); a data
+  connection that never comes answered `425` after a 1 s accept timeout,
+  the session going on and the one-port range free for the next `EPSV`.
+- `tests/integration/ftp_logs_integration.rs`: a server logging at
+  `trace` into a capturing subscriber, driven through a failed login, the
+  password typed as the username, lines that are the password, and a
+  refused second session (`421`): neither the drop name nor a password
+  appears in the captured log.
 - `tests/integration/ftp_limits_integration.rs`: a second session of a
   drop now gets `421` and the server closes its connection (still not a
   failed login, the first session unaffected).
