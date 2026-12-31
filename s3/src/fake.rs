@@ -12,7 +12,14 @@
 //! and it accepts part number 0, which AWS refuses (400 `InvalidArgument`).
 //! `s3s-fs` keeps a directory marker (`d/`) as a directory and answers a
 //! `HEAD` of it 404; the wrapper answers it like AWS, as an empty object.
-//! [`Faults`] lose answers on purpose (the client's retries).
+//! **Limitation**: it cannot tell a written marker from a directory
+//! `s3s-fs` created implicitly as the parent of a nested object, so a
+//! `HEAD d/` answers 200 for both, where AWS, MinIO and Garage answer 404
+//! unless the marker was written. Core never relies on a marker `HEAD`
+//! (the rows are the tree; recovery reads its destination record), and a
+//! test that checks a marker must check one no object implies.
+//! [`Faults`] lose answers on purpose (the client's retries) or refuse
+//! reads of chosen keys.
 
 use hyper_util::rt::{TokioExecutor, TokioIo};
 use hyper_util::server::conn::auto::Builder as ConnBuilder;
@@ -21,9 +28,10 @@ use s3s::auth::SimpleAuth;
 use s3s::dto::*;
 use s3s::service::S3ServiceBuilder;
 use s3s::{S3, S3Request, S3Response, S3Result};
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::{Arc, Mutex};
 
 /// What AWS leaves unencoded in a `encoding-type=url` listing.
 const KEY_SET: &AsciiSet = &NON_ALPHANUMERIC
@@ -45,6 +53,18 @@ pub struct Faults {
     /// This many `CompleteMultipartUpload`s take effect but answer 500, as
     /// when the answer was lost.
     pub lost_completions: AtomicU32,
+    /// `GetObject`s of these keys answer 403 `AccessDenied` (not retried),
+    /// as when an object cannot be read for now.
+    pub failing_gets: Mutex<HashSet<String>>,
+}
+
+impl Faults {
+    fn get_fails(&self, key: &str) -> bool {
+        self.failing_gets
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .contains(key)
+    }
 }
 
 /// AWS's answer for an upload `s3s-fs` refuses as not the caller's: with
@@ -92,6 +112,16 @@ macro_rules! fake_s3 {
                     }
                 }
                 Ok(response)
+            }
+
+            async fn get_object(
+                &self,
+                req: S3Request<GetObjectInput>,
+            ) -> S3Result<S3Response<GetObjectOutput>> {
+                if self.1.get_fails(&req.input.key) {
+                    return Err(s3s::s3_error!(AccessDenied, "the read fails for now"));
+                }
+                self.0.get_object(req).await
             }
 
             async fn head_object(
@@ -172,7 +202,6 @@ macro_rules! fake_s3 {
 fake_s3! {
     head_bucket(HeadBucketInput) -> HeadBucketOutput;
     put_object(PutObjectInput) -> PutObjectOutput;
-    get_object(GetObjectInput) -> GetObjectOutput;
     delete_object(DeleteObjectInput) -> DeleteObjectOutput;
     delete_objects(DeleteObjectsInput) -> DeleteObjectsOutput;
     copy_object(CopyObjectInput) -> CopyObjectOutput;

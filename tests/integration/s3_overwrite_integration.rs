@@ -341,14 +341,16 @@ fn startup_recovery_restores_objects_set_aside_before_a_crash() {
     });
 }
 
-/// After a restore the markers of the overwritten destination directory
-/// and of every directory row below it — all deleted when it was set
-/// aside — are written again (the rows are the tree). An object that fails
-/// to restore is logged and skipped, the others restored; the next start
-/// retries it.
+/// The destination record a set-aside root of a directory holds.
+const DEST_RECORD: &str = ".byteburrow-upload-dest";
+
+/// The markers of the overwritten destination directory the set-aside root
+/// records and of every directory row below it — all deleted when it was
+/// set aside — are written again (the rows are the tree). An object that
+/// fails to restore is logged and skipped, the others restored; the record
+/// stays until everything succeeded, so the next start retries.
 #[test]
 fn startup_recovery_rewrites_markers_and_skips_a_failing_object() {
-    use std::os::unix::fs::PermissionsExt;
     runtime().block_on(async {
         let db = test_db().await;
         let s3 = FakeS3::start().await;
@@ -363,6 +365,7 @@ fn startup_recovery_rewrites_markers_and_skips_a_failing_object() {
         let bucket = s3.bucket_dir();
         let root = bucket.join("rm/.byteburrow-upload-ow-crashed");
         std::fs::create_dir_all(root.join("t/a")).expect("aside dir");
+        std::fs::write(root.join(DEST_RECORD), "t").expect("record");
         // Set aside: the objects moved off their keys, every marker of
         // `t` and below deleted (`s3s-fs` keeps markers as directories).
         std::fs::rename(bucket.join("rm/t/a/x.txt"), root.join("t/a/x.txt")).expect("x aside");
@@ -371,8 +374,12 @@ fn startup_recovery_rewrites_markers_and_skips_a_failing_object() {
             std::fs::remove_dir(bucket.join(dir)).expect("marker gone");
         }
         // `t/b.txt` cannot be read now (a transient failure).
-        let b = root.join("t/b.txt");
-        std::fs::set_permissions(&b, std::fs::Permissions::from_mode(0o000)).expect("chmod");
+        let b = "rm/.byteburrow-upload-ow-crashed/t/b.txt".to_string();
+        s3.faults
+            .failing_gets
+            .lock()
+            .expect("faults")
+            .insert(b.clone());
 
         let restored = storage.s3_recover_asides(db).await.expect("recover");
         assert_eq!(restored, 1, "the failing object does not stop the other");
@@ -381,12 +388,40 @@ fn startup_recovery_rewrites_markers_and_skips_a_failing_object() {
             assert!(s3.is_dir(dir), "{dir} marker rewritten");
         }
         assert!(s3.object("rm/t/b.txt").is_none());
+        assert!(root.join(DEST_RECORD).is_file(), "kept for the retry");
 
-        std::fs::set_permissions(&b, std::fs::Permissions::from_mode(0o644)).expect("chmod");
+        s3.faults.failing_gets.lock().expect("faults").remove(&b);
         let restored = storage.s3_recover_asides(db).await.expect("retry");
         assert_eq!(restored, 1, "retried at the next start");
         assert_eq!(s3.object("rm/t/b.txt").as_deref(), Some(&b"old b"[..]));
         assert!(no_aside(&s3), "{:?}", s3.keys());
+    });
+}
+
+/// A destination of only empty directories leaves no object behind, only
+/// its record: the recovery rewrites its markers from the rows and drops
+/// the record.
+#[test]
+fn startup_recovery_rewrites_the_markers_of_an_empty_destination() {
+    runtime().block_on(async {
+        let db = test_db().await;
+        let s3 = FakeS3::start().await;
+        let storage = s3_storage(db, &s3, "re").await;
+        storage.mkdir(db, "t/e/f").await.expect("t/e/f");
+        let bucket = s3.bucket_dir();
+        let root = bucket.join("re/.byteburrow-upload-ow-crashed");
+        std::fs::create_dir_all(&root).expect("aside dir");
+        std::fs::write(root.join(DEST_RECORD), "t/e").expect("record");
+        for dir in ["re/t/e/f", "re/t/e"] {
+            std::fs::remove_dir(bucket.join(dir)).expect("marker gone");
+        }
+
+        let restored = storage.s3_recover_asides(db).await.expect("recover");
+        assert_eq!(restored, 0, "no object to restore");
+        for dir in ["re/t/e", "re/t/e/f"] {
+            assert!(s3.is_dir(dir), "{dir} marker rewritten");
+        }
+        assert!(!root.join(DEST_RECORD).exists(), "the record is dropped");
     });
 }
 

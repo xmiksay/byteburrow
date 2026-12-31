@@ -7,7 +7,12 @@
 //! copies are deleted. A destination is never lost: a restore that fails
 //! keeps the set-aside copies and logs where they are, and a crash before
 //! commit leaves them for the recovery at `serve` startup (`recover.rs`).
+//! When the destination is a directory, the set-aside root also holds a
+//! record of its path ([`DEST_RECORD`]), written before anything is moved:
+//! the recovery rewrites the markers of that directory's rows from it, also
+//! when the destination held only empty directories.
 
+use bytes::Bytes;
 use std::collections::HashSet;
 use std::io;
 use std::sync::{LazyLock, Mutex, MutexGuard};
@@ -16,6 +21,11 @@ use super::upload::copy;
 use super::{Client, delete_all};
 use crate::storage::rows::Deleted;
 use crate::storage::{Storage, TMP_PREFIX};
+
+/// The name, inside a set-aside root, of the object whose body is the path
+/// of the replaced destination directory. No storage path is a temp name,
+/// so no set-aside object has it.
+pub(super) static DEST_RECORD: LazyLock<String> = LazyLock::new(|| format!("{TMP_PREFIX}dest"));
 
 /// The objects of a replaced destination, set aside under `root`.
 pub(super) struct Aside {
@@ -62,10 +72,14 @@ impl Aside {
         format!("{}/{path}", self.root)
     }
 
+    /// The set-aside copies and the destination record, if any.
     fn backups(&self, client: &Client) -> Vec<String> {
+        let record = (!self.dirs.is_empty()).then(|| self.backup(&DEST_RECORD));
         self.files
             .iter()
-            .map(|(f, _)| client.key(&self.backup(f)))
+            .map(|(f, _)| self.backup(f))
+            .chain(record)
+            .map(|p| client.key(&p))
             .collect()
     }
 }
@@ -85,6 +99,12 @@ impl Storage {
                 .map(|d| d.path.clone())
                 .collect(),
         );
+        // Parents first: the first directory is the destination itself.
+        if let Some(top) = aside.dirs.first() {
+            let record = client.key(&aside.backup(&DEST_RECORD));
+            let body = Bytes::from(top.clone());
+            client.s3().put_object(&record, body, false).await?;
+        }
         for file in dest.iter().filter(|d| !d.is_dir()) {
             let backup = client.key(&aside.backup(&file.path));
             match copy(client, &client.key(&file.path), &backup, file.size).await {

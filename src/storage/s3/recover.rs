@@ -5,11 +5,14 @@
 //! objects exist only under `<prefix>/.byteburrow-upload-ow-{uuid}/`. Each
 //! such object whose path still has a file row of the object's size and
 //! hash is copied back to its key (its ancestors' markers rewritten) and
-//! deleted from the temp prefix; then every directory row under the
-//! restored destination gets its marker back (the set-aside deleted them,
-//! and the rows are the tree — no manifest). Anything else — the move
-//! committed after all, or the file was written again since — is left
-//! where it is and logged (docs/s3-storage.md). An object that fails (a
+//! deleted from the temp prefix; then, when the set-aside root records a
+//! destination directory (`aside::DEST_RECORD`), every directory row under
+//! it gets its marker back (the set-aside deleted them, and the rows are
+//! the tree), and the record goes once that and every object succeeded —
+//! so a failure or a crash midway is retried at the next start, and a
+//! destination of only empty directories is covered too. Anything else —
+//! the move committed after all, or the file was written again since — is
+//! left where it is and logged (docs/s3-storage.md). An object that fails (a
 //! transient S3 or DB error) is logged and skipped; the next start retries
 //! it.
 
@@ -21,7 +24,7 @@ use sea_orm::{
 use sha2::{Digest, Sha256};
 use std::io;
 
-use super::aside::in_use;
+use super::aside::{DEST_RECORD, in_use};
 use super::upload::copy;
 use super::{Client, delete_all};
 use crate::entity::storage::{self, StorageBackend};
@@ -62,27 +65,6 @@ fn original_path(base: &str, key: &str) -> Option<String> {
     (!rel.is_empty() && !rel.ends_with('/')).then(|| rel.to_string())
 }
 
-/// The deepest directory holding every one of `paths` (`None`: the
-/// storage root, or no paths).
-fn common_dir<'a>(paths: impl IntoIterator<Item = &'a str>) -> Option<String> {
-    let mut common: Option<Vec<&str>> = None;
-    for path in paths {
-        let dir: Vec<&str> = parent_of(path)
-            .map(|d| d.split('/').collect())
-            .unwrap_or_default();
-        common = Some(match common {
-            None => dir,
-            Some(c) => c
-                .iter()
-                .zip(&dir)
-                .take_while(|(a, b)| a == b)
-                .map(|(a, _)| *a)
-                .collect(),
-        });
-    }
-    common.filter(|c| !c.is_empty()).map(|c| c.join("/"))
-}
-
 impl Storage {
     /// Recover every leftover set-aside root of this storage; returns how
     /// many objects were restored. A root that cannot be listed is logged
@@ -113,18 +95,19 @@ impl Storage {
         root: &str,
     ) -> io::Result<usize> {
         let base = client.dir_prefix(root);
-        let objects: Vec<(byteburrow_s3::ObjectMeta, String)> =
-            byteburrow_s3::list_all(client.s3(), &base)
-                .await?
-                .into_iter()
-                .filter_map(|m| {
-                    let rel = original_path(&base, &m.key)
-                        .filter(|rel| client.key(&format!("{root}/{rel}")) == m.key)?;
-                    Some((m, rel))
-                })
-                .collect();
-        // Before any restore rewrites the ancestors' markers.
-        let top = unmarked_top(client, common_dir(objects.iter().map(|(_, r)| r.as_str()))).await;
+        let record = client.key(&format!("{root}/{}", *DEST_RECORD));
+        let mut top = None;
+        let mut objects = Vec::new();
+        for meta in byteburrow_s3::list_all(client.s3(), &base).await? {
+            if meta.key == record {
+                let body = body_of(client, &meta.key).await?;
+                top = Some(String::from_utf8(body).map_err(io::Error::other)?);
+            } else if let Some(rel) = original_path(&base, &meta.key)
+                .filter(|rel| client.key(&format!("{root}/{rel}")) == meta.key)
+            {
+                objects.push((meta, rel));
+            }
+        }
         let (mut restored, mut kept, mut failed) = (0, 0, 0);
         for (backup, rel) in &objects {
             match self.s3_restore_one(db, client, backup, rel).await {
@@ -140,12 +123,20 @@ impl Storage {
         if restored > 0 {
             tracing::warn!(storage = %self.model.id, root, restored,
                 "Restored S3 objects set aside by an overwrite interrupted by a crash");
-            match top {
-                Ok(Some(top)) => self.s3_restore_markers(db, client, &top).await,
-                Ok(None) => {}
-                Err(e) => tracing::warn!(storage = %self.model.id, root, error = %e,
-                    "Finding the directories of a restored S3 overwrite failed; \
-                     their markers are not rewritten"),
+        }
+        if let Some(top) = top {
+            match self.s3_restore_markers(db, client, &top).await {
+                Ok(n) => tracing::info!(storage = %self.model.id, top, markers = n,
+                    "Rewrote the directory markers of an overwritten S3 destination"),
+                Err(e) => {
+                    failed += 1;
+                    tracing::warn!(storage = %self.model.id, top, error = %e,
+                        "Rewriting the directory markers of an overwritten S3 destination \
+                         failed; retried at the next start");
+                }
+            }
+            if failed == 0 {
+                delete_all(client, vec![record]).await?;
             }
         }
         if kept > 0 {
@@ -203,67 +194,47 @@ impl Storage {
     /// Write the marker of directory `top` and of every directory row
     /// below it — the set-aside deleted them all — under share locks on
     /// those rows (parents first, as `delete_subtree` locks), so a
-    /// concurrent remove waits and its cleanup sees no row. Logged on
-    /// failure.
-    async fn s3_restore_markers(&self, db: &DatabaseConnection, client: &Client, top: &str) {
+    /// concurrent remove waits and its cleanup sees no row; how many.
+    async fn s3_restore_markers(
+        &self,
+        db: &DatabaseConnection,
+        client: &Client,
+        top: &str,
+    ) -> Result<usize, WriteError> {
         #[derive(FromQueryResult)]
         struct Dir {
             path: String,
         }
-        let written = async {
-            let txn = self.begin_write(db).await?;
-            let dirs = Dir::find_by_statement(Statement::from_sql_and_values(
-                DbBackend::Postgres,
-                "SELECT path FROM entry WHERE storage_id = $1 AND entry_type = 'directory' \
-                     AND (path = $2 OR path LIKE $3 ESCAPE '\\') \
-                 ORDER BY path COLLATE \"C\" FOR SHARE",
-                [
-                    self.model.id.into(),
-                    top.into(),
-                    descendants_pattern(top).into(),
-                ],
-            ))
-            .all(&txn)
-            .await?;
-            for dir in &dirs {
-                client.put_marker(&dir.path).await?;
-            }
-            txn.commit().await?;
-            Result::<usize, WriteError>::Ok(dirs.len())
+        let txn = self.begin_write(db).await?;
+        let dirs = Dir::find_by_statement(Statement::from_sql_and_values(
+            DbBackend::Postgres,
+            "SELECT path FROM entry WHERE storage_id = $1 AND entry_type = 'directory' \
+                 AND (path = $2 OR path LIKE $3 ESCAPE '\\') \
+             ORDER BY path COLLATE \"C\" FOR SHARE",
+            [
+                self.model.id.into(),
+                top.into(),
+                descendants_pattern(top).into(),
+            ],
+        ))
+        .all(&txn)
+        .await?;
+        for dir in &dirs {
+            client.put_marker(&dir.path).await?;
         }
-        .await;
-        match written {
-            Ok(n) => tracing::info!(storage = %self.model.id, top, markers = n,
-                "Rewrote the directory markers of a restored S3 overwrite"),
-            Err(e) => tracing::warn!(storage = %self.model.id, top, error = %e,
-                "Rewriting the directory markers of a restored S3 overwrite failed"),
-        }
+        txn.commit().await?;
+        Ok(dirs.len())
     }
 }
 
-/// The highest directory from `dir` upwards that has no marker: the root
-/// of an overwritten destination directory (its markers were all deleted;
-/// its parent's never were). `None` when `dir` has its marker — the
-/// destination was a file, no directory was set aside.
-async fn unmarked_top(client: &Client, dir: Option<String>) -> io::Result<Option<String>> {
-    let mut top = None;
-    let mut at = dir;
-    while let Some(d) = at {
-        if has_marker(client, &d).await? {
-            break;
-        }
-        at = parent_of(&d).map(str::to_string);
-        top = Some(d);
+/// The body of the (small) object at `key`.
+async fn body_of(client: &Client, key: &str) -> io::Result<Vec<u8>> {
+    let mut stream = client.s3().get_object(key, None).await?.body;
+    let mut body = Vec::new();
+    while let Some(chunk) = stream.next().await {
+        body.extend_from_slice(&chunk?);
     }
-    Ok(top)
-}
-
-async fn has_marker(client: &Client, dir: &str) -> io::Result<bool> {
-    match client.s3().head_object(&client.dir_prefix(dir)).await {
-        Ok(_) => Ok(true),
-        Err(e) if e.is_not_found() => Ok(false),
-        Err(e) => Err(e.into()),
-    }
+    Ok(body)
 }
 
 /// SHA-256 of the object at `key`.
@@ -288,15 +259,5 @@ mod tests {
         assert_eq!(original_path(base, base), None);
         assert_eq!(original_path(base, "pre/.byteburrow-upload-ow-1/d/"), None);
         assert_eq!(original_path(base, "pre/x"), None);
-    }
-
-    #[test]
-    fn the_common_directory_holds_every_path() {
-        assert_eq!(common_dir(["t/a/x", "t/b/y"]).as_deref(), Some("t"));
-        assert_eq!(common_dir(["t/a/x", "t/a/y"]).as_deref(), Some("t/a"));
-        assert_eq!(common_dir(["t/x"]).as_deref(), Some("t"));
-        assert_eq!(common_dir(["tt/x", "t/y"]), None);
-        assert_eq!(common_dir(["x"]), None);
-        assert_eq!(common_dir(Vec::<&str>::new()), None);
     }
 }
