@@ -12,7 +12,6 @@ use uuid::Uuid;
 
 use super::chunk_dir::{self, ByteStream, Chunk, dir_prefix};
 use super::chunk_s3::{self, S3Dir};
-use crate::auth::Auth;
 use crate::entity::storage;
 use crate::storage::Storage;
 use crate::web::ApiError;
@@ -129,21 +128,25 @@ impl std::fmt::Display for ChunkDir {
     }
 }
 
-/// The storages that may hold `auth`'s upload directories: the ones it
-/// reaches (an upload is created only on a storage its user can write; one
+/// The storages that may hold the upload directories of a caller reaching
+/// `access`: the ones it reaches (an upload is created only on a storage its user can write; one
 /// whose access is gone is left to the sweep), filtered in SQL. The other
 /// storages — maybe many, some S3 ones unreachable — are never asked. A
 /// request loads them once and passes them to [`find`] and
 /// [`pending_others`].
 pub async fn user_storages(
-    auth: &Auth,
+    access: &ContentAccess,
     db: &DatabaseConnection,
 ) -> Result<Vec<storage::Model>, ApiError> {
     let query = storage::Entity::find();
-    let query = match ContentAccess::load(auth, db).await? {
+    let query = match access {
         ContentAccess::All => query,
         ContentAccess::Scoped { full, roots, .. } => query.filter(
-            storage::Column::Id.is_in(full.into_iter().chain(roots.iter().map(|r| r.storage_id))),
+            storage::Column::Id.is_in(
+                full.iter()
+                    .copied()
+                    .chain(roots.iter().map(|r| r.storage_id)),
+            ),
         ),
     };
     Ok(query.all(db).await?)

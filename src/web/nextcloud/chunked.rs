@@ -25,6 +25,7 @@ use super::vroot::{self, VMount};
 use crate::auth::Auth;
 use crate::entity::storage;
 use crate::storage::{Storage, WriteError, etag};
+use crate::web::access::ContentAccess;
 use crate::web::dav::lock::if_header_tokens;
 use crate::web::dav::mount::split_virtual;
 use crate::web::dav::webdav::{MAX_DAV_XML_BODY, map_write_err};
@@ -61,7 +62,8 @@ pub async fn upload(
             chunk_list::list(&auth.0, &state, &user, &id, &parts.headers, &body).await
         }
         "DELETE" => {
-            let storages = chunk_store::user_storages(&auth.0, &state.db).await?;
+            let access = ContentAccess::load(&auth.0, &state.db).await?;
+            let storages = chunk_store::user_storages(&access, &state.db).await?;
             let found = chunk_store::find(&storages, &state.db, auth.0.user.id, &id).await;
             if found.is_empty() {
                 return Err(not_found_msg("No such upload"));
@@ -103,10 +105,11 @@ pub async fn upload_item(
 }
 
 /// The `Destination` header as a top-level folder and a storage path in
-/// it; the caller must be allowed to write there. The top level itself is
-/// refused (403).
+/// it; the caller (reaching `access`) must be allowed to write there. The
+/// top level itself is refused (403).
 async fn destination(
     auth: &Auth,
+    access: &ContentAccess,
     state: &AppState,
     user: &str,
     headers: &HeaderMap,
@@ -124,7 +127,7 @@ async fn destination(
         })
         .ok_or_else(|| bad_request(format!("Destination must be under {user_root}/")))?;
     let (name, rest) = split_virtual(&path, root)?;
-    let mounts = vroot::mounts(auth, &state.db).await?;
+    let mounts = vroot::mounts(access, &state.db).await?;
     let mount = mounts
         .into_iter()
         .find(|m| m.name == name)
@@ -141,12 +144,13 @@ async fn mkcol(
     id: &str,
     headers: &HeaderMap,
 ) -> Result<Response, ApiError> {
-    let (mount, _) = destination(auth, state, user, headers)
+    let access = ContentAccess::load(auth, &state.db).await?;
+    let (mount, _) = destination(auth, &access, state, user, headers)
         .await?
         .ok_or_else(|| bad_request("MKCOL of an upload needs a Destination header"))?;
     // Checked before the create, so concurrent MKCOLs may pass it together:
     // a few more pending uploads at worst, until the sweep.
-    let storages = chunk_store::user_storages(auth, &state.db).await?;
+    let storages = chunk_store::user_storages(&access, &state.db).await?;
     if chunk_store::pending_others(&storages, &state.db, auth.user.id, id).await
         >= chunk_dir::MAX_PENDING
     {
@@ -175,22 +179,24 @@ async fn mkcol(
     Ok(status.into_response())
 }
 
-/// The upload directory and its storage: the one on the `Destination`'s
-/// storage when the request names one, else wherever it is.
+/// Upload `id` of user `user_id` (reaching `access`) and its storage: the
+/// one on the `Destination`'s storage when the request names one, else
+/// wherever it is.
 pub(super) async fn locate(
-    auth: &Auth,
+    access: &ContentAccess,
     state: &AppState,
     id: &str,
+    user_id: uuid::Uuid,
     dest: Option<&VMount>,
 ) -> Result<(storage::Model, ChunkDir), ApiError> {
     if let Some(m) = dest {
-        let dir = ChunkDir::of(&m.storage, &state.db, auth.user.id, id);
+        let dir = ChunkDir::of(&m.storage, &state.db, user_id, id);
         if dir.modified().await.is_some() {
             return Ok((m.storage.clone(), dir));
         }
     }
-    let storages = chunk_store::user_storages(auth, &state.db).await?;
-    chunk_store::find(&storages, &state.db, auth.user.id, id)
+    let storages = chunk_store::user_storages(access, &state.db).await?;
+    chunk_store::find(&storages, &state.db, user_id, id)
         .await
         .into_iter()
         .next()
@@ -236,8 +242,10 @@ async fn put_chunk(
     headers: &HeaderMap,
     body: Body,
 ) -> Result<Response, ApiError> {
-    let dest = destination(auth, state, user, headers).await?;
-    let (storage, dir) = locate(auth, state, id, dest.as_ref().map(|(m, _)| m)).await?;
+    let access = ContentAccess::load(auth, &state.db).await?;
+    let dest = destination(auth, &access, state, user, headers).await?;
+    let dest_mount = dest.as_ref().map(|(m, _)| m);
+    let (storage, dir) = locate(&access, state, id, auth.user.id, dest_mount).await?;
     // The target's limit; without a Destination the chunks' storage is the
     // best guess (the Nextcloud app keeps them on the target).
     let max = upload_limit(state, dest.as_ref().map_or(&storage, |(m, _)| &m.storage));
@@ -300,10 +308,11 @@ async fn assemble(
     id: &str,
     headers: &HeaderMap,
 ) -> Result<Response, ApiError> {
-    let (mount, dest) = destination(auth, state, user, headers)
+    let access = ContentAccess::load(auth, &state.db).await?;
+    let (mount, dest) = destination(auth, &access, state, user, headers)
         .await?
         .ok_or_else(|| bad_request("Destination header required"))?;
-    let (_, dir) = locate(auth, state, id, Some(&mount)).await?;
+    let (_, dir) = locate(&access, state, id, auth.user.id, Some(&mount)).await?;
     let chunks = read_chunks(&dir).await?;
     if chunks.is_empty() {
         return Err(bad_request("The upload has no chunks"));
