@@ -2,7 +2,7 @@ export CARGO_BUILD_JOBS ?= 4
 
 .DEFAULT_GOAL := help
 .PHONY: help build build-musl build-armv7 cross-build cross-build-worker build-worker-musl worker-build worker-run worker-test s3-test run dev frontend-install frontend-dev frontend-build frontend-dist-stub \
-        check fmt fmt-check clippy file-size-check lint frontend-typecheck frontend-lint \
+        check fmt fmt-check clippy file-size-check no-tmp-check lint frontend-typecheck frontend-lint \
         test test-guard test-unit test-integration test-backend test-frontend frontend-test test-list verify coverage install-hooks \
         openapi-spec openapi-generate openapi-check \
         migrate-up migrate-down clean
@@ -113,7 +113,10 @@ frontend-lint: frontend-install ## Lint the frontend (ESLint, flat config)
 file-size-check: ## Fail on a source file over 400 lines (src/, worker/src/, s3/src/, frontend/src/; exemptions in the script)
 	scripts/check-file-size.sh
 
-lint: fmt-check clippy file-size-check openapi-check frontend-typecheck frontend-lint ## fmt-check + clippy + file-size cap + openapi drift check + frontend typecheck + frontend lint
+no-tmp-check: ## Fail on Rust code using the system temp dir — tests use scratch_dir under target/ (#151)
+	scripts/check-no-tmp.sh
+
+lint: fmt-check clippy file-size-check no-tmp-check openapi-check frontend-typecheck frontend-lint ## fmt-check + clippy + file-size cap + no-/tmp check + openapi drift check + frontend typecheck + frontend lint
 
 ## --- Tests ---
 

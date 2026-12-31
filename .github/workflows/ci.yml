@@ -52,6 +52,7 @@ jobs:
       - run: make clippy
       - run: make openapi-check
       - run: make file-size-check
+      - run: make no-tmp-check
       - run: make test-unit
       - run: make test-integration
       - run: cargo build --locked -p byteburrow-worker  # links the worker binary (debug)
