@@ -24,6 +24,8 @@ pub mod xml;
 #[cfg(test)]
 mod test_db_guard;
 #[cfg(test)]
+mod test_scratch;
+#[cfg(test)]
 pub mod test_support;
 
 /// Connect to the database at `url` with a pool of at most

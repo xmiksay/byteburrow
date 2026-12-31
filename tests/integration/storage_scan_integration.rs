@@ -76,17 +76,13 @@ async fn make_group(db: &DatabaseConnection) -> group::Model {
 /// .git/ignored.txt   (file, matches the storage's ignore patterns)
 /// ```
 ///
-/// Returns the storage row and its tempdir root (removed by the caller).
+/// Returns the storage row and its scratch root (removed by the caller).
 async fn make_storage_with_tree(
     db: &DatabaseConnection,
     owner: Uuid,
     default_group: Uuid,
 ) -> (storage::Model, std::path::PathBuf) {
-    let root = std::env::temp_dir().join(format!(
-        "byteburrow_scan_test_{}_{}",
-        std::process::id(),
-        uniq()
-    ));
+    let root = common::scratch_dir("byteburrow_scan_test");
     tokio::fs::create_dir_all(root.join("sub")).await.unwrap();
     tokio::fs::create_dir_all(root.join(".git")).await.unwrap();
     tokio::fs::write(root.join("alpha.txt"), b"alpha")

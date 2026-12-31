@@ -1,12 +1,7 @@
 use super::*;
 
-/// A scratch directory on disk under `target/` (never the RAM-backed /tmp).
 fn scratch(tag: &str) -> PathBuf {
-    let dir = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("target/test-scratch")
-        .join(format!("bb_chunk_dir_{tag}_{}", Uuid::new_v4()));
-    std::fs::create_dir_all(&dir).expect("create scratch dir");
-    dir
+    crate::test_support::scratch_dir(&format!("bb_chunk_dir_{tag}"))
 }
 
 /// `dir` is empty within a second: the part guard removes its file off the

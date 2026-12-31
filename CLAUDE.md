@@ -15,7 +15,7 @@ make run              # Build and run everything (frontend + server) in release 
 make dev              # Run the server in debug mode (no frontend build)
 make build            # Build everything for release
 make frontend-dev     # Frontend dev server with hot reload
-make lint             # cargo fmt --check + clippy -D warnings + 400-line file cap + openapi drift check + frontend typecheck/lint
+make lint             # cargo fmt --check + clippy -D warnings + 400-line file cap + no-/tmp check + openapi drift check + frontend typecheck/lint
 make test             # full gate: test-guard + test-unit + test-integration + test-frontend
 make test-backend     # unit + integration only (also test-unit, test-integration, test-frontend)
 make test-list        # list every Rust test without running it
@@ -39,6 +39,7 @@ Frontend uses **nvm** — `make frontend-*` targets handle `nvm use` automatical
 
 - Tests run against the machine's **local Postgres** (with **`pgvector` ≥ 0.8** installed — ADR 0019; CI uses `pgvector/pgvector:pg18`) — never start Docker/Postgres containers for them. Set `TEST_DATABASE_URL` in `.env` (e.g. `postgres:///byteburrow_test?host=/run/postgresql`); `make test-unit` / `make test-integration` export it as `DATABASE_URL` via `scripts/test-db.sh` (CI sets `DATABASE_URL` directly). The test role needs `CREATEDB` (the baseline and worker WS suites create and drop `bb_scratch_*_test` scratch databases, `common::scratch`) and must be allowed to create the `vector` extension, which is not a trusted extension: a superuser role, or run `CREATE EXTENSION vector` once as a superuser in `template1` (scratch databases inherit it) and in `byteburrow_test`. CI's `POSTGRES_USER` is a superuser.
 - **`*_test` guard**, enforced twice: the script refuses to run unless the database name ends in `_test` (and refuses `dbname=` / percent-encoded query keys; self-checked by `make test-guard`), and the test setup itself (`src/test_db_guard.rs`, shared by `test_support` and `tests/integration/common`) panics unless the database sqlx actually resolves from `DATABASE_URL` ends in `_test` — so even a bare `cargo test` never touches the dev database. Tests have no fallback URL — a missing `DATABASE_URL` panics with a pointer to `TEST_DATABASE_URL`.
+- **No test writes to `/tmp`** (#151; RAM on the dev machine): fixture directories come from the one helper `scratch_dir(prefix)` in `src/test_scratch.rs` — `test_support::scratch_dir` in lib unit tests, `common::scratch_dir` in the integration harness (included by `#[path]`; `common::thumbnail_dir()` and the fake S3 roots use it too) —, a fresh directory under `<test binary dir>/test-scratch/<pid>/` in `target/`. Each test removes its own; the first call of a run sweeps the roots of processes that are gone. `make lint` runs `scripts/check-no-tmp.sh`, which fails on `temp_dir()`/`tempfile` anywhere in `src/`, `worker/`, `s3/`, `tests/` but the helper. The worker and `s3` crates keep their few fixtures beside the test binary (`current_exe()`) too. A literal `/tmp` as a storage row's `path` in a DB-only test (never created or written) is fine.
 - Every work cycle ends with cleanup: `cargo clean`, `rm -rf frontend/dist`, and no leftover logs or scratch files.
 
 ### Required Environment Variables

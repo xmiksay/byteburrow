@@ -145,8 +145,7 @@ fn copy_skips_symlinks_inside_the_tree() {
         let db = test_db().await;
         let owner = make_user(db, "cpsym", "pw").await;
         let (stor, root) = make_storage(db, &owner).await;
-        let outside = std::env::temp_dir().join(format!("bb_outside_{}", common::uniq()));
-        std::fs::create_dir_all(&outside).unwrap();
+        let outside = common::scratch_dir("bb_outside");
         std::fs::write(outside.join("secret.txt"), b"secret").unwrap();
         std::fs::create_dir_all(root.join("t/sub")).unwrap();
         std::fs::write(root.join("t/sub/f.txt"), b"f").unwrap();

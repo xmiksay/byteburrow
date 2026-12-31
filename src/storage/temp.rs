@@ -136,8 +136,7 @@ mod tests {
 
     #[tokio::test]
     async fn rename_noreplace_never_replaces() {
-        let dir = std::env::temp_dir().join(format!("bb_noreplace_{}", uuid::Uuid::new_v4()));
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = crate::test_support::scratch_dir("bb_noreplace");
         std::fs::write(dir.join("a"), b"new").unwrap();
         std::fs::write(dir.join("taken"), b"old").unwrap();
         std::os::unix::fs::symlink(dir.join("nowhere"), dir.join("dangling")).unwrap();
@@ -176,7 +175,7 @@ mod tests {
 
     #[tokio::test]
     async fn guard_removes_unless_disarmed() {
-        let dir = std::env::temp_dir().join(format!("bb_temp_guard_{}", uuid::Uuid::new_v4()));
+        let dir = crate::test_support::scratch_dir("bb_temp_guard");
         std::fs::create_dir_all(dir.join("tree/sub")).unwrap();
         std::fs::write(dir.join("tree/sub/f"), b"x").unwrap();
         std::fs::write(dir.join("kept"), b"x").unwrap();

@@ -258,9 +258,7 @@ mod tests {
                 .repeat(2)
                 .into_iter()
                 .collect::<Vec<u8>>();
-            let dir = std::env::current_exe()
-                .expect("exe")
-                .with_file_name(format!("gc-thumbs-{}", uuid::Uuid::new_v4()));
+            let dir = crate::test_support::scratch_dir("gc-thumbs");
             let path =
                 super::super::thumbnail::get_thumbnail_path(&dir, &hex::encode(&hash), "mini");
             std::fs::create_dir_all(path.parent().expect("parent")).expect("mkdir");

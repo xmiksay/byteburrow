@@ -6,13 +6,7 @@ static COUNTER: AtomicU32 = AtomicU32::new(0);
 
 /// Build a `Storage` rooted at a fresh temp directory holding one file.
 async fn temp_storage() -> Storage {
-    let n = COUNTER.fetch_add(1, Ordering::Relaxed);
-    let root = std::env::temp_dir().join(format!(
-        "byteburrow_storage_test_{}_{}",
-        std::process::id(),
-        n
-    ));
-    fs::create_dir_all(&root).await.unwrap();
+    let root = crate::test_support::scratch_dir("byteburrow_storage_test");
     fs::write(root.join("inside.txt"), b"inside").await.unwrap();
 
     Storage::new(storage::Model {
@@ -27,11 +21,17 @@ async fn temp_storage() -> Storage {
     })
 }
 
+/// Remove a test storage's scratch root.
+fn cleanup(storage: &Storage) {
+    std::fs::remove_dir_all(&storage.model.path).expect("cleanup");
+}
+
 #[tokio::test]
 async fn resolve_safe_path_allows_files_inside_root() {
     let storage = temp_storage().await;
     let resolved = storage.resolve_safe_path("inside.txt").await.unwrap();
     assert!(resolved.ends_with("inside.txt"));
+    cleanup(&storage);
 }
 
 #[tokio::test]
@@ -42,18 +42,22 @@ async fn resolve_entry_returns_canonical_path_and_kind() {
     assert_eq!((stat.entry_type, stat.size), (EntryType::File, 6));
     let (_, root) = storage.resolve_entry("").await.unwrap();
     assert!(root.is_dir());
+    cleanup(&storage);
 }
 
 #[tokio::test]
 async fn resolve_safe_path_rejects_parent_traversal() {
     let storage = temp_storage().await;
     // A real target outside the root (/etc/passwd exists) must still be
-    // rejected because it escapes the canonicalized storage root.
+    // rejected because it escapes the canonicalized storage root. Enough
+    // `..` to reach `/` from the scratch root, however deep `target/` is.
+    let escape = format!("{}etc/passwd", "../".repeat(64));
     let err = storage
-        .resolve_safe_path("../../../../../../etc/passwd")
+        .resolve_safe_path(&escape)
         .await
         .expect_err("traversal must be rejected");
     assert_eq!(err.kind(), io::ErrorKind::PermissionDenied);
+    cleanup(&storage);
 }
 
 #[tokio::test]
@@ -77,7 +81,7 @@ async fn upload_temp_paths_are_never_read() {
     assert_eq!(err.kind(), io::ErrorKind::NotFound);
     // The scan still reaches it lexically, to sweep it once stale.
     assert!(storage.resolve_safe_path_lexical(&dir).await.is_ok());
-    fs::remove_dir_all(&storage.model.path).await.unwrap();
+    cleanup(&storage);
 }
 
 #[tokio::test]
@@ -88,6 +92,7 @@ async fn resolve_safe_path_lexical_rejects_parent_traversal() {
         .await
         .expect_err("traversal must be rejected");
     assert_eq!(err.kind(), io::ErrorKind::PermissionDenied);
+    cleanup(&storage);
 }
 
 #[tokio::test]
@@ -101,6 +106,7 @@ async fn resolve_safe_path_lexical_treats_leading_slash_as_relative() {
         .expect("leading slash must not error");
     let root = tokio::fs::canonicalize(&storage.model.path).await.unwrap();
     assert!(resolved.starts_with(&root));
+    cleanup(&storage);
 }
 
 // ── list_directory_fs (filesystem only, no DB) ────────────────
@@ -113,13 +119,7 @@ async fn temp_storage_with_tree() -> Storage {
 }
 
 async fn temp_storage_with_tree_id(storage_id: Uuid) -> Storage {
-    let n = COUNTER.fetch_add(1, Ordering::Relaxed);
-    let root = std::env::temp_dir().join(format!(
-        "byteburrow_storage_tree_{}_{}",
-        std::process::id(),
-        n
-    ));
-    fs::create_dir_all(&root).await.unwrap();
+    let root = crate::test_support::scratch_dir("byteburrow_storage_tree");
     fs::write(root.join("file_a.txt"), b"hello").await.unwrap();
     fs::write(root.join("file_b.bin"), [0u8; 100])
         .await
@@ -157,6 +157,7 @@ async fn list_directory_fs_reports_relative_paths_types_and_sizes() {
 
     let dir = by_path.get("subdir").expect("subdir present");
     assert_eq!(dir.entry_type, EntryType::Directory);
+    cleanup(&storage);
 }
 
 // ── DB-backed entry tests ──────────────────────────────────────
@@ -203,8 +204,7 @@ async fn db_storage_with_tree() -> Storage {
     .await
     .expect("insert group");
 
-    let root = std::env::temp_dir().join(format!("byteburrow_dbtree_{}_{}", std::process::id(), n));
-    fs::create_dir_all(&root).await.unwrap();
+    let root = crate::test_support::scratch_dir("byteburrow_dbtree");
     fs::write(root.join("file_a.txt"), b"hello").await.unwrap();
     fs::write(root.join("file_b.bin"), [0u8; 100])
         .await
@@ -258,6 +258,7 @@ fn ensure_entry_creates_then_returns_existing_and_sets_parent() {
             first.id, second.id,
             "second call returns the existing entry, not a duplicate"
         );
+        cleanup(&storage);
     });
 }
 
@@ -292,6 +293,7 @@ fn list_directory_merges_fs_and_db() {
         // file_b.bin is FS-only → id None.
         let b = find("file_b.bin");
         assert!(b.id.is_none(), "FS-only entry has id None");
+        cleanup(&storage);
     });
 }
 
