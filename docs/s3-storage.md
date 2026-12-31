@@ -176,8 +176,9 @@ Rotating `BYTEBURROW__SECRET_KEY` makes it unreadable — re-enter it.
 Once the storage has files its **bucket and prefix are fixed** (an edit is
 refused with 409): the database names the keys, and nothing rescans a
 bucket. The check runs with the storage row locked, so an edit waits for
-uploads, moves and deletions in flight, and a write that starts during the
-edit waits for it and is then refused if the location changed (409 —
+uploads, moves and deletions in flight (a steady stream of writes can
+delay it: new writes still start while it waits), and once it holds the
+lock a write that starts waits for it and is then refused (409 —
 FTP 450 — *the storage's location changed during the write, retry*; a
 retry writes to the new location; #133). An edit that keeps the location
 (name, description, DLNA, owners, endpoint, credentials) never waits for

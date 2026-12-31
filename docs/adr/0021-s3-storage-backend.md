@@ -427,7 +427,11 @@ Follow-ups from the review of #97.
    DB is the source of truth for which directories exist. When the
    destination is a directory, the set-aside first writes one record into
    its root, `<root>/.byteburrow-upload-dest`, whose body is the
-   destination's path (no storage path is a temp name, so no set-aside
+   destination's path — the move's own `to`, never taken from the deleted
+   rows (`delete_subtree` returns them parents first, `ORDER BY path
+   COLLATE "C"` over the `DELETE … RETURNING`, whose own order is the
+   heap's; the restore and the deepest-first marker deletion rely on that
+   order too) (no storage path is a temp name, so no set-aside
    object collides with it; it goes with the set-aside copies). Recovery
    reads it, restores the objects, then writes the marker of that
    directory and of every directory row below it, in one transaction
@@ -465,20 +469,35 @@ Follow-ups from the review of #97.
    staged its parts before its transaction began; its staged upload is
    aborted. A deleted storage is `NotFound`. The post-commit cleanup of
    removed objects takes no row lock: it deletes keys at the location the
-   rows it removed named.
+   rows it removed named. Should the bucket or prefix change before it runs
+   (allowed once no entry is left) and a write recreate one of its paths at
+   the new location, that path's old object counts as live and stays as
+   garbage under the old prefix — never a loss; accepted.
    **Lock order**: the storage row first, before any advisory path lock
    (seed 1) or `entry` row lock; the update takes the row, then only the
    bucket's advisory lock (seed 2), which writers never take — no cycle.
+   Deleting a storage (`gc::purge_storage`) locks its row `FOR UPDATE`
+   before deleting the `entry` rows, in the same order: writes in flight
+   finish first, later ones find the storage gone (`NotFound`). Deleting
+   the rows first would deadlock with a writer that holds the key-share
+   lock and waits for one of those rows.
    Only an update that **changes the location** (a local path, an S3
    bucket or prefix) takes `FOR UPDATE`, and so waits for every write in
    flight (an S3 move copies objects inside its transaction — minutes for
-   large ones) and makes new writes wait for it. Every other update (name,
+   large ones); once it holds the lock, new writes wait for it. While it
+   still waits, Postgres lets new key-share lockers through (they are
+   compatible with the holders, not queued behind the waiting update), so
+   a steady stream of writes can delay a location change — accepted for an
+   admin operation. Every other update (name,
    description, DLNA, owners, endpoint, credentials) locks the row `FOR NO
    KEY UPDATE` — what its `UPDATE` takes anyway, since it leaves the key
    alone — which key-share locks do not conflict with: it never waits for
    a write nor stalls one. The update takes `FOR NO KEY UPDATE` first and
    upgrades to `FOR UPDATE` once it sees the location change against the
-   locked row; updates serialize on either.
+   locked row; updates serialize on either. This refines the owner
+   decision's unconditional `FOR UPDATE`: an update that keeps the
+   location has nothing for `ensure_location_kept` to check, so no write
+   can land between a check and a change either way.
 4. **Lock tests** prove a wait by polling `pg_blocking_pids` until the
    call blocks on the test's lock holder (`tests/integration/common/locks.rs`),
    never by sleep + `!is_finished()`, which passes without a lock too.
@@ -500,5 +519,15 @@ location changed), `s3_overwrite_integration.rs::startup_recovery_rewrites_marke
 and `::startup_recovery_rewrites_the_markers_of_an_empty_destination`
 (markers rewritten, a failing object skipped and retried at the next
 start), the lock-wait tests of `s3_overwrite_integration.rs` and
-`s3_admin_integration.rs` on `pg_blocking_pids`, and the unit tests in
+`s3_admin_integration.rs` on `pg_blocking_pids` (each on a pool of its
+own, `common::locks::own_pool`, so a lock holder never waits for a
+connection other suites keep),
+`s3_overwrite_integration.rs::an_overwriting_move_records_its_destination`
+(a real overwriting move onto a directory whose rows a rename rewrote
+records the destination itself; recovery restores its file and the
+markers of its empty subdirectories — the leaf case of the empty
+destination test checks a marker no object implies),
+`storage_location_lock_integration.rs` (a local `path` change over REST
+waits for a write in flight; a write during it is refused with 409;
+deleting a storage waits for a write in flight), and the unit tests in
 `storage/lock.rs` and `s3/recover.rs`.
