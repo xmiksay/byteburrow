@@ -12,40 +12,20 @@ const STL: &str = "model/stl";
 /// SVG by its markup: after an optional BOM, whitespace, an XML declaration
 /// or processing instructions, comments and a DOCTYPE, the first element is
 /// `<svg` — the bytes decide, whatever the name. A prolog that runs past the
-/// sniffed header (a long comment) leaves the `.svg` name to decide; a
-/// prolog the whole file ends in, or another first element, is no SVG.
-pub(super) fn svg(data: &[u8], ext: Option<&str>, size: u64) -> Option<&'static str> {
-    if data.contains(&0) {
-        return None;
-    }
-    match first_element(data)? {
-        Element::Svg => Some(SVG),
-        Element::Unseen if size > data.len() as u64 && ext == Some("svg") => Some(SVG),
-        _ => None,
-    }
+/// sniffed header ([`super::SNIFF_LEN`]) or ends the file, or another first
+/// element, is no SVG: SVG is never claimed without the `<svg` seen.
+pub(super) fn svg(data: &[u8]) -> Option<&'static str> {
+    (!data.contains(&0) && starts_with_svg_element(data)).then_some(SVG)
 }
 
-enum Element {
-    Svg,
-    Other,
-    /// The header ended in the prolog.
-    Unseen,
-}
-
-/// The kind of the first element of markup `data`; `None` when `data` does
-/// not start like markup at all.
-fn first_element(data: &[u8]) -> Option<Element> {
+/// Whether the first element of markup `data` is `<svg`.
+fn starts_with_svg_element(data: &[u8]) -> bool {
     let mut rest = data.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(data);
-    let mut markup = false;
     loop {
         rest = rest.trim_ascii_start();
-        if rest.is_empty() {
-            return markup.then_some(Element::Unseen);
-        }
         if !rest.starts_with(b"<") {
-            return None;
+            return false;
         }
-        markup = true;
         let skip = if rest.starts_with(b"<?") {
             after(rest, b"?>")
         } else if rest.starts_with(b"<!--") {
@@ -54,15 +34,14 @@ fn first_element(data: &[u8]) -> Option<Element> {
             after_doctype(rest)
         } else {
             let name = &rest[1..];
-            let svg = name.starts_with(b"svg")
+            return name.starts_with(b"svg")
                 && name
                     .get(3)
                     .is_none_or(|b| b.is_ascii_whitespace() || matches!(b, b'>' | b'/'));
-            return Some(if svg { Element::Svg } else { Element::Other });
         };
         match skip {
             Some(at) => rest = &rest[at..],
-            None => return Some(Element::Unseen),
+            None => return false,
         }
     }
 }

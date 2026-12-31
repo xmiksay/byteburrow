@@ -15,7 +15,9 @@
 //! - A hello announcing a pattern the effective set did not cover queues a
 //!   `thumbnails_backfill` task for it (params key = the pattern, re-armed
 //!   each time it is new again): core's runner then queues `thumbnails`
-//!   for every stored content of that type that has none.
+//!   for every stored content of that type that has none, and re-arms a
+//!   settled (`done`/`failed`) one whose content has no thumbnail — say a
+//!   task settled unrendered while no worker announced the type.
 
 use byteburrow_worker::api::{is_playlist, type_matches};
 use sea_orm::{ConnectionTrait, DatabaseConnection, DbBackend, DbErr, FromQueryResult, Statement};
@@ -127,8 +129,9 @@ pub async fn announce(
 }
 
 /// The `thumbnails_backfill` task of `pattern`: queue `thumbnails` for
-/// every referenced content of a type it covers that has none — unless no
-/// worker announces it any more. Returns how many hashes were visited.
+/// every referenced content of a type it covers that has none, and re-arm
+/// the settled ones whose content has no thumbnail — unless no worker
+/// announces it any more. Returns how many hashes were visited.
 pub async fn backfill(db: &DatabaseConnection, pattern: &str) -> anyhow::Result<usize> {
     let current = effective(db).await?;
     if !newly_announced(&current, &[pattern.to_string()]).is_empty() {
@@ -141,7 +144,35 @@ pub async fn backfill(db: &DatabaseConnection, pattern: &str) -> anyhow::Result<
     let like = [like_pattern(pattern)];
     let like: Vec<&str> = like.iter().map(String::as_str).collect();
     let playlists = byteburrow_worker::api::PLAYLIST_TYPES;
-    super::backfill::enqueue_missing(db, queue::KIND_THUMBNAILS, &like, &playlists).await
+    let visited =
+        super::backfill::enqueue_missing(db, queue::KIND_THUMBNAILS, &like, &playlists).await?;
+    let excluded: Vec<String> = playlists.iter().map(|t| t.to_string()).collect();
+    let rearmed = db
+        .execute_raw(Statement::from_sql_and_values(
+            DbBackend::Postgres,
+            "UPDATE task SET status = 'pending', attempts = 0, next_attempt_at = now(), \
+                 last_error = NULL, lease_until = NULL \
+             WHERE kind = $1 AND status IN ('done', 'failed') \
+               AND NOT EXISTS (SELECT 1 FROM thumbnail th WHERE th.hash = task.hash) \
+               AND EXISTS (SELECT 1 FROM entry e WHERE e.hash = task.hash \
+                   AND e.content_type LIKE $2 AND e.content_type <> ALL($3))",
+            [
+                queue::KIND_THUMBNAILS.into(),
+                like[0].into(),
+                excluded.into(),
+            ],
+        ))
+        .await?
+        .rows_affected();
+    if rearmed > 0 {
+        tracing::info!(
+            pattern,
+            rearmed,
+            "Re-armed settled thumbnails without output"
+        );
+        queue::wake();
+    }
+    Ok(visited + rearmed as usize)
 }
 
 #[cfg(test)]

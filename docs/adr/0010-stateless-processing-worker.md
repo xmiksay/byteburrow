@@ -305,11 +305,11 @@ Decision 8 with the decision-4 rule (worker offline → wait, icons meanwhile).
    `ftyp` brand, so a HEIC named `.mp4` is HEIC, an unknown brand takes an
    ISO-BMFF extension or an audio/video/image one without a signature of its
    own). Two text-borne formats are told by their content (`content_type/
-   sniff.rs`, header of 512 bytes): **SVG** when, after an optional BOM,
+   sniff.rs`, header of 4 KiB): **SVG** when, after an optional BOM,
    whitespace, XML declaration, processing instructions, comments and
-   DOCTYPE, the first element is `<svg` — whatever the name; a prolog
-   running past the header leaves the `.svg` name to decide, a prolog the
-   whole file ends in or another first element is no SVG; **STL**
+   DOCTYPE, the first element is `<svg` — whatever the name, and never
+   without it: a prolog running past the header, a prolog the whole file
+   ends in or another first element is no SVG, whatever the name; **STL**
    (`model/stl`) as an ASCII solid (`solid` followed within the header by
    `facet normal` or `endsolid` — whatever the name —, or `solid` alone
    under a `.stl` name) or, under a `.stl` name, a binary mesh, which has no
@@ -376,7 +376,10 @@ Decision 8 with the decision-4 rule (worker offline → wait, icons meanwhile).
    no thumbnailable list shared with the worker: the `thumbnails` op
    announces the content types it renders in its hello (`content_types`,
    per op; exact `type/subtype` or a whole `type/*`, lower case, at most 64
-   — `api::is_type_pattern`; a malformed one refuses the hello). The worker
+   — `api::is_type_pattern`; a malformed one refuses the hello; a worker
+   offering `thumbnails` without announcing a type is not offered the kind —
+   it would never be assigned a task, yet hold the effective set empty of
+   the default). The worker
    today announces `image/jpeg`, `image/png`, `image/webp`, `image/gif`,
    `image/tiff`, `image/bmp`, `image/svg+xml` and `audio/*` (cover art;
    `ops::thumbnails::RENDERED_TYPES`). Core stores each worker's
@@ -401,8 +404,10 @@ Decision 8 with the decision-4 rule (worker offline → wait, icons meanwhile).
      core task `thumbnails_backfill` for it (params key = the pattern,
      re-armed each time it is new again): core's runner queues `thumbnails`
      for every referenced content of that type that has none (playlists
-     excepted; `job::backfill::enqueue_missing`), unless no worker
-     announces the pattern any more by then.
+     excepted; `job::backfill::enqueue_missing`) and re-arms a settled
+     (`done`/`failed`) `thumbnails` task of such content that has no
+     `thumbnail` row — one settled unrendered while no worker announced
+     the type —, unless no worker announces the pattern any more by then.
    The protocol is v3 for the announcement; `faces` and `analyze` keep
    their own fixed set, the raster types the worker decodes
    (`api::RASTER_TYPES`).
@@ -420,10 +425,16 @@ Decision 8 with the decision-4 rule (worker offline → wait, icons meanwhile).
    checked on the XML before `usvg` copies anything, so a `<use>` bomb never
    expands — and 100 000 nodes once patterns, clip paths, masks and filter
    images are counted per use (on the converted tree, so CSS-applied paints
-   count too), and 15 s of render time: the drawing is rendered node by
-   node on a thread of its own (64 MiB stack) with the deadline checked
-   between the top-level nodes, and the op stops waiting after the budget
-   (the abandoned render stops at its next check). The canvas is the
+   count too), at most 32 filter primitives counted per use (each renders
+   a layer of up to 5 × 5 canvases — resvg's filter-region cap —, so they
+   are what makes one node expensive), and 15 s of render time: the
+   drawing is rendered node by node on a thread of its own (64 MiB stack)
+   with the deadline checked before every node — plain groups (an editor's
+   `<g>` layer: no opacity, clip, mask, filter or blend mode) are walked
+   into, only an isolated group is drawn in one piece —, and the op waits
+   for the thread to end, so a render past its budget stops at its next
+   node while still holding the op's capacity slot and never runs on in
+   the background. The canvas is the
    thumbnail: the drawing is scaled so its long edge is the `large` size
    (1280 px, vector art is drawn at that size whatever it declares, a huge
    declared canvas costs nothing more), then the smaller sizes are
@@ -443,23 +454,29 @@ thumbnail size; nothing outside the file loaded — a local file, a URL, a
 `file:` URL and a data URL in `<image>` and `<feImage>` draw nothing,
 while usvg's default resolvers would draw the local file —; text not
 drawn; deep nesting, a `<use>` bomb, nested patterns and too many XML nodes
-refused as limits; undrawable markup none; a render past its deadline or
-cancelled stops; node-by-node drawing equals `resvg::render`),
+and too many filter primitives refused as limits; undrawable markup none;
+a render past its deadline stops, also inside one layer group, and the op
+returns only after its thread ended; node-by-node drawing, nested plain
+and isolated groups included, equals `resvg::render`),
 `worker/src/api/tests.rs` (type patterns, the hello's `content_types`),
 `worker/src/client/tests.rs` (the hello announces the thumbnail types),
 `src/job/thumbnail_types/tests.rs` (coverage incl. `type/*` and
 playlists, the default, `LIKE` escaping, what counts as newly announced),
 `src/web/worker/ws/tests.rs` (types only with the `thumbnails` op, sorted
-and deduplicated; malformed or too many refuse the hello),
+and deduplicated; malformed or too many refuse the hello; `thumbnails`
+without types not offered),
 `src/storage/content_type/sniff/tests.rs` (SVG by markup over any name, a
-long prolog left to the name, no SVG without the markup; ASCII STL by its
+long licence comment within the header; no SVG without the `<svg` element
+seen — a prolog past the header neither; ASCII STL by its
 keywords or the name, binary STL by name and size, magic bytes still
 winning), `tests/integration/thumbnail_types_integration.rs` (the
 announcement stored; only the newly covered type backfilled, then queued
 on write, STL not; the worker assigned only its types; an announcement
 seen again backfills nothing; an offline worker's types still queue; a
 worker never assigned a type it did not announce, the announcing one gets
-it; a revoked worker's types stop counting),
+it; a revoked worker's types stop counting; a task settled unrendered
+while its type was unannounced is re-armed by the backfill when the type
+returns),
 `src/storage/content_type/tests.rs` (`detect`: specific
 signatures over any name, weak signatures, TIFF → RAW by bytes then name,
 ISO-BMFF brands over the name, an unknown brand taking only a

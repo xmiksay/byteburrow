@@ -123,8 +123,9 @@ pub trait Op: Send + Sync {
     }
     /// The content types it renders, announced in the hello
     /// (`content_types`; patterns per `api::is_type_pattern`) — core
-    /// queues and assigns the kind only for those. Empty: the op does not
-    /// announce types (core decides by its own rules).
+    /// queues and assigns the kind only for those. Empty: the op announces
+    /// no types; core then takes no task of a kind that needs them
+    /// (`thumbnails`) from this worker.
     fn content_types(&self) -> &'static [&'static str] {
         &[]
     }

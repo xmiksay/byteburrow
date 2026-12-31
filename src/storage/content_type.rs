@@ -34,9 +34,10 @@
 use std::path::Path;
 
 /// How many leading bytes [`detect`] looks at: the longest rules (an SVG
-/// prolog before its `<svg`, the first facet of an ASCII STL) fit; large
-/// media is never loaded just to type it.
-pub(crate) const SNIFF_LEN: u64 = 512;
+/// prolog before its `<svg` — an XML declaration, a generator or licence
+/// comment, a DOCTYPE —, the first facet of an ASCII STL) fit; large media
+/// is never loaded just to type it.
+pub(crate) const SNIFF_LEN: u64 = 4096;
 
 const OCTET_STREAM: &str = "application/octet-stream";
 
@@ -47,7 +48,7 @@ pub fn detect(name: &str, header: &[u8], size: u64) -> &'static str {
     let ext = extension(name);
     let ext = ext.as_deref();
     by_bytes(header, ext)
-        .or_else(|| sniff::svg(header, ext, size))
+        .or_else(|| sniff::svg(header))
         .or_else(|| sniff::stl(header, ext, size))
         .or_else(|| ext.filter(|e| !has_signature(e)).and_then(by_extension))
         .unwrap_or(OCTET_STREAM)

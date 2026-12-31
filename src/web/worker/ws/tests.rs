@@ -105,14 +105,21 @@ fn thumbnail_types_count_only_for_a_worker_running_thumbnails() {
     ))
     .expect("valid");
     assert_eq!(offer.thumbnail_types, ["audio/*", "image/png"]);
+    assert_eq!(offer.kinds, [queue::KIND_THUMBNAILS]);
     let offer = accept_hello(with_types(&["metadata"], &["image/png"])).expect("valid");
     assert!(offer.thumbnail_types.is_empty());
-    assert!(
-        accept_hello(hello(&["thumbnails"], 1, None))
-            .expect("valid")
-            .thumbnail_types
-            .is_empty()
-    );
+}
+
+#[test]
+fn thumbnails_without_announced_types_are_not_offered() {
+    for msg in [
+        hello(&["thumbnails", "metadata"], 1, None),
+        with_types(&["thumbnails", "metadata"], &[]),
+    ] {
+        let offer = accept_hello(msg).expect("valid");
+        assert_eq!(offer.kinds, [queue::KIND_METADATA]);
+        assert!(offer.thumbnail_types.is_empty());
+    }
 }
 
 #[test]

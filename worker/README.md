@@ -98,7 +98,8 @@ together** — a worker of an older release cannot connect to a newer core.
     "image/png", "image/webp", "image/gif", "image/tiff", "image/bmp",
     "image/svg+xml", "audio/*"]}`; core stores it per worker, queues
     `thumbnails` for the union of every worker's types and assigns a task
-    only to a worker announcing the content's type), `heartbeat {task_id}` (extends the
+    only to a worker announcing the content's type; offering `thumbnails`
+    without types, the worker is not given the kind), `heartbeat {task_id}` (extends the
     lease; sent every `heartbeat_secs` for each running task), `waiting
     {task_id}` (the task's CPU work is done, it waits on the LLM), `fail
     {task_id, error, retryable}`;
@@ -211,10 +212,15 @@ It is sandboxed:
 - **text is not drawn**: no fonts are bundled or loaded;
 - limits: 8 MiB of markup, 100 000 XML nodes, nesting 64 deep, 100 000
   nodes once `<use>` references are expanded and once patterns, clip
-  paths, masks and filters are counted per use, 15 s of render time (on a
-  thread of its own; the deadline is checked between the top-level
-  elements). A file over a limit fails permanently (`task.last_error` says
-  which); markup that does not parse is "no thumbnails".
+  paths, masks and filters are counted per use, 32 filter primitives
+  counted per use, 15 s of render time (on a thread of its own; the
+  deadline is checked before every node drawn — `<g>` layers are walked
+  into, only a group with opacity, clip, mask, filter or blend mode is
+  drawn in one piece —, and the op waits for that thread to end, so a
+  render over budget keeps its capacity slot until it stops instead of
+  running on in the background). A file over a limit fails permanently
+  (`task.last_error` says which); markup that does not parse is "no
+  thumbnails".
 
 ## Audio and video
 

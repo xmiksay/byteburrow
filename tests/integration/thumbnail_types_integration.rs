@@ -207,3 +207,49 @@ fn a_task_goes_only_to_a_worker_announcing_its_type() {
         db.close().await.expect("close scratch db");
     });
 }
+
+#[test]
+fn a_task_settled_unrendered_is_backfilled_when_its_type_returns() {
+    runtime().block_on(async {
+        let (_scratch, db, addr, state) = server().await;
+        let owner = make_user(&db, "returns", "pw").await;
+        let (stor, root) = make_storage(&db, &owner).await;
+        let storage = Storage::new(stor);
+
+        // Announced, then revoked: the queued SVG task has no renderer left.
+        let (gone, gone_token) = new_worker(&db, "svg-gone").await;
+        drop(connect(addr, &gone_token, &[SVG]).await);
+        eventually("the session to end", || async {
+            !state.workers.connected().contains(&gone.id)
+        })
+        .await;
+        let drawing = put(&db, &storage, "r.svg", &svg()).await;
+        let queued = thumbnails_task(&db, &drawing).await.expect("svg task");
+        let revoked = byteburrow::web::worker::admin::revoke(&db, gone.id).await;
+        assert!(revoked.expect("revoke"));
+
+        // A BMP-only worker claims the orphan and core settles it unrendered.
+        let (_, bmp_token) = new_worker(&db, "bmp-settler").await;
+        let bmp_only = connect(addr, &bmp_token, &["image/bmp"]).await;
+        eventually("the orphan to settle", || async {
+            thumbnails_task(&db, &drawing)
+                .await
+                .is_some_and(|t| t.status == "done")
+        })
+        .await;
+
+        // An SVG renderer again: its backfill re-arms the settled task.
+        let (_, svg_token) = new_worker(&db, "svg-back").await;
+        let mut back = connect(addr, &svg_token, &[SVG]).await;
+        let ids: Vec<_> = backfills(&db).await.iter().map(|t| t.id).collect();
+        job::run_tasks_until_settled(&db, &ids)
+            .await
+            .expect("backfill");
+        let got = next_assign(&mut back).await;
+        assert_eq!((got.task_id, got.content_type.as_str()), (queued.id, SVG));
+        drop(bmp_only);
+
+        std::fs::remove_dir_all(root).ok();
+        db.close().await.expect("close scratch db");
+    });
+}

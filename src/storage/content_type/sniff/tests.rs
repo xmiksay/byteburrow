@@ -1,4 +1,4 @@
-use super::super::{OCTET_STREAM, detect};
+use super::super::{OCTET_STREAM, SNIFF_LEN, detect};
 use super::{STL, SVG};
 
 /// `detect` of a whole file (`size` = the header's length).
@@ -37,11 +37,19 @@ fn svg_markup_decides_whatever_the_name() {
 }
 
 #[test]
-fn a_prolog_past_the_header_leaves_the_svg_name_to_decide() {
+fn svg_is_never_claimed_without_its_element_seen() {
+    // A long licence comment still fits the sniffed header.
     let mut data = b"<?xml version=\"1.0\"?>\n<!-- ".to_vec();
-    data.resize(512, b'x');
-    let size = 4096;
-    assert_eq!(detect("big.svg", &data, size), SVG);
+    data.resize(3000, b'x');
+    data.extend_from_slice(b" -->\n<svg/>");
+    assert_eq!(whole("licensed.svg", &data), SVG);
+
+    // A prolog past the header: the `<svg` is not seen, the name does not
+    // stand in for it.
+    let mut data = b"<?xml version=\"1.0\"?>\n<!-- ".to_vec();
+    data.resize(SNIFF_LEN as usize, b'x');
+    let size = 2 * SNIFF_LEN;
+    assert_eq!(detect("big.svg", &data, size), OCTET_STREAM);
     assert_eq!(detect("big.xml", &data, size), "text/xml");
     // The whole file ended in the prolog: there is no SVG element.
     assert_eq!(

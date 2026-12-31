@@ -1,5 +1,4 @@
 use std::fmt::Write as _;
-use std::sync::atomic::AtomicBool;
 use std::time::Instant;
 
 use super::*;
@@ -186,14 +185,71 @@ fn markup_that_is_no_drawable_svg_has_no_thumbnail() {
 }
 
 #[test]
-fn a_render_past_its_deadline_or_cancelled_stops() {
+fn a_render_past_its_deadline_stops() {
     let svg = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 2 1">
                    <rect width="1" height="1" fill="#000"/></svg>"##;
     let past = Instant::now() - Duration::from_secs(1);
-    let err = render(svg, 64, past, &AtomicBool::new(false)).expect_err("too late");
+    let err = render(svg, 64, past).expect_err("too late");
     assert!(!err.retryable && err.message.contains("within"), "{err}");
-    let err = render(svg, 64, far(), &AtomicBool::new(true)).expect_err("cancelled");
+}
+
+/// An editor's drawing: everything inside one layer group, itself inside
+/// a transformed group, with `count` large stroked circles.
+fn layered(count: usize) -> String {
+    let mut svg = String::from(
+        r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100">
+           <g transform="translate(1 1)"><g id="layer1">"#,
+    );
+    for i in 0..count {
+        write!(
+            svg,
+            r#"<circle cx="{}" cy="50" r="45" fill="none" stroke="red" stroke-width="7" stroke-dasharray="1 0.5"/>"#,
+            50 + i % 3
+        )
+        .expect("write");
+    }
+    svg.push_str("</g></g></svg>");
+    svg
+}
+
+#[test]
+fn the_deadline_is_checked_inside_a_single_layer_group() {
+    let svg = layered(200).into_bytes();
+    let started = Instant::now();
+    let whole = rasterize_within(svg.clone(), 512, Duration::from_secs(600));
+    let full = started.elapsed();
+    assert!(whole.expect("no limit hit").is_some());
+
+    // The budget runs out early in the layer; `rasterize_within` returns
+    // only once the render thread has ended, so the thread stopped soon
+    // after, not after drawing the whole layer.
+    let budget = full / 10;
+    let started = Instant::now();
+    let err = rasterize_within(svg, 512, budget).expect_err("over time");
     assert!(err.message.contains("within"), "{err}");
+    assert!(
+        started.elapsed() < full / 2,
+        "stopped after {:?}, the whole drawing takes {full:?}",
+        started.elapsed()
+    );
+}
+
+#[test]
+fn too_many_filter_primitives_are_refused() {
+    let mut svg = String::from(
+        r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10">
+           <filter id="f"><feGaussianBlur stdDeviation="2"/></filter>"#,
+    );
+    for _ in 0..=MAX_FILTER_PRIMITIVES {
+        svg.push_str(r#"<rect width="10" height="10" filter="url(#f)"/>"#);
+    }
+    svg.push_str("</svg>");
+    let err = refused(&svg);
+    assert!(err.message.contains("filter primitives"), "{err}");
+
+    let few = svg.replacen(r#"<rect width="10" height="10" filter="url(#f)"/>"#, "", 2);
+    let image = rasterize_within(few.into_bytes(), 32, Duration::from_secs(600));
+    assert!(image.expect("within the limit").is_some());
 }
 
 #[test]
@@ -202,9 +258,12 @@ fn node_by_node_drawing_matches_resvgs_own() {
         <rect x="2" y="3" width="10" height="5" fill="#123456"/>
         <g transform="translate(10 4) rotate(20)" opacity="0.5">
           <circle cx="5" cy="5" r="4" fill="#ff8800"/></g>
+        <g transform="translate(3 2) scale(1.5)"><g transform="rotate(-10)">
+          <rect x="1" y="9" width="6" height="3" fill="#3366ff"/>
+          <g opacity="0.7"><circle cx="12" cy="10" r="2" fill="#aa00aa"/></g></g></g>
         <path d="M0 20 L30 25 L15 5 Z" fill="none" stroke="#00aa00" stroke-width="2"/>
       </svg>"##;
-    let ours = render(svg.as_bytes(), 400, far(), &AtomicBool::new(false))
+    let ours = render(svg.as_bytes(), 400, far())
         .expect("render")
         .expect("an image")
         .to_rgba8();

@@ -9,24 +9,25 @@
 //! - Limits: at most [`MAX_SVG_BYTES`] of UTF-8 markup, [`MAX_XML_NODES`]
 //!   XML nodes nested at most [`MAX_DEPTH`] deep, at most [`MAX_RENDER_NODES`]
 //!   nodes once `<use>` is expanded and again once patterns, clip paths,
-//!   masks and filters are counted per use, and [`RENDER_BUDGET`] of render
-//!   time — checked between the top-level elements, and the op gives up
-//!   waiting after it. The canvas is the thumbnail itself: the drawing is
-//!   scaled so its long edge is the largest thumbnail size, whatever size
-//!   it declares.
+//!   masks and filters are counted per use, at most [`MAX_FILTER_PRIMITIVES`]
+//!   filter primitives counted per use too, and [`RENDER_BUDGET`] of render
+//!   time — checked before every node drawn: plain groups (`<g>` layers
+//!   without opacity, clip, mask, filter or blend mode) are walked node by
+//!   node, only an isolated group is drawn in one piece. The op waits for
+//!   the render thread to end, so an abandoned render keeps the op's
+//!   capacity slot until it stops and never runs on in the background. The
+//!   canvas is the thumbnail itself: the drawing is scaled so its long edge
+//!   is the largest thumbnail size, whatever size it declares.
 //!
 //! Markup that does not parse, or declares no usable size, is "no
 //! thumbnail"; a file over a limit fails permanently, so `task.last_error`
 //! says why.
 
 use std::collections::{HashMap, HashSet};
-use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
 use image::{DynamicImage, RgbaImage};
-use resvg::tiny_skia::{Pixmap, Transform};
+use resvg::tiny_skia::{Pixmap, PixmapMut, Transform};
 use resvg::usvg::{self, Group, ImageHrefResolver, Node, Resolvers, Tree, roxmltree};
 
 use crate::ops::OpError;
@@ -41,6 +42,10 @@ pub(crate) const MAX_XML_NODES: u32 = 100_000;
 pub(crate) const MAX_DEPTH: u32 = 64;
 /// Most nodes rendered, references expanded.
 pub(crate) const MAX_RENDER_NODES: u64 = 100_000;
+/// Most filter primitives applied, counted per use: each one renders a
+/// layer of up to 5 × 5 canvases (`resvg`'s filter region cap), so they
+/// are what makes one node expensive.
+pub(crate) const MAX_FILTER_PRIMITIVES: u64 = 32;
 /// Longest render.
 pub(crate) const RENDER_BUDGET: Duration = Duration::from_secs(15);
 /// The render thread's stack: `usvg` and `resvg` recurse per nesting level
@@ -48,27 +53,26 @@ pub(crate) const RENDER_BUDGET: Duration = Duration::from_secs(15);
 const STACK_BYTES: usize = 64 * 1024 * 1024;
 
 /// `data` rendered with its long edge `edge` pixels (aspect kept); `None`
-/// when it is no renderable SVG. Runs on a thread of its own so a render
-/// over [`RENDER_BUDGET`] is abandoned (and stops at its next check).
+/// when it is no renderable SVG. Runs on a thread of its own (for its
+/// stack) and returns once that thread has ended: past [`RENDER_BUDGET`]
+/// the render stops at its next node.
 pub(crate) fn rasterize(data: Vec<u8>, edge: u32) -> Result<Option<DynamicImage>, OpError> {
-    let cancel = Arc::new(AtomicBool::new(false));
-    let (tx, rx) = mpsc::sync_channel(1);
-    let flag = cancel.clone();
+    rasterize_within(data, edge, RENDER_BUDGET)
+}
+
+fn rasterize_within(
+    data: Vec<u8>,
+    edge: u32,
+    budget: Duration,
+) -> Result<Option<DynamicImage>, OpError> {
+    let deadline = Instant::now() + budget;
     std::thread::Builder::new()
         .name("svg-render".into())
         .stack_size(STACK_BYTES)
-        .spawn(move || {
-            let deadline = Instant::now() + RENDER_BUDGET;
-            let _ = tx.send(render(&data, edge, deadline, &flag));
-        })
-        .map_err(|e| OpError::retryable(format!("starting the SVG render thread: {e}")))?;
-    match rx.recv_timeout(RENDER_BUDGET + Duration::from_secs(1)) {
-        Ok(result) => result,
-        Err(_) => {
-            cancel.store(true, Ordering::Relaxed);
-            Err(over_time())
-        }
-    }
+        .spawn(move || render(&data, edge, deadline))
+        .map_err(|e| OpError::retryable(format!("starting the SVG render thread: {e}")))?
+        .join()
+        .unwrap_or_else(|_| Err(OpError::permanent("the SVG renderer panicked")))
 }
 
 fn over_time() -> OpError {
@@ -82,19 +86,19 @@ fn limit(what: impl std::fmt::Display) -> OpError {
     OpError::permanent(format!("the SVG is over the worker's limit: {what}"))
 }
 
-fn render(
-    data: &[u8],
-    edge: u32,
-    deadline: Instant,
-    cancel: &AtomicBool,
-) -> Result<Option<DynamicImage>, OpError> {
+fn render(data: &[u8], edge: u32, deadline: Instant) -> Result<Option<DynamicImage>, OpError> {
     let Some(tree) = parse(data)? else {
         return Ok(None);
     };
     let cost = render_cost(tree.root(), &mut HashMap::new(), 0);
-    if cost > MAX_RENDER_NODES {
+    if cost.nodes > MAX_RENDER_NODES {
         return Err(limit(format!(
             "more than {MAX_RENDER_NODES} rendered nodes"
+        )));
+    }
+    if cost.filters > MAX_FILTER_PRIMITIVES {
+        return Err(limit(format!(
+            "more than {MAX_FILTER_PRIMITIVES} filter primitives"
         )));
     }
     let size = tree.size();
@@ -105,21 +109,47 @@ fn render(
         return Ok(None);
     };
     let transform = Transform::from_scale(w as f32 / size.width(), h as f32 / size.height());
-    for node in tree.root().children() {
-        if cancel.load(Ordering::Relaxed) || Instant::now() > deadline {
-            return Err(over_time());
-        }
-        // `render_node` draws a node at its bounding box's origin (for a
-        // pixmap of its own); shifted back, each top-level node lands where
-        // `resvg::render` puts it — with a deadline check in between.
-        if let Some(bbox) = node.abs_layer_bounding_box() {
-            let at = transform.pre_translate(bbox.x(), bbox.y());
-            resvg::render_node(node, at, &mut pixmap.as_mut());
-        }
-    }
+    draw(tree.root(), transform, &mut pixmap.as_mut(), deadline)?;
     let image = RgbaImage::from_raw(w, h, pixmap.take_demultiplied())
         .ok_or_else(|| OpError::permanent("the SVG canvas has an unexpected size"))?;
     Ok(Some(DynamicImage::ImageRgba8(image)))
+}
+
+/// Draw `group`'s children as `resvg::render` does, with a deadline check
+/// before each: a group `resvg` draws straight onto the canvas (not
+/// isolated into a layer of its own) is walked node by node, so an editor's
+/// single top-level layer does not hide the drawing from the checks.
+fn draw(
+    group: &Group,
+    transform: Transform,
+    pixmap: &mut PixmapMut,
+    deadline: Instant,
+) -> Result<(), OpError> {
+    for node in group.children() {
+        if Instant::now() > deadline {
+            return Err(over_time());
+        }
+        match node {
+            Node::Group(child) if !child.should_isolate() => {
+                draw(
+                    child,
+                    transform.pre_concat(child.transform()),
+                    pixmap,
+                    deadline,
+                )?;
+            }
+            // `render_node` draws a node at its bounding box's origin (for
+            // a pixmap of its own); shifted back, the node lands where
+            // `resvg::render` puts it.
+            _ => {
+                if let Some(bbox) = node.abs_layer_bounding_box() {
+                    let at = transform.pre_translate(bbox.x(), bbox.y());
+                    resvg::render_node(node, at, pixmap);
+                }
+            }
+        }
+    }
+    Ok(())
 }
 
 /// The SVG tree of `data` under the sandbox options; `None` when it does
@@ -229,24 +259,52 @@ fn href<'a>(node: roxmltree::Node<'a, '_>) -> Option<&'a str> {
         .and_then(|a| a.value().strip_prefix('#'))
 }
 
-/// The nodes rendering `group` draws, each pattern, clip path, mask and
-/// filter image counted per use. Shared ones are computed once (by
-/// address), so the count is cheap however large it gets; saturates
-/// instead of recursing past [`MAX_DEPTH`] levels of references.
-fn render_cost(group: &Group, memo: &mut HashMap<*const Group, u64>, depth: u32) -> u64 {
+/// What rendering a group costs: the nodes drawn and the filter
+/// primitives applied.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+struct Cost {
+    nodes: u64,
+    filters: u64,
+}
+
+impl Cost {
+    const OVER: Cost = Cost {
+        nodes: u64::MAX,
+        filters: u64::MAX,
+    };
+
+    fn add(&mut self, other: Cost) {
+        self.nodes = self.nodes.saturating_add(other.nodes);
+        self.filters = self.filters.saturating_add(other.filters);
+    }
+}
+
+/// The cost of rendering `group`, each pattern, clip path, mask and filter
+/// image counted per use, and so each filter. Shared groups are computed
+/// once (by address), so the count is cheap however large it gets;
+/// saturates instead of recursing past [`MAX_DEPTH`] levels of references.
+fn render_cost(group: &Group, memo: &mut HashMap<*const Group, Cost>, depth: u32) -> Cost {
     if depth > MAX_DEPTH {
-        return u64::MAX;
+        return Cost::OVER;
     }
-    if let Some(n) = memo.get(&std::ptr::from_ref(group)) {
-        return *n;
+    if let Some(cost) = memo.get(&std::ptr::from_ref(group)) {
+        return *cost;
     }
-    let mut total: u64 = 0;
+    let mut total = Cost::default();
     for node in group.children() {
-        total = total.saturating_add(1);
+        total.add(Cost {
+            nodes: 1,
+            filters: 0,
+        });
         if let Node::Group(child) = node {
-            total = total.saturating_add(render_cost(child, memo, depth + 1));
+            let primitives = child.filters().iter().map(|f| f.nodes().len() as u64);
+            total.add(Cost {
+                nodes: 0,
+                filters: primitives.sum(),
+            });
+            total.add(render_cost(child, memo, depth + 1));
         }
-        node.subroots(|sub| total = total.saturating_add(render_cost(sub, memo, depth + 1)));
+        node.subroots(|sub| total.add(render_cost(sub, memo, depth + 1)));
     }
     memo.insert(std::ptr::from_ref(group), total);
     total
