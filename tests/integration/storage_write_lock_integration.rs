@@ -118,11 +118,11 @@ async fn assert_locked(
         .await
         .expect("join")
         .expect_err(&format!("{op:?} must be refused"));
-    let kind = match err.downcast_ref::<WriteError>() {
-        Some(WriteError::Io(e)) => e.kind(),
+    let moved = match err.downcast_ref::<WriteError>() {
+        Some(WriteError::Io(e)) => byteburrow::storage::is_storage_moved(e),
         _ => panic!("{op:?}: {err:#}"),
     };
-    assert_eq!(kind, io::ErrorKind::ResourceBusy, "{op:?}: {err:#}");
+    assert!(moved, "{op:?}: {err:#}");
 }
 
 #[test]

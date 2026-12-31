@@ -146,14 +146,16 @@ async fn no_symlink_below(storage: &Storage, folder: &str, rel: &str) -> io::Res
 /// during the write 450.
 fn write_err(e: WriteError) -> Error {
     match e {
+        // The storage moved during the write (`storage::lock`): retry.
+        WriteError::Io(e) if crate::storage::is_storage_moved(&e) => {
+            Error::new(ErrorKind::TransientFileNotAvailable, e)
+        }
         WriteError::Io(e) => match e.kind() {
             io::ErrorKind::AlreadyExists => Error::new(ErrorKind::PermanentFileNotAvailable, e),
             io::ErrorKind::FileTooLarge => Error::new(ErrorKind::ExceededStorageAllocationError, e),
             io::ErrorKind::InvalidInput | io::ErrorKind::PermissionDenied => {
                 Error::new(ErrorKind::PermissionDenied, e)
             }
-            // The storage moved during the write (`storage::lock`): retry.
-            io::ErrorKind::ResourceBusy => Error::new(ErrorKind::TransientFileNotAvailable, e),
             _ => Error::from(e),
         },
         WriteError::Db(e) => {
@@ -366,9 +368,15 @@ mod tests {
             write_err(io(io::ErrorKind::InvalidInput)).kind(),
             ErrorKind::PermissionDenied
         );
+        let moved = io::Error::new(io::ErrorKind::ResourceBusy, crate::storage::StorageMoved);
         assert_eq!(
-            write_err(io(io::ErrorKind::ResourceBusy)).kind(),
+            write_err(WriteError::Io(moved)).kind(),
             ErrorKind::TransientFileNotAvailable
+        );
+        assert_ne!(
+            write_err(io(io::ErrorKind::ResourceBusy)).kind(),
+            ErrorKind::TransientFileNotAvailable,
+            "a genuine EBUSY is no moved storage"
         );
         assert_eq!(
             write_err(WriteError::Db(sea_orm::DbErr::Custom("x".into()))).kind(),

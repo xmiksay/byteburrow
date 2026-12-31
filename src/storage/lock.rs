@@ -8,7 +8,7 @@
 //! the row `FOR UPDATE` and checks that a changed bucket or prefix leaves
 //! no entry behind in the same transaction: it waits for every write in
 //! flight, and once it holds the lock a write that starts waits for it,
-//! then sees the new location and is refused (`ResourceBusy`, 409) — its
+//! then sees the new location and is refused ([`StorageMoved`], 409) — its
 //! rows would name keys (or files) that are not at the new location.
 //! While the update still waits, new key-share lockers are not queued
 //! behind it, so a steady stream of writes can delay a location change —
@@ -57,10 +57,25 @@ impl Location {
     }
 }
 
-/// The refusal of a write whose storage moved since it was opened, of kind
-/// [`io::ErrorKind::ResourceBusy`]: the doors answer it 409 (FTP 450), and
-/// a retry opens the storage at its new location.
-pub(crate) const MOVED: &str = "the storage's location changed during the write; retry it";
+/// The refusal of a write whose storage moved since it was opened: the
+/// inner error of an [`io::ErrorKind::ResourceBusy`] error, so the doors
+/// answer it 409 (FTP 450) — a retry opens the storage at its new location
+/// — while a genuine `EBUSY` from the OS keeps its 500.
+#[derive(Debug)]
+pub struct StorageMoved;
+
+impl std::fmt::Display for StorageMoved {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("the storage's location changed during the write; retry it")
+    }
+}
+
+impl std::error::Error for StorageMoved {}
+
+/// Whether `e` is the [`StorageMoved`] refusal.
+pub fn is_storage_moved(e: &io::Error) -> bool {
+    e.get_ref().is_some_and(|inner| inner.is::<StorageMoved>())
+}
 
 impl Storage {
     /// A write transaction: begun, the storage row locked `FOR KEY SHARE`
@@ -75,9 +90,8 @@ impl Storage {
     }
 
     /// Lock this storage's row `FOR KEY SHARE` for the rest of the
-    /// transaction; `NotFound` when the storage is gone, `ResourceBusy`
-    /// ([`MOVED`]) when its location is no longer the one this handle was
-    /// opened with.
+    /// transaction; `NotFound` when the storage is gone, [`StorageMoved`]
+    /// when its location is no longer the one this handle was opened with.
     pub(crate) async fn lock_storage_row<C: ConnectionTrait>(
         &self,
         db: &C,
@@ -92,7 +106,7 @@ impl Storage {
         match current {
             None => Err(io::Error::new(io::ErrorKind::NotFound, "storage deleted").into()),
             Some(at) if !at.same(&Location::of(&self.model)) => {
-                Err(io::Error::new(io::ErrorKind::ResourceBusy, MOVED).into())
+                Err(io::Error::new(io::ErrorKind::ResourceBusy, StorageMoved).into())
             }
             Some(_) => Ok(()),
         }
@@ -109,6 +123,17 @@ mod tests {
             s3_bucket: bucket.map(Into::into),
             s3_prefix: prefix.map(Into::into),
         }
+    }
+
+    #[test]
+    fn only_the_moved_refusal_is_recognised() {
+        let moved = io::Error::new(io::ErrorKind::ResourceBusy, StorageMoved);
+        assert!(is_storage_moved(&moved));
+        assert!(!is_storage_moved(&io::Error::from(
+            io::ErrorKind::ResourceBusy
+        )));
+        assert!(!is_storage_moved(&io::Error::from_raw_os_error(16)));
+        assert!(!is_storage_moved(&io::Error::other("busy")));
     }
 
     #[test]
