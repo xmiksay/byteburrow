@@ -117,5 +117,22 @@ mod tests {
         assert_eq!(id_after(Some("abc-1")).await.as_deref(), Some("abc-1"));
         assert_eq!(id_after(Some("a b")).await, None);
         assert_eq!(id_after(None).await, None);
+
+        let ids_after = |first: &'static str, second: &'static str| async move {
+            let req = Request::builder()
+                .header(X_REQUEST_ID, first)
+                .header(X_REQUEST_ID, second)
+                .body(Body::empty())
+                .expect("request");
+            let req = drop_malformed_request_id(req).await;
+            req.headers()
+                .get_all(X_REQUEST_ID)
+                .iter()
+                .map(|v| v.to_str().expect("ascii").to_owned())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(ids_after("abc-1", "a b").await, ["abc-1"]);
+        assert_eq!(ids_after("abc-1", "def-2").await, ["abc-1"]);
+        assert!(ids_after("a b", "abc-1").await.is_empty());
     }
 }

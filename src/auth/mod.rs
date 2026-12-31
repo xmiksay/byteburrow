@@ -132,7 +132,8 @@ impl Auth {
     }
 
     /// [`Auth::hash_password`] on the calling thread — only for code that
-    /// is not on an async runtime worker (tests, fixtures).
+    /// is not on an async runtime worker (tests, code outside a runtime).
+    #[doc(hidden)]
     pub fn hash_password_sync(password: &str) -> Result<String, AuthError> {
         use argon2::Argon2;
         use argon2::password_hash::PasswordHasher;

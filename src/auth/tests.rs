@@ -185,11 +185,24 @@ fn resolve_ip_returns_none_when_no_peer_and_untrusted() {
     assert_eq!(resolve_ip_address(&headers, None, false), None);
 }
 
-#[tokio::test]
+/// On a current-thread runtime a task spawned before the hash can only run
+/// while `hash_password` yields — i.e. while Argon2 runs elsewhere. Inline
+/// hashing never yields, so the flag would still be unset when it returns.
+#[tokio::test(flavor = "current_thread")]
 async fn hash_password_off_runtime_verifies() {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    let ran = Arc::new(AtomicBool::new(false));
+    let flag = ran.clone();
+    tokio::spawn(async move { flag.store(true, Ordering::SeqCst) });
     let hash = Auth::hash_password("hunter2")
         .await
         .expect("hashing should succeed");
+    assert!(
+        ran.load(Ordering::SeqCst),
+        "the runtime thread must stay free while Argon2 runs"
+    );
     assert!(hash.starts_with("$argon2id$"));
     assert!(crate::auth::basic::verify_password("hunter2", &hash));
 }
