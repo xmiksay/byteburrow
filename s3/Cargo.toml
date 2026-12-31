@@ -28,7 +28,7 @@ hmac = "0.13"
 http = "1"
 http-body-util = "0.1"
 hyper = { version = "1", default-features = false, features = ["client", "http1"] }
-# `ring` is the rustls provider core already uses (libunftp); no aws-lc-rs
+# `ring` is the rustls provider; no aws-lc-rs
 # (a C build) from this crate.
 hyper-rustls = { version = "0.27", default-features = false, features = ["http1", "ring", "tls12"] }
 hyper-util = { version = "0.1", features = ["client-legacy", "http1", "tokio"] }

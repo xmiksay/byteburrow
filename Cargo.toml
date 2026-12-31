@@ -67,13 +67,6 @@ subtle = "2.6"
 futures-util = "0.3"
 bytes = "1"
 tokio-util = { version = "0.7", features = ["io"] }
-# The FTP drop server (#96, ADR 0018): plain FTP only, so no metrics or
-# proxy-protocol; `ring` is the rustls provider already in the tree.
-libunftp = { version = "0.27.2", default-features = false, features = ["ring"] }
-unftp-core = "0.1.3"
-# libunftp logs through slog; `ftp::log` drains it into tracing without the
-# raw FTP username (#129).
-slog = "2.8"
 async-trait = "0.1"
 # The S3 storage backend (#97, ADR 0021): our own client (#131).
 byteburrow-s3 = { path = "s3" }

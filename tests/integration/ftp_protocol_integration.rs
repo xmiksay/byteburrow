@@ -1,0 +1,306 @@
+//! The wire protocol of our own FTP drop server (#142, ADR 0018 amendment)
+//! over raw control connections: replies of the session-free commands,
+//! `502` for everything outside the drop's command set (active mode
+//! included), a bounded command line, the passive data connection taken
+//! only from the control connection's peer, the `LIST` format a client
+//! parses, the pre-login idle timeout and the `421` of a second session
+//! freeing its place in the connection cap.
+
+use crate::common::ftp::{MAX_FAILURES, login, make_drop, put, start, start_idle};
+use crate::common::{make_storage, make_user, runtime, test_db};
+use byteburrow::ftp::{MAX_CONNECTIONS, MAX_LINE};
+use byteburrow::web::rate_limit::RateLimiter;
+use std::net::SocketAddr;
+use std::time::Duration;
+use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
+use tokio::net::{TcpSocket, TcpStream};
+
+/// A raw control connection.
+struct Raw(BufReader<TcpStream>);
+
+impl Raw {
+    async fn connect(addr: SocketAddr) -> Self {
+        let mut raw = Self(BufReader::new(
+            TcpStream::connect(addr).await.expect("connect"),
+        ));
+        let hello = raw.line().await;
+        assert!(hello.starts_with("220 "), "{hello:?}");
+        raw
+    }
+
+    async fn line(&mut self) -> String {
+        let mut line = String::new();
+        self.0.read_line(&mut line).await.expect("reply line");
+        line
+    }
+
+    async fn send(&mut self, command: &str) {
+        let line = format!("{command}\r\n");
+        self.0
+            .get_mut()
+            .write_all(line.as_bytes())
+            .await
+            .expect("send");
+    }
+
+    /// Send `command`, return its (first) reply line.
+    async fn ask(&mut self, command: &str) -> String {
+        self.send(command).await;
+        self.line().await
+    }
+
+    /// Everything until the server closes the connection.
+    async fn rest(&mut self) -> String {
+        let mut rest = String::new();
+        self.0.read_to_string(&mut rest).await.expect("read");
+        rest
+    }
+
+    async fn login(addr: SocketAddr, user: &str, pass: &str) -> Self {
+        let mut raw = Self::connect(addr).await;
+        assert!(raw.ask(&format!("USER {user}")).await.starts_with("331"));
+        let reply = raw.ask(&format!("PASS {pass}")).await;
+        assert!(reply.starts_with("230 "), "{reply:?}");
+        raw
+    }
+}
+
+fn limiter() -> &'static RateLimiter {
+    Box::leak(Box::new(RateLimiter::new(
+        MAX_FAILURES,
+        Duration::from_secs(60),
+    )))
+}
+
+#[test]
+fn session_free_commands_and_the_unsupported_ones() {
+    runtime().block_on(async {
+        let db = test_db().await;
+        let owner = make_user(db, "ftp_proto", "account-pass").await;
+        let (stor, root) = make_storage(db, &owner).await;
+        let (user, pass) = make_drop(db, &owner, &stor, "").await;
+        let addr = start(db).await;
+
+        let mut raw = Raw::connect(addr).await;
+        assert_eq!(raw.ask("FEAT").await, "211-Features:\r\n");
+        assert_eq!(raw.line().await, " EPSV\r\n");
+        assert_eq!(raw.line().await, " UTF8\r\n");
+        assert_eq!(raw.line().await, "211 End\r\n");
+        assert!(raw.ask("SYST").await.starts_with("215 UNIX"));
+        assert!(raw.ask("OPTS UTF8 ON").await.starts_with("200 "));
+        assert!(raw.ask("OPTS MLST type").await.starts_with("501 "));
+        assert!(raw.ask("NOOP").await.starts_with("200 "));
+        for before_login in ["PWD", "CWD /", "PASV", "STOR a.pdf", "LIST", "TYPE I"] {
+            let reply = raw.ask(before_login).await;
+            assert!(reply.starts_with("530 "), "{before_login}: {reply:?}");
+        }
+        assert!(
+            raw.ask("PASS x").await.starts_with("503 "),
+            "PASS without USER"
+        );
+        assert!(raw.ask("RETR a.pdf").await.starts_with("502 "));
+        assert!(raw.ask("").await.starts_with("500 "));
+
+        let mut raw = Raw::login(addr, &user, &pass).await;
+        assert!(raw.ask("USER again").await.starts_with("503 "));
+        assert!(raw.ask("TYPE I").await.starts_with("200 "));
+        assert!(raw.ask("TYPE A").await.starts_with("200 "));
+        assert!(raw.ask("TYPE E").await.starts_with("504 "));
+        for unsupported in [
+            "PORT 127,0,0,1,4,1",
+            "EPRT |1|127.0.0.1|1025|",
+            "RETR a.pdf",
+            "APPE a.pdf",
+            "REST 10",
+            "RMD x",
+            "SIZE a.pdf",
+            "MDTM a.pdf",
+            "MLSD",
+            "MLST a.pdf",
+            "SITE CHMOD 777 a.pdf",
+            "STOU",
+            "ABOR",
+        ] {
+            let reply = raw.ask(unsupported).await;
+            assert!(reply.starts_with("502 "), "{unsupported}: {reply:?}");
+        }
+        assert!(raw.ask("STOR").await.starts_with("501 "), "no argument");
+        let reply = raw.ask("STOR a.pdf").await;
+        assert!(reply.starts_with("425 "), "no PASV: {reply:?}");
+        assert!(raw.ask("RNTO b.pdf").await.starts_with("503 "), "no RNFR");
+        let reply = raw.ask("PASV").await;
+        assert!(
+            reply.starts_with("227 Entering Passive Mode (127,0,0,1,"),
+            "{reply:?}"
+        );
+        let reply = raw.ask("EPSV").await;
+        assert!(
+            reply.starts_with("229 Entering Extended Passive Mode (|||"),
+            "{reply:?}"
+        );
+        assert!(raw.ask("EPSV ALL").await.starts_with("200 "));
+        assert_eq!(
+            raw.ask("PWD").await,
+            "257 \"/\" is the current directory\r\n"
+        );
+        assert!(raw.ask("MKD a b").await.starts_with("257 \"/a b\" created"));
+        assert!(raw.ask("CWD a b").await.starts_with("250 "));
+        assert!(raw.ask("PWD").await.starts_with("257 \"/a b\""));
+        assert!(raw.ask("CDUP").await.starts_with("250 "));
+        assert!(
+            raw.ask("CDUP").await.starts_with("550 "),
+            "above the folder"
+        );
+        assert!(raw.ask("QUIT").await.starts_with("221 "));
+        assert_eq!(raw.rest().await, "", "closed after QUIT");
+        assert!(root.join("a b").is_dir());
+        let _ = std::fs::remove_dir_all(root);
+    });
+}
+
+#[test]
+fn an_overlong_command_line_closes_the_connection() {
+    runtime().block_on(async {
+        let db = test_db().await;
+        let addr = start(db).await;
+        let mut raw = Raw::connect(addr).await;
+        // Exactly the limit and no line end: the server buffered all of it,
+        // so its close is a FIN, never a reset that could eat the reply.
+        let long = format!("NOOP {}", "x".repeat(MAX_LINE - 5));
+        raw.0
+            .get_mut()
+            .write_all(long.as_bytes())
+            .await
+            .expect("send");
+        let rest = raw.rest().await;
+        assert!(rest.starts_with("500 "), "{rest:?}");
+        assert_eq!(rest.lines().count(), 1, "{rest:?}");
+    });
+}
+
+/// The data connection is taken only from the control connection's peer:
+/// a connection from another address (127.0.0.2 on the loopback) that
+/// races the client to the passive port is closed, the client's is used.
+#[test]
+fn the_data_connection_is_taken_only_from_the_control_peer() {
+    runtime().block_on(async {
+        let db = test_db().await;
+        let owner = make_user(db, "ftp_peer", "account-pass").await;
+        let (stor, root) = make_storage(db, &owner).await;
+        let (user, pass) = make_drop(db, &owner, &stor, "").await;
+        let addr = start(db).await;
+        let mut raw = Raw::login(addr, &user, &pass).await;
+
+        let reply = raw.ask("EPSV").await;
+        let port: u16 = reply
+            .split("|||")
+            .nth(1)
+            .and_then(|p| p.split('|').next())
+            .and_then(|p| p.parse().ok())
+            .unwrap_or_else(|| panic!("an EPSV port in {reply:?}"));
+        let data_addr = SocketAddr::from(([127, 0, 0, 1], port));
+        let stranger = TcpSocket::new_v4().expect("socket");
+        stranger
+            .bind("127.0.0.2:0".parse().expect("addr"))
+            .expect("bind 127.0.0.2");
+        let mut stranger = stranger.connect(data_addr).await.expect("connect");
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        let mut data = TcpStream::connect(data_addr).await.expect("connect");
+        let reply = raw.ask("STOR peer.pdf").await;
+        assert!(reply.starts_with("150 "), "{reply:?}");
+        data.write_all(b"%PDF-1.4 peer").await.expect("data");
+        data.shutdown().await.expect("shutdown");
+        assert!(raw.line().await.starts_with("226 "));
+        let mut byte = [0u8; 1];
+        let closed = stranger.read(&mut byte).await;
+        assert!(matches!(closed, Ok(0) | Err(_)), "the stranger was dropped");
+        assert_eq!(
+            std::fs::read(root.join("peer.pdf")).expect("stored"),
+            b"%PDF-1.4 peer"
+        );
+        let _ = std::fs::remove_dir_all(root);
+    });
+}
+
+#[test]
+fn list_lines_parse_as_unix_ls_lines() {
+    runtime().block_on(async {
+        let db = test_db().await;
+        let owner = make_user(db, "ftp_list", "account-pass").await;
+        let (stor, root) = make_storage(db, &owner).await;
+        let (user, pass) = make_drop(db, &owner, &stor, "").await;
+        let mut ftp = login(start(db).await, &user, &pass).await.expect("login");
+        put(&mut ftp, "scan 1.pdf", b"%PDF-1.4 four")
+            .await
+            .expect("STOR");
+        ftp.mkdir("batch").await.expect("MKD");
+
+        let mut files: Vec<suppaftp::list::File> = ftp
+            .list(None)
+            .await
+            .expect("LIST")
+            .iter()
+            .map(|line| line.parse().unwrap_or_else(|e| panic!("{line:?}: {e:?}")))
+            .collect();
+        files.sort_by(|a, b| a.name().cmp(b.name()));
+        assert_eq!(files.len(), 2);
+        assert!(files[0].is_directory() && files[0].name() == "batch");
+        assert!(files[1].is_file() && files[1].name() == "scan 1.pdf");
+        assert_eq!(files[1].size(), 13);
+        let one = ftp.list(Some("-la scan 1.pdf")).await.expect("LIST a file");
+        assert_eq!(one.len(), 1, "{one:?}");
+        assert!(one[0].ends_with(" scan 1.pdf"), "{one:?}");
+        let _ = std::fs::remove_dir_all(root);
+    });
+}
+
+#[test]
+fn an_idle_connection_before_login_gets_421_and_is_closed() {
+    runtime().block_on(async {
+        let db = test_db().await;
+        let addr = start_idle(db, limiter(), u64::MAX, 1).await;
+        let mut raw = Raw::connect(addr).await;
+        let rest = tokio::time::timeout(Duration::from_secs(10), raw.rest())
+            .await
+            .expect("closed by the idle timeout");
+        assert!(rest.starts_with("421 "), "{rest:?}");
+    });
+}
+
+/// A refused second session closes its connection: with the cap full but
+/// for that connection, a new one is served again at once.
+#[test]
+fn a_refused_second_session_frees_its_place_in_the_cap() {
+    runtime().block_on(async {
+        let db = test_db().await;
+        let owner = make_user(db, "ftp_cap421", "account-pass").await;
+        let (stor, root) = make_storage(db, &owner).await;
+        let (user, pass) = make_drop(db, &owner, &stor, "").await;
+        let addr = start(db).await;
+        let _first = Raw::login(addr, &user, &pass).await;
+        let mut idle = Vec::new();
+        for _ in 0..MAX_CONNECTIONS - 2 {
+            idle.push(Raw::connect(addr).await);
+        }
+        let mut second = Raw::connect(addr).await;
+        assert!(second.ask(&format!("USER {user}")).await.starts_with("331"));
+        second.send(&format!("PASS {pass}")).await;
+        let rest = second.rest().await;
+        assert!(rest.starts_with("421 "), "{rest:?}");
+
+        // Its place is free again (the server let go of it on close).
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        loop {
+            let mut conn = BufReader::new(TcpStream::connect(addr).await.expect("connect"));
+            let mut line = String::new();
+            conn.read_line(&mut line).await.expect("greeting");
+            if line.starts_with("220") {
+                break;
+            }
+            assert!(line.starts_with("421"), "{line:?}");
+            assert!(std::time::Instant::now() < deadline, "never freed");
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        let _ = std::fs::remove_dir_all(root);
+    });
+}

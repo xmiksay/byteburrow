@@ -1,19 +1,23 @@
-//! FTP for scan-to-FTP devices (ADR 0018, #96): a plain-FTP server inside
-//! core, off unless `BYTEBURROW__FTP_ADDR` is set, serving only FTP drops
-//! ([`credential`]) — upload-only credentials chrooted to one folder
-//! ([`backend`]). Passive mode only, on a small port range for the router
-//! firewall. Meant for the LAN: no FTPS yet (#128), so never forward the
-//! port. At most [`MAX_CONNECTIONS`] control connections and one logged-in
-//! session per drop (#129); libunftp's logs never carry the raw username
-//! ([`log`]).
+//! FTP for scan-to-FTP devices (ADR 0018, #96): our own minimal plain-FTP
+//! server inside core (#142), off unless `BYTEBURROW__FTP_ADDR` is set,
+//! serving only FTP drops ([`credential`]) — upload-only credentials
+//! chrooted to one folder ([`backend`]). Passive mode only, on a small port
+//! range for the router firewall ([`passive`]); the wire format is
+//! [`proto`], a connection [`control`] + [`transfer`]. Meant for the LAN:
+//! no FTPS yet (#128), so never forward the port. At most
+//! [`MAX_CONNECTIONS`] control connections and one logged-in session per
+//! drop (#129); the raw username never reaches a log.
 
 mod backend;
+mod control;
 pub mod credential;
 mod listen;
-pub mod log;
+mod passive;
 mod path;
+mod proto;
 mod session;
 mod stall;
+mod transfer;
 
 use anyhow::Context;
 use sea_orm::DatabaseConnection;
@@ -25,7 +29,8 @@ use tokio::net::TcpListener;
 use crate::web::rate_limit::RateLimiter;
 use backend::DropBackend;
 pub use listen::MAX_CONNECTIONS;
-use session::{DropAuth, DropSession};
+pub use proto::MAX_LINE;
+use session::DropAuth;
 
 /// Idle control connections are closed, and an upload with no byte fails,
 /// after this many seconds.
@@ -70,6 +75,15 @@ pub async fn bind(addr: &str) -> anyhow::Result<TcpListener> {
         .with_context(|| format!("binding the FTP server to {addr} (BYTEBURROW__FTP_ADDR)"))
 }
 
+/// What every control connection of one server shares.
+struct Shared {
+    backend: DropBackend,
+    auth: DropAuth,
+    ports: passive::Ports,
+    passive_host: Option<String>,
+    idle_timeout: Duration,
+}
+
 /// Serve FTP drops on `listener` until the server fails. Failed logins
 /// count in `limiter` (the ADR 0013 buckets: `auth_failure_limiter` in
 /// production).
@@ -80,30 +94,18 @@ pub async fn serve(
     limiter: &'static RateLimiter,
 ) -> anyhow::Result<()> {
     let local = listener.local_addr().ok();
-    // A stalled upload fails after the idle timeout, the session closes one
-    // idle timeout later (#129).
-    let backend = DropBackend::new(
-        db.clone(),
-        settings.max_upload_bytes,
-        Duration::from_secs(settings.idle_timeout_secs),
-    );
-    let auth = Arc::new(DropAuth::new(db, limiter));
-    let mut builder =
-        libunftp::ServerBuilder::<DropBackend, DropSession>::with_user_detail_provider(
-            Box::new(move || backend.clone()),
-            auth.clone(),
-        )
-        .authenticator(auth)
-        .greeting("ByteBurrow FTP drop")
-        .logger(slog::Logger::root(log::TracingDrain, slog::o!()))
-        .passive_ports(settings.passive_ports.clone())
-        .idle_session_timeout(settings.idle_timeout_secs);
-    if let Some(host) = &settings.passive_host {
-        builder = builder.passive_host(host.as_str());
-    }
-    let server = builder.build().context("building the FTP server")?;
+    let idle_timeout = Duration::from_secs(settings.idle_timeout_secs);
+    // A stalled upload fails after the idle timeout (#129); the session
+    // then waits for its next command, again at most the idle timeout.
+    let shared = Arc::new(Shared {
+        backend: DropBackend::new(db.clone(), settings.max_upload_bytes, idle_timeout),
+        auth: DropAuth::new(db, limiter),
+        ports: passive::Ports::new(settings.passive_ports.clone()),
+        passive_host: settings.passive_host.clone(),
+        idle_timeout,
+    });
     tracing::info!(addr = ?local, passive_ports = ?settings.passive_ports, "FTP server listening");
-    listen::accept_loop(listener, server).await
+    listen::accept_loop(listener, shared).await
 }
 
 #[cfg(test)]

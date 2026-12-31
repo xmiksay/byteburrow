@@ -1,5 +1,5 @@
 //! FTP connection limits (#129, ADR 0018 amendment): one logged-in session
-//! per drop (a second login is `530` until our own FTP server, #142), its
+//! per drop (a second login is `421` and closes its connection, #142), its
 //! slot given back however the session ends, and at most `MAX_CONNECTIONS`
 //! control connections, logged in or not.
 
@@ -32,7 +32,7 @@ fn a_drop_has_one_session_and_gets_it_back_when_the_session_ends() {
         // More refusals than the limiter allows failures: a refused second
         // session is no failed login, neither of the drop nor of the IP.
         for _ in 0..=MAX_FAILURES {
-            assert_eq!(code(login(addr, &user, &pass).await), 530, "second");
+            assert_eq!(code(login(addr, &user, &pass).await), 421, "second");
         }
         second_login_refused(addr, &user, &pass).await;
         for bucket in [format!("ftp:{user}"), "ip:127.0.0.1".to_owned()] {
@@ -112,8 +112,8 @@ async fn connect(addr: SocketAddr) -> BufReader<TcpStream> {
     BufReader::new(TcpStream::connect(addr).await.expect("connect"))
 }
 
-/// A second session's `PASS` gets `530` and the connection stays, not
-/// logged in (libunftp cannot answer `421`; #142).
+/// A second session's `PASS` gets `421` and the server closes the
+/// connection (#142), freeing its place in the connection cap.
 async fn second_login_refused(addr: SocketAddr, user: &str, pass: &str) {
     let mut conn = connect(addr).await;
     assert!(greeting(&mut conn).await.starts_with("220"));
@@ -123,11 +123,12 @@ async fn second_login_refused(addr: SocketAddr, user: &str, pass: &str) {
         .await
         .expect("send");
     assert!(greeting(&mut conn).await.starts_with("331"), "USER");
-    let reply = greeting(&mut conn).await;
-    assert!(reply.starts_with("530 "), "{reply:?}");
-    conn.get_mut().write_all(b"PWD\r\n").await.expect("send");
-    let reply = greeting(&mut conn).await;
-    assert!(reply.starts_with("530 "), "not logged in: {reply:?}");
+    let mut rest = String::new();
+    conn.read_to_string(&mut rest)
+        .await
+        .expect("421, then closed");
+    assert!(rest.starts_with("421 "), "{rest:?}");
+    assert_eq!(rest.lines().count(), 1, "nothing after the 421: {rest:?}");
 }
 
 /// Log in over a raw control connection (once the drop's previous session

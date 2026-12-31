@@ -1,33 +1,31 @@
-//! libunftp authentication for FTP drops: [`DropAuth`] verifies a login
-//! ([`credential::login`]) and turns it into a [`DropSession`], the
-//! per-connection "user" every storage-backend call receives. A drop has at
-//! most one logged-in session at a time ([`ActiveDrops`], #129).
+//! FTP drop logins: [`DropAuth::login`] verifies the credential
+//! ([`credential::login`]) and claims the drop's session slot; the
+//! [`DropSession`] it returns lives as long as the logged-in control
+//! connection. A drop has at most one logged-in session at a time
+//! ([`ActiveDrops`], #129).
 
 use std::collections::{HashMap, HashSet};
 use std::fmt;
+use std::net::IpAddr;
 use std::sync::{Arc, Mutex, MutexGuard};
 
-use async_trait::async_trait;
 use sea_orm::DatabaseConnection;
-use unftp_core::auth::{
-    AuthenticationError, Authenticator, Credentials, Principal, UserDetail, UserDetailError,
-    UserDetailProvider,
-};
+use secrecy::{ExposeSecret, SecretString};
 use uuid::Uuid;
 
 use super::credential::{self, LoginError};
 use crate::storage::Expected;
 use crate::web::rate_limit::RateLimiter;
 
-/// One logged-in FTP connection of a drop. libunftp asks the provider for a
-/// new one at every login, so [`Self::uploads`] — the storage paths this
-/// connection stored, with the row each became — is exactly "files uploaded
-/// by the same session" (ADR 0018 decision 2: the only ones it may delete or
-/// rename). It holds the drop's session [`Slot`] until libunftp drops it.
+/// One logged-in FTP connection of a drop. [`Self::uploads`] — the storage
+/// paths this connection stored, with the row each became — is exactly
+/// "files uploaded by the same session" (ADR 0018 decision 2: the only ones
+/// it may delete or rename). It holds the drop's session [`Slot`] until the
+/// connection ends, however it ends.
 #[derive(Debug)]
 pub struct DropSession {
     pub(super) drop_id: Uuid,
-    uploads: Mutex<HashMap<String, Expected>>,
+    uploads: HashMap<String, Expected>,
     _slot: Slot,
 }
 
@@ -35,30 +33,24 @@ impl DropSession {
     fn new(slot: Slot) -> Self {
         Self {
             drop_id: slot.drop_id,
-            uploads: Mutex::default(),
+            uploads: HashMap::new(),
             _slot: slot,
         }
-    }
-
-    fn uploads(&self) -> MutexGuard<'_, HashMap<String, Expected>> {
-        // The set is only inserted into and removed from: a panic mid-way
-        // cannot leave it inconsistent.
-        self.uploads.lock().unwrap_or_else(|e| e.into_inner())
     }
 
     /// The row this session's upload at `path` became. `DELE`/`RNFR` act
     /// only while the path still holds it: something written there since
     /// (over WebDAV, REST or outside ByteBurrow) is not the session's upload.
     pub(super) fn upload(&self, path: &str) -> Option<Expected> {
-        self.uploads().get(path).cloned()
+        self.uploads.get(path).cloned()
     }
 
-    pub(super) fn record(&self, path: String, upload: Expected) {
-        self.uploads().insert(path, upload);
+    pub(super) fn record(&mut self, path: String, upload: Expected) {
+        self.uploads.insert(path, upload);
     }
 
-    pub(super) fn forget(&self, path: &str) {
-        self.uploads().remove(path);
+    pub(super) fn forget(&mut self, path: &str) {
+        self.uploads.remove(path);
     }
 }
 
@@ -83,16 +75,16 @@ impl ActiveDrops {
     }
 }
 
-/// A drop's claimed session slot, given back when dropped. libunftp drops
-/// the session's user when the connection ends however it ends — `QUIT`, a
-/// disconnect, the idle timeout — and after a refused login.
+/// A drop's claimed session slot, given back when dropped: with the
+/// session, when its control connection ends — `QUIT`, a disconnect, a
+/// reset, the idle timeout.
 pub(super) struct Slot {
     drops: ActiveDrops,
     drop_id: Uuid,
 }
 
-/// Only its own drop: a session's `Debug` (libunftp's spans) must not list
-/// which other drops have a session.
+/// Only its own drop: a session's `Debug` must not list which other drops
+/// have a session.
 impl fmt::Debug for Slot {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Slot")
@@ -107,26 +99,24 @@ impl Drop for Slot {
     }
 }
 
-impl fmt::Display for DropSession {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "ftp-drop:{}", self.drop_id)
-    }
+/// How a `PASS` ended.
+#[derive(Debug)]
+pub enum Login {
+    /// `230`.
+    Ok(DropSession),
+    /// A valid credential of a drop with a live session: `421` and the
+    /// connection closes (#142). Not a failed login.
+    Busy,
+    /// `530`: a wrong or unknown credential, a full failure bucket, a drop
+    /// that may no longer write its folder, a database error.
+    Refused,
 }
 
-impl UserDetail for DropSession {}
-
-/// Authenticator and user-detail provider of the FTP server. The principal
-/// carries the drop id from one to the other.
+/// Verifies FTP logins and keeps the drops' session slots.
 pub struct DropAuth {
     db: DatabaseConnection,
     limiter: &'static RateLimiter,
     active: ActiveDrops,
-}
-
-impl fmt::Debug for DropAuth {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str("DropAuth")
-    }
 }
 
 impl DropAuth {
@@ -137,74 +127,56 @@ impl DropAuth {
             active: ActiveDrops::default(),
         }
     }
-}
 
-#[async_trait]
-impl Authenticator for DropAuth {
-    async fn authenticate(
+    /// Log `username` in with `password` from `ip`. The raw username is
+    /// never logged: a password typed into it would end up in the logs. A
+    /// refused login is rate-limited, so the name lookup for the log line
+    /// costs at most a bucket's worth of queries.
+    pub async fn login(
         &self,
-        username: &str,
-        creds: &Credentials,
-    ) -> Result<Principal, AuthenticationError> {
-        // A missing `PASS` is a failed login like a wrong one: it counts
-        // toward the rate-limit buckets (ADR 0013).
-        let password = creds.password.as_deref().unwrap_or_default();
-        let ip = creds.source_ip;
-        match credential::login(&self.db, self.limiter, username, password, Some(ip)).await {
+        username: &SecretString,
+        password: &SecretString,
+        ip: IpAddr,
+    ) -> Login {
+        let username = username.expose_secret();
+        let found = credential::login(
+            &self.db,
+            self.limiter,
+            username,
+            password.expose_secret(),
+            Some(ip),
+        )
+        .await;
+        match found {
             Ok(found) => {
-                tracing::info!(ftp_drop = %found.name, %ip, "FTP drop authenticated");
-                Ok(Principal {
-                    username: found.id.to_string(),
-                })
+                // A valid credential: never counted as a failed login.
+                let Some(slot) = self.active.claim(found.id) else {
+                    tracing::warn!(ftp_drop = %found.name, %ip, "FTP login refused: the drop already has a session");
+                    return Login::Busy;
+                };
+                tracing::info!(ftp_drop = %found.name, %ip, "FTP drop logged in");
+                Login::Ok(DropSession::new(slot))
             }
-            // The raw username is never logged: a password typed into it
-            // would end up in the logs. A refused login is rate-limited, so
-            // the name lookup costs at most a bucket's worth of queries.
             Err(LoginError::Invalid) => {
                 let ftp_drop = credential::loggable_name(&self.db, username).await;
                 tracing::warn!(%ftp_drop, %ip, "FTP login failed");
-                Err(AuthenticationError::BadPassword)
+                Login::Refused
             }
             Err(LoginError::RateLimited) => {
                 tracing::warn!(%ip, "FTP login refused: too many failed attempts");
-                Err(AuthenticationError::new("too many failed attempts"))
+                Login::Refused
             }
             Err(LoginError::Denied(e)) => {
                 // The credential was valid, so `username` is a drop name.
                 let ftp_drop = username.trim().to_ascii_lowercase();
                 tracing::warn!(%ftp_drop, %ip, error = ?e, "FTP drop may no longer write its folder");
-                Err(AuthenticationError::new("access denied"))
+                Login::Refused
             }
             Err(LoginError::Db(e)) => {
                 tracing::error!(error = %e, "FTP login: database error");
-                Err(AuthenticationError::with_source("database error", e))
+                Login::Refused
             }
         }
-    }
-}
-
-#[async_trait]
-impl UserDetailProvider for DropAuth {
-    type User = DropSession;
-
-    async fn provide_user_detail(
-        &self,
-        principal: &Principal,
-    ) -> Result<DropSession, UserDetailError> {
-        let drop_id = principal
-            .username
-            .parse()
-            .map_err(|_| UserDetailError::Generic("not an FTP drop id".into()))?;
-        // A valid credential: never counted as a failed login (our limiter
-        // counts only in `authenticate`; libunftp's own failed-login policy
-        // is off). libunftp answers it 530 and keeps the connection
-        // unauthenticated; 421 needs our own FTP server (#142).
-        let slot = self.active.claim(drop_id).ok_or_else(|| {
-            tracing::warn!(%drop_id, "FTP login refused: the drop already has a session");
-            UserDetailError::Generic("the FTP drop already has a session".into())
-        })?;
-        tracing::info!(%drop_id, "FTP drop logged in");
-        Ok(DropSession::new(slot))
     }
 }
 
@@ -215,7 +187,7 @@ mod tests {
     #[test]
     fn a_session_tracks_only_its_own_uploads() {
         let drops = ActiveDrops::default();
-        let session = DropSession::new(drops.claim(Uuid::from_u128(7)).expect("free"));
+        let mut session = DropSession::new(drops.claim(Uuid::from_u128(7)).expect("free"));
         assert_eq!(session.upload("scans/a.pdf"), None);
         let up = Expected {
             id: Uuid::from_u128(9),
@@ -225,10 +197,6 @@ mod tests {
         assert_eq!(session.upload("scans/a.pdf"), Some(up));
         session.forget("scans/a.pdf");
         assert_eq!(session.upload("scans/a.pdf"), None);
-        assert_eq!(
-            session.to_string(),
-            format!("ftp-drop:{}", Uuid::from_u128(7))
-        );
     }
 
     #[test]

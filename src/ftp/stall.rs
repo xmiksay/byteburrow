@@ -1,5 +1,5 @@
-//! A stalled upload ends (#129): libunftp puts no timeout on a running
-//! `STOR` and skips the idle timeout while a transfer is busy, so a client
+//! A stalled upload ends (#129): the control connection reads no command
+//! while a `STOR` runs, so its idle timeout does not apply, and a client
 //! that vanished mid-upload without a FIN or RST (a scanner losing power or
 //! Wi-Fi) would hold its session — and the drop's one session slot —
 //! forever. [`Stalled`] fails the upload's reader once no byte arrived for

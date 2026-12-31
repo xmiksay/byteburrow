@@ -1,29 +1,27 @@
-//! FTP paths onto a drop's folder (the chroot). libunftp hands the backend
-//! `cwd.join(argument)`, so a path may be absolute, relative or carry `.`
-//! and `..`; it is always read as rooted at the drop folder.
+//! FTP paths onto a drop's folder (the chroot). A command's argument may
+//! be absolute (rooted at the drop folder) or relative to the session's
+//! current directory, and may carry `.` and `..`.
 
-use std::path::{Component, Path};
-
-/// The path below the drop folder that `ftp_path` names, `/`-separated
-/// (`""` = the folder itself). `..` pops within the folder; `None` when it
-/// would leave it, or the path holds a control character, a backslash, a
-/// non-UTF-8 name or an in-flight upload temp name.
-pub fn relative(ftp_path: &Path) -> Option<String> {
+/// The path below the drop folder that `arg` names from the current
+/// directory `cwd` (itself below the folder, `""` = the folder),
+/// `/`-separated (`""` = the folder itself). `..` pops within the folder;
+/// `None` when it would leave it, or the path holds a control character, a
+/// backslash or an in-flight upload temp name.
+pub fn resolve(cwd: &str, arg: &str) -> Option<String> {
+    let base = if arg.starts_with('/') { "" } else { cwd };
     let mut segments: Vec<&str> = Vec::new();
-    for comp in ftp_path.components() {
-        match comp {
-            Component::RootDir | Component::CurDir => {}
-            Component::ParentDir => {
+    for name in base.split('/').chain(arg.split('/')) {
+        match name {
+            "" | "." => {}
+            ".." => {
                 segments.pop()?;
             }
-            Component::Normal(name) => {
-                let name = name.to_str()?;
+            name => {
                 if name.chars().any(|c| c.is_control() || c == '\\') {
                     return None;
                 }
                 segments.push(name);
             }
-            Component::Prefix(_) => return None,
         }
     }
     let rel = segments.join("/");
@@ -39,12 +37,17 @@ pub fn join(folder: &str, rel: &str) -> String {
     }
 }
 
+/// The name of the last segment of `rel` (`""` for the folder itself).
+pub fn file_name(rel: &str) -> &str {
+    rel.rsplit('/').next().unwrap_or(rel)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     fn rel(p: &str) -> Option<String> {
-        relative(Path::new(p))
+        resolve("", p)
     }
 
     #[test]
@@ -53,6 +56,14 @@ mod tests {
         assert_eq!(rel("/a/b.pdf").as_deref(), Some("a/b.pdf"));
         assert_eq!(rel("a/./b").as_deref(), Some("a/b"));
         assert_eq!(rel("/a/../b").as_deref(), Some("b"));
+    }
+
+    #[test]
+    fn relative_paths_start_at_the_current_directory() {
+        assert_eq!(resolve("batch", "p1.pdf").as_deref(), Some("batch/p1.pdf"));
+        assert_eq!(resolve("batch/x", "..").as_deref(), Some("batch"));
+        assert_eq!(resolve("batch", "/top.pdf").as_deref(), Some("top.pdf"));
+        assert_eq!(resolve("batch", "../.."), None);
     }
 
     #[test]
@@ -70,5 +81,7 @@ mod tests {
         assert_eq!(join("", "a"), "a");
         assert_eq!(join("scans", ""), "scans");
         assert_eq!(join("scans", "a/b"), "scans/a/b");
+        assert_eq!(file_name("a/b.pdf"), "b.pdf");
+        assert_eq!(file_name("b.pdf"), "b.pdf");
     }
 }
