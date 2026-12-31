@@ -129,13 +129,9 @@ export const storageService = {
     )
   },
 
-  getMeta(hash: number[]): Promise<MetaResponse | null> {
-    if (!hash || hash.length === 0) return Promise.resolve(null)
-    return storageService.getMetaHex(Array.from(hash).map((b) => b.toString(16).padStart(2, '0')).join(''))
-  },
-
-  /** The meta of the content with this hex hash; `null` when there is none or it is not reachable. */
-  async getMetaHex(hex: string): Promise<MetaResponse | null> {
+  async getMeta(hash: number[]): Promise<MetaResponse | null> {
+    if (!hash || hash.length === 0) return null
+    const hex = Array.from(hash).map((b) => b.toString(16).padStart(2, '0')).join('')
     try {
       return await unwrap(client.GET('/api/storage/meta/{hash}', { params: { path: { hash: hex } } }))
     } catch {
