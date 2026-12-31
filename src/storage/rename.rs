@@ -3,7 +3,7 @@
 use std::io;
 use std::path::PathBuf;
 
-use sea_orm::{ColumnTrait, DatabaseConnection, EntityTrait, QueryFilter, TransactionTrait};
+use sea_orm::{ColumnTrait, DatabaseConnection, EntityTrait, QueryFilter};
 use tokio::fs;
 
 use super::Storage;
@@ -55,7 +55,7 @@ impl Storage {
         let dst_full = self.prepare_destination(to).await?;
         self.destination_stat(to, overwrite).await?; // fail early
 
-        let txn = db.begin().await?;
+        let txn = self.begin_write(db).await?;
         let parent_id = self.ensure_ancestors(&txn, to).await?;
         let row = self.lock_pair(&txn, from, to).await?;
         let row_missing = row.is_none();

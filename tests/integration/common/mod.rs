@@ -33,6 +33,7 @@ pub mod dlna;
 pub mod face;
 pub mod ftp;
 pub mod image;
+pub mod locks;
 pub mod nextcloud;
 pub mod s3;
 pub mod scratch;

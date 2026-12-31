@@ -87,7 +87,7 @@ impl Storage {
     ) -> Result<entry::Model, WriteError> {
         let content_type = detect(rel, &staged.header);
         let hash = staged.hash.clone();
-        let txn = db.begin().await?;
+        let txn = self.begin_write(db).await?;
         let (parent_id, created) = self.ensure_ancestors_created(&txn, rel).await?;
         self.s3_require_dirs(&txn, rel).await?;
         let old = lock_path_row(&txn, self.model.id, rel).await?;
@@ -152,7 +152,7 @@ impl Storage {
             return Err(invalid("reserved file name"));
         }
         check_segments(rel)?;
-        let txn = db.begin().await?;
+        let txn = self.begin_write(db).await?;
         let (parent_id, mut created) = self.ensure_ancestors_created(&txn, rel).await?;
         self.s3_require_dirs(&txn, rel).await?;
         let row = match lock_path_row(&txn, self.model.id, rel).await? {
@@ -194,7 +194,7 @@ impl Storage {
         if is_temp_name(rel) {
             return Err(io::Error::from(io::ErrorKind::NotFound).into());
         }
-        let txn = db.begin().await?;
+        let txn = self.begin_write(db).await?;
         let deleted = self.delete_subtree(&txn, rel).await?;
         if deleted.is_empty() {
             return Err(io::Error::from(io::ErrorKind::NotFound).into());

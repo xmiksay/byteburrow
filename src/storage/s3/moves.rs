@@ -8,7 +8,7 @@
 //! transaction and sets its objects aside first (`aside.rs`), restored on
 //! failure — the copies never land on live objects.
 
-use sea_orm::{DatabaseConnection, DbBackend, Statement, TransactionTrait};
+use sea_orm::{DatabaseConnection, DbBackend, Statement};
 use std::collections::HashMap;
 use std::io;
 use uuid::Uuid;
@@ -47,7 +47,7 @@ impl Storage {
             return Ok(());
         }
         self.s3_precheck_pair(db, from, to, overwrite).await?;
-        let txn = db.begin().await?;
+        let txn = self.begin_write(db).await?;
         let (parent_id, created) = self.ensure_ancestors_created(&txn, to).await?;
         self.s3_require_dirs(&txn, to).await?;
         let row = self.lock_pair(&txn, from, to).await?;
@@ -101,7 +101,7 @@ impl Storage {
             return Ok(());
         }
         self.s3_precheck_pair(db, from, to, overwrite).await?;
-        let txn = db.begin().await?;
+        let txn = self.begin_write(db).await?;
         let (top_parent, created) = self.ensure_ancestors_created(&txn, to).await?;
         self.s3_require_dirs(&txn, to).await?;
         lock_path_row(&txn, self.model.id, to).await?;

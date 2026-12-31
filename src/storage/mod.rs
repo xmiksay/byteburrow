@@ -15,6 +15,7 @@ mod copy;
 mod gc;
 mod hash;
 mod listing;
+mod lock;
 mod read;
 mod reconcile;
 mod rename;

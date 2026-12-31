@@ -37,6 +37,7 @@ mod rate_limit_integration;
 mod request_id_integration;
 mod s3_admin_integration;
 mod s3_doors_integration;
+mod s3_location_lock_integration;
 mod s3_overwrite_integration;
 mod s3_storage_integration;
 mod schema_baseline_integration;

@@ -8,7 +8,7 @@ use std::collections::HashSet;
 use std::io;
 use uuid::Uuid;
 
-use sea_orm::{ColumnTrait, DatabaseConnection, EntityTrait, QueryFilter, TransactionTrait};
+use sea_orm::{ColumnTrait, DatabaseConnection, EntityTrait, QueryFilter};
 
 use super::EntryStat;
 use super::Storage;
@@ -77,7 +77,7 @@ impl Storage {
             return Ok((Reconciled::Unchanged, Some(row)));
         }
 
-        let txn = db.begin().await?;
+        let txn = self.begin_write(db).await?;
         let parent_id = self.ensure_ancestors(&txn, rel).await?;
         let existing = lock_path_row(&txn, self.model.id, rel).await?;
         let mut stale = Vec::new();
@@ -135,7 +135,7 @@ impl Storage {
     /// path a concurrent put just created is kept. On S3 rows are the tree.
     pub async fn forget(&self, db: &DatabaseConnection, path: &str) -> Result<(), WriteError> {
         let rel = norm(path);
-        let txn = db.begin().await?;
+        let txn = self.begin_write(db).await?;
         let row = lock_path_row(&txn, self.model.id, rel).await?;
         let exists = match self.is_s3() {
             true => Ok(rel.is_empty() || row.is_some()),
@@ -177,7 +177,7 @@ impl Storage {
             Err(e) if e.kind() == io::ErrorKind::NotFound
         );
 
-        let txn = db.begin().await?;
+        let txn = self.begin_write(db).await?;
         let parent_id = self.ensure_ancestors(&txn, to).await?;
         let row = self.lock_pair(&txn, from, to).await?;
         match row {

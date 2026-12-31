@@ -11,13 +11,13 @@ use byteburrow::entity::{storage, user};
 use byteburrow::storage::s3::{S3Settings, secret_aad};
 use sea_orm::{ActiveModelTrait, DatabaseConnection, EntityTrait, Set};
 
-async fn admin(db: &DatabaseConnection) -> user::Model {
+pub(crate) async fn admin(db: &DatabaseConnection) -> user::Model {
     let mut am: user::ActiveModel = make_user(db, "s3admin", "pw").await.into();
     am.admin = Set(true);
     am.update(db).await.expect("make admin")
 }
 
-async fn call(
+pub(crate) async fn call(
     db: &DatabaseConnection,
     auth: &str,
     method: Method,
@@ -336,7 +336,8 @@ fn concurrent_creates_on_one_bucket_are_serialised() {
             let body = create_body(&owner, group.id, s3.request_json("race"));
             tokio::spawn(async move { call(&db, &auth, Method::POST, "/api/storage", body).await })
         };
-        tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+        crate::common::locks::wait_blocked_by(db, crate::common::locks::backend_pid(&other).await)
+            .await;
         assert!(
             !create.is_finished(),
             "the create waits for the bucket lock"

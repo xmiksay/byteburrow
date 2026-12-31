@@ -1,0 +1,45 @@
+//! Lock-wait assertions without sleeps (#133): a test holds a lock in its
+//! own transaction, starts the call that must wait, and polls
+//! `pg_blocking_pids` until a session waits on the holder — proof the
+//! call reached the lock and blocks, never a timing guess.
+
+use sea_orm::{ConnectionTrait, DatabaseConnection, DbBackend, Statement};
+use std::time::{Duration, Instant};
+
+/// The backend pid of `conn` (a transaction's connection).
+pub async fn backend_pid<C: ConnectionTrait>(conn: &C) -> i32 {
+    conn.query_one_raw(Statement::from_string(
+        DbBackend::Postgres,
+        "SELECT pg_backend_pid() AS pid",
+    ))
+    .await
+    .expect("pg_backend_pid")
+    .expect("a row")
+    .try_get("", "pid")
+    .expect("pid")
+}
+
+/// Wait until some session is blocked by backend `holder`; returns that
+/// session's pid. Panics after 30 s (the call never reached the lock).
+pub async fn wait_blocked_by(db: &DatabaseConnection, holder: i32) -> i32 {
+    let deadline = Instant::now() + Duration::from_secs(30);
+    loop {
+        let blocked = db
+            .query_one_raw(Statement::from_sql_and_values(
+                DbBackend::Postgres,
+                "SELECT pid FROM pg_stat_activity \
+                 WHERE $1 = ANY(pg_blocking_pids(pid)) LIMIT 1",
+                [holder.into()],
+            ))
+            .await
+            .expect("pg_blocking_pids");
+        if let Some(row) = blocked {
+            return row.try_get("", "pid").expect("pid");
+        }
+        assert!(
+            Instant::now() < deadline,
+            "nothing waits on backend {holder}"
+        );
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+}

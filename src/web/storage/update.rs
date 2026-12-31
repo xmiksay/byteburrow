@@ -14,7 +14,7 @@ use axum::{
     Json,
     extract::{Path as AxumPath, State},
 };
-use sea_orm::{ActiveModelTrait, EntityTrait, Set, TransactionTrait};
+use sea_orm::{ActiveModelTrait, EntityTrait, QuerySelect, Set, TransactionTrait};
 use std::sync::Arc;
 use tracing::instrument;
 use uuid::Uuid;
@@ -62,6 +62,7 @@ pub(super) async fn update_storage_handler(
                 None => Some(s3::stored_secret(&storage, &state.config.secret_key)?),
             };
             let settings = s3::settings(req, kept)?;
+            // Early, before the connection check; again under the lock below.
             s3::ensure_location_kept(&state.db, &storage, &settings).await?;
             s3::ensure_unique(&state.db, &settings, Some(storage.id)).await?;
             Some(settings)
@@ -152,8 +153,18 @@ pub(super) async fn update_storage_handler(
         )?;
     }
 
+    // The row locked `FOR UPDATE`: every write takes `FOR KEY SHARE` on it
+    // (`storage::lock`), so the location check below and the change commit
+    // with no write in flight, and a write that starts meanwhile waits,
+    // then sees the new location and is refused.
     let txn = state.db.begin().await?;
+    let locked = storage::Entity::find_by_id(storage_id)
+        .lock_exclusive()
+        .one(&txn)
+        .await?
+        .ok_or_else(|| not_found("Storage", storage_id))?;
     if let Some(settings) = &s3_settings {
+        s3::ensure_location_kept(&txn, &locked, settings).await?;
         s3::ensure_unique_locked(&txn, settings, Some(storage_id)).await?;
     }
     let updated_storage = active_storage.update(&txn).await?;
