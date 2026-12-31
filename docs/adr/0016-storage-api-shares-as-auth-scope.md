@@ -12,8 +12,8 @@ read-only vs writable tokens; no tag changes; recipients use the storage routes 
 symlink out of the share: raw, index listing and links, PUT, DAV GET/PUT/listing;
 the owner still can), `tests/integration/share_confinement_integration.rs` (an expired
 share grants its recipient nothing over REST and DAV; PROPFIND Depth 1 and
-infinity and the JSON listing — recipient and token holder — stay inside the
-share — PROPFIND `Depth: infinity` is refused (403) for everyone; relative links,
+the JSON listing — recipient and token holder — stay inside the share, and
+PROPFIND `Depth: infinity` on a collection is refused (403); relative links,
 group shares, REST rename/create, DAV MOVE/COPY `Destination` and MKCOL
 through a link are confined; default-group members are not),
 `tests/integration/share_link_owner_integration.rs` (an app password never reads a
@@ -38,11 +38,20 @@ valid-link requests in flight than the miss budget all pass, and the next one
 too; a request cancelled mid-lookup leaves no trace),
 `tests/integration/listing_scope_integration.rs` (owners see ignored names in the JSON
 listing, PROPFIND and DAV GET, share-bounded callers in none of them nor the
-HTML index; listing through an in-share symlinked directory keeps the
-requested path; PROPFIND hrefs percent-encoded, one `creationdate` at Depth 0
-and 1, `Depth: infinity` → 403 `propfind-finite-depth`; an expired share
-shows its recipient neither the index nor the storage); unit tests in `src/web/content.rs`,
-`src/web/index.rs`, `src/web/scope.rs`,
+HTML index — a recipient of a share at the storage root included; listing
+through an in-share symlinked directory keeps the requested path; PROPFIND
+hrefs percent-encoded, the storage root's `/dav/storage/{id}/` with one
+slash, one `creationdate` at Depth 0 and 1, `Depth: infinity` → 403
+`propfind-finite-depth` on a collection and Depth 0 on a file; an expired
+share shows its recipient neither the index nor the storage),
+`tests/integration/dav_href_integration.rs` (PROPPATCH and the CalDAV/CardDAV
+`*-query`/`*-multiget` REPORTs name a file needing percent-encoding with the
+PROPFIND href; a multiget resolves it back),
+`tests/integration/storage_access_integration.rs` (a share to one of the
+caller's groups grants storage access, another group's or an expired one
+does not; `accessible_storage_ids` agrees with `require_storage_access`);
+unit tests in `src/web/content.rs`,
+`src/web/index.rs`, `src/web/scope.rs`, `src/web/dav/mount_tests.rs`,
 `src/web/safe_path.rs`, `src/web/rate_limit.rs`, `src/storage/read_tests.rs` and `frontend/src/utils/url.test.ts`, `frontend/src/utils/shareExpiry.test.ts`
 Date: 2026-12-27
 
@@ -162,15 +171,24 @@ else: the browsable index (relative links, Kodi), raw file bytes (`<img>`,
   files, symlinks shown as their target (kind, size, times) and dropped when
   broken or leaving the bound, children under the requested path also
   through a symlinked directory. Names matching the storage's ignore patterns
-  are hidden only from share-bounded callers (token holders, share-only
-  recipients — a non-empty bound); owners and storage-wide users see them, so
-  a DAV sync client keeps `.git` or `node_modules`. PROPFIND refuses `Depth:
-  infinity` for everyone with 403 and `<D:propfind-finite-depth/>` (RFC 4918
-  §9.1): the whole subtree would be buffered in memory, and with no subtree
-  walk a `loop -> .` cannot hang one; an absent `Depth` means 1. Hrefs are
-  percent-encoded. Only an unexpired share grants a recipient anything
-  (`shared::Model::is_expired`) — nor lists its storage
-  (`has_share_for_storage`, one join per storage, no entry-id list).
+  are hidden only from share-bounded callers — decided by the access kind
+  (`PathAccess::Share` for a token holder or share-only recipient, also of a
+  share at the storage root), not by the bound's path; owners and
+  storage-wide users see them, so a DAV sync client keeps `.git` or
+  `node_modules`. PROPFIND refuses `Depth: infinity` on a collection, for
+  everyone, with 403 and `<D:propfind-finite-depth/>` (RFC 4918 §9.1): the
+  whole subtree would be buffered in memory, and with no subtree walk a
+  `loop -> .` cannot hang one; on a file infinity is Depth 0, and an absent
+  `Depth` means 1. Every multistatus naming a storage path — PROPFIND,
+  PROPPATCH, CalDAV and CardDAV REPORT — builds its href through one helper
+  (`DavResponse::at`, the mount's percent-encoded href; the storage root is
+  `/dav/storage/{id}/`), so a client sees one URL per file; a multiget
+  decodes the requested hrefs back to storage paths. Only an unexpired share
+  grants a recipient anything (`shared::Model::is_expired`) — nor lists its
+  storage (`has_share_for_storage`: one join, no entry-id list;
+  `GET /api/storage` asks for all the caller's storages at once,
+  `accessible_storage_ids`, with one `SELECT DISTINCT entry.storage_id` over
+  the received shares).
 - Content reached by hash — photos, faces, meta — follows the same scope
   (#109, ADR 0005): `web::access::ContentAccess`. Thumbnails are public by
   content hash (ADR 0010 decision 8).
@@ -187,9 +205,9 @@ else: the browsable index (relative links, Kodi), raw file bytes (`<img>`,
   (`rate_limit::share_token_lookup`, in `Scope` and `/s/`): an IP over its
   budget of misses gets 429 before the lookup; a miss (404/410 — a DB error
   is not one) is recorded synchronously before it is returned; a hit records
-  and holds nothing. So a valid link is never throttled, however many of its
-  requests are in flight, and a cancelled or panicking request leaves no
-  trace. Concurrent misses may all pass the budget check before the first is
+  and holds nothing. So valid-link requests never count toward the limit,
+  however many of them are in flight, and a cancelled or panicking request
+  leaves no trace. Concurrent misses may all pass the budget check before the first is
   recorded — accepted: a token has 122 random bits, so the limit bounds
   database load from guessing, not the odds of a guess.
 
@@ -206,6 +224,19 @@ Known limitations (accepted for now):
   a canonicalize per authorized path, repeated per `href` in a CalDAV/CardDAV
   multiget. Caching the caller's groups and share roots per request is a
   later optimisation.
+- **An IP over its miss budget is throttled on valid links too.** The
+  budget is per IP and checked before the lookup, so the 429 does not know
+  whether the token is valid: clients behind one NAT, or behind a reverse
+  proxy when `TRUST_FORWARDED_HEADERS` is off (every request then comes from
+  the proxy's address), share a budget, and one guesser among them gets
+  everyone's valid links refused until the window passes. Valid-link
+  requests only never *count* toward it.
+- **An owner listing through a symlinked directory** (a link inside the
+  storage pointing elsewhere in it) gets entries without DB ids — the rows
+  live at the target's path, the listing keeps the requested one — and a
+  write there goes through the link path rather than the target's. Not a
+  regression and not an escape (the link resolves inside the storage);
+  share-bounded callers are confined as above.
 - `GET /api/share` returns only the shared entry's name, type, write flag
   and expiry. `/api/share/raw` (no path) is the shared file itself. The
   `/api/share/…` operations are documented in the OpenAPI spec, derived from
@@ -225,10 +256,13 @@ Known limitations (accepted for now):
   is accepted — revoking the share (or turning its link off and on) is the
   remedy, not secrecy. Rotating `SECRET_KEY` does not end public links.
 - The share rate limit applies only to token lookups, not to logged-in
-  recipients, and counts only failed ones (unknown/expired), so Kodi,
-  `wget -r` or a seeking video player over a valid link is never throttled.
+  recipients, and counts only failed ones (unknown/expired), so the requests
+  of Kodi, `wget -r` or a seeking video player over a valid link never
+  count toward it (an IP already over its miss budget is refused all the
+  same — see the known limitations).
 - DAV clients cannot PROPFIND a whole tree in one request (`Depth:
-  infinity` is 403); they walk it with Depth 1, as most already do.
+  infinity` on a collection is 403); they walk it with Depth 1, as most
+  already do.
 - User content is served from the app's origin: every read-API response
   except a passive allowlist (non-SVG images, audio, video, `text/plain`,
   PDF, `application/octet-stream`) carries `Content-Security-Policy: sandbox`
