@@ -104,6 +104,25 @@ pub fn covers(patterns: &[String], content_type: &str) -> bool {
     !is_playlist(content_type) && patterns.iter().any(|p| type_matches(p, content_type))
 }
 
+/// Whether the effective set covers a stored `content_type` of an entry
+/// holding `hash` — what the backfill matches on.
+pub async fn stored_type_covered<C: ConnectionTrait>(db: &C, hash: &[u8]) -> Result<bool, DbErr> {
+    #[derive(FromQueryResult)]
+    struct Type {
+        content_type: String,
+    }
+    let types = Type::find_by_statement(Statement::from_sql_and_values(
+        DbBackend::Postgres,
+        "SELECT DISTINCT content_type FROM entry \
+         WHERE hash = $1 AND content_type IS NOT NULL",
+        [hash.to_vec().into()],
+    ))
+    .all(db)
+    .await?;
+    let effective = effective(db).await?;
+    Ok(types.iter().any(|t| covers(&effective, &t.content_type)))
+}
+
 /// The SQL `LIKE` pattern matching what `pattern` covers (`audio/*` →
 /// `audio/%`; `_`, `%` and `\` taken literally).
 pub fn like_pattern(pattern: &str) -> String {
@@ -172,10 +191,27 @@ pub async fn queue_backfill<C: ConnectionTrait>(db: &C) -> Result<(), DbErr> {
     queue::enqueue(db, &[], kind, json!({}), "", OnExisting::Rearm).await
 }
 
-/// The `thumbnails_backfill` task: queue `thumbnails` for every referenced
-/// content of a type the effective set covers (playlists excepted) that
-/// has no such task. Returns how many hashes were visited.
-pub async fn backfill(db: &DatabaseConnection) -> anyhow::Result<usize> {
+/// Pages of hashes one run of the backfill visits before it re-queues
+/// itself, so the runner's other due tasks get their turn on a large
+/// library (`TASK_CONCURRENCY` 1).
+pub const BACKFILL_PAGES: usize = 10;
+
+/// The `thumbnails_backfill` task `key`: [`backfill_pages`] within
+/// [`BACKFILL_PAGES`].
+pub async fn backfill(db: &DatabaseConnection, key: &str) -> anyhow::Result<usize> {
+    backfill_pages(db, key, BACKFILL_PAGES).await
+}
+
+/// Queue `thumbnails` for the referenced content of a type the effective
+/// set covers (playlists excepted) that has no such task, at most
+/// `max_pages` pages of it; with more left, re-queue the pass `key` due now
+/// — behind the tasks already due — to continue where the queued hashes
+/// end. Returns how many hashes were visited.
+pub async fn backfill_pages(
+    db: &DatabaseConnection,
+    key: &str,
+    max_pages: usize,
+) -> anyhow::Result<usize> {
     let like: Vec<String> = effective(db)
         .await?
         .iter()
@@ -183,7 +219,15 @@ pub async fn backfill(db: &DatabaseConnection) -> anyhow::Result<usize> {
         .collect();
     let like: Vec<&str> = like.iter().map(String::as_str).collect();
     let playlists = byteburrow_worker::api::PLAYLIST_TYPES;
-    super::backfill::enqueue_missing(db, queue::KIND_THUMBNAILS, &like, &playlists).await
+    let kind = queue::KIND_THUMBNAILS;
+    let (visited, more) =
+        super::backfill::enqueue_missing_pages(db, kind, &like, &playlists, max_pages).await?;
+    if more {
+        let pass = queue::KIND_THUMBNAILS_BACKFILL;
+        queue::enqueue(db, &[], pass, json!({}), key, OnExisting::Rearm).await?;
+        queue::wake();
+    }
+    Ok(visited)
 }
 
 #[cfg(test)]

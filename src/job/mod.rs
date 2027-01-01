@@ -183,7 +183,7 @@ async fn execute(db: &DatabaseConnection, task: &task::Model) -> anyhow::Result<
             info!(visited, "Analyze task backfill complete");
         }
         queue::KIND_THUMBNAILS_BACKFILL => {
-            let visited = thumbnail_types::backfill(db).await?;
+            let visited = thumbnail_types::backfill(db, &task.params_key).await?;
             info!(pass = %task.params_key, visited, "Thumbnail backfill complete");
         }
         queue::KIND_AUDIO_META_BACKFILL => {

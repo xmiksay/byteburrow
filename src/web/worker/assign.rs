@@ -11,7 +11,7 @@ use sea_orm::{ColumnTrait, DatabaseConnection, DbErr, EntityTrait, QueryFilter, 
 
 use crate::entity::{face, task};
 use crate::job::metadata::{Source, is_image, locate, stale};
-use crate::job::thumbnail_types::covers;
+use crate::job::thumbnail_types::{covers, stored_type_covered};
 
 /// What to do with a claimed task.
 pub(super) enum Prepared {
@@ -21,6 +21,7 @@ pub(super) enum Prepared {
     /// complete it.
     Done,
     /// A `thumbnails` task of content no type the worker announced covers
+    /// and whose stored types the effective set does not cover either
     /// (#124): drop it (`queue::discard`), so the thumbnail backfill queues
     /// it again once a worker renders the type.
     Unrendered,
@@ -78,9 +79,19 @@ pub(super) async fn prepare(
             ..
         }) => {
             if !wanted(content_type) {
-                return match task.kind == KIND_THUMBNAILS {
-                    true => Prepared::Unrendered,
-                    false => Prepared::Done,
+                if task.kind != KIND_THUMBNAILS {
+                    return Prepared::Done;
+                }
+                // Dropped only when the backfill would not queue it again:
+                // a stored type the set covers (re-detection differs, say
+                // an older markup-less `.svg`) completes it instead.
+                return match stored_type_covered(db, &task.hash).await {
+                    Ok(true) => Prepared::Done,
+                    Ok(false) => Prepared::Unrendered,
+                    Err(e) => Prepared::Failed {
+                        retryable: true,
+                        error: format!("{e:#}"),
+                    },
                 };
             }
             let params = if let Some(model) = &model {

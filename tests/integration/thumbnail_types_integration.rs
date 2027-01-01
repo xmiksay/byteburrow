@@ -291,6 +291,51 @@ fn a_task_dropped_unrendered_is_backfilled_when_its_type_returns() {
     });
 }
 
+/// Content whose stored type the effective set covers but whose bytes
+/// re-detect otherwise (an older markup-less `.svg` stored as SVG) has its
+/// task completed, not dropped: the backfill matches the stored type and
+/// would re-queue a dropped one at every pass.
+#[test]
+fn a_stored_type_still_covered_is_completed_not_dropped() {
+    use sea_orm::{ConnectionTrait, Statement};
+    runtime().block_on(async {
+        let (_scratch, db, addr, _state) = server().await;
+        let owner = make_user(&db, "stale-type", "pw").await;
+        let (stor, root) = make_storage(&db, &owner).await;
+        let storage = Storage::new(stor);
+
+        let hash = put(&db, &storage, "old.svg", uniq().as_bytes()).await;
+        db.execute_raw(Statement::from_sql_and_values(
+            sea_orm::DbBackend::Postgres,
+            "UPDATE entry SET content_type = $1 WHERE hash = $2",
+            [SVG.into(), hash.clone().into()],
+        ))
+        .await
+        .expect("store the type an older detection gave");
+
+        let (_, token) = new_worker(&db, "svg-stale").await;
+        let socket = connect(addr, &token, &[SVG]).await;
+        run_backfill(&db, "").await;
+        eventually("the task to complete", || async {
+            thumbnails_task(&db, &hash)
+                .await
+                .is_some_and(|t| t.status == "done")
+        })
+        .await;
+
+        // Another pass leaves it done: no re-queue loop.
+        let done = thumbnails_task(&db, &hash).await.expect("task");
+        job::backfill::enqueue_at_start(&db).await.expect("start");
+        run_backfill(&db, "").await;
+        let after = thumbnails_task(&db, &hash).await.expect("task");
+        assert_eq!((after.id, after.status.as_str()), (done.id, "done"));
+        drop(socket);
+
+        std::fs::remove_dir_all(root).ok();
+        db.close().await.expect("close scratch db");
+    });
+}
+
 /// A task dropped unrendered just after the first pass of an announcement
 /// ran is queued again by the delayed pass.
 #[test]
@@ -436,6 +481,55 @@ fn every_serve_start_backfills_the_announced_types() {
             .await
             .expect("start backfills");
         assert_eq!(backfills(&db).await[0].status, "pending");
+
+        std::fs::remove_dir_all(root).ok();
+        db.close().await.expect("close scratch db");
+    });
+}
+
+/// A pass visits a bounded number of pages and re-queues itself behind the
+/// tasks already due, so other core tasks run between its runs.
+#[test]
+fn a_large_backfill_continues_in_bounded_runs() {
+    use sea_orm::{ConnectionTrait, Statement};
+    runtime().block_on(async {
+        let (_scratch, db, _addr, _state) = server().await;
+        let owner = make_user(&db, "bulk", "pw").await;
+        let (stor, root) = make_storage(&db, &owner).await;
+        // One page and one hash more, stored without their tasks.
+        db.execute_raw(Statement::from_sql_and_values(
+            sea_orm::DbBackend::Postgres,
+            "INSERT INTO entry (id, storage_id, user_id, group_id, path, hash, entry_type, \
+                 notify, size, modified_at, created_at, content_type) \
+             SELECT gen_random_uuid(), $1, $2, $3, 'bulk/' || i || '.bmp', \
+                 sha256(('bulk' || i)::bytea), 'file', false, 1, now(), now(), 'image/bmp' \
+             FROM generate_series(1, 501) i",
+            [stor.id.into(), owner.id.into(), stor.default_group.into()],
+        ))
+        .await
+        .expect("bulk entries");
+        let count = || async {
+            task::Entity::find()
+                .filter(task::Column::Kind.eq(queue::KIND_THUMBNAILS))
+                .all(&db)
+                .await
+                .expect("tasks")
+                .len()
+        };
+
+        let visited = thumbnail_types::backfill_pages(&db, "", 1)
+            .await
+            .expect("one page");
+        assert_eq!((visited, count().await), (500, 500));
+        let pass = backfills(&db).await;
+        assert_eq!(
+            (pass[0].params_key.as_str(), pass[0].status.as_str()),
+            ("", "pending")
+        );
+
+        run_backfill(&db, "").await;
+        assert_eq!(count().await, 501);
+        assert_eq!(backfills(&db).await[0].status, "done");
 
         std::fs::remove_dir_all(root).ok();
         db.close().await.expect("close scratch db");

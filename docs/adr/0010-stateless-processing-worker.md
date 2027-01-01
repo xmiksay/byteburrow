@@ -416,9 +416,15 @@ Decision 8 with the decision-4 rule (worker offline → wait, icons meanwhile).
      renderer was revoked or lapsed): the assignment then **drops** the
      task (`queue::discard`, fenced like a completion; a task re-armed while
      claimed is completed instead, so it runs again) rather than leaving it
-     queued for nobody or completing it — without a row the content is
-     simply not processed, and the backfill finds it. The effective set is
-     read for a claim only when its kinds include `thumbnails`.
+     queued for nobody — without a row the content is simply not
+     processed, and the backfill finds it once a type covers it. It drops
+     it only when no stored `entry.content_type` of the hash is covered
+     either (`thumbnail_types::stored_type_covered`): the backfill matches
+     the stored types, so content whose re-detection differs from its
+     stored type (an older markup-less `.svg` stored as `image/svg+xml`)
+     would be re-queued by every pass and dropped again — such a task is
+     completed (done, no thumbnail) instead. The effective set is read for
+     a claim only when its kinds include `thumbnails`.
    - The **backfill** — the core task `thumbnails_backfill`
      (`thumbnail_types::backfill`) — queues `thumbnails` for every
      referenced content of a type the effective set covers that has no
@@ -432,7 +438,12 @@ Decision 8 with the decision-4 rule (worker offline → wait, icons meanwhile).
      `AGAIN_SECS` (10 min) later: params key `again`, queued with a future
      `next_attempt_at` — the queue is the timer; and (c) at every `serve`
      start (`job::backfill::enqueue_at_start`, key `""` re-armed even when
-     done). Done and failed `thumbnails` tasks are left alone: done
+     done). A run visits at most `BACKFILL_PAGES` (10) pages of 500 hashes
+     and, with more left, re-queues its own pass due now — behind the core
+     tasks already due, so with `TASK_CONCURRENCY` 1 a start-up pass over a
+     large library never holds up the others for long; the next run starts
+     over and finds only what is still missing. Done and failed
+     `thumbnails` tasks are left alone: done
      without a `thumbnail` row is a normal outcome (audio without cover
      art, undecodable content), failed one over a renderer limit
      (item 2); only content with no task is queued.
@@ -459,8 +470,8 @@ Decision 8 with the decision-4 rule (worker offline → wait, icons meanwhile).
    `.svg` stays `image/svg+xml` by name, a `.stl` whatever `mime_guess`
    said) until it is rewritten or rescanned; nothing re-detects it, which
    is acceptable before the first release since the database is recreated
-   (#93) — a future SVG backfill of such an `.svg` would render `none`,
-   and part 2's
+   (#93) — such an `.svg` re-detected as another type has its task
+   completed unrendered, not dropped (item 5), and part 2's
    `model/stl` backfill misses an older `.stl` typed otherwise.
 
 Validated by: `worker/src/ops/thumbnails/tests.rs` (fit maths, every
@@ -483,7 +494,8 @@ namespace — not one bound elsewhere, under another prefix or unbound; no
 SVG without its root seen in a whole file; a prolog past the header SVG
 only under a `.svg` name and an XML start; UTF-16 markup through its
 byte-order mark; ASCII STL by its keywords or the name, binary STL by
-name and a size of at least its triangle count's, magic bytes still
+name and the size its triangle count says plus at most 4 KiB padding —
+an empty mesh exactly 84 bytes, junk or huge padding not —, magic bytes still
 winning), `tests/integration/thumbnail_types_integration.rs` (the
 announcement stored; a new type queues the pass due now and the one ten
 minutes later, the content stored before backfilled, then queued on
@@ -497,7 +509,10 @@ announcement and its first pass is caught by the delayed pass; every
 `serve` start queues the backfill, which covers content written while
 only a narrow worker was announced; a worker last seen beyond the window
 no longer counts, the default returns, its return is new again, and a
-type is new after a lapsed narrow-only period),
+type is new after a lapsed narrow-only period; a task whose stored type
+is still covered while its bytes re-detect otherwise is completed, not
+dropped, and no later pass re-queues it; a large pass continues in
+bounded runs that re-queue themselves),
 `src/storage/content_type/tests.rs` (`detect`: specific
 signatures over any name, weak signatures, TIFF → RAW by bytes then name,
 ISO-BMFF brands over the name, an unknown brand taking only a
@@ -822,7 +837,7 @@ the naming conventions).
 - Content written around an announcement may wait for its thumbnail until
   the delayed backfill pass (10 min) or the next `serve` start; every
   start scans the referenced content of the announced types for a missing
-  task (one keyset pass, cheap next to the renders).
+  task, in bounded runs that let other core tasks through.
 - A backlog of `thumbnails` tasks only an offline worker may take (its
   types still count for 7 days) stays `pending` and due, so every claim
   of a connected worker skips over it: the claim's `EXISTS` over `entry`

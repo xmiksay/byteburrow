@@ -38,6 +38,20 @@ pub(crate) async fn enqueue_missing(
     type_patterns: &[&str],
     excluded: &[&str],
 ) -> anyhow::Result<usize> {
+    let (visited, _) = enqueue_missing_pages(db, kind, type_patterns, excluded, usize::MAX).await?;
+    Ok(visited)
+}
+
+/// [`enqueue_missing`] for at most `max_pages` pages of [`PAGE`] hashes;
+/// also returns whether it stopped at that limit. A later call starts over
+/// and finds only what is still missing: every queued hash has its task.
+pub(crate) async fn enqueue_missing_pages(
+    db: &DatabaseConnection,
+    kind: &str,
+    type_patterns: &[&str],
+    excluded: &[&str],
+    max_pages: usize,
+) -> anyhow::Result<(usize, bool)> {
     #[derive(FromQueryResult)]
     struct Hash {
         hash: Vec<u8>,
@@ -46,7 +60,7 @@ pub(crate) async fn enqueue_missing(
     let excluded: Vec<String> = excluded.iter().map(|t| t.to_string()).collect();
     let mut after: Option<Vec<u8>> = None;
     let mut visited = 0;
-    loop {
+    for _ in 0..max_pages {
         let page = Hash::find_by_statement(Statement::from_sql_and_values(
             DbBackend::Postgres,
             "SELECT DISTINCT hash FROM entry \
@@ -66,7 +80,9 @@ pub(crate) async fn enqueue_missing(
         ))
         .all(db)
         .await?;
-        let Some(last) = page.last() else { break };
+        let Some(last) = page.last() else {
+            return Ok((visited, false));
+        };
         after = Some(last.hash.clone());
         visited += page.len();
         let txn = db.begin().await?;
@@ -82,5 +98,5 @@ pub(crate) async fn enqueue_missing(
         queue::wake();
         tokio::task::yield_now().await;
     }
-    Ok(visited)
+    Ok((visited, true))
 }
