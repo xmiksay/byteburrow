@@ -54,25 +54,28 @@ pub(crate) const STL_LIMITS: StlLimits = StlLimits {
 /// detection allows the same (`storage::content_type::sniff`).
 const BINARY_PADDING: u64 = 4096;
 
-/// The mesh in `data` rendered on a canvas whose long edge is `edge`;
-/// `None` when it is no mesh or draws nothing.
-pub(crate) fn render(
-    data: &[u8],
-    edge: u32,
-    limits: &StlLimits,
-) -> Result<Option<RgbaImage>, OpError> {
+/// The triangles of the STL `data`, refused over [`StlLimits::max_bytes`];
+/// `None` when it is no mesh. The caller can drop `data` before drawing.
+pub(crate) fn load(data: &[u8], limits: &StlLimits) -> Result<Option<Vec<Triangle>>, OpError> {
     if data.len() as u64 > limits.max_bytes {
         return Err(too_big(data.len() as u64, limits));
     }
-    match parse(data, limits)? {
-        Some(mesh) => raster::render(&mesh, edge, limits.max_raster_pixels),
-        None => Ok(None),
-    }
+    parse(data, limits)
+}
+
+/// `mesh` rendered on a canvas whose long edge is `edge`; `None` when it
+/// draws nothing.
+pub(crate) fn draw_mesh(
+    mesh: &[Triangle],
+    edge: u32,
+    limits: &StlLimits,
+) -> Result<Option<RgbaImage>, OpError> {
+    raster::render(mesh, edge, limits.max_raster_pixels)
 }
 
 /// The triangles of an ASCII or binary STL; `None` when `data` is neither
 /// or a coordinate is not finite.
-pub(crate) fn parse(data: &[u8], limits: &StlLimits) -> Result<Option<Vec<Triangle>>, OpError> {
+fn parse(data: &[u8], limits: &StlLimits) -> Result<Option<Vec<Triangle>>, OpError> {
     if let Some(count) = binary_count(data) {
         if count > limits.max_triangles {
             return Err(too_many(limits));
@@ -119,24 +122,36 @@ fn binary(data: &[u8], count: u64) -> Option<Vec<Triangle>> {
 
 /// The triangles of an ASCII solid: each `outer loop … endloop` holds
 /// exactly three `vertex x y z`; every other word is skipped. The name after
-/// `solid` is skipped ([`body_start`]), so it never reads as a keyword. A
-/// solid must end with `endsolid` after its last loop — a file cut anywhere,
-/// also between facets, is truncated.
+/// `solid` is skipped ([`body_start`]), so it never reads as a keyword, and
+/// so is the rest of an `endsolid` line (its name). A solid must end with
+/// `endsolid` after its last loop — a file cut anywhere, also between
+/// facets, is truncated.
 fn ascii(text: &[u8], limits: &StlLimits) -> Result<Option<Vec<Triangle>>, OpError> {
     let mut words = text[body_start(text)..]
-        .split(u8::is_ascii_whitespace)
-        .filter(|w| !w.is_empty());
+        .split(|&b| b == b'\n' || b == b'\r')
+        .enumerate()
+        .flat_map(|(line, words)| {
+            words
+                .split(u8::is_ascii_whitespace)
+                .filter(|w| !w.is_empty())
+                .map(move |word| (line, word))
+        });
+    // The `endsolid` line, whose name is never a keyword.
+    let mut name_line = None;
     let mut mesh = Vec::new();
     let mut tri = [[0.0; 3]; 3];
     let mut vertices = 0;
     let mut ended = false;
-    while let Some(word) = words.next() {
+    while let Some((line, word)) = words.next() {
+        if name_line == Some(line) {
+            continue;
+        }
         if word.eq_ignore_ascii_case(b"vertex") {
             if vertices == 3 {
                 return Ok(None);
             }
             for coordinate in &mut tri[vertices] {
-                let Some(value) = words.next().and_then(number) else {
+                let Some(value) = words.next().and_then(|(_, w)| number(w)) else {
                     return Ok(None);
                 };
                 *coordinate = value;
@@ -154,9 +169,10 @@ fn ascii(text: &[u8], limits: &StlLimits) -> Result<Option<Vec<Triangle>>, OpErr
             ended = false;
         } else if word.eq_ignore_ascii_case(b"endsolid") {
             ended = vertices == 0;
+            name_line = Some(line);
         }
     }
-    Ok(ended.then_some(mesh))
+    Ok((ended && vertices == 0).then_some(mesh))
 }
 
 /// Where the body of ASCII solid `text` starts: past the `solid <name>`

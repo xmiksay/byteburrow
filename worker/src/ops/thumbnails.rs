@@ -113,7 +113,14 @@ fn render_stl(task: &Assignment, core: &dyn CoreData, quality: f32) -> Result<Ou
     }
     let data = core.content(task.task_id, None, STL_LIMITS.max_bytes)?;
     let _span = tracing::info_span!("stl", task_id = %task.task_id).entered();
-    Ok(match stl::render(&data, LARGEST_EDGE, &STL_LIMITS)? {
+    let mesh = stl::load(&data, &STL_LIMITS)?;
+    // The content (up to 64 MiB) is not needed past parsing.
+    drop(data);
+    let canvas = match mesh {
+        Some(mesh) => stl::draw_mesh(&mesh, LARGEST_EDGE, &STL_LIMITS)?,
+        None => None,
+    };
+    Ok(match canvas {
         Some(canvas) => Output::Thumbnails(renditions(DynamicImage::ImageRgba8(canvas), quality)?),
         None => {
             tracing::info!("the content is no drawable STL mesh, no thumbnails");

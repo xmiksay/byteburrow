@@ -1,5 +1,13 @@
 use super::*;
 
+/// Load and draw `data`, as the thumbnails op does.
+fn render(data: &[u8], edge: u32, limits: &StlLimits) -> Result<Option<RgbaImage>, OpError> {
+    match load(data, limits)? {
+        Some(mesh) => draw_mesh(&mesh, edge, limits),
+        None => Ok(None),
+    }
+}
+
 /// The 12 triangles of the cube `[0, s]³` moved by `at`.
 pub(crate) fn cube(s: f32, at: [f32; 3]) -> Vec<Triangle> {
     let v = |x: f32, y: f32, z: f32| [at[0] + x * s, at[1] + y * s, at[2] + z * s];
@@ -117,6 +125,34 @@ fn an_ascii_solid_on_one_line_or_with_cr_line_ends_is_drawn() {
     ] {
         assert_eq!(draw(data.as_bytes(), 64).as_ref(), Some(&image), "{name}");
     }
+}
+
+#[test]
+fn the_name_after_endsolid_is_never_a_keyword() {
+    let mesh = cube(10.0, [0.0; 3]);
+    let ascii = String::from_utf8(ascii_stl(&mesh)).expect("utf-8");
+    let image = draw(ascii.as_bytes(), 64).expect("a cube");
+    for name in [
+        "vertex",
+        "endloop",
+        "vertex 1 2",
+        "endsolid",
+        "facet outer loop",
+    ] {
+        for line_end in ["\n", "\r", "\r\n"] {
+            let data = ascii
+                .replacen("endsolid test\n", &format!("endsolid {name}\n"), 1)
+                .replace('\n', line_end);
+            assert_eq!(
+                draw(data.as_bytes(), 64).as_ref(),
+                Some(&image),
+                "{name:?} {line_end:?}"
+            );
+        }
+    }
+    // Only the `endsolid` line is skipped: a vertex after it opens a loop.
+    let cut = ascii.replacen("endsolid test\n", "endsolid test\nvertex 1 2 3\n", 1);
+    assert_eq!(draw(cut.as_bytes(), 64), None);
 }
 
 #[test]
