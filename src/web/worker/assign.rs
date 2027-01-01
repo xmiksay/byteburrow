@@ -20,6 +20,10 @@ pub(super) enum Prepared {
     /// Nothing for a worker to do (content gone, not a type the op takes):
     /// complete it.
     Done,
+    /// A `thumbnails` task of content no type the worker announced covers
+    /// (#124): drop it (`queue::discard`), so the thumbnail backfill queues
+    /// it again once a worker renders the type.
+    Unrendered,
     /// It cannot run now: record a failed attempt.
     Failed { error: String, retryable: bool },
 }
@@ -74,7 +78,10 @@ pub(super) async fn prepare(
             ..
         }) => {
             if !wanted(content_type) {
-                return Prepared::Done;
+                return match task.kind == KIND_THUMBNAILS {
+                    true => Prepared::Unrendered,
+                    false => Prepared::Done,
+                };
             }
             let params = if let Some(model) = &model {
                 match faces_params(db, task, model).await {

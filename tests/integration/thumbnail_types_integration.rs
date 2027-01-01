@@ -1,9 +1,10 @@
 //! #124: the content types a worker's `thumbnails` op announces in its hello
 //! decide what core queues `thumbnails` for (stored per worker, so while no
-//! worker is connected too), a newly announced type is backfilled for the
-//! content already stored, and a task goes only to a worker announcing the
-//! content's type. Each test on a scratch database of its own: the
-//! announcements are global state.
+//! worker is connected too), the content already stored is backfilled — on
+//! a newly announced type, once more after a delay and at every `serve`
+//! start —, and a task goes only to a worker announcing the content's type.
+//! Each test on a scratch database of its own: the announcements are
+//! global state.
 
 use std::collections::BTreeMap;
 
@@ -50,12 +51,43 @@ async fn thumbnails_task(db: &DatabaseConnection, hash: &[u8]) -> Option<task::M
         .expect("query task")
 }
 
+/// The `thumbnails_backfill` tasks, by params key (`""`, `"again"`).
 async fn backfills(db: &DatabaseConnection) -> Vec<task::Model> {
-    task::Entity::find()
+    let mut tasks = task::Entity::find()
         .filter(task::Column::Kind.eq(queue::KIND_THUMBNAILS_BACKFILL))
         .all(db)
         .await
-        .expect("query backfills")
+        .expect("query backfills");
+    tasks.sort_by(|a, b| a.params_key.cmp(&b.params_key));
+    tasks
+}
+
+/// Run the backfill pass `key` now (the delayed one made due first).
+async fn run_backfill(db: &DatabaseConnection, key: &str) {
+    use sea_orm::{ConnectionTrait, Statement};
+    let pass = backfills(db)
+        .await
+        .into_iter()
+        .find(|t| t.params_key == key)
+        .expect("the backfill pass");
+    db.execute_raw(Statement::from_sql_and_values(
+        sea_orm::DbBackend::Postgres,
+        "UPDATE task SET next_attempt_at = now() WHERE id = $1",
+        [pass.id.into()],
+    ))
+    .await
+    .expect("make the pass due");
+    job::run_tasks_until_settled(db, &[pass.id])
+        .await
+        .expect("backfill");
+}
+
+/// Record `types` as announced by `worker_id` (what its hello does).
+async fn announce(db: &DatabaseConnection, worker_id: uuid::Uuid, types: &[&str]) -> Vec<String> {
+    let types: Vec<String> = types.iter().map(|t| t.to_string()).collect();
+    thumbnail_types::announce(db, worker_id, &[queue::KIND_THUMBNAILS], &types)
+        .await
+        .expect("announce")
 }
 
 /// A hand-driven worker running only `thumbnails`, announcing `types`.
@@ -109,15 +141,19 @@ fn an_announced_type_is_queued_and_backfilled() {
             .expect("query")
             .expect("worker row");
         assert_eq!(row.thumbnail_types, ["image/bmp", SVG], "stored, sorted");
+
+        // New types: a pass due now and one about ten minutes later.
         let queued = backfills(&db).await;
         let keys: Vec<&str> = queued.iter().map(|t| t.params_key.as_str()).collect();
-        assert_eq!(keys, [SVG], "only the type the default did not cover");
+        assert_eq!(keys, ["", thumbnail_types::AGAIN_KEY]);
+        let now = db_now(&db).await;
+        let delay = (queued[1].next_attempt_at - now).num_seconds();
+        let again = thumbnail_types::AGAIN_SECS;
+        assert!((again - 60..=again).contains(&delay), "due in {delay} s");
+        assert!(queued[0].next_attempt_at <= now);
 
         // Core's runner backfills the SVG stored before the announcement.
-        let ids: Vec<_> = queued.iter().map(|t| t.id).collect();
-        job::run_tasks_until_settled(&db, &ids)
-            .await
-            .expect("backfill");
+        run_backfill(&db, "").await;
         assert!(thumbnails_task(&db, &old_svg).await.is_some());
 
         // New SVGs are queued at once; an unannounced STL never.
@@ -136,12 +172,12 @@ fn an_announced_type_is_queued_and_backfilled() {
         got.sort();
         assert_eq!(got, ["image/bmp", SVG, SVG]);
 
-        // Announced again it is nothing new: no backfill is re-armed.
+        // Announced again it is nothing new: no pass is re-armed.
         drop(socket);
         let again = connect(addr, &token, &[SVG]).await;
         let after = backfills(&db).await;
-        assert_eq!(after.len(), 1);
         assert_eq!(after[0].status, "done");
+        assert_eq!(after[1].next_attempt_at, queued[1].next_attempt_at);
         drop(again);
 
         std::fs::remove_dir_all(root).ok();
@@ -174,7 +210,7 @@ fn a_task_goes_only_to_a_worker_announcing_its_type() {
         assert!(thumbnails_task(&db, &drawing).await.is_some());
 
         // A BMP-only worker is assigned the BMP, never the SVG.
-        let (_, a_token) = new_worker(&db, "bmp-only").await;
+        let (a_row, a_token) = new_worker(&db, "bmp-only").await;
         let mut a = connect(addr, &a_token, &["image/bmp"]).await;
         let picture = put(&db, &storage, "p.bmp", &bmp()).await;
         let got = next_assign(&mut a).await;
@@ -183,7 +219,12 @@ fn a_task_goes_only_to_a_worker_announcing_its_type() {
             (got.task_id, got.content_type.as_str()),
             (bmp_task.id, "image/bmp")
         );
-        tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+        let kinds = [queue::KIND_THUMBNAILS];
+        let bmp_types = ["image/bmp".to_string()];
+        let claimed = queue::claim_for_worker(&db, &kinds, a_row.id, 10, &[], &bmp_types)
+            .await
+            .expect("claim");
+        assert!(claimed.is_empty(), "the SVG task is not the BMP worker's");
         let waiting = thumbnails_task(&db, &drawing).await.expect("svg task");
         assert_eq!(
             (waiting.status.as_str(), waiting.worker_id),
@@ -209,7 +250,7 @@ fn a_task_goes_only_to_a_worker_announcing_its_type() {
 }
 
 #[test]
-fn a_task_settled_unrendered_is_backfilled_when_its_type_returns() {
+fn a_task_dropped_unrendered_is_backfilled_when_its_type_returns() {
     runtime().block_on(async {
         let (_scratch, db, addr, state) = server().await;
         let owner = make_user(&db, "returns", "pw").await;
@@ -224,27 +265,23 @@ fn a_task_settled_unrendered_is_backfilled_when_its_type_returns() {
         })
         .await;
         let drawing = put(&db, &storage, "r.svg", &svg()).await;
-        let queued = thumbnails_task(&db, &drawing).await.expect("svg task");
+        assert!(thumbnails_task(&db, &drawing).await.is_some());
         let revoked = byteburrow::web::worker::admin::revoke(&db, gone.id).await;
         assert!(revoked.expect("revoke"));
 
-        // A BMP-only worker claims the orphan and core settles it unrendered.
+        // A BMP-only worker claims the orphan and core drops it.
         let (_, bmp_token) = new_worker(&db, "bmp-settler").await;
         let bmp_only = connect(addr, &bmp_token, &["image/bmp"]).await;
-        eventually("the orphan to settle", || async {
-            thumbnails_task(&db, &drawing)
-                .await
-                .is_some_and(|t| t.status == "done")
+        eventually("the orphan to be dropped", || async {
+            thumbnails_task(&db, &drawing).await.is_none()
         })
         .await;
 
-        // An SVG renderer again: its backfill re-arms the settled task.
+        // An SVG renderer again: its backfill queues the content.
         let (_, svg_token) = new_worker(&db, "svg-back").await;
         let mut back = connect(addr, &svg_token, &[SVG]).await;
-        let ids: Vec<_> = backfills(&db).await.iter().map(|t| t.id).collect();
-        job::run_tasks_until_settled(&db, &ids)
-            .await
-            .expect("backfill");
+        run_backfill(&db, "").await;
+        let queued = thumbnails_task(&db, &drawing).await.expect("queued again");
         let got = next_assign(&mut back).await;
         assert_eq!((got.task_id, got.content_type.as_str()), (queued.id, SVG));
         drop(bmp_only);
@@ -254,27 +291,67 @@ fn a_task_settled_unrendered_is_backfilled_when_its_type_returns() {
     });
 }
 
-/// No write waits for a hello, and none is missed: a write that read the
-/// effective set before a hello newly announced its type holds the
-/// writers' marker, the announcement commits without waiting for it, later
-/// writes read the new set at once, and the backfill waits for the old
-/// write to end before its scan finds that write's content.
+/// A task dropped unrendered just after the first pass of an announcement
+/// ran is queued again by the delayed pass.
 #[test]
-fn an_announcement_never_stalls_writes_and_misses_none() {
+fn a_task_dropped_after_the_first_pass_is_caught_by_the_delayed_one() {
+    runtime().block_on(async {
+        let (_scratch, db, _addr, _state) = server().await;
+        let owner = make_user(&db, "dropped", "pw").await;
+        let (stor, root) = make_storage(&db, &owner).await;
+        let storage = Storage::new(stor);
+
+        let (gone, _) = new_worker(&db, "svg-gone-2").await;
+        announce(&db, gone.id, &[SVG]).await;
+        let drawing = put(&db, &storage, "late.svg", &svg()).await;
+        assert!(thumbnails_task(&db, &drawing).await.is_some());
+        let revoked = byteburrow::web::worker::admin::revoke(&db, gone.id).await;
+        assert!(revoked.expect("revoke"));
+
+        // A BMP-only worker claims the orphan (to drop it) ...
+        let (narrow, _) = new_worker(&db, "bmp-narrow").await;
+        announce(&db, narrow.id, &["image/bmp"]).await;
+        let kinds = [queue::KIND_THUMBNAILS];
+        let types = ["image/bmp".to_string()];
+        let claimed = queue::claim_for_worker(&db, &kinds, narrow.id, 10, &[], &types)
+            .await
+            .expect("claim");
+        assert_eq!(claimed.len(), 1);
+
+        // ... an SVG renderer announces and the first pass runs while the
+        // task still exists, then the drop lands.
+        let (back, _) = new_worker(&db, "svg-back-2").await;
+        assert_eq!(announce(&db, back.id, &[SVG]).await, [SVG]);
+        run_backfill(&db, "").await;
+        assert!(queue::discard(&db, &claimed[0]).await.expect("discard"));
+        assert!(thumbnails_task(&db, &drawing).await.is_none());
+
+        // The delayed pass queues it again.
+        run_backfill(&db, thumbnail_types::AGAIN_KEY).await;
+        let queued = thumbnails_task(&db, &drawing).await.expect("queued again");
+        assert_eq!(queued.status, "pending");
+
+        std::fs::remove_dir_all(root).ok();
+        db.close().await.expect("close scratch db");
+    });
+}
+
+/// A write that read the effective set before a hello newly announced its
+/// type — still open while the first pass runs — is caught by the delayed
+/// pass; no write waits for the announcement.
+#[test]
+fn a_write_missed_around_an_announcement_is_caught_by_the_delayed_pass() {
     use byteburrow::entity::entry::{self, EntryType};
     use sea_orm::{ActiveModelTrait, Set, TransactionTrait};
-    use std::time::Duration;
-    // A safety net only: each step completes at once unless a lock blocks.
-    const BLOCKED: Duration = Duration::from_secs(30);
     runtime().block_on(async {
         let (_scratch, db, _addr, _state) = server().await;
         let owner = make_user(&db, "race", "pw").await;
         let (stor, root) = make_storage(&db, &owner).await;
-        let (w, _token) = new_worker(&db, "svg-announcer").await;
+        let (narrow, _) = new_worker(&db, "bmp-only-2").await;
+        announce(&db, narrow.id, &["image/bmp"]).await;
 
-        // A write in flight read the old set and adds an SVG the set missed.
+        // A write in flight read the old set: no SVG thumbnails.
         let writer = db.begin().await.expect("begin");
-        assert!(!thumbnail_types::wanted(&writer, SVG).await.expect("wanted"));
         let hash = Sha256::digest(svg()).to_vec();
         let now = chrono::Utc::now();
         entry::ActiveModel {
@@ -295,62 +372,70 @@ fn an_announcement_never_stalls_writes_and_misses_none() {
         .insert(&writer)
         .await
         .expect("insert entry");
-
-        // The hello's announcement does not wait for it.
-        let svg_type = [SVG.to_string()];
-        let announcing = thumbnail_types::announce(&db, w.id, &[queue::KIND_THUMBNAILS], &svg_type);
-        let new = tokio::time::timeout(BLOCKED, announcing)
+        queue::enqueue_content(&writer, &hash, SVG)
             .await
-            .expect("the announcement waited for a writer")
-            .expect("announce");
-        assert_eq!(new, [SVG]);
+            .expect("enqueue");
+
+        // The announcement does not wait for it; the first pass misses it.
+        let (w, _) = new_worker(&db, "svg-announcer").await;
+        assert_eq!(announce(&db, w.id, &[SVG]).await, [SVG]);
+        run_backfill(&db, "").await;
+        writer.commit().await.expect("commit");
+        assert!(thumbnails_task(&db, &hash).await.is_none());
+
+        // The delayed pass finds it.
+        run_backfill(&db, thumbnail_types::AGAIN_KEY).await;
+        assert!(thumbnails_task(&db, &hash).await.is_some());
+
+        std::fs::remove_dir_all(root).ok();
+        db.close().await.expect("close scratch db");
+    });
+}
+
+/// Every `serve` start queues the backfill, so content written while only
+/// a narrow worker was announced is covered once a wider one is.
+#[test]
+fn every_serve_start_backfills_the_announced_types() {
+    use sea_orm::{ConnectionTrait, Statement};
+    runtime().block_on(async {
+        let (_scratch, db, _addr, _state) = server().await;
+        let owner = make_user(&db, "start", "pw").await;
+        let (stor, root) = make_storage(&db, &owner).await;
+        let storage = Storage::new(stor);
+
+        let (narrow, _) = new_worker(&db, "bmp-only-3").await;
+        announce(&db, narrow.id, &["image/bmp"]).await;
+        let drawing = put(&db, &storage, "narrow.svg", &svg()).await;
+        assert!(thumbnails_task(&db, &drawing).await.is_none());
+
+        // A wider announcement whose passes were lost (say a crash before
+        // they ran): the next start covers it.
+        let (wide, _) = new_worker(&db, "svg-wide").await;
+        announce(&db, wide.id, &[SVG]).await;
+        db.execute_raw(Statement::from_sql_and_values(
+            sea_orm::DbBackend::Postgres,
+            "DELETE FROM task WHERE kind = $1",
+            [queue::KIND_THUMBNAILS_BACKFILL.into()],
+        ))
+        .await
+        .expect("lose the passes");
+        job::backfill::enqueue_at_start(&db)
+            .await
+            .expect("start backfills");
         let queued = backfills(&db).await;
         assert_eq!(queued.len(), 1);
-
-        // Nor does a later write, which reads the new set.
-        let later = db.begin().await.expect("begin");
-        let wanted = tokio::time::timeout(BLOCKED, thumbnail_types::wanted(&later, SVG))
-            .await
-            .expect("a write waited behind the announcement");
-        assert!(wanted.expect("wanted"));
-        later.commit().await.expect("commit");
-
-        // The backfill waits for the old write.
-        let backfill = tokio::spawn({
-            let db = db.clone();
-            async move { thumbnail_types::backfill(&db, SVG).await }
-        });
-        eventually("the backfill to wait for the old write", || {
-            backfill_polls(&db)
-        })
-        .await;
-        assert!(!backfill.is_finished(), "it waits while the old write runs");
-
-        // A write begun after the backfill neither waits nor is waited for.
-        let since = db_now(&db).await;
-        let newest = db.begin().await.expect("begin");
-        let wanted = tokio::time::timeout(BLOCKED, thumbnail_types::wanted(&newest, SVG))
-            .await
-            .expect("a write waited behind the backfill");
-        assert!(wanted.expect("wanted"));
-
-        writer.commit().await.expect("commit");
-        tokio::time::timeout(BLOCKED, backfill)
-            .await
-            .expect("the backfill waited for a write begun after it")
-            .expect("join")
-            .expect("backfill");
-        assert!(
-            thumbnails_task(&db, &hash).await.is_some(),
-            "the backfill found the in-flight write's content"
+        assert_eq!(
+            (queued[0].params_key.as_str(), queued[0].status.as_str()),
+            ("", "pending")
         );
-        assert!(
-            !thumbnail_types::writers_before(&db, since)
-                .await
-                .expect("writers"),
-            "the open write began after the backfill"
-        );
-        newest.commit().await.expect("commit");
+        run_backfill(&db, "").await;
+        assert!(thumbnails_task(&db, &drawing).await.is_some());
+
+        // The next start runs it again, though it is done.
+        job::backfill::enqueue_at_start(&db)
+            .await
+            .expect("start backfills");
+        assert_eq!(backfills(&db).await[0].status, "pending");
 
         std::fs::remove_dir_all(root).ok();
         db.close().await.expect("close scratch db");
@@ -371,27 +456,10 @@ async fn db_now(db: &DatabaseConnection) -> chrono::DateTime<chrono::Utc> {
     row.try_get("", "now").expect("now column")
 }
 
-/// Whether another session last ran the backfill's poll for the writers
-/// (`thumbnail_types::writers_before`, tagged `thumbnail_types.wait`): it
-/// reached its wait loop and is polling. The tag is split here so this
-/// query's own text never matches.
-async fn backfill_polls(db: &DatabaseConnection) -> bool {
-    use sea_orm::{ConnectionTrait, Statement};
-    let row = db
-        .query_one_raw(Statement::from_string(
-            sea_orm::DbBackend::Postgres,
-            "SELECT EXISTS (SELECT 1 FROM pg_stat_activity \
-               WHERE datname = current_database() AND pid <> pg_backend_pid() \
-                 AND query LIKE '%' || 'thumbnail_types' || '.wait%') AS polls",
-        ))
-        .await
-        .expect("pg_stat_activity")
-        .expect("a row");
-    row.try_get("", "polls").expect("polls column")
-}
-
 /// A worker not seen within the announcement window no longer counts: its
 /// types leave the effective set (the default returns) until it is back.
+/// A type is new when no worker in the window announced it — the default
+/// in effect never hides it.
 #[test]
 fn a_worker_gone_for_longer_than_the_window_no_longer_counts() {
     use sea_orm::{ConnectionTrait, Statement};
@@ -407,25 +475,22 @@ fn a_worker_gone_for_longer_than_the_window_no_longer_counts() {
             !state.workers.connected().contains(&w.id)
         })
         .await;
-        let ids: Vec<_> = backfills(&db).await.iter().map(|t| t.id).collect();
-        job::run_tasks_until_settled(&db, &ids)
-            .await
-            .expect("backfill");
-        let age = |days: i32| {
+        run_backfill(&db, "").await;
+        let age = |days: i32, id: uuid::Uuid| {
             Statement::from_sql_and_values(
                 sea_orm::DbBackend::Postgres,
                 "UPDATE worker SET last_seen_at = now() - make_interval(days => $1) WHERE id = $2",
-                [days.into(), w.id.into()],
+                [days.into(), id.into()],
             )
         };
         let window = thumbnail_types::ANNOUNCEMENT_DAYS;
-        db.execute_raw(age(window - 1)).await.expect("age");
+        db.execute_raw(age(window - 1, w.id)).await.expect("age");
         assert_eq!(
             thumbnail_types::effective(&db).await.expect("effective"),
             [SVG]
         );
 
-        db.execute_raw(age(window + 1)).await.expect("age");
+        db.execute_raw(age(window + 1, w.id)).await.expect("age");
         let default: Vec<String> = thumbnail_types::DEFAULT_TYPES
             .iter()
             .map(|t| t.to_string())
@@ -440,14 +505,30 @@ fn a_worker_gone_for_longer_than_the_window_no_longer_counts() {
         // Back again, it is new again: its type is backfilled.
         let back = connect(addr, &token, &[SVG]).await;
         let queued = backfills(&db).await;
-        assert_eq!(queued.len(), 1);
         assert_eq!(queued[0].status, "pending", "re-armed");
-        let ids = [queued[0].id];
-        job::run_tasks_until_settled(&db, &ids)
-            .await
-            .expect("backfill");
+        run_backfill(&db, "").await;
         assert!(thumbnails_task(&db, &drawing).await.is_some());
         drop(back);
+        eventually("the session to end", || async {
+            !state.workers.connected().contains(&w.id)
+        })
+        .await;
+
+        // A JPEG renderer after a BMP-only period that lapsed (the default
+        // covering JPEG meanwhile): JPEG is new, its pass re-armed.
+        db.execute_raw(age(window + 1, w.id)).await.expect("age");
+        let (narrow, _) = new_worker(&db, "bmp-lapsed").await;
+        announce(&db, narrow.id, &["image/bmp"]).await;
+        db.execute_raw(age(window + 1, narrow.id))
+            .await
+            .expect("age");
+        run_backfill(&db, "").await;
+        let (jpeg, _) = new_worker(&db, "jpeg-renderer").await;
+        assert_eq!(
+            announce(&db, jpeg.id, &["image/jpeg"]).await,
+            ["image/jpeg"]
+        );
+        assert_eq!(backfills(&db).await[0].status, "pending", "re-armed");
 
         std::fs::remove_dir_all(root).ok();
         db.close().await.expect("close scratch db");

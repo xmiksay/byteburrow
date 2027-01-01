@@ -342,8 +342,9 @@ fn a_real_worker_renders_thumbnails_that_the_listings_then_show() {
             .expect("copy");
         // Camera RAW starts with a TIFF header the RAW name refines: not
         // queued under a RAW name; queued as a TIFF under a neutral one,
-        // then renamed to RAW (retyped), the assignment settles it
-        // unrendered.
+        // then renamed to RAW (retyped), the assignment drops its task
+        // (#124: a later thumbnail backfill queues it if a worker ever
+        // renders the type).
         let tiff_head = |salt: String| [&b"II*\0\x08\0\0\0"[..], salt.as_bytes()].concat();
         let raw = put(&db, &storage, "pics/raw.dng", &tiff_head(uniq())).await;
         assert!(task_of(&db, &raw, queue::KIND_THUMBNAILS).await.is_none());
@@ -386,12 +387,14 @@ fn a_real_worker_renders_thumbnails_that_the_listings_then_show() {
         ));
         eventually("the worker to render the thumbnails", || async {
             let mut done = true;
-            for h in [&hash, &misnamed, &fake, &renamed, &twin] {
+            for h in [&hash, &misnamed, &fake, &twin] {
                 done &= task_of(&db, h, queue::KIND_THUMBNAILS)
                     .await
                     .is_some_and(|t| t.status == "done");
             }
-            done
+            done && task_of(&db, &renamed, queue::KIND_THUMBNAILS)
+                .await
+                .is_none()
         })
         .await;
         client.abort();
@@ -403,7 +406,7 @@ fn a_real_worker_renders_thumbnails_that_the_listings_then_show() {
         assert!(has_row(&db, &twin).await, "rendered via its TIFF entry");
         assert!(
             !has_row(&db, &renamed).await,
-            "retyped as RAW, it settles unrendered"
+            "retyped as RAW, its task is dropped unrendered"
         );
 
         for file in files(&hash) {

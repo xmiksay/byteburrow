@@ -1,7 +1,7 @@
 use uuid::Uuid;
 pub(crate) mod analyze;
 pub(crate) mod audio_meta;
-mod backfill;
+pub mod backfill;
 mod exif_remote;
 pub(crate) mod metadata;
 pub mod queue;
@@ -183,8 +183,8 @@ async fn execute(db: &DatabaseConnection, task: &task::Model) -> anyhow::Result<
             info!(visited, "Analyze task backfill complete");
         }
         queue::KIND_THUMBNAILS_BACKFILL => {
-            let visited = thumbnail_types::backfill(db, &task.params_key).await?;
-            info!(pattern = %task.params_key, visited, "Thumbnail backfill complete");
+            let visited = thumbnail_types::backfill(db).await?;
+            info!(pass = %task.params_key, visited, "Thumbnail backfill complete");
         }
         queue::KIND_AUDIO_META_BACKFILL => {
             let visited = audio_meta::backfill(db).await?;

@@ -41,8 +41,8 @@ fn like_patterns_take_sql_wildcards_literally() {
 }
 
 #[test]
-fn only_what_the_effective_set_missed_is_new() {
-    let before = owned(&DEFAULT_TYPES);
+fn only_what_no_worker_in_the_window_announced_is_new() {
+    let before = owned(&["image/png", "audio/*"]);
     let announced = owned(&[
         "image/png",
         "image/svg+xml",
@@ -60,4 +60,19 @@ fn only_what_the_effective_set_missed_is_new() {
         owned(&["image/*"])
     );
     assert!(newly_announced(&announced, &announced).is_empty());
+}
+
+#[test]
+fn the_default_never_hides_a_new_type() {
+    // No worker in the window (the default in effect, say after a
+    // narrow-only period lapsed): every announced type is new.
+    let jpeg = owned(&["image/jpeg"]);
+    assert_eq!(newly_announced(&[], &jpeg), jpeg);
+    assert_eq!(newly_announced(&owned(&["image/bmp"]), &jpeg), jpeg);
+}
+
+#[test]
+fn the_effective_set_falls_back_to_the_default_only_when_none_announced() {
+    assert_eq!(or_default(vec![]), owned(&DEFAULT_TYPES));
+    assert_eq!(or_default(owned(&["image/bmp"])), owned(&["image/bmp"]));
 }

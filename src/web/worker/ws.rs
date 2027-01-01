@@ -293,6 +293,9 @@ impl Session<'_> {
                     Prepared::Done => {
                         queue::complete(self.db, &task).await?;
                     }
+                    Prepared::Unrendered => {
+                        queue::discard(self.db, &task).await?;
+                    }
                     Prepared::Failed { error, retryable } => {
                         queue::fail(self.db, &task, &error, retryable).await?;
                     }

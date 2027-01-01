@@ -29,8 +29,9 @@ pub async fn claim<C: ConnectionTrait>(
 
 /// Which `thumbnails` tasks a worker claims (#124), as `LIKE` patterns: one
 /// whose content has a type it announced (`mine`), or one whose content no
-/// announced type covers any more (`effective`: a rename re-typed it) — the
-/// assignment then settles it unrendered instead of leaving it to nobody.
+/// announced type covers any more (`effective`: a rename re-typed it, its
+/// renderer was revoked or lapsed) — the assignment then drops it
+/// ([`discard`]) instead of leaving it to nobody.
 pub(super) struct ThumbnailFilter {
     pub(super) mine: Vec<String>,
     pub(super) effective: Vec<String>,
@@ -125,6 +126,30 @@ pub async fn complete<C: ConnectionTrait>(db: &C, task: &task::Model) -> Result<
         ))
         .await?;
     Ok(res.rows_affected() > 0)
+}
+
+/// Drop a claimed task instead of completing it — a `thumbnails` task of
+/// content no worker renders (#124): with no row, the thumbnail backfill
+/// queues it again once a type covers the content. A task re-armed while
+/// claimed (see [`complete`]) is completed instead, so it runs again.
+/// `false` when the lease was lost.
+pub async fn discard<C: ConnectionTrait>(db: &C, task: &task::Model) -> Result<bool, DbErr> {
+    let res = db
+        .execute_raw(Statement::from_sql_and_values(
+            DbBackend::Postgres,
+            "DELETE FROM task WHERE id = $1 AND status = 'leased' AND lease_until = $2 \
+               AND attempts = $3 AND attempts > 0",
+            [
+                task.id.into(),
+                task.lease_until.into(),
+                task.attempts.into(),
+            ],
+        ))
+        .await?;
+    match res.rows_affected() {
+        0 => complete(db, task).await,
+        _ => Ok(true),
+    }
 }
 
 /// Record a failed attempt: back to `pending` after [`backoff_secs`] when

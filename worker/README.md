@@ -18,8 +18,9 @@ and `audio_meta` (#99: audio tags and a video container probe — see
 Core never renders thumbnails itself: without a worker they stay queued and
 the clients show type icons. The worker tells core which content types its
 `thumbnails` op renders (the hello's `content_types`); core queues and
-assigns thumbnails only for those, and backfills the content of a type a
-worker announces for the first time.
+assigns thumbnails only for those, and backfills the content of the
+announced types — when a type is newly announced, 10 minutes later and at
+every core start.
 
 ## Running it
 

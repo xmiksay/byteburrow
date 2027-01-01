@@ -1,12 +1,31 @@
-//! One-off task backfills for content stored before a kind existed
-//! (`analyze_backfill` #121, `audio_meta_backfill` #99): queue `kind` for
-//! every referenced hash whose detected content type matches one of the
-//! `LIKE` patterns (and is none of the excluded types) and that has no
-//! task of that kind yet, in keyset pages.
+//! Task backfills for content stored before a kind existed
+//! (`analyze_backfill` #121, `audio_meta_backfill` #99) or before a worker
+//! announced its type (`thumbnails_backfill` #124): queue `kind` for every
+//! referenced hash whose detected content type matches one of the `LIKE`
+//! patterns (and is none of the excluded types) and that has no task of
+//! that kind yet, in keyset pages.
 
 use sea_orm::{DatabaseConnection, DbBackend, FromQueryResult, Statement, TransactionTrait};
 
 use super::queue::{self, OnExisting};
+
+/// Queue the backfills of a `serve` start: `analyze` and `audio_meta` once
+/// (a done one stays done), the thumbnail backfill every time — it catches
+/// what a pass around an announcement missed (#124).
+pub async fn enqueue_at_start(db: &DatabaseConnection) -> anyhow::Result<()> {
+    use anyhow::Context;
+    for kind in [
+        queue::KIND_ANALYZE_BACKFILL,
+        queue::KIND_AUDIO_META_BACKFILL,
+    ] {
+        queue::enqueue_backfill(db, kind)
+            .await
+            .with_context(|| format!("queueing the {kind} task"))?;
+    }
+    super::thumbnail_types::queue_backfill(db)
+        .await
+        .context("queueing the thumbnail backfill")
+}
 
 /// Hashes enqueued per transaction.
 pub(super) const PAGE: i64 = 500;

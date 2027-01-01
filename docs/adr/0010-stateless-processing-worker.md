@@ -183,7 +183,7 @@ keyword extraction.
    a steady 5 s poll (an interval, not reset by traffic). A `faces` task is
    claimed only for a model the worker announced, a `thumbnails` task only
    for content of a type it announced (or of a type no worker announces any
-   more, to settle it — *Implementation: thumbnails* item 5). Tasks that need
+   more, to drop it — *Implementation: thumbnails* item 5). Tasks that need
    no worker after all (wrong type, content gone) are settled by core during
    assignment.
 3. **Data over separate HTTP requests** with the same token, so a large
@@ -329,7 +329,7 @@ Decision 8 with the decision-4 rule (worker offline → wait, icons meanwhile).
    the type from the file's bytes and queues by the new one. Assignment
    re-runs `detect` on the bytes and name of the entries holding the hash,
    preferring one whose type the worker announced (one hash may be `x.tif`
-   and `x.nef`), and settles the task only when none is. The name never
+   and `x.nef`), and drops the task (item 5) only when none is. The name never
    contradicts the bytes.
 2. **Rendering** (`worker/src/ops/thumbnails.rs`): the `image` crate (six
    decoders only: JPEG, PNG, WebP, GIF — first frame —, TIFF, BMP), the
@@ -344,10 +344,10 @@ Decision 8 with the decision-4 rule (worker offline → wait, icons meanwhile).
    **Content over any renderer limit fails permanently by design** (owner
    decision, #119/#124) — not "no thumbnails": `task.last_error` says
    which limit, so the reason a real image has none stays visible, while
-   clients show the type icon as for content without thumbnails. A later
-   `thumbnails_backfill` of its type (a worker newly announcing it)
-   re-arms such a task like any settled one without thumbnails, and it
-   fails again unless the limits changed. Content that does not
+   clients show the type icon as for content without thumbnails. The
+   thumbnail backfill (item 5) leaves such a task failed — it runs at
+   every `serve` start and would otherwise retry it there each time; a new
+   reference to the content re-arms it, like any failed task. Content that does not
    decode at all — an image signature over corrupt or truncated data — is
    the safety net's case: the worker posts the JSON result
    `{"v":…,"kind":"thumbnails","none":true}` (`TaskResult::Thumbnails`),
@@ -403,8 +403,7 @@ Decision 8 with the decision-4 rule (worker offline → wait, icons meanwhile).
      its types queued). Revoking a worker deletes its row, and its types
      stop counting at once; a decommissioned (never revoked) worker's types
      lapse after the window, so their tasks stop waiting for it — a worker
-     then settles them unrendered (below) — and the types are new again if
-     it returns. While no such worker has announced any type the set is the
+     then drops them (below) — and the types are new again if it returns. While no such worker has announced any type the set is the
      fallback `thumbnail_types::DEFAULT_TYPES` — the six raster types and
      `audio/*`, what a worker rendered before types were announced.
    - Core queues `thumbnails` (`queue::enqueue_thumbnails`) for content whose
@@ -413,34 +412,39 @@ Decision 8 with the decision-4 rule (worker offline → wait, icons meanwhile).
    - A connection claims a `thumbnails` task only when an entry holding the
      content has a type the worker itself announced, so a worker that does
      not render SVG never takes an SVG's task — or when no type of the
-     effective set covers the content any more (a rename re-typed it): the
-     assignment then settles it unrendered instead of leaving it queued for
-     nobody.
-   - A hello announcing a pattern the effective set did not cover (an exact
-     type no pattern matched, a `type/*` not announced as such) queues the
-     core task `thumbnails_backfill` for it (params key = the pattern,
-     re-armed each time it is new again): core's runner queues `thumbnails`
-     for every referenced content of that type that has none (playlists
-     excepted; `job::backfill::enqueue_missing`) and re-arms a settled
-     (`done`/`failed`) `thumbnails` task of such content that has no
-     `thumbnail` row — one settled unrendered while no worker announced
-     the type —, unless no worker announces the pattern any more by then.
-   - **No write waits for a hello, and none is missed.** A writer reads
-     the effective set holding a shared transaction-scoped advisory lock
-     (`thumbnail_types::wanted`) that nothing ever takes exclusively — a
-     marker of the transactions that read the set, never a queue (an
-     exclusive request would queue every later shared one behind it, so
-     one long write — an S3 upload inside its transaction — plus a hello
-     would stall all writes). A hello records its announcement and queues
-     its backfills in one commit, waiting for nobody. The backfill, run
-     after that commit, first waits until every transaction that began
-     before it and holds the marker has ended (`wait_for_writers`: polls
-     `pg_locks` joined with `pg_stat_activity.xact_start`; later
-     transactions are not waited for, so steady writes never hold it up).
-     A write that read the old set is one of those, so the backfill's
-     scan sees its content; a write that reads the set after the
-     announcement committed reads the new set — transactions are READ
-     COMMITTED, each statement sees every earlier commit.
+     effective set covers the content any more (a rename re-typed it, its
+     renderer was revoked or lapsed): the assignment then **drops** the
+     task (`queue::discard`, fenced like a completion; a task re-armed while
+     claimed is completed instead, so it runs again) rather than leaving it
+     queued for nobody or completing it — without a row the content is
+     simply not processed, and the backfill finds it. The effective set is
+     read for a claim only when its kinds include `thumbnails`.
+   - The **backfill** — the core task `thumbnails_backfill`
+     (`thumbnail_types::backfill`) — queues `thumbnails` for every
+     referenced content of a type the effective set covers that has no
+     such task (playlists excepted; `job::backfill::enqueue_missing`). It
+     is idempotent and runs (a) when a hello announces a pattern no worker
+     seen within the window announced (an exact type no such pattern
+     matched, a `type/*` not announced as such — never compared to the
+     default, so after a narrow-only period that lapsed a worker
+     announcing `image/jpeg` still triggers it): params key `""`, due now,
+     queued with the announcement in one commit; (b) once more
+     `AGAIN_SECS` (10 min) later: params key `again`, queued with a future
+     `next_attempt_at` — the queue is the timer; and (c) at every `serve`
+     start (`job::backfill::enqueue_at_start`, key `""` re-armed even when
+     done). Done and failed `thumbnails` tasks are left alone: done
+     without a `thumbnail` row is a normal outcome (audio without cover
+     art, undecodable content), failed one over a renderer limit
+     (item 2); only content with no task is queued.
+   - **No write waits for a hello, and there is no exact race closure.**
+     A write reads the effective set in the statement that takes its hash
+     lock (`queue::enqueue_content` — no extra round trip; a rename's
+     re-detection reads it with one query). A write that read the set just
+     before an announcement committed, still open while the first pass
+     scans, or a task dropped just after that pass, is missed by it — and
+     caught by the delayed pass or the next `serve` start. A miss costs
+     only a later thumbnail; the owner chose this over an advisory-lock
+     handshake between writers and the backfill (#124).
    The protocol is v3 for the announcement; `faces` and `analyze` keep
    their own fixed set, the raster types the worker decodes
    (`api::RASTER_TYPES`).
@@ -468,7 +472,8 @@ no thumbnails; the op announces its types, SVG not),
 SVG not), `src/job/audio_meta/tests.rs` (cover-art patterns: `audio/*` or
 exact audio types only, playlists never),
 `src/job/thumbnail_types/tests.rs` (coverage incl. `type/*` and
-playlists, the default, `LIKE` escaping, what counts as newly announced),
+playlists, the default and when it applies, `LIKE` escaping, what counts
+as newly announced — never hidden by the default),
 `src/web/worker/ws/tests.rs` (types only with the `thumbnails` op, sorted
 and deduplicated; malformed or too many refuse the hello; `thumbnails`
 without types not offered),
@@ -476,20 +481,23 @@ without types not offered),
 long licence comment within the header, a prefixed root bound to the SVG
 namespace — not one bound elsewhere, under another prefix or unbound; no
 SVG without its root seen in a whole file; a prolog past the header SVG
-only under a `.svg` name and an XML start; ASCII STL by its
-keywords or the name, binary STL by name and size, magic bytes still
+only under a `.svg` name and an XML start; UTF-16 markup through its
+byte-order mark; ASCII STL by its keywords or the name, binary STL by
+name and a size of at least its triangle count's, magic bytes still
 winning), `tests/integration/thumbnail_types_integration.rs` (the
-announcement stored; only the newly covered type backfilled, then queued
-on write, STL not; the worker assigned only its types; an announcement
-seen again backfills nothing; an offline worker's types still queue; a
-worker never assigned a type it did not announce, the announcing one gets
-it; a revoked worker's types stop counting; a worker last seen beyond
-the window no longer counts, the default returns, and its return
-backfills again; a task settled unrendered while its type was
-unannounced is re-armed by the backfill when the type returns; an
-announcement and later writes never wait for a write that read the old
-set, the backfill waits for it — not for writes begun after it — and then
-finds its content),
+announcement stored; a new type queues the pass due now and the one ten
+minutes later, the content stored before backfilled, then queued on
+write, STL not; the worker assigned only its types, a direct claim with
+another worker's types never returns the task; an announcement seen
+again re-arms no pass; an offline worker's types still queue; a revoked
+worker's types stop counting; a task dropped while its type was
+unannounced is queued again when the type returns, and one dropped just
+after the first pass by the delayed pass; a write still open across an
+announcement and its first pass is caught by the delayed pass; every
+`serve` start queues the backfill, which covers content written while
+only a narrow worker was announced; a worker last seen beyond the window
+no longer counts, the default returns, its return is new again, and a
+type is new after a lapsed narrow-only period),
 `src/storage/content_type/tests.rs` (`detect`: specific
 signatures over any name, weak signatures, TIFF → RAW by bytes then name,
 ISO-BMFF brands over the name, an unknown brand taking only a
@@ -510,7 +518,7 @@ thumbnails" result), `src/web/index.rs`
 (`rows_show_the_mini_thumbnail_or_the_type_icon`) and
 `tests/integration/thumbnail_integration.rs` (only the default types queued
 while no worker announced any, and core's runner never runs them; a task
-re-typed to an unannounced type settled by the worker; the public route without login, immutable
+re-typed to an unannounced type dropped by the worker; the public route without login, immutable
 headers, 400 before any filesystem access incl. traversal, 404 when
 missing; icons; invalid or foreign results write nothing; GC removes row
 and files; a real worker renders, `has_thumbnail` flips, the index shows
@@ -811,6 +819,16 @@ the naming conventions).
 - A new thumbnail renderer needs no core release: the worker announces the
   type, core queues and backfills it. Core cannot tell a worker that
   announces a type it renders badly; the type list is the worker's word.
+- Content written around an announcement may wait for its thumbnail until
+  the delayed backfill pass (10 min) or the next `serve` start; every
+  start scans the referenced content of the announced types for a missing
+  task (one keyset pass, cheap next to the renders).
+- A backlog of `thumbnails` tasks only an offline worker may take (its
+  types still count for 7 days) stays `pending` and due, so every claim
+  of a connected worker skips over it: the claim's `EXISTS` over `entry`
+  per candidate grows with the backlog. Acceptable for a home library;
+  if it ever shows, park such tasks (a later `next_attempt_at`) instead of
+  filtering them on every claim.
 - Adding an op means a worker module + rebuild; runtime `.so` loading is
   given up deliberately. If third-party binary plugins are ever needed,
   that is a new ADR with a C-stable ABI.
