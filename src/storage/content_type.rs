@@ -14,8 +14,9 @@
 //!    → legacy Office by name; RIFF → WebP/WAVE/AVI; an ID3v2 tag → the
 //!    audio format its name says (FLAC, AAC, MP3), else `audio/mpeg`.
 //! 3. Text-borne formats told by their content (#124, `sniff`): SVG by its
-//!    markup, STL as an ASCII solid or, under a `.stl` name, a
-//!    size-consistent binary mesh.
+//!    markup (an `svg` or namespace-bound `p:svg` root; a prolog running
+//!    past the header only under a `.svg` name and an XML start), STL as an
+//!    ASCII solid or, under a `.stl` name, a size-consistent binary mesh.
 //! 4. Bytes recognising nothing (text, unknown) → by extension, but only
 //!    for a type without a signature (text, JSON, source code, …):
 //!    every format in [`SIGNED`] or a container family always starts with
@@ -48,7 +49,7 @@ pub fn detect(name: &str, header: &[u8], size: u64) -> &'static str {
     let ext = extension(name);
     let ext = ext.as_deref();
     by_bytes(header, ext)
-        .or_else(|| sniff::svg(header))
+        .or_else(|| sniff::svg(header, ext, size))
         .or_else(|| sniff::stl(header, ext, size))
         .or_else(|| ext.filter(|e| !has_signature(e)).and_then(by_extension))
         .unwrap_or(OCTET_STREAM)

@@ -44,13 +44,14 @@ fn svg_is_never_claimed_without_its_element_seen() {
     data.extend_from_slice(b" -->\n<svg/>");
     assert_eq!(whole("licensed.svg", &data), SVG);
 
-    // A prolog past the header: the `<svg` is not seen, the name does not
-    // stand in for it.
+    // A prolog past the header of a longer file: the `<svg` is not seen,
+    // the name does not stand in for it unless it says SVG and the file
+    // starts as XML.
     let mut data = b"<?xml version=\"1.0\"?>\n<!-- ".to_vec();
     data.resize(SNIFF_LEN as usize, b'x');
     let size = 2 * SNIFF_LEN;
-    assert_eq!(detect("big.svg", &data, size), OCTET_STREAM);
     assert_eq!(detect("big.xml", &data, size), "text/xml");
+    assert_eq!(detect("big.txt", &data, size), "text/plain");
     // The whole file ended in the prolog: there is no SVG element.
     assert_eq!(
         detect("short.svg", b"<?xml version=\"1.0\"?>", 21),
@@ -118,4 +119,78 @@ fn magic_bytes_still_win_over_a_stl_name() {
     let mut jpeg = b"\xFF\xD8\xFF\xE0".to_vec();
     jpeg.resize(84 + 50, 0);
     assert_eq!(whole("x.stl", &jpeg), "image/jpeg");
+}
+
+#[test]
+fn a_prefixed_root_bound_to_the_svg_namespace_is_svg() {
+    for data in [
+        &b"<svg:svg xmlns:svg=\"http://www.w3.org/2000/svg\" width=\"1\"/>"[..],
+        b"<?xml version=\"1.0\"?>\n<s:svg\n  version=\"1.1\" xmlns:s = 'http://www.w3.org/2000/svg'>",
+    ] {
+        for name in ["a.svg", "a.xml", "noext"] {
+            assert_eq!(whole(name, data), SVG, "{name} {:?}", String::from_utf8_lossy(data));
+        }
+    }
+    for data in [
+        // Bound elsewhere, bound under another prefix, or not bound at all.
+        &b"<x:svg xmlns:x=\"urn:other\"/>"[..],
+        b"<x:svg xmlns:y=\"http://www.w3.org/2000/svg\"/>",
+        b"<x:svg xmlns:xx=\"http://www.w3.org/2000/svg\"/>",
+        b"<x:svg data-xmlns:x=\"http://www.w3.org/2000/svg\"/>",
+        b"<x:svg xmlns:x=\"http://www.w3.org/2000/svg/extra\"/>",
+        b"<x:svg/>",
+        b"<:svg xmlns:=\"http://www.w3.org/2000/svg\"/>",
+        b"<x:svgz xmlns:x=\"http://www.w3.org/2000/svg\"/>",
+    ] {
+        assert_eq!(
+            whole("x.svg", data),
+            OCTET_STREAM,
+            "{:?}",
+            String::from_utf8_lossy(data)
+        );
+    }
+}
+
+#[test]
+fn a_svg_whose_prolog_outruns_the_header_needs_its_name_and_an_xml_start() {
+    let size = 2 * SNIFF_LEN;
+    let long = |start: &[u8], fill: u8| {
+        let mut data = start.to_vec();
+        data.resize(SNIFF_LEN as usize, fill);
+        data
+    };
+    for start in [
+        &b"<?xml version=\"1.0\"?>\n<!-- "[..],
+        b"\xEF\xBB\xBF\n<!-- licence ",
+        b"<!DOCTYPE svg [ <!ENTITY a \"",
+        b"<!doctype svg PUBLIC \"",
+    ] {
+        let data = long(start, b'x');
+        assert_eq!(
+            detect("big.svg", &data, size),
+            SVG,
+            "{:?}",
+            String::from_utf8_lossy(start)
+        );
+        assert_eq!(detect("BIG.SVG", &data, size), SVG);
+        assert_eq!(detect("big.bin", &data, size), OCTET_STREAM);
+        // The whole file seen: it ends in its prolog, there is no SVG.
+        assert_eq!(detect("short.svg", &data, data.len() as u64), OCTET_STREAM);
+    }
+    // A prefixed root whose namespace binding lies past the header.
+    let data = long(b"<?xml version=\"1.0\"?><s:svg a=\"", b'x');
+    assert_eq!(detect("big.svg", &data, size), SVG);
+    // Other starts stay unclaimed whatever the name.
+    for start in [&b"<!DOCTYPE html [ "[..], b"<?php ", b"plain "] {
+        let data = long(start, b' ');
+        assert_eq!(
+            detect("big.svg", &data, size),
+            OCTET_STREAM,
+            "{:?}",
+            String::from_utf8_lossy(start)
+        );
+    }
+    // An element other than the root seen before the window ends.
+    let data = long(b"<?xml version=\"1.0\"?><feed ", b' ');
+    assert_eq!(detect("big.svg", &data, size), OCTET_STREAM);
 }
