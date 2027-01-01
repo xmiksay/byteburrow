@@ -262,6 +262,51 @@ fn the_op_announces_what_it_renders() {
     for t in ["image/jpeg", "image/bmp", "audio/*"] {
         assert!(types.contains(&t), "{t}");
     }
+    assert!(types.contains(&"model/stl"), "STL meshes (#124)");
     assert!(!types.contains(&"image/svg+xml"), "no SVG renderer (#155)");
     assert!(types.iter().all(|t| crate::api::is_type_pattern(t)));
+}
+
+#[test]
+fn an_stl_mesh_is_drawn_at_the_largest_size_and_scaled() {
+    use super::stl::tests::{ascii_stl, binary_stl, cube};
+    let op = Thumbnails(ThumbnailSettings::default());
+    let stl = |data: &[u8]| Assignment {
+        content_type: STL_TYPE.into(),
+        size: data.len() as u64,
+        ..assignment(0)
+    };
+    let mesh = ascii_stl(&cube(2.0, [1.0, 1.0, 1.0]));
+    let Output::Thumbnails(parts) = op.run(&stl(&mesh), &Whole(mesh.clone())).expect("run") else {
+        panic!("renditions expected");
+    };
+    let sizes = sizes(&parts);
+    let names: Vec<_> = sizes.iter().map(|(n, _)| *n).collect();
+    assert_eq!(names, ["large", "small", "mini"]);
+    // The isometric cube is taller than wide; every size has its long edge.
+    for ((_, (w, h)), edge) in sizes.iter().zip([1280, 384, 128]) {
+        assert_eq!(*h, edge);
+        assert!(*w < edge && *w > edge * 3 / 4, "{w}×{h}");
+    }
+    let back = image::load_from_memory_with_format(&parts[2].1, ImageFormat::WebP).expect("webp");
+    assert!(back.color().has_alpha(), "transparent background");
+
+    // No mesh: done, no thumbnails; too large to fetch: a permanent failure.
+    let junk = binary_stl(b"", &[])[..80].to_vec();
+    assert_eq!(
+        op.run(&stl(&junk), &Whole(junk.clone()))
+            .expect("no failure"),
+        Output::Json(TaskResult::Thumbnails { none: true })
+    );
+    let big = Assignment {
+        size: stl::STL_LIMITS.max_bytes + 1,
+        ..stl(&[])
+    };
+    let err = op
+        .run(&big, &Whole(Vec::new()))
+        .expect_err("over the size limit");
+    assert!(
+        !err.retryable && err.message.contains("MiB limit"),
+        "{err:?}"
+    );
 }

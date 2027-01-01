@@ -105,8 +105,8 @@ keyword extraction.
    static icon for the type category (image, video, audio, PDF, text/code,
    archive, office document, 3D model, generic). The worker produces
    thumbnails for the content types its `thumbnails` op announces it renders
-   (raster images, audio cover art; STL, SVG — #155 —, video frames and PDF
-   pages may follow) — core keeps no list of its own (*Implementation: thumbnails*
+   (raster images, audio cover art, STL meshes; SVG — #155 —, video frames
+   and PDF pages may follow) — core keeps no list of its own (*Implementation: thumbnails*
    item 5).
 9. **Everything a task needs travels with the task; the worker has no
    access to the DB or to storages.** Examples beyond images: a video frame
@@ -324,7 +324,7 @@ Decision 8 with the decision-4 rule (worker offline → wait, icons meanwhile).
    to one without a signature of its own (text, JSON, source, …) — a text
    named `.jpg`, an empty `.nef`, a `.svg` without SVG markup or a `.stl`
    that is neither kind of mesh is `application/octet-stream`. Content of a
-   type no worker announced (HEIC, RAW, video, PDF, SVG, STL today) gets no
+   type no worker announced (HEIC, RAW, video, PDF, SVG today) gets no
    thumbnail task — an icon. A rename that changes the extension re-detects
    the type from the file's bytes and queues by the new one. Assignment
    re-runs `detect` on the bytes and name of the entries holding the hash,
@@ -354,7 +354,37 @@ Decision 8 with the decision-4 rule (worker offline → wait, icons meanwhile).
    core completes the task (fenced like any result) and records no
    `thumbnail` row — done, not failed. The worker logs the decoder's error
    (info, in the task's span), so a corrupt real image can be told from a
-   non-image. Core never decodes or encodes an image.
+   non-image. Core never decodes or encodes an image — nor parses a mesh.
+   **STL meshes** (`model/stl`, #124; `ops/thumbnails/stl.rs`) are drawn by
+   the worker's own small software rasteriser (pure Rust, no dependency,
+   musl/armv7-friendly): ASCII (`outer loop … endloop` of exactly three
+   `vertex x y z`, other words skipped, the `solid <name>` line too) or
+   binary (told as core's detection does: `84 + 50n` bytes plus at most
+   4 KiB padding; a `solid` header does not make it ASCII), a fixed
+   isometric view from the front-right-top corner (Z up), the model fitted
+   and centred with a 1/32 margin on a transparent canvas of the largest
+   size's long edge (the other side by the model's projected aspect), flat
+   Lambert shading (one directional light + ambient, two-sided — STL
+   normals and windings are unreliable, the stored normal is ignored) and
+   a depth buffer; the other sizes are scaled from it like an image. Every
+   cost is bounded before or while it is spent, linear in the input (the
+   lesson of the dropped SVG renderer, item 6): content over 64 MiB fails
+   before it is fetched; a binary header's triangle count is first checked
+   against the file size — a count the size does not back is no mesh,
+   nothing allocated — then against the 1 M-triangle cap; an ASCII mesh
+   counts while it parses and stops at the cap; the rasteriser spends at
+   most 2²⁸ pixel tests (per triangle one per row it spans plus the row's
+   pixels between its edges, clipped to the canvas — a long sliver costs
+   what it covers, not its bounding box), checked before each row's pixels
+   (a bound on work, not on time: several times slower on armv7 than x86); memory is the
+   triangles (36 B each), one canvas and one depth buffer at 1280 px
+   (`stl::STL_LIMITS`). Over a limit → failed permanently with
+   `last_error`, as above. Content that is no drawable mesh — neither
+   layout, a truncated or malformed facet, an ASCII solid without its
+   closing `endsolid` (cut between facets), a NaN or infinite coordinate, no
+   triangles, a degenerate shape (one point, collinear triangles, a
+   projection without area) — is the "no thumbnails" result. Coordinates
+   are projected in `f64`, so giant or tiny finite ones fit like any other.
 3. **Result = one `multipart/form-data` POST** to the result endpoint, one
    `image/webp` part per size, named by the size (`api::thumbnail_multipart`;
    the other kinds post JSON). Core (`src/web/worker/thumbnails.rs`)
@@ -391,8 +421,8 @@ Decision 8 with the decision-4 rule (worker offline → wait, icons meanwhile).
    it would never be assigned a task, yet hold the effective set empty of
    the default). The worker
    today announces `image/jpeg`, `image/png`, `image/webp`, `image/gif`,
-   `image/tiff`, `image/bmp` and `audio/*` (cover art;
-   `ops::thumbnails::RENDERED_TYPES`) — not SVG: rendering untrusted SVG
+   `image/tiff`, `image/bmp`, `audio/*` (cover art) and `model/stl` (item
+   2; `ops::thumbnails::RENDERED_TYPES`) — not SVG: rendering untrusted SVG
    in-process could not be bounded reliably, it is postponed to #155. Core stores each worker's
    announcement in `worker.thumbnail_types` at every hello, so the rule
    holds while no worker is connected (`job::thumbnail_types`):
@@ -471,16 +501,27 @@ Decision 8 with the decision-4 rule (worker offline → wait, icons meanwhile).
    said) until it is rewritten or rescanned; nothing re-detects it, which
    is acceptable before the first release since the database is recreated
    (#93) — such an `.svg` re-detected as another type has its task
-   completed unrendered, not dropped (item 5), and part 2's
-   `model/stl` backfill misses an older `.stl` typed otherwise.
+   completed unrendered, not dropped (item 5), and the `model/stl`
+   backfill misses an older `.stl` typed otherwise.
 
 Validated by: `worker/src/ops/thumbnails/tests.rs` (fit maths, every
 size WebP at its long edge, no upscale, EXIF orientation, every format,
 alpha, pixel limit fails permanently, garbage and truncated images yield
-no thumbnails; the op announces its types, SVG not),
+no thumbnails; the op announces its types, STL yes, SVG not; an STL drawn
+at the largest size with a transparent background and scaled, no mesh
+none, over the size limit failed before the fetch),
+`worker/src/ops/thumbnails/stl/tests.rs` (ASCII and binary cubes — also
+under a `solid` header — give the same fitted, centred picture in three
+shades; giant and tiny coordinates fitted alike; malformed or truncated
+facets, NaN and infinite coordinates, degenerate shapes and an empty mesh
+no thumbnail; a header count the size does not back no mesh; padding up to
+4 KiB only; over the byte, triangle — binary by the header, ASCII while
+parsing — or pixel-test limit failed permanently; a real header of a
+million and one triangles refused before parsing, a flood of huge
+triangles stopped by the pixel budget),
 `worker/src/api/tests.rs` (type patterns, the hello's `content_types`),
 `worker/src/client/tests.rs` (the hello announces the thumbnail types,
-SVG not), `src/job/audio_meta/tests.rs` (cover-art patterns: `audio/*` or
+STL yes, SVG not), `src/job/audio_meta/tests.rs` (cover-art patterns: `audio/*` or
 exact audio types only, playlists never),
 `src/job/thumbnail_types/tests.rs` (coverage incl. `type/*` and
 playlists, the default and when it applies, `LIKE` escaping, what counts
@@ -551,7 +592,10 @@ unindexed `foto.jpg` of text is listed and PROPFIND-ed with the hint
 `image/jpeg` but stored as `application/octet-stream` with no task once
 hashed; rename and copy retype and requeue; a re-hash types a file changed
 outside; a "no thumbnails" result completes the task with no row; SVG and
-STL told by their content on write).
+STL told by their content on write), `tests/integration/thumbnail_integration.rs`
+(`a_worker_renders_the_thumbnails_of_an_uploaded_stl`: once the real worker
+announced `model/stl`, uploaded binary and ASCII meshes get WebP
+thumbnails, an empty solid is done without a row).
 
 ## Implementation: faces (#120)
 

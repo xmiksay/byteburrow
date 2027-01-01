@@ -7,8 +7,9 @@ Core decides what to process and stores every result.
 
 It runs five ops: `metadata` (EXIF: GPS, capture date, camera info),
 `thumbnails` (#119: WebP renditions of JPEG, PNG, WebP, GIF, TIFF and BMP
-images and of the embedded cover art of audio files — #99; SVG is not
-rendered, see [SVG](#svg)), `faces` (#120:
+images, of the embedded cover art of audio files — #99 — and of STL
+meshes — #124, see [STL](#stl); SVG is not rendered, see [SVG](#svg)),
+`faces` (#120:
 YuNet detection + SFace embeddings on
 [tract](https://github.com/sonos/tract), pure Rust on the CPU — see
 [Faces](#faces)), `analyze` (#121: dominant colours and, with an LLM
@@ -198,6 +199,30 @@ router. libwebp is compiled from the sources bundled with `libwebp-sys` and
 linked statically — no system library, also in the musl release build. TLS (`wss://`, `https://`)
 uses rustls with the aws-lc-rs provider only.
 
+## STL
+
+ASCII and binary STL meshes (`model/stl`, #124) are drawn by the op's own
+small software rasteriser (`src/ops/thumbnails/stl.rs`, pure Rust, no
+dependency): a fixed isometric view from the front-right-top corner (Z up),
+the model fitted and centred on a transparent canvas at the largest size
+(1280 px on the long edge), flat Lambert shading (one directional light +
+ambient, two-sided) and a depth buffer; the smaller sizes are scaled from
+it. Every cost is bounded up front or inside the loop, linear in the input:
+
+| Limit | Value | Checked |
+|---|---|---|
+| File size | 64 MiB | before the content is fetched |
+| Triangles | 1 000 000 | binary: from the header, after checking it against the file size; ASCII: while parsing |
+| Pixel tests | 2²⁸ (~160 full canvases; a bound on work, several times slower on armv7 than on x86) | before each row of a triangle (one per row plus the row's pixels between its edges, clipped to the canvas) |
+
+Memory is the triangles (36 bytes each) plus one canvas and one depth buffer
+at 1280 px. Over a limit the task fails permanently (`task.last_error`). A
+file that is no drawable mesh — neither layout, a truncated or malformed
+facet, an ASCII solid without its closing `endsolid` (a file cut between
+facets), a NaN or infinite coordinate, no triangles, a degenerate shape —
+is "no thumbnails". An ASCII solid may be written on one line or with `\r`
+line ends; its name is skipped.
+
 ## SVG
 
 SVG is **not rendered** (#155): core detects `image/svg+xml` by its markup
@@ -208,7 +233,7 @@ thread cannot be killed; when revisited it would run in a child process
 with rlimits and a kill on timeout.
 
 Content over any renderer limit (an image over the pixel limit, an image
-over the read limit) fails permanently **by design** — `task.last_error`
+over the read limit, an STL over one of its limits) fails permanently **by design** — `task.last_error`
 says which limit, clients show the type icon as for no thumbnails;
 content that does not decode is "no thumbnails".
 

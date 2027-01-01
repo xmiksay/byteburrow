@@ -98,7 +98,7 @@ Phase 2 is complete.
 
 ## Phase 3 — extend
 
-1. #94 **Worker** `byteburrow-worker` (ADR 0010), in four steps:
+1. #94 **Worker** `byteburrow-worker` (ADR 0010), in five steps:
    1. ~~#118 worker crate (`worker/`, shared `api` feature), WebSocket
       control + HTTP data API, worker tokens (admin page, CLI), EXIF on the
       worker with a core fallback (ADR 0010).~~ Done.
@@ -121,6 +121,12 @@ Phase 2 is complete.
       listings filter by `?keyword=`/`?color=`, which the Photos page's
       keyword search and colour swatches set; the lightbox shows keywords
       and colour dots (ADR 0010, #121).
+   5. ~~#124 thumbnails for more types.~~ Done — the worker announces the
+      types its `thumbnails` op renders (core queues and backfills by
+      them), SVG and STL detected by their content, a 3D-model icon, and
+      STL meshes rendered by the worker's own bounded rasteriser (ADR
+      0010). The rest — SVG, PDF, G-code, HEIC, RAW and video thumbnails
+      — is the follow-up #155.
 
    Step 1 (the worker) is complete.
 2. ~~#95 **Nextcloud-compatible photo-sync endpoint** (ADR 0017).~~ Done,
