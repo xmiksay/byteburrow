@@ -11,7 +11,7 @@ use std::io;
 use std::ops::Range;
 
 use anyhow::Context;
-use byteburrow_worker::api::{AudioMetaResult, PLAYLIST_TYPES, is_media};
+use byteburrow_worker::api::{AudioMetaResult, PLAYLIST_TYPES, is_media, is_playlist};
 use byteburrow_worker::media::{self, RangeReader};
 use futures_util::TryStreamExt;
 use sea_orm::sea_query::OnConflict;
@@ -35,18 +35,28 @@ pub async fn backfill(db: &DatabaseConnection) -> anyhow::Result<usize> {
     use super::backfill::enqueue_missing;
     let meta = enqueue_missing(db, queue::KIND_AUDIO_META, &MEDIA_PATTERNS, &PLAYLIST_TYPES);
     let meta = meta.await?;
-    let covers: Vec<String> = super::thumbnail_types::effective(db)
-        .await?
-        .iter()
-        .filter(|p| p.starts_with("audio/"))
-        .map(|p| super::thumbnail_types::like_pattern(p))
-        .collect();
+    let covers = cover_art_patterns(&super::thumbnail_types::effective(db).await?);
     if covers.is_empty() {
         return Ok(meta);
     }
     let covers: Vec<&str> = covers.iter().map(String::as_str).collect();
     let covers = enqueue_missing(db, queue::KIND_THUMBNAILS, &covers, &PLAYLIST_TYPES);
     Ok(meta + covers.await?)
+}
+
+/// The SQL `LIKE` patterns of the audio types whose cover art the
+/// `thumbnails` patterns `effective` cover: the family wildcard `audio/*`
+/// (`audio/%`, playlists excluded by the caller) or an exact audio type —
+/// never a playlist type. Every other pattern is no audio.
+fn cover_art_patterns(effective: &[String]) -> Vec<String> {
+    effective
+        .iter()
+        .filter(|p| match p.strip_prefix("audio/") {
+            Some(sub) => sub == "*" || !is_playlist(p),
+            None => false,
+        })
+        .map(|p| super::thumbnail_types::like_pattern(p))
+        .collect()
 }
 
 /// Core's own run (no worker alive): the content `hash` is located, probed

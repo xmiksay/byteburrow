@@ -1,6 +1,6 @@
 use std::io::{Read, Seek, SeekFrom};
 
-use super::read_at;
+use super::{cover_art_patterns, read_at};
 use byteburrow_worker::media::{BUDGET, RangeReader};
 
 fn temp_file(name: &str) -> (std::path::PathBuf, std::fs::File) {
@@ -41,4 +41,23 @@ fn a_local_file_read_stops_at_the_budget() {
     let err = std::io::copy(&mut r, &mut std::io::sink()).expect_err("over budget");
     assert!(err.to_string().contains("budget"), "{err}");
     let _ = std::fs::remove_dir_all(path.parent().expect("scratch dir"));
+}
+
+#[test]
+fn cover_art_comes_from_the_audio_family_or_exact_audio_types_only() {
+    let effective: Vec<String> = [
+        "audio/*",
+        "audio/flac",
+        "audio/x-mpegurl",
+        "image/png",
+        "video/*",
+        "application/x_y",
+    ]
+    .iter()
+    .map(|p| p.to_string())
+    .collect();
+    assert_eq!(cover_art_patterns(&effective), ["audio/%", "audio/flac"]);
+    let exact: Vec<String> = vec!["audio/x_wav".into()];
+    assert_eq!(cover_art_patterns(&exact), ["audio/x\\_wav"], "literal `_`");
+    assert!(cover_art_patterns(&["image/*".to_string()]).is_empty());
 }
