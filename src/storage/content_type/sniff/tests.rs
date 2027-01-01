@@ -99,8 +99,10 @@ fn a_binary_stl_is_told_by_its_name_and_a_consistent_size() {
         assert_eq!(whole("part.stl", &data), STL, "{n} triangles");
         assert_eq!(whole("PART.STL", &data), STL);
         assert_eq!(whole("part.bin", &data), OCTET_STREAM, "no name, no STL");
-        // Padded (some exporters do) is a mesh; truncated is none.
-        assert_eq!(detect("part.stl", &data, data.len() as u64 + 1), STL);
+        // Padded (some exporters do) is a mesh — not an empty one —;
+        // truncated is none.
+        let padded = detect("part.stl", &data, data.len() as u64 + 1);
+        assert_eq!(padded, if n == 0 { OCTET_STREAM } else { STL });
         assert_eq!(
             detect("part.stl", &data, data.len() as u64 - 1),
             OCTET_STREAM
@@ -220,4 +222,22 @@ fn utf16_svg_markup_is_read_through_its_byte_order_mark() {
         .collect();
     assert_ne!(whole("page.svg", &html), SVG);
     assert_ne!(whole("logo.svg", &le[2..]), SVG);
+}
+
+#[test]
+fn binary_stl_padding_is_bounded() {
+    let data = binary_stl(b"", 2);
+    let len = data.len() as u64;
+    // A little padding is a mesh, a lot is not.
+    assert_eq!(detect("part.stl", &data, len + 4096), STL);
+    assert_eq!(detect("part.stl", &data, len + 4097), OCTET_STREAM);
+    assert_eq!(detect("part.stl", &data, len + 1_000_000), OCTET_STREAM);
+    // Zeros at 80..84 of other data: an empty mesh only at exactly 84 bytes.
+    let junk = vec![0x7F; 80]
+        .into_iter()
+        .chain([0; 4])
+        .chain(vec![0x7F; 1000])
+        .collect::<Vec<u8>>();
+    assert_eq!(whole("junk.stl", &junk), OCTET_STREAM);
+    assert_eq!(whole("empty.stl", &binary_stl(b"", 0)), STL);
 }

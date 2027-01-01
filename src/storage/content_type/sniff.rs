@@ -1,8 +1,8 @@
 //! Formats without a binary signature that [`super::detect`] still tells by
 //! their content (#124): SVG markup and STL meshes. Their names alone never
 //! claim them ([`SNIFFED`]): a `.svg` without SVG markup, or a `.stl` that is
-//! neither an ASCII solid nor a binary mesh as long as its triangle count
-//! says, is no SVG or STL.
+//! neither an ASCII solid nor a binary mesh of the size its triangle count
+//! says (a little padding allowed), is no SVG or STL.
 
 /// The types told only by the rules here.
 pub(super) const SNIFFED: [&str; 2] = [SVG, STL];
@@ -205,14 +205,20 @@ fn after_doctype(data: &[u8]) -> Option<usize> {
 /// the header — the bytes decide —, or just `solid` under a `.stl` name), or
 /// a binary mesh under a `.stl` name, which has no signature: an 80-byte
 /// header, the triangle count `n` (u32 LE) and `n` 50-byte triangles, so
-/// the file is at least `84 + 50n` bytes (some exporters pad it).
+/// the file is `84 + 50n` bytes — plus at most [`STL_PADDING`] that some
+/// exporters append; an empty mesh (`n` = 0) must be exactly 84 bytes, so
+/// zeros at 80–83 of other data never make it a mesh.
 pub(super) fn stl(data: &[u8], ext: Option<&str>, size: u64) -> Option<&'static str> {
     let is_stl = ext == Some("stl");
-    if is_stl
-        && let Some(count) = data.get(80..84).and_then(|b| <[u8; 4]>::try_from(b).ok())
-        && size >= 84 + 50 * u64::from(u32::from_le_bytes(count))
-    {
-        return Some(STL);
+    if is_stl && let Some(count) = data.get(80..84).and_then(|b| <[u8; 4]>::try_from(b).ok()) {
+        let mesh = 84 + 50 * u64::from(u32::from_le_bytes(count));
+        let fits = match mesh == 84 {
+            true => size == 84,
+            false => (mesh..=mesh + STL_PADDING).contains(&size),
+        };
+        if fits {
+            return Some(STL);
+        }
     }
     let text = data.trim_ascii_start();
     let solid = text.len() >= 5
@@ -221,6 +227,9 @@ pub(super) fn stl(data: &[u8], ext: Option<&str>, size: u64) -> Option<&'static 
         && !data.contains(&0);
     (solid && (is_stl || has_mesh_keyword(text))).then_some(STL)
 }
+
+/// The most trailing bytes a binary STL may carry past its triangles.
+const STL_PADDING: u64 = 4096;
 
 /// Whether ASCII STL `text` names its first facet (`facet normal`) or its
 /// end (`endsolid`).
