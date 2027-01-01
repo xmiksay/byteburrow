@@ -1,7 +1,7 @@
 //! `worker.thumbnail_types` (#124, ADR 0010): the content types (patterns —
-//! `image/svg+xml`, `audio/*`) a worker's `thumbnails` op announced in its
-//! last hello. Their union over every worker decides which content core
-//! queues `thumbnails` for, also while no worker is connected
+//! `image/png`, `audio/*`) a worker's `thumbnails` op announced in its
+//! last hello. Their union over the recently seen workers decides which
+//! content core queues `thumbnails` for, also while no worker is connected
 //! (`job::thumbnail_types`).
 
 use sea_orm_migration::prelude::*;

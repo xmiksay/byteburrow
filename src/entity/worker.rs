@@ -23,8 +23,9 @@ pub struct Model {
     /// to workers); the runner defers only these to it.
     pub ops: Vec<String>,
     /// The content types (patterns) its `thumbnails` op announced in its
-    /// last hello (#124); their union over every worker is what core
-    /// queues `thumbnails` for (`job::thumbnail_types`).
+    /// last hello (#124); their union over the workers seen within
+    /// `ANNOUNCEMENT_DAYS` is what core queues `thumbnails` for
+    /// (`job::thumbnail_types`).
     pub thumbnail_types: Vec<String>,
 }
 

@@ -5,9 +5,13 @@
 //!
 //! - Each hello's announcement is stored in `worker.thumbnail_types`, so the
 //!   rule holds while no worker is connected. The **effective set** is the
-//!   union over every worker row (a revoked worker's row, and its types,
-//!   are gone); while no worker has announced any type it is
-//!   [`DEFAULT_TYPES`] — what a worker rendered before #124.
+//!   union over the workers seen (`last_seen_at`) within
+//!   [`ANNOUNCEMENT_DAYS`] — a connected worker refreshes it every
+//!   keepalive; a revoked worker's row, and its types, are gone; a
+//!   decommissioned one's lapse after the window, so its types' tasks stop
+//!   waiting for it (a worker then settles them unrendered) —; while no
+//!   such worker announced any type it is [`DEFAULT_TYPES`] — what a worker
+//!   rendered before #124.
 //! - Core queues `thumbnails` for content whose detected type the effective
 //!   set covers, a playlist never (text naming other files, `api::
 //!   is_playlist`), and assigns a task only to a worker that announced the
@@ -18,17 +22,23 @@
 //!   for every stored content of that type that has none, and re-arms a
 //!   settled (`done`/`failed`) one whose content has no thumbnail — say a
 //!   task settled unrendered while no worker announced the type.
-//! - A writer reads the effective set under a shared transaction lock
-//!   ([`wanted`]), a hello records its announcement and queues its
-//!   backfills under the exclusive one ([`announce`]): a write that read
-//!   the old set commits before the announcement does, so the backfill
-//!   (queued in the same commit) finds its content; one after reads the
-//!   new set.
+//! - No write waits for a hello. A writer reads the effective set holding
+//!   a shared transaction-scoped advisory lock ([`wanted`]) that nothing
+//!   takes exclusively: it only marks the transactions that read the set.
+//!   [`announce`] records the announcement and queues the backfill in one
+//!   commit; the backfill ([`backfill`]) first waits until every
+//!   transaction that began before it and holds the marker has ended
+//!   ([`wait_for_writers`]). A write that read the old set is one of them,
+//!   so the backfill's scan sees its content; a write that reads the set
+//!   after the announcement committed reads the new one (transactions are
+//!   READ COMMITTED: each statement sees every earlier commit).
+
+use std::time::Duration;
 
 use byteburrow_worker::api::{is_playlist, type_matches};
 use sea_orm::{
     ConnectionTrait, DatabaseConnection, DbBackend, DbErr, FromQueryResult, Statement,
-    TransactionTrait,
+    TransactionTrait, prelude::DateTimeUtc,
 };
 use serde_json::json;
 
@@ -46,16 +56,23 @@ pub const DEFAULT_TYPES: [&str; 7] = [
     "audio/*",
 ];
 
-/// The effective set: every worker's announced patterns, or
-/// [`DEFAULT_TYPES`] while none announced any.
+/// How long a worker's announcement counts after it was last seen: long
+/// enough for an upgrade or a week's outage, so content stored meanwhile
+/// is still queued for it.
+pub const ANNOUNCEMENT_DAYS: i32 = 7;
+
+/// The effective set: the patterns announced by the workers seen within
+/// [`ANNOUNCEMENT_DAYS`], or [`DEFAULT_TYPES`] while they announced none.
 pub async fn effective<C: ConnectionTrait>(db: &C) -> Result<Vec<String>, DbErr> {
     #[derive(FromQueryResult)]
     struct Pattern {
         pattern: String,
     }
-    let rows = Pattern::find_by_statement(Statement::from_string(
+    let rows = Pattern::find_by_statement(Statement::from_sql_and_values(
         DbBackend::Postgres,
-        "SELECT DISTINCT unnest(thumbnail_types) AS pattern FROM worker ORDER BY 1",
+        "SELECT DISTINCT unnest(thumbnail_types) AS pattern FROM worker \
+         WHERE last_seen_at > now() - make_interval(days => $1) ORDER BY 1",
+        [ANNOUNCEMENT_DAYS.into()],
     ))
     .all(db)
     .await?;
@@ -70,23 +87,77 @@ pub fn covers(patterns: &[String], content_type: &str) -> bool {
     !is_playlist(content_type) && patterns.iter().any(|p| type_matches(p, content_type))
 }
 
-/// Whether content of `content_type` gets `thumbnails` now — read under
-/// the shared announcement lock, held until the caller's transaction ends.
+/// Whether content of `content_type` gets `thumbnails` now — read holding
+/// the writers' marker lock until the caller's transaction ends.
 pub async fn wanted<C: ConnectionTrait>(db: &C, content_type: &str) -> Result<bool, DbErr> {
-    announcement_lock(db, "pg_advisory_xact_lock_shared").await?;
+    db.execute_raw(Statement::from_string(
+        DbBackend::Postgres,
+        format!("SELECT pg_advisory_xact_lock_shared({MARKER_CLASS}, {MARKER_OBJ})"),
+    ))
+    .await?;
     Ok(covers(&effective(db).await?, content_type))
 }
 
-/// The transaction-scoped advisory lock ordering writers ([`wanted`],
-/// shared) against an announcement ([`announce`], exclusive).
-async fn announcement_lock<C: ConnectionTrait>(db: &C, function: &str) -> Result<(), DbErr> {
-    db.execute_raw(Statement::from_string(
+/// The two-key advisory lock marking a transaction that read the effective
+/// set ([`wanted`]); only ever taken shared, so it never blocks anyone.
+const MARKER_CLASS: i32 = 0x6262_7468; // "bbth"
+const MARKER_OBJ: i32 = 124;
+
+/// Whether a transaction that began before `since` holds the writers'
+/// marker lock (one of this role's sessions: `pg_stat_activity` shows the
+/// start of no other role's transactions).
+pub async fn writers_before<C: ConnectionTrait>(db: &C, since: DateTimeUtc) -> Result<bool, DbErr> {
+    #[derive(FromQueryResult)]
+    struct Found {
+        found: bool,
+    }
+    let found = Found::find_by_statement(Statement::from_sql_and_values(
         DbBackend::Postgres,
-        format!("SELECT {function}(hashtextextended('byteburrow.thumbnail_types', 0))"),
+        format!(
+            "/* thumbnail_types.wait */ SELECT EXISTS (SELECT 1 FROM pg_locks l \
+               JOIN pg_stat_activity a ON a.pid = l.pid \
+               WHERE l.locktype = 'advisory' AND l.granted \
+                 AND l.database = (SELECT oid FROM pg_database \
+                                   WHERE datname = current_database()) \
+                 AND l.classid = {MARKER_CLASS}::oid AND l.objid = {MARKER_OBJ}::oid \
+                 AND l.objsubid = 2 AND a.xact_start < $1) AS found"
+        ),
+        [since.into()],
     ))
+    .one(db)
     .await?;
+    Ok(found.is_some_and(|f| f.found))
+}
+
+/// Wait until every transaction that began before now and read the
+/// effective set ([`wanted`]) has ended. Later ones are not waited for, so
+/// a steady stream of writes never holds it up.
+pub async fn wait_for_writers(db: &DatabaseConnection) -> Result<(), DbErr> {
+    #[derive(FromQueryResult)]
+    struct Now {
+        now: DateTimeUtc,
+    }
+    let since = Now::find_by_statement(Statement::from_string(
+        DbBackend::Postgres,
+        "SELECT now() AS now",
+    ))
+    .one(db)
+    .await?
+    .ok_or_else(|| DbErr::RecordNotFound("now()".into()))?
+    .now;
+    let mut logged = false;
+    while writers_before(db, since).await? {
+        if !logged {
+            tracing::info!("Waiting for writes that read the old thumbnail types");
+            logged = true;
+        }
+        tokio::time::sleep(WRITERS_POLL).await;
+    }
     Ok(())
 }
+
+/// How often [`wait_for_writers`] looks again.
+const WRITERS_POLL: Duration = Duration::from_millis(200);
 
 /// The SQL `LIKE` pattern matching what `pattern` covers (`audio/*` →
 /// `audio/%`; `_`, `%` and `\` taken literally).
@@ -123,7 +194,8 @@ pub fn newly_announced(before: &[String], announced: &[String]) -> Vec<String> {
 }
 
 /// Record a hello's announcement and queue a backfill for each pattern the
-/// effective set did not cover before. Returns the new patterns.
+/// effective set did not cover before, in one commit — waiting for no
+/// writer (the backfill waits instead). Returns the new patterns.
 pub async fn announce(
     db: &DatabaseConnection,
     worker_id: uuid::Uuid,
@@ -131,7 +203,6 @@ pub async fn announce(
     announced: &[String],
 ) -> anyhow::Result<Vec<String>> {
     let txn = db.begin().await?;
-    announcement_lock(&txn, "pg_advisory_xact_lock").await?;
     let before = effective(&txn).await?;
     crate::auth::worker::announce(&txn, worker_id, kinds, announced).await?;
     let new = newly_announced(&before, announced);
@@ -153,10 +224,12 @@ pub async fn announce(
     Ok(new)
 }
 
-/// The `thumbnails_backfill` task of `pattern`: queue `thumbnails` for
-/// every referenced content of a type it covers that has none, and re-arm
-/// the settled ones whose content has no thumbnail — unless no worker
-/// announces it any more. Returns how many hashes were visited.
+/// The `thumbnails_backfill` task of `pattern`: once the writes that may
+/// have read the set without it ended ([`wait_for_writers`]), queue
+/// `thumbnails` for every referenced content of a type it covers that has
+/// none, and re-arm the settled ones whose content has no thumbnail —
+/// unless no worker announces it any more. Returns how many hashes were
+/// visited.
 pub async fn backfill(db: &DatabaseConnection, pattern: &str) -> anyhow::Result<usize> {
     let current = effective(db).await?;
     if !newly_announced(&current, &[pattern.to_string()]).is_empty() {
@@ -166,6 +239,7 @@ pub async fn backfill(db: &DatabaseConnection, pattern: &str) -> anyhow::Result<
         );
         return Ok(0);
     }
+    wait_for_writers(db).await?;
     let like = [like_pattern(pattern)];
     let like: Vec<&str> = like.iter().map(String::as_str).collect();
     let playlists = byteburrow_worker::api::PLAYLIST_TYPES;
