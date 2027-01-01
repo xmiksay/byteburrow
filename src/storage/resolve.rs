@@ -108,6 +108,45 @@ impl Storage {
         }
     }
 
+    /// Whether `sub_path` — or, while it does not exist, its deepest
+    /// existing ancestor — resolves outside the canonical storage root: it
+    /// is, or lies behind, a followed external symlink (ADR 0023). Never
+    /// for S3.
+    pub async fn resolves_outside_root(&self, sub_path: &str) -> io::Result<bool> {
+        if self.is_s3() {
+            return Ok(false);
+        }
+        let root = self.canonical_root().await?;
+        let mut probe = sub_path.trim_matches('/');
+        loop {
+            match tokio::fs::canonicalize(self.join_sub_path(&root, probe)).await {
+                Ok(canonical) => return Ok(!canonical.starts_with(&root)),
+                Err(e)
+                    if !probe.is_empty()
+                        && matches!(
+                            e.kind(),
+                            io::ErrorKind::NotFound | io::ErrorKind::NotADirectory
+                        ) =>
+                {
+                    probe = probe.rsplit_once('/').map_or("", |(parent, _)| parent);
+                }
+                Err(e) => return Err(e),
+            }
+        }
+    }
+
+    /// Why `sub_path` cannot be watched by inotify (`notify`): an S3
+    /// storage, or a path [`Self::resolves_outside_root`] (ADR 0023).
+    pub async fn watch_refusal(&self, sub_path: &str) -> io::Result<Option<&'static str>> {
+        if self.is_s3() {
+            return Ok(Some(super::S3_NO_WATCH));
+        }
+        Ok(self
+            .resolves_outside_root(sub_path)
+            .await?
+            .then_some(super::NO_WATCH_OUTSIDE_ROOT))
+    }
+
     /// Lexically resolve a user-supplied sub-path against the storage root,
     /// rejecting any `..` component that would escape the root.
     ///

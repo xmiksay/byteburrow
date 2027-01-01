@@ -265,9 +265,40 @@ fn on_serves_and_writes_through_an_outside_symlink_over_rest_and_dav() {
             xml.contains("ext/dav.txt") && xml.contains("ext/col/"),
             "{xml}"
         );
+        let (s, _) = f.owner("PUT", &f.dav("ext/a.txt"), "moved").await;
+        assert!(s.is_success(), "{s}");
+        let headers = [
+            (header::AUTHORIZATION, f.bearer.clone()),
+            (
+                HeaderName::from_static("destination"),
+                format!("http://localhost{}", f.dav("ext/b.txt")),
+            ),
+        ];
+        let (s, body) = f.call("MOVE", &f.dav("ext/a.txt"), &headers, "").await;
+        assert_eq!(s, StatusCode::CREATED, "{body}");
+        assert!(!f.outside.join("a.txt").exists());
+        assert_eq!(
+            std::fs::read_to_string(f.outside.join("b.txt")).unwrap(),
+            "moved"
+        );
+        assert!(f.rows_under("ext/a.txt").await.is_empty());
+        assert_eq!(f.rows_under("ext/b.txt").await.len(), 1);
         let (s, _) = f.owner("DELETE", &f.dav("ext/dav.txt"), "").await;
         assert!(s.is_success(), "{s}");
         assert!(!f.outside.join("dav.txt").exists());
+
+        // inotify never watches behind the link (ADR 0023): `notify` there
+        // is refused, and nothing is created.
+        let watch =
+            serde_json::json!({"path": "ext/watched", "entry_type": "Directory", "notify": true});
+        let (s, body) = f.json("POST", &uri, watch).await;
+        assert_eq!(s, StatusCode::BAD_REQUEST, "{body}");
+        assert!(body.contains("scan it instead"), "{body}");
+        assert!(!f.outside.join("watched").exists());
+        let watch =
+            serde_json::json!({"path": "inside", "entry_type": "Directory", "notify": true});
+        let (s, body) = f.json("POST", &uri, watch).await;
+        assert!(s.is_success(), "{s} {body}");
 
         // Share links and hashing reach it too.
         let token = public_share(&f.db, &f.stor, "album", false).await;

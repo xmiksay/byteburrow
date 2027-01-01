@@ -3421,7 +3421,7 @@ export interface operations {
                     "application/json": components["schemas"]["MessageResponse"];
                 };
             };
-            /** @description Unsupported entry type or invalid path */
+            /** @description Unsupported entry type, invalid path, or a watch (`notify`) of an S3 storage or of a directory behind a symlink leading outside the storage root */
             400: {
                 headers: {
                     [name: string]: unknown;
@@ -4278,7 +4278,7 @@ export interface operations {
                     "application/json": components["schemas"]["MessageResponse"];
                 };
             };
-            /** @description Unsupported entry type or invalid path */
+            /** @description Unsupported entry type, invalid path, or a watch (`notify`) of an S3 storage or of a directory behind a symlink leading outside the storage root */
             400: {
                 headers: {
                     [name: string]: unknown;

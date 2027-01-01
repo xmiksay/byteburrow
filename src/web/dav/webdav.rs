@@ -209,6 +209,9 @@ pub(super) fn map_io_to_api(e: std::io::Error, path: &str) -> ApiError {
         std::io::ErrorKind::PermissionDenied => internal(format!("Permission denied: {path}")),
         std::io::ErrorKind::InvalidInput => bad_request(format!("Invalid path: {path}")),
         std::io::ErrorKind::AlreadyExists => conflict(format!("Already exists: {path}")),
+        std::io::ErrorKind::CrossesDevices => ApiError::BadGateway {
+            msg: crate::storage::CROSSES_DEVICES.to_string(),
+        },
         _ => internal(e.to_string()),
     }
 }
@@ -278,5 +281,27 @@ mod tests {
         ] {
             assert!(matches!(&err, ApiError::Internal { .. }), "{err:?}");
         }
+    }
+
+    /// A rename across filesystems (`EXDEV`, ADR 0023) is a 502 to DAV
+    /// MOVE (RFC 4918 §9.9.4) and a 409 to REST, with the same clear
+    /// message — never an opaque 500.
+    #[test]
+    fn a_cross_device_rename_is_502_over_dav_and_409_over_rest() {
+        use axum::response::IntoResponse;
+        use std::io::Error;
+        let exdev = || WriteError::Io(Error::from_raw_os_error(18));
+        let dav = map_write_err(exdev(), "a.txt");
+        assert!(
+            matches!(&dav, ApiError::BadGateway { msg } if msg == crate::storage::CROSSES_DEVICES),
+            "{dav:?}"
+        );
+        assert_eq!(dav.into_response().status(), StatusCode::BAD_GATEWAY);
+        let rest = crate::web::entries::write_err(exdev());
+        assert!(
+            matches!(&rest, ApiError::Conflict { msg } if msg == crate::storage::CROSSES_DEVICES),
+            "{rest:?}"
+        );
+        assert_eq!(rest.into_response().status(), StatusCode::CONFLICT);
     }
 }

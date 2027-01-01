@@ -26,6 +26,9 @@ use crate::entity::entry::{self, EntryType};
 /// nested in each other multiply the walk without forming a cycle.
 pub(super) const MAX_FOLLOWED: usize = 1024;
 
+/// Paths [`Storage::forget_escaping`] reads per query.
+const FORGET_PAGE: u64 = 500;
+
 /// The canonical targets of the external symlinks a path was reached
 /// through, outermost first.
 type Chain = Arc<Vec<PathBuf>>;
@@ -187,45 +190,65 @@ impl Storage {
         &self,
         db: &DatabaseConnection,
     ) -> Result<Vec<String>, WriteError> {
+        self.forget_escaping_paged(db, FORGET_PAGE).await
+    }
+
+    /// [`Self::forget_escaping`], reading the storage's paths `page` at a
+    /// time in path order (keyset on `path`), so a large storage is never
+    /// loaded into memory at once.
+    pub(super) async fn forget_escaping_paged(
+        &self,
+        db: &DatabaseConnection,
+        page: u64,
+    ) -> Result<Vec<String>, WriteError> {
         if self.is_s3() || self.follows_external_symlinks() {
             return Ok(Vec::new());
         }
-        let paths: Vec<String> = entry::Entity::find()
-            .select_only()
-            .column(entry::Column::Path)
-            .filter(entry::Column::StorageId.eq(self.model.id))
-            .filter(entry::Column::Path.ne(""))
-            .order_by_asc(entry::Column::Path)
-            .into_tuple()
-            .all(db)
-            .await?;
         let mut dropped: Vec<String> = Vec::new();
-        for path in paths {
-            let below_dropped = dropped.iter().any(|d| {
-                path.strip_prefix(d.as_str())
-                    .is_some_and(|r| r.starts_with('/'))
-            });
-            if below_dropped {
-                continue;
-            }
-            // Only a symlink (the last component; ancestors were visited
-            // first) can lead out; other rows cost an `lstat`.
-            let is_link = tokio::fs::symlink_metadata(self.get_full_path(&path))
-                .await
-                .is_ok_and(|m| m.file_type().is_symlink());
-            if !is_link {
-                continue;
-            }
-            match self.resolve_safe_path(&path).await {
-                Err(e) if escapes_root(&e) => {
-                    self.forget(db, &path).await?;
-                    tracing::info!(path, "Outside the storage root: rows dropped");
-                    dropped.push(path);
+        let mut after = String::new();
+        loop {
+            let paths: Vec<String> = entry::Entity::find()
+                .select_only()
+                .column(entry::Column::Path)
+                .filter(entry::Column::StorageId.eq(self.model.id))
+                .filter(entry::Column::Path.gt(after.as_str()))
+                .order_by_asc(entry::Column::Path)
+                .limit(page)
+                .into_tuple()
+                .all(db)
+                .await?;
+            let Some(last) = paths.last() else {
+                return Ok(dropped);
+            };
+            after = last.clone();
+            for path in paths {
+                // Ancestors sort first, so a row below a dropped link (on
+                // this page or a later one; gone with it) is skipped.
+                let below_dropped = dropped.iter().any(|d| {
+                    path.strip_prefix(d.as_str())
+                        .is_some_and(|r| r.starts_with('/'))
+                });
+                if below_dropped {
+                    continue;
                 }
-                _ => {}
+                // Only a symlink (the last component; ancestors were visited
+                // first) can lead out; other rows cost an `lstat`.
+                let is_link = tokio::fs::symlink_metadata(self.get_full_path(&path))
+                    .await
+                    .is_ok_and(|m| m.file_type().is_symlink());
+                if !is_link {
+                    continue;
+                }
+                match self.resolve_safe_path(&path).await {
+                    Err(e) if escapes_root(&e) => {
+                        self.forget(db, &path).await?;
+                        tracing::info!(path, "Outside the storage root: rows dropped");
+                        dropped.push(path);
+                    }
+                    _ => {}
+                }
             }
         }
-        Ok(dropped)
     }
 
     /// Drop the rows of `dir`'s children that are no longer on disk.

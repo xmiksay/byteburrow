@@ -3,17 +3,23 @@
 //! content (photo, face — GC'd), immediately on the update and on the next
 //! scan; the Nextcloud WebDAV door and DAV COPY follow the flag; an FTP drop
 //! may sit behind a followed link, but a symlink below its folder stays
-//! refused.
+//! refused; DLNA streams a media file behind a followed link.
 
+use crate::common::dlna::{self, HOST};
 use crate::common::ftp::{code, login, make_drop, put, start};
 use crate::common::image::bmp;
 use crate::common::nextcloud::nc_request;
+use crate::common::scratch::scratch_db_with;
 use crate::common::*;
 use crate::external_symlink_integration::{Fx, admin, fixture, set_follow};
-use axum::http::{HeaderName, StatusCode, header};
-use byteburrow::entity::{photo, storage};
+use axum::body::Body;
+use axum::http::{HeaderName, Request, StatusCode, header};
+use byteburrow::entity::{entry, photo, storage};
+use byteburrow::migration::Migrator;
 use byteburrow::storage::Storage;
+use byteburrow_worker::media::fixtures::mp3;
 use sea_orm::{ActiveModelTrait, ColumnTrait, EntityTrait, QueryFilter, Set};
+use sea_orm_migration::MigratorTrait;
 use sha2::{Digest, Sha256};
 
 /// Set the flag in the row directly (the CLI's way, without its cleanup).
@@ -218,5 +224,51 @@ fn an_ftp_drop_may_sit_behind_the_link_but_refuses_symlinks_below_it() {
         assert!(!elsewhere.join("y.pdf").exists());
         std::fs::remove_dir_all(&elsewhere).ok();
         f.cleanup();
+    });
+}
+
+/// DLNA (a scratch database: its libraries span every flagged storage)
+/// streams `/media/{id}` of a row behind a followed link from the target.
+#[test]
+fn dlna_streams_media_behind_a_followed_link() {
+    runtime().block_on(async {
+        let (_scratch, db) = scratch_db_with(test_db().await, 2).await;
+        Migrator::up(&db, None).await.expect("migrate");
+        let (shown, root) = dlna::storage_of(&db, true).await;
+        let mut row: storage::ActiveModel = shown.model.into();
+        row.follow_external_symlinks = Set(true);
+        let shown = Storage::new(row.update(&db).await.expect("follow"));
+        let outside = scratch_dir("byteburrow_ext_dlna");
+        std::os::unix::fs::symlink(&outside, root.join("ext")).expect("symlink");
+        let bytes = mp3(&[("TIT2", "Outside")], None, 10);
+        shown
+            .put_bytes(&db, "ext/out.mp3", &bytes)
+            .await
+            .expect("put");
+        assert!(outside.join("out.mp3").is_file());
+        let id = entry::Entity::find()
+            .filter(entry::Column::StorageId.eq(shown.model.id))
+            .filter(entry::Column::Path.eq("ext/out.mp3"))
+            .one(&db)
+            .await
+            .expect("query")
+            .expect("row")
+            .id;
+
+        let req = Request::builder()
+            .uri(format!("/media/{id}"))
+            .header(header::HOST, HOST)
+            .header(header::RANGE, "bytes=0-9")
+            .body(Body::empty())
+            .expect("request");
+        let (s, h, _) = send(dlna::server(&db), req).await;
+        assert_eq!(s, StatusCode::PARTIAL_CONTENT);
+        assert_eq!(h[header::CONTENT_TYPE], "audio/mpeg");
+        assert_eq!(
+            h[header::CONTENT_RANGE],
+            format!("bytes 0-9/{}", bytes.len()).as_str()
+        );
+        std::fs::remove_dir_all(&root).ok();
+        std::fs::remove_dir_all(&outside).ok();
     });
 }

@@ -1,7 +1,7 @@
 //! `Storage::rename` — part of the single write path (`write.rs`).
 
 use std::io;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use sea_orm::{ColumnTrait, DatabaseConnection, EntityTrait, QueryFilter};
 use tokio::fs;
@@ -59,6 +59,9 @@ impl Storage {
         let src_full = self.resolve_safe_path_lexical(from).await.map_err(gone)?;
         let dst_full = self.prepare_destination(to).await?;
         self.destination_stat(to, overwrite).await?; // fail early
+        // Before anything is replaced: a rename across filesystems fails
+        // with `EXDEV` and is never done as a copy (ADR 0023).
+        same_filesystem(&src_full, &dst_full).await?;
 
         let txn = self.begin_write(db).await?;
         let parent_id = self.ensure_ancestors(&txn, to).await?;
@@ -224,6 +227,24 @@ impl Storage {
 /// Reject the root, temp names, and a destination inside the source or
 /// containing it: replacing an ancestor of the source would delete the
 /// source along with it.
+/// `CrossesDevices` unless `from`'s and `to`'s directories (both existing)
+/// lie on one filesystem. Only a fast path: bind mounts of one device still
+/// fail the rename itself with `EXDEV`, mapped the same way.
+async fn same_filesystem(from: &Path, to: &Path) -> io::Result<()> {
+    use std::os::unix::fs::MetadataExt;
+    let dev = async |p: &Path| match p.parent() {
+        Some(dir) => fs::metadata(dir).await.map(|m| Some(m.dev())),
+        None => Ok(None),
+    };
+    match (dev(from).await?, dev(to).await?) {
+        (Some(a), Some(b)) if a != b => Err(io::Error::new(
+            io::ErrorKind::CrossesDevices,
+            super::CROSSES_DEVICES,
+        )),
+        _ => Ok(()),
+    }
+}
+
 pub(super) fn check_pair(from: &str, to: &str) -> Result<(), WriteError> {
     if from.is_empty() || to.is_empty() {
         return Err(invalid("the storage root cannot be moved or replaced"));

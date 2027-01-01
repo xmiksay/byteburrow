@@ -176,7 +176,7 @@ use sea_orm::{ActiveModelTrait, Set};
 
 /// Insert a user, group, and storage row, returning a `Storage` whose
 /// `model.id` exists in the DB (satisfying the `entry.storage_id` FK).
-async fn db_storage_with_tree() -> Storage {
+pub(super) async fn db_storage_with_tree() -> Storage {
     let db = test_support::test_db().await;
     let n = COUNTER.fetch_add(1, Ordering::Relaxed);
     let uname = format!("dbtree_user_{n}");
@@ -353,6 +353,28 @@ async fn check_creatable_judges_the_deepest_existing_ancestor() {
     }
     storage.model.follow_external_symlinks = true;
     storage.check_creatable("ext/a/b").await.expect("followed");
+    std::fs::remove_dir_all(&outside).ok();
+    cleanup(&storage);
+}
+
+/// A path — or, not created yet, its deepest existing ancestor — is outside
+/// the root when it is or lies behind a symlink leading out, with or
+/// without the flag; inside paths, existing or not, are not.
+#[tokio::test]
+async fn resolves_outside_root_judges_the_deepest_existing_ancestor() {
+    let mut storage = temp_storage().await;
+    let root = PathBuf::from(&storage.model.path);
+    let outside = crate::test_support::scratch_dir("byteburrow_storage_outside");
+    std::os::unix::fs::symlink(&outside, root.join("ext")).unwrap();
+    for follow in [false, true] {
+        storage.model.follow_external_symlinks = follow;
+        for path in ["", "inside.txt", "new/deep"] {
+            assert!(!storage.resolves_outside_root(path).await.expect(path));
+        }
+        for path in ["ext", "ext/new/deep"] {
+            assert!(storage.resolves_outside_root(path).await.expect(path));
+        }
+    }
     std::fs::remove_dir_all(&outside).ok();
     cleanup(&storage);
 }

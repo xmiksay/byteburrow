@@ -3,8 +3,9 @@
 //! through the write path; their echoes here find the rows up to date and
 //! cost a `stat`. Rename halves are paired so a moved file or directory keeps
 //! its rows — and with them shares and flags (`events.rs`). Watches never
-//! follow symlinks: what changes behind a symlink (a followed external one
-//! included, ADR 0023) is reconciled by a scan only.
+//! follow symlinks, and a `notify` directory resolving outside the storage
+//! root is not watched at all: what changes behind a symlink (a followed
+//! external one included, ADR 0023) is reconciled by a scan only.
 
 use uuid::Uuid;
 mod events;
@@ -156,6 +157,27 @@ impl InotifyHandler {
                 continue;
             };
 
+            // notify dereferences the watch root itself: a directory that
+            // is, or lies behind, a followed external symlink would have
+            // its target watched (ADR 0023: scan only).
+            let outside = Storage::new(storage_model.clone())
+                .resolves_outside_root(&entry_model.path)
+                .await;
+            match outside {
+                Ok(false) => {}
+                Ok(true) => {
+                    warn!(
+                        entry_id = %entry_model.id,
+                        path = %entry_model.path,
+                        "Not watching a directory outside the storage root; a scan picks up its changes"
+                    );
+                    continue;
+                }
+                Err(e) => {
+                    error!("Failed to resolve watched entry {}: {}", entry_model.id, e);
+                    continue;
+                }
+            }
             let base = PathBuf::from(&storage_model.path);
             let abs_path = if entry_model.path.is_empty() {
                 base

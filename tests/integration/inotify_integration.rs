@@ -2,6 +2,8 @@
 //! outside ByteBurrow are paired and move the rows with their ids (shares
 //! survive, a directory's subtree included); a new file appears after the
 //! write debounce with its hashing queued; an external delete drops the rows.
+//! A `notify` directory behind a followed external symlink is never watched
+//! (ADR 0023).
 
 use crate::common;
 use uuid::Uuid;
@@ -9,11 +11,11 @@ use uuid::Uuid;
 use std::sync::Arc;
 use std::time::Duration;
 
-use byteburrow::entity::{entry, shared};
+use byteburrow::entity::{entry, shared, storage};
 use byteburrow::inotify::InotifyHandler;
 use byteburrow::storage::Storage;
 use chrono::Utc;
-use common::{make_storage, make_user, runtime, test_db};
+use common::{make_storage, make_user, runtime, scratch_dir, test_db};
 use sea_orm::{ActiveModelTrait, ColumnTrait, DatabaseConnection, EntityTrait, QueryFilter, Set};
 
 async fn row(db: &DatabaseConnection, storage_id: Uuid, path: &str) -> Option<entry::Model> {
@@ -134,5 +136,51 @@ fn external_changes_are_reconciled_and_renames_keep_ids() {
         drop(watcher);
         std::fs::remove_dir_all(root).ok();
         std::fs::remove_dir_all(other_root).ok();
+    });
+}
+
+/// notify dereferences a watch root: a `notify` directory that is, or lies
+/// behind, a followed external symlink is skipped, so its target is never
+/// watched — a scan picks up changes there.
+#[test]
+fn a_notify_directory_outside_the_root_is_not_watched() {
+    runtime().block_on(async {
+        let db = test_db().await;
+        let owner = make_user(db, "inotify_ext", "pw").await;
+        let (stor, root) = make_storage(db, &owner).await;
+        let mut active: storage::ActiveModel = stor.into();
+        active.follow_external_symlinks = Set(true);
+        let stor = active.update(db).await.expect("follow");
+        let storage = Storage::new(stor.clone());
+        let outside = scratch_dir("byteburrow_inotify_target");
+        std::fs::create_dir_all(outside.join("deep")).unwrap();
+        std::os::unix::fs::symlink(&outside, root.join("ext")).unwrap();
+        storage.mkdir(db, "in").await.unwrap();
+        for dir in ["ext", "ext/deep", "in"] {
+            storage.set_notify(db, dir, true).await.unwrap();
+        }
+
+        let handler = InotifyHandler::new(db.clone(), Arc::new(tokio::sync::Notify::new()))
+            .only_storage(stor.id);
+        let watcher = AbortOnDrop(tokio::spawn(handler.run()));
+        tokio::time::sleep(Duration::from_millis(1000)).await;
+
+        // Written first, behind the link; the watched `in/` proves the
+        // watcher is running past its debounce.
+        std::fs::write(outside.join("ext.txt"), b"x").unwrap();
+        std::fs::write(outside.join("deep/deep.txt"), b"x").unwrap();
+        std::fs::write(root.join("in/new.txt"), b"fresh").unwrap();
+        eventually("inside file tracked", || async {
+            row(db, stor.id, "in/new.txt").await.is_some()
+        })
+        .await;
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        for path in ["ext/ext.txt", "ext/deep/deep.txt"] {
+            assert!(row(db, stor.id, path).await.is_none(), "{path} watched");
+        }
+
+        drop(watcher);
+        std::fs::remove_dir_all(root).ok();
+        std::fs::remove_dir_all(outside).ok();
     });
 }

@@ -180,10 +180,14 @@ pub(super) async fn update_storage_handler(
 
     let follow_changed = updated_storage.follow_external_symlinks != followed_before;
     if followed_before && !updated_storage.follow_external_symlinks {
-        crate::storage::Storage::new(updated_storage.clone())
+        // The flag is committed and already refuses every door; rows left
+        // behind by a failure here are dropped by the next scan (ADR 0023).
+        if let Err(e) = crate::storage::Storage::new(updated_storage.clone())
             .forget_escaping(&state.db)
             .await
-            .map_err(crate::web::entries::write_err)?;
+        {
+            tracing::warn!(%storage_id, error = %e, "Dropping rows behind outside symlinks failed; the next scan drops them");
+        }
     }
     if follow_changed || new_local_path.is_some() {
         // inotify holds a snapshot of the storage row per watched entry.
