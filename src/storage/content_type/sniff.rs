@@ -1,7 +1,8 @@
 //! Formats without a binary signature that [`super::detect`] still tells by
 //! their content (#124): SVG markup and STL meshes. Their names alone never
 //! claim them ([`SNIFFED`]): a `.svg` without SVG markup, or a `.stl` that is
-//! neither an ASCII solid nor a size-consistent binary mesh, is no SVG or STL.
+//! neither an ASCII solid nor a binary mesh as long as its triangle count
+//! says, is no SVG or STL.
 
 /// The types told only by the rules here.
 pub(super) const SNIFFED: [&str; 2] = [SVG, STL];
@@ -24,16 +25,37 @@ const SVG_NS: &[u8] = b"http://www.w3.org/2000/svg";
 /// `<!DOCTYPE svg`) — a `.svg` starting with anything else stays
 /// unclaimed.
 pub(super) fn svg(data: &[u8], ext: Option<&str>, size: u64) -> Option<&'static str> {
+    let truncated = size > data.len() as u64;
+    let decoded = utf16_as_utf8(data);
+    let data = decoded.as_deref().unwrap_or(data);
     if data.contains(&0) {
         return None;
     }
-    let truncated = size > data.len() as u64;
     let is_svg = match root_element(data) {
         Root::Svg => true,
         Root::Other => false,
         Root::Unseen => truncated && ext == Some("svg") && starts_as_xml(data),
     };
     is_svg.then_some(SVG)
+}
+
+/// UTF-16 markup — a little- or big-endian byte-order mark — as UTF-8, so
+/// the rules read it like any other; an odd trailing byte is dropped, an
+/// unpaired surrogate becomes U+FFFD. `None` without such a mark.
+fn utf16_as_utf8(data: &[u8]) -> Option<Vec<u8>> {
+    let (little, body) = match data {
+        [0xFF, 0xFE, body @ ..] => (true, body),
+        [0xFE, 0xFF, body @ ..] => (false, body),
+        _ => return None,
+    };
+    let units = body.as_chunks::<2>().0.iter().map(|&c| match little {
+        true => u16::from_le_bytes(c),
+        false => u16::from_be_bytes(c),
+    });
+    let text: String = char::decode_utf16(units)
+        .map(|c| c.unwrap_or(char::REPLACEMENT_CHARACTER))
+        .collect();
+    Some(text.into_bytes())
 }
 
 /// What the first element of markup says.
@@ -182,13 +204,13 @@ fn after_doctype(data: &[u8]) -> Option<usize> {
 /// STL: an ASCII solid (`solid` then its first `facet` or `endsolid` within
 /// the header — the bytes decide —, or just `solid` under a `.stl` name), or
 /// a binary mesh under a `.stl` name, which has no signature: an 80-byte
-/// header, the triangle count `n` (u32 LE) and exactly `n` 50-byte
-/// triangles, so the file is `84 + 50n` bytes.
+/// header, the triangle count `n` (u32 LE) and `n` 50-byte triangles, so
+/// the file is at least `84 + 50n` bytes (some exporters pad it).
 pub(super) fn stl(data: &[u8], ext: Option<&str>, size: u64) -> Option<&'static str> {
     let is_stl = ext == Some("stl");
     if is_stl
         && let Some(count) = data.get(80..84).and_then(|b| <[u8; 4]>::try_from(b).ok())
-        && size == 84 + 50 * u64::from(u32::from_le_bytes(count))
+        && size >= 84 + 50 * u64::from(u32::from_le_bytes(count))
     {
         return Some(STL);
     }
