@@ -3,7 +3,7 @@
 //! multipart result that core validates before writing anything, served
 //! publicly at `/thumbnail/{hash}/{size}`, flagged in the listings and
 //! garbage-collected with the content. The type icons are served at
-//! `/icons/{category}.svg`.
+//! `/icons/{category}.svg`. STL meshes (#124) are rendered by the worker too.
 
 use crate::common;
 use crate::worker_ws_integration::{eventually, new_worker, server};
@@ -506,5 +506,99 @@ fn with_me_tells_a_single_file_recipient_the_hash_and_thumbnail() {
             .await
             .expect("cleanup");
         std::fs::remove_dir_all(root).ok();
+    });
+}
+
+/// A binary STL of the unit cube's 12 triangles under a unique header.
+fn unique_binary_cube() -> Vec<u8> {
+    let mut out = uniq().into_bytes();
+    out.resize(80, b' ');
+    out.extend_from_slice(&12u32.to_le_bytes());
+    let v = |i: u8| [f32::from(i & 1), f32::from((i >> 1) & 1), f32::from(i >> 2)];
+    // Corners by bits (x, y, z); two triangles per face.
+    let faces = [
+        [0, 1, 3, 2],
+        [4, 5, 7, 6],
+        [0, 1, 5, 4],
+        [2, 3, 7, 6],
+        [0, 2, 6, 4],
+        [1, 3, 7, 5],
+    ];
+    for [a, b, c, d] in faces {
+        for tri in [[a, b, c], [a, c, d]] {
+            out.extend_from_slice(&[0; 12]);
+            for corner in tri {
+                for value in v(corner) {
+                    out.extend_from_slice(&value.to_le_bytes());
+                }
+            }
+            out.extend_from_slice(&[0; 2]);
+        }
+    }
+    out
+}
+
+#[test]
+fn a_worker_renders_the_thumbnails_of_an_uploaded_stl() {
+    runtime().block_on(async {
+        let (_scratch, db, addr, _state) = server().await;
+        let owner = make_user(&db, "thstl", "pw").await;
+        let (stor, root) = make_storage(&db, &owner).await;
+        let storage = Storage::new(stor);
+        let (row, token) = new_worker(&db, "stl-renderer").await;
+        let config = byteburrow_worker::config::WorkerConfig::from_vars([
+            (
+                "BYTEBURROW_WORKER__CORE_URL".to_string(),
+                format!("http://{addr}"),
+            ),
+            ("BYTEBURROW_WORKER__TOKEN".to_string(), token),
+        ])
+        .expect("worker config");
+        let client = tokio::spawn(byteburrow_worker::client::run(
+            config,
+            byteburrow_worker::ops::all(Default::default(), None, None),
+        ));
+        // The worker announces STL; from then on a write queues it.
+        eventually("the worker to announce STL", || async {
+            byteburrow::entity::worker::Entity::find_by_id(row.id)
+                .one(&db)
+                .await
+                .expect("query worker")
+                .is_some_and(|w| w.thumbnail_types.iter().any(|t| t == "model/stl"))
+        })
+        .await;
+        let binary = put(&db, &storage, "models/cube.stl", &unique_binary_cube()).await;
+        let ascii_cube = format!(
+            "solid {}\nfacet normal 0 0 1\nouter loop\nvertex 0 0 0\nvertex 1 0 0\nvertex 0 1 0\nendloop\nendfacet\nendsolid\n",
+            uniq()
+        );
+        let ascii = put(&db, &storage, "models/plate.stl", ascii_cube.as_bytes()).await;
+        // An empty solid is typed STL but draws nothing.
+        let empty = format!("solid {}\nendsolid\n", uniq());
+        let empty = put(&db, &storage, "models/empty.stl", empty.as_bytes()).await;
+        eventually("the worker to settle the STL tasks", || async {
+            let mut done = true;
+            for h in [&binary, &ascii, &empty] {
+                done &= task_of(&db, h, queue::KIND_THUMBNAILS)
+                    .await
+                    .is_some_and(|t| t.status == "done");
+            }
+            done
+        })
+        .await;
+        client.abort();
+        for hash in [&binary, &ascii] {
+            assert!(has_row(&db, hash).await, "rendered");
+            for file in files(hash) {
+                let data = std::fs::read(&file).expect("stored thumbnail");
+                assert!(byteburrow_worker::api::is_webp(&data), "{file:?}");
+            }
+        }
+        assert!(!has_row(&db, &empty).await, "nothing to draw, no thumbnail");
+        for path in ["models/cube.stl", "models/plate.stl", "models/empty.stl"] {
+            storage.remove(&db, path).await.expect("remove");
+        }
+        std::fs::remove_dir_all(root).ok();
+        db.close().await.expect("close scratch db");
     });
 }

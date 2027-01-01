@@ -3,7 +3,9 @@
 //! [`THUMBNAIL_SIZES`] rendition as lossy WebP: the long edge at most the
 //! size's, aspect kept, never upscaled. Runs on the op's blocking thread.
 //! For audio content (#99) the picture rendered is its embedded cover art;
-//! an audio file without one completes with no thumbnails.
+//! an audio file without one completes with no thumbnails. An STL mesh
+//! (#124) is drawn by the op's own bounded rasteriser ([`stl`]) at the
+//! largest size, then scaled like an image.
 //!
 //! The op announces what it renders ([`RENDERED_TYPES`]) in the hello; core
 //! queues and assigns `thumbnails` only for announced types.
@@ -24,10 +26,14 @@ use crate::api::{
     has_cover_art, is_webp,
 };
 
+mod stl;
+
+use stl::{STL_LIMITS, STL_TYPE};
+
 /// The content types the op renders, announced in the hello: the raster
-/// formats it decodes and audio (its cover art). SVG is not rendered
-/// (#155): it shows its type icon.
-pub const RENDERED_TYPES: [&str; 7] = [
+/// formats it decodes, audio (its cover art) and STL meshes. SVG is not
+/// rendered (#155): it shows its type icon.
+pub const RENDERED_TYPES: [&str; 8] = [
     RASTER_TYPES[0],
     RASTER_TYPES[1],
     RASTER_TYPES[2],
@@ -35,6 +41,7 @@ pub const RENDERED_TYPES: [&str; 7] = [
     RASTER_TYPES[4],
     RASTER_TYPES[5],
     "audio/*",
+    STL_TYPE,
 ];
 
 /// The op's knobs (`BYTEBURROW_WORKER__THUMBNAIL_*`).
@@ -77,6 +84,9 @@ impl Op for Thumbnails {
                 _ => Output::Json(TaskResult::Thumbnails { none: true }),
             });
         }
+        if task.content_type == STL_TYPE {
+            return render_stl(task, core, self.0.quality);
+        }
         if task.size > MAX_FULL_BYTES {
             return Err(OpError::permanent(format!(
                 "the image ({} bytes) is over the worker's {} MiB read limit",
@@ -93,6 +103,25 @@ impl Op for Thumbnails {
     }
 }
 
+/// The long edge of the largest size ([`THUMBNAIL_SIZES`] ascend).
+const LARGEST_EDGE: u32 = THUMBNAIL_SIZES[THUMBNAIL_SIZES.len() - 1].1;
+
+/// An STL mesh drawn at the largest size, then scaled to every size.
+fn render_stl(task: &Assignment, core: &dyn CoreData, quality: f32) -> Result<Output, OpError> {
+    if task.size > STL_LIMITS.max_bytes {
+        return Err(stl::too_big(task.size, &STL_LIMITS));
+    }
+    let data = core.content(task.task_id, None, STL_LIMITS.max_bytes)?;
+    let _span = tracing::info_span!("stl", task_id = %task.task_id).entered();
+    Ok(match stl::render(&data, LARGEST_EDGE, &STL_LIMITS)? {
+        Some(canvas) => Output::Thumbnails(renditions(DynamicImage::ImageRgba8(canvas), quality)?),
+        None => {
+            tracing::info!("the content is no drawable STL mesh, no thumbnails");
+            Output::Json(TaskResult::Thumbnails { none: true })
+        }
+    })
+}
+
 /// WebP renditions by size name.
 pub(crate) type Renditions = Vec<(&'static str, Vec<u8>)>;
 
@@ -102,9 +131,14 @@ pub(crate) fn render(
     data: &[u8],
     settings: &ThumbnailSettings,
 ) -> Result<Option<Renditions>, OpError> {
-    let Some(mut image) = decode(data, settings.max_pixels)? else {
+    let Some(image) = decode(data, settings.max_pixels)? else {
         return Ok(None);
     };
+    renditions(image, settings.quality).map(Some)
+}
+
+/// Every rendition of `image`, largest first.
+fn renditions(mut image: DynamicImage, quality: f32) -> Result<Renditions, OpError> {
     let mut out = Vec::with_capacity(THUMBNAIL_SIZES.len());
     // Each size from the previous, larger one: the big downscale runs once.
     for (name, edge) in THUMBNAIL_SIZES.iter().rev() {
@@ -112,7 +146,7 @@ pub(crate) fn render(
         if (w, h) != (image.width(), image.height()) {
             image = image.thumbnail_exact(w, h);
         }
-        let webp = encode(&image, settings.quality)?;
+        let webp = encode(&image, quality)?;
         if webp.len() > MAX_THUMBNAIL_BYTES {
             return Err(OpError::permanent(format!(
                 "the {name} thumbnail is over core's {MAX_THUMBNAIL_BYTES}-byte limit"
@@ -120,7 +154,7 @@ pub(crate) fn render(
         }
         out.push((*name, webp));
     }
-    Ok(Some(out))
+    Ok(out)
 }
 
 /// Decode `data` oriented upright, refusing images over `max_pixels`

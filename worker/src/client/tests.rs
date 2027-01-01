@@ -189,6 +189,7 @@ fn the_hello_announces_the_types_each_op_renders() {
     let thumbnails = &announced[crate::api::KIND_THUMBNAILS];
     assert!(
         thumbnails.iter().any(|t| t == "image/jpeg")
+            && thumbnails.iter().any(|t| t == "model/stl")
             && !thumbnails.iter().any(|t| t == "image/svg+xml"),
         "{thumbnails:?}"
     );

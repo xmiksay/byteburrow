@@ -123,6 +123,12 @@ Phase 2 is complete.
       and colour dots (ADR 0010, #121).
 
    Step 1 (the worker) is complete.
+   ~~#124 thumbnails for more types.~~ Done — the worker announces the
+   types its `thumbnails` op renders (core queues and backfills by them),
+   SVG and STL detected by their content, a 3D-model icon, and STL meshes
+   rendered by the worker's own bounded rasteriser (ADR 0010). The SVG
+   renderer is postponed to #155; PDF, G-code, HEIC, RAW and video
+   thumbnails are a follow-up issue.
 2. ~~#95 **Nextcloud-compatible photo-sync endpoint** (ADR 0017).~~ Done,
    pending manual validation — `src/web/nextcloud/`: status/OCS discovery,
    Login Flow v2 issuing an app password per device, a read-only virtual
