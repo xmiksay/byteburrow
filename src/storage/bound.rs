@@ -50,9 +50,9 @@ impl Storage {
     /// existing ancestor. Confines a share token to its subtree even when a
     /// symlink inside the share points elsewhere in the storage — except in
     /// a storage following external symlinks, where the storage path alone
-    /// decides (ADR 0023). A root that
-    /// does not exist is `NotFound`; one the server may not resolve, or that
-    /// leaves the storage, reaches nothing (`false`).
+    /// decides (ADR 0023). A root that does not exist is `NotFound`; one the
+    /// server may not resolve, or that leaves the storage, reaches nothing
+    /// (`false`).
     pub async fn resolves_within(&self, root: &str, path: &str) -> io::Result<bool> {
         if self.is_s3() {
             return Ok(lexical(path).starts_with(lexical(root)));

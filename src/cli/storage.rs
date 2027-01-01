@@ -15,6 +15,7 @@ use uuid::Uuid;
 use super::ftp::{api_err, find_storage, find_user};
 use crate::entity::storage::StorageBackend;
 use crate::entity::{group, storage};
+use crate::storage::Storage;
 use crate::web::storage::CreateStorageRequest;
 use crate::web::storage::s3::{S3SettingsRequest, S3SettingsResponse};
 
@@ -77,6 +78,7 @@ pub enum StorageCommand {
     },
     /// Follow symlinks leaving a local storage's root (read and write —
     /// exposes everything the server user can read and write), or stop
+    /// (dropping the rows indexed behind such links)
     FollowSymlinks {
         /// Storage name or id
         storage: String,
@@ -119,7 +121,17 @@ pub async fn run(command: StorageCommand) -> anyhow::Result<()> {
             let name = found.name.clone();
             let mut row: storage::ActiveModel = found.into();
             row.follow_external_symlinks = Set(state == Switch::On);
-            row.update(&db).await.context("updating the storage")?;
+            let updated = row.update(&db).await.context("updating the storage")?;
+            let dropped = Storage::new(updated)
+                .forget_escaping(&db)
+                .await
+                .context("dropping the rows behind symlinks leaving the root")?;
+            if !dropped.is_empty() {
+                println!(
+                    "Dropped the rows below {} outside symlink(s)",
+                    dropped.len()
+                );
+            }
             let verb = if state == Switch::On {
                 "follows"
             } else {

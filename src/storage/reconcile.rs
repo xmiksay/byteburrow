@@ -12,6 +12,7 @@ use sea_orm::{ColumnTrait, DatabaseConnection, EntityTrait, QueryFilter};
 use super::EntryStat;
 use super::Storage;
 use super::gc::{gc_hashes, remove_thumbnails};
+use super::resolve::escapes_root;
 use super::rows::{NewRow, find_row, lock_path_row, norm, same_stat};
 use super::write::WriteError;
 use crate::entity::entry::{self, EntryType};
@@ -54,6 +55,12 @@ impl Storage {
             Err(e) if e.kind() == io::ErrorKind::NotFound => {
                 self.forget(db, rel).await?;
                 return Ok((Reconciled::Missing, None));
+            }
+            Err(e) if escapes_root(&e) => {
+                // Indexed while the storage followed external symlinks: the
+                // rows go, the door still gets the refusal (ADR 0023).
+                self.forget(db, rel).await?;
+                return Err(e.into());
             }
             Err(e) => return Err(e.into()),
         };
@@ -119,9 +126,11 @@ impl Storage {
         }
     }
 
-    /// Drop the rows of `path` and its subtree (gone from disk), re-checked
-    /// under the path's row lock the write path holds until it commits — a
-    /// path a concurrent put just created is kept. On S3 rows are the tree.
+    /// Drop the rows of `path` and its subtree (gone from disk, or resolving
+    /// outside the root of a storage that no longer follows external
+    /// symlinks), re-checked under the path's row lock the write path holds
+    /// until it commits — a path a concurrent put just created is kept. On
+    /// S3 rows are the tree.
     pub async fn forget(&self, db: &DatabaseConnection, path: &str) -> Result<(), WriteError> {
         let rel = norm(path);
         let txn = self.begin_write(db).await?;
@@ -132,7 +141,9 @@ impl Storage {
         };
         match exists {
             Ok(true) => return Ok(()),
-            Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e.into()),
+            Err(e) if e.kind() != io::ErrorKind::NotFound && !escapes_root(&e) => {
+                return Err(e.into());
+            }
             _ => {}
         }
         let hashes = self.delete_rows(&txn, rel).await?;

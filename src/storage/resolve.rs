@@ -79,10 +79,7 @@ impl Storage {
         })?;
 
         if !canonical.starts_with(root) && !self.follows_external_symlinks() {
-            return Err(io::Error::new(
-                io::ErrorKind::PermissionDenied,
-                "resolved path escapes storage root",
-            ));
+            return Err(io::Error::new(io::ErrorKind::PermissionDenied, EscapesRoot));
         }
         Ok(canonical)
     }
@@ -185,6 +182,27 @@ impl Storage {
         }
         full
     }
+}
+
+/// The error of a path resolving outside the storage root while the storage
+/// does not follow external symlinks: `PermissionDenied` to every door, and
+/// to reconciliation ([`escapes_root`]) a path whose rows must go — content
+/// indexed while the flag was on (ADR 0023).
+#[derive(Debug)]
+struct EscapesRoot;
+
+impl std::fmt::Display for EscapesRoot {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("resolved path escapes storage root")
+    }
+}
+
+impl std::error::Error for EscapesRoot {}
+
+/// Whether `e` is [`Storage::resolve_safe_path`] refusing a path that
+/// resolves outside the storage root.
+pub(crate) fn escapes_root(e: &io::Error) -> bool {
+    e.get_ref().is_some_and(|inner| inner.is::<EscapesRoot>())
 }
 
 /// An in-progress upload temp path resolves `NotFound` ([`is_temp_name`]).

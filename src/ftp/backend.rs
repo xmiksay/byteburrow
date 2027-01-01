@@ -267,9 +267,12 @@ impl DropBackend {
     }
 }
 
-/// No component of `rel` below the drop folder is a symlink (the folder
-/// itself must resolve inside the storage). A path not created yet is judged
-/// by its existing part.
+/// No component of `rel` below the drop folder is a symlink. The folder
+/// itself must resolve inside the storage — or, in a storage following
+/// external symlinks (ADR 0023 decision 9), may be or lie behind a symlink
+/// leading out of it, content behind it being an ordinary part of the
+/// storage; symlinks below the folder stay refused either way. A path not
+/// created yet is judged by its existing part.
 async fn no_symlink_below(storage: &Storage, folder: &str, rel: &str) -> io::Result<bool> {
     let bound = storage.share_bound(folder).await?;
     if storage.is_s3() {

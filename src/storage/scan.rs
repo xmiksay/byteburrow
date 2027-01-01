@@ -1,22 +1,34 @@
 //! `Storage::scan` (split from `reconcile.rs` by the 400-line cap): walk a
 //! subtree and reconcile every path in it. With `follow_external_symlinks`
 //! (ADR 0023) a symlinked directory leading outside the storage root is
-//! descended too — each distinct target once per scan, so a symlink cycle
-//! (or a second link to a target already walked) is skipped and logged and
-//! the walk always ends.
+//! descended too — every link to it, but never one whose target is already
+//! on its own descent chain (a cycle: skipped and logged), and at most
+//! [`MAX_FOLLOWED`] links per scan, so the walk always ends. Without the
+//! flag, rows below a path that now resolves outside the root (indexed
+//! while it was on) are dropped.
 
 use std::collections::HashSet;
 use std::io;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
-use sea_orm::{ColumnTrait, DatabaseConnection, EntityTrait, QueryFilter};
+use sea_orm::{ColumnTrait, DatabaseConnection, EntityTrait, QueryFilter, QueryOrder, QuerySelect};
 
 use super::Storage;
 use super::reconcile::Reconciled;
+use super::resolve::escapes_root;
 use super::rows::{find_row, norm};
 use super::temp::{is_temp_name, sweep_if_stale};
 use super::write::WriteError;
 use crate::entity::entry::{self, EntryType};
+
+/// External symlinks one scan descends at most: links to the same targets
+/// nested in each other multiply the walk without forming a cycle.
+pub(super) const MAX_FOLLOWED: usize = 1024;
+
+/// The canonical targets of the external symlinks a path was reached
+/// through, outermost first.
+type Chain = Arc<Vec<PathBuf>>;
 
 /// Summary of [`Storage::scan`].
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
@@ -33,7 +45,7 @@ impl Storage {
     /// their rows. Ignored and in-flight upload names are skipped. A
     /// symlinked directory is not descended into — unless the storage
     /// follows external symlinks and it leads outside the root (a target
-    /// inside the root is scanned at its own path), once per target.
+    /// inside the root is scanned at its own path) without closing a cycle.
     /// `""` scans the storage.
     pub async fn scan(
         &self,
@@ -52,9 +64,10 @@ impl Storage {
             true => Some(self.canonical_root().await?),
             false => None,
         };
-        let mut followed = HashSet::new();
-        let mut stack = vec![(root, true)];
-        while let Some((rel, descend)) = stack.pop() {
+        let mut budget = MAX_FOLLOWED;
+        // `None`: reconcile the path, do not descend.
+        let mut stack: Vec<(String, Option<Chain>)> = vec![(root, Some(Chain::default()))];
+        while let Some((rel, chain)) = stack.pop() {
             if !rel.is_empty() {
                 match self.reconcile_path(db, &rel).await {
                     Ok((outcome, row)) => {
@@ -71,6 +84,11 @@ impl Storage {
                             continue;
                         }
                     }
+                    Err(WriteError::Io(e)) if escapes_root(&e) => {
+                        // Its rows were dropped (`reconcile_path`).
+                        tracing::debug!(path = %rel, "Scan: outside the storage root; not followed");
+                        continue;
+                    }
                     Err(WriteError::Io(e)) => {
                         tracing::warn!(path = %rel, error = %e, "Scan: skipping unreadable entry");
                         continue;
@@ -78,9 +96,9 @@ impl Storage {
                     Err(e) => return Err(e),
                 }
             }
-            if !descend {
+            let Some(chain) = chain else {
                 continue;
-            }
+            };
             let children = match self.list_directory_fs(&rel).await {
                 Ok(v) => v,
                 Err(e) if e.kind() == io::ErrorKind::NotFound && !rel.is_empty() => continue,
@@ -96,11 +114,16 @@ impl Storage {
                     }
                 } else if !skip(&child.path) {
                     let descend = match (child.entry_type, &follow) {
-                        (EntryType::Directory, _) => true,
-                        (EntryType::Symlink, Some(base)) => {
-                            self.follow_external(base, &child.path, &mut followed).await
-                        }
-                        _ => false,
+                        (EntryType::Directory, _) => Some(chain.clone()),
+                        (EntryType::Symlink, Some(base)) => self
+                            .follow_external(base, &child.path, &chain, &mut budget)
+                            .await
+                            .map(|target| {
+                                let mut next = chain.as_ref().clone();
+                                next.push(target);
+                                Arc::new(next)
+                            }),
+                        _ => None,
                     };
                     stack.push((child.path.clone(), descend));
                 }
@@ -109,30 +132,100 @@ impl Storage {
         Ok(summary)
     }
 
-    /// Whether the scan descends the symlink at `path`: it leads to a
-    /// directory outside `base` (the canonical storage root) not walked in
-    /// this scan yet. A repeated target — a cycle included — is logged.
-    async fn follow_external(
+    /// The canonical target of the symlink at `path` when the scan descends
+    /// it: a directory outside `base` (the canonical storage root) that is
+    /// not an ancestor of, or the same as, the link's own directory or a
+    /// target on `chain` — else following it would close a cycle, which is
+    /// logged. Each descent takes one of `budget`; none is left, the link is
+    /// logged and skipped.
+    pub(super) async fn follow_external(
         &self,
         base: &Path,
         path: &str,
-        followed: &mut HashSet<PathBuf>,
-    ) -> bool {
+        chain: &[PathBuf],
+        budget: &mut usize,
+    ) -> Option<PathBuf> {
         let Ok((target, stat)) = self.resolve_entry(path).await else {
-            return false; // broken: its reconcile logs it
+            return None; // broken: its reconcile logs it
         };
         if target.starts_with(base) || stat.entry_type != EntryType::Directory {
-            return false;
+            return None;
         }
-        if !followed.insert(target.clone()) {
+        let parent = path.rsplit_once('/').map_or("", |(dir, _)| dir);
+        let here = self.resolve_safe_path(parent).await.ok();
+        let cycle = chain
+            .iter()
+            .chain(here.as_ref())
+            .any(|p| p.starts_with(&target));
+        if cycle {
             tracing::warn!(
                 path,
                 target = %target.display(),
-                "Scan: symlink target already walked (a cycle or a repeat); not descended"
+                "Scan: symlink cycle; not descended"
             );
-            return false;
+            return None;
         }
-        true
+        if *budget == 0 {
+            tracing::warn!(
+                path,
+                target = %target.display(),
+                "Scan: {MAX_FOLLOWED} external symlinks followed already; not descended"
+            );
+            return None;
+        }
+        *budget -= 1;
+        Some(target)
+    }
+
+    /// Drop the rows below every symlink that now resolves outside the
+    /// root, with their content (hashes, photo, face and thumbnail data
+    /// GC'd) — run when `follow_external_symlinks` is switched off (ADR
+    /// 0023), so nothing indexed while it was on stays reachable through
+    /// the photo, face or DLNA libraries. Returns the paths dropped. A
+    /// no-op while the storage follows external symlinks, and for S3.
+    pub async fn forget_escaping(
+        &self,
+        db: &DatabaseConnection,
+    ) -> Result<Vec<String>, WriteError> {
+        if self.is_s3() || self.follows_external_symlinks() {
+            return Ok(Vec::new());
+        }
+        let paths: Vec<String> = entry::Entity::find()
+            .select_only()
+            .column(entry::Column::Path)
+            .filter(entry::Column::StorageId.eq(self.model.id))
+            .filter(entry::Column::Path.ne(""))
+            .order_by_asc(entry::Column::Path)
+            .into_tuple()
+            .all(db)
+            .await?;
+        let mut dropped: Vec<String> = Vec::new();
+        for path in paths {
+            let below_dropped = dropped.iter().any(|d| {
+                path.strip_prefix(d.as_str())
+                    .is_some_and(|r| r.starts_with('/'))
+            });
+            if below_dropped {
+                continue;
+            }
+            // Only a symlink (the last component; ancestors were visited
+            // first) can lead out; other rows cost an `lstat`.
+            let is_link = tokio::fs::symlink_metadata(self.get_full_path(&path))
+                .await
+                .is_ok_and(|m| m.file_type().is_symlink());
+            if !is_link {
+                continue;
+            }
+            match self.resolve_safe_path(&path).await {
+                Err(e) if escapes_root(&e) => {
+                    self.forget(db, &path).await?;
+                    tracing::info!(path, "Outside the storage root: rows dropped");
+                    dropped.push(path);
+                }
+                _ => {}
+            }
+        }
+        Ok(dropped)
     }
 
     /// Drop the rows of `dir`'s children that are no longer on disk.

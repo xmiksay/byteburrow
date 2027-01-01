@@ -126,7 +126,7 @@ impl Fx {
     }
 }
 
-async fn admin(db: &DatabaseConnection) -> String {
+pub(crate) async fn admin(db: &DatabaseConnection) -> String {
     let u = make_user(db, "extadm", "pw").await;
     let mut row: user::ActiveModel = u.into();
     row.admin = Set(true);
@@ -134,7 +134,7 @@ async fn admin(db: &DatabaseConnection) -> String {
     bearer(db, &u).await
 }
 
-async fn set_follow(f: &Fx, admin: &str, follow: bool) -> (StatusCode, String) {
+pub(crate) async fn set_follow(f: &Fx, admin: &str, follow: bool) -> (StatusCode, String) {
     let uri = format!("/api/storage/{}", f.stor.id);
     let headers = [
         (header::AUTHORIZATION, admin.to_string()),

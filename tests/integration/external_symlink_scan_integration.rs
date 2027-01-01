@@ -26,19 +26,23 @@ fn a_symlink_cycle_does_not_hang_a_scan() {
             .await
             .expect("the scan ends");
         assert_eq!(s, StatusCode::OK, "{body}");
-        // Each target is walked once, under whichever link came first.
-        let mut with_content = 0;
+        // Every link to the target is walked; the cycles inside it are not.
         for link in ["ext", "album/ext"] {
             let rows = f.rows_under(&format!("{link}/")).await;
-            if rows.contains(&format!("{link}/sub/g.txt")) {
-                with_content += 1;
-            }
+            assert!(
+                rows.contains(&format!("{link}/sub/g.txt")),
+                "{link}: {rows:?}"
+            );
             for row in rows {
                 assert!(!row.contains("loop/") && !row.contains("up/"), "{row}");
                 assert!(!row.contains("back/") && !row.contains("self/"), "{row}");
             }
         }
-        assert_eq!(with_content, 1);
+        // A second scan finds the same rows (no link "wins" by walk order).
+        let before = f.rows_under("").await.len();
+        let (s, body) = f.owner("POST", &uri, "").await;
+        assert_eq!(s, StatusCode::OK, "{body}");
+        assert_eq!(f.rows_under("").await.len(), before);
         f.cleanup();
     });
 }

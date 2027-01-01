@@ -125,6 +125,7 @@ pub(super) async fn update_storage_handler(
     // decide whether `path` is being written at all).
     let storage_path_before = storage.path.clone();
     let storage_was_s3 = storage.is_s3();
+    let followed_before = storage.follow_external_symlinks;
     let mut active_storage: storage::ActiveModel = storage.into();
 
     if let Some(name) = payload.name {
@@ -176,6 +177,18 @@ pub(super) async fn update_storage_handler(
     }
     let updated_storage = active_storage.update(&txn).await?;
     txn.commit().await?;
+
+    let follow_changed = updated_storage.follow_external_symlinks != followed_before;
+    if followed_before && !updated_storage.follow_external_symlinks {
+        crate::storage::Storage::new(updated_storage.clone())
+            .forget_escaping(&state.db)
+            .await
+            .map_err(crate::web::entries::write_err)?;
+    }
+    if follow_changed || new_local_path.is_some() {
+        // inotify holds a snapshot of the storage row per watched entry.
+        state.notify_reload.notify_one();
+    }
 
     Ok(Json(StorageResponse::new(updated_storage, true)))
 }

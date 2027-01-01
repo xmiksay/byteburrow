@@ -9,12 +9,20 @@ included; `on_serves_and_writes_through_an_outside_symlink_over_rest_and_dav`;
 `toggling_the_flag_takes_effect_and_s3_is_refused`: admin-only, effective on
 the next request, 422 for S3 on create and update),
 `tests/integration/external_symlink_scan_integration.rs`
-(`a_symlink_cycle_does_not_hang_a_scan`,
-`deleting_or_moving_the_link_keeps_the_target`,
-`a_share_recipient_is_bounded_by_the_storage_path`), unit tests
+(`a_symlink_cycle_does_not_hang_a_scan`: every link walked, cycles not,
+a re-scan stable; `deleting_or_moving_the_link_keeps_the_target`,
+`a_share_recipient_is_bounded_by_the_storage_path`),
+`tests/integration/external_symlink_doors_integration.rs`
+(`switching_off_drops_the_rows_and_content_behind_the_link`: on the update at
+once, on the next scan after a switch in the row alone — rows, photo, face
+and photo-search visibility gone, the target untouched;
+`nextcloud_and_dav_copy_follow_the_flag`: Nextcloud WebDAV GET/PUT, DAV COPY
+of the link and inside it; `an_ftp_drop_may_sit_behind_the_link_but_refuses_symlinks_below_it`),
+unit tests
 `storage::bound::tests::following_storages_bound_shares_by_storage_path`,
 `storage::read::tests::following_storages_read_and_list_through_external_symlinks`,
-`storage::scan::tests::descends_each_external_directory_target_once`,
+`storage::scan::tests::descends_external_directory_targets_but_not_cycles`,
+`storage::scan::tests::an_outside_path_is_marked_as_escaping_the_root`,
 `storage::tests::check_creatable_judges_the_deepest_existing_ancestor`,
 `cli::tests::storage_follow_symlinks_flag_and_switch_parse`.
 Date: 2027-01-01
@@ -44,7 +52,17 @@ through the storage.
    follow-symlinks <storage> on|off`, and the SPA's storage form, which warns
    that enabling it exposes everything the server user can read and write.
    The flag is read from the storage row on every request, so a change takes
-   effect on the next one.
+   effect on the next one. Switching it **off** (the update and the CLI
+   switch) drops the rows below every symlink that now resolves outside the
+   root (`Storage::forget_escaping`), with their content's photo, face,
+   audio, video, meta and thumbnail data (GC, ADR 0011) — nothing indexed
+   while it was on stays reachable through the photo, face, search or DLNA
+   libraries; the target on disk is untouched. A scan does the same for a
+   path that escapes (`reconcile_path` forgets it before refusing), so a
+   switch written to the row by other means is settled by the next scan.
+   The update also signals the inotify watcher to reload its storage
+   snapshots; the CLI switch reaches a running server's watcher at its next
+   periodic reload (15 s).
 2. **Local backend only.** A bucket has no symlinks: the flag on an S3
    storage is refused with 422 (create and update; the CLI refuses it too).
 3. **Off** is the behaviour of ADR 0005: a symlink resolving outside the root
@@ -75,17 +93,27 @@ through the storage.
    directory; the rows under the link path go with it.
 7. **Bounded traversal.** A listing is one directory, never recursive. The
    scan descends a symlinked directory only when it leads outside the root
-   (one inside the root is scanned at its own path, as before), and each
-   canonical target at most once per scan: a cycle — or a second link to a
-   target already walked — is skipped and logged (`Scan: symlink target
-   already walked`). The filesystem is finite, so the walk always ends. A
-   copy never follows symlinks below its source (ADR 0011).
+   (one inside the root is scanned at its own path, as before) — every link
+   to it, so each storage path behind a link gets its rows and its vanished
+   children forgotten, whatever the walk order. It keeps the canonical
+   targets of the links a path was reached through (its chain): a link whose
+   target is the same as, or an ancestor of, a target on its chain or its own
+   directory closes a cycle and is skipped and logged (`Scan: symlink
+   cycle`). Links to the same targets nested in each other multiply the walk
+   without a cycle, so one scan descends at most 1024 external links
+   (`scan::MAX_FOLLOWED`; past it each is logged and skipped). The walk
+   always ends. A copy never follows symlinks below its source (ADR 0011);
+   a copy *of* a followed link copies its target's content.
 8. **inotify does not follow symlinks** (`notify::Config::with_follow_symlinks
    (false)`): a recursive watch never enters a symlinked directory, so changes
    behind a followed external symlink are picked up by a scan only.
 9. **Unchanged:** the router-boundary `safe_path` checks (`.`/`..` segments,
    control characters) apply as before, and FTP drops never traverse a
-   symlink below their folder (ADR 0018), whatever the flag.
+   symlink below their folder (ADR 0018), whatever the flag. With the flag
+   on, the drop folder itself may be, or lie behind, a symlink leading out of
+   the root — content behind it is an ordinary part of the storage — so the
+   FTP chroot can sit outside the storage root; symlinks below it are still
+   refused.
 
 ## Consequences
 
@@ -101,5 +129,7 @@ through the storage.
   in the storage) is given up in such a storage: the storage path alone
   decides.
 - Content behind an external symlink is kept current by scans, not by
-  inotify; the same target under two links is indexed under the first one a
-  scan walks.
+  inotify; the same target under two links is indexed under both storage
+  paths (shared content data by hash, one row per path).
+- Switching the flag off costs one `lstat` per row of the storage (only
+  symlinks are resolved), run in the update request.

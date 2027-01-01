@@ -7,7 +7,8 @@
 //!
 //! The local backend keeps its rules here: paths resolve canonically inside
 //! the storage root (a symlink leaving it is refused unless the storage
-//! follows external symlinks, ADR 0023), and only regular files are streamed — a FIFO, socket or device node is `NotFound`, never opened.
+//! follows external symlinks, ADR 0023), and only regular files are
+//! streamed — a FIFO, socket or device node is `NotFound`, never opened.
 
 use super::{DirectoryEntry, SNIFF_LEN, Storage, detect, is_temp_name};
 use crate::entity::entry::{self, EntryType};
@@ -171,10 +172,11 @@ impl Storage {
     /// target's kind, size and times — and dropped when it is broken or
     /// resolves outside `access.within()` (the storage root, or the share's
     /// root; not checked when the storage follows external symlinks, where
-    /// the storage path alone decides — ADR 0023). A share-bounded listing ([`PathAccess::Share`]: token holders,
-    /// share-only recipients — also of a share at the storage root) hides
-    /// names matching the storage's ignore patterns too; owners and
-    /// storage-wide users see them (`.git` for a DAV sync client).
+    /// the storage path alone decides — ADR 0023). A share-bounded listing
+    /// ([`PathAccess::Share`]: token holders, share-only recipients — also
+    /// of a share at the storage root) hides names matching the storage's
+    /// ignore patterns too; owners and storage-wide users see them (`.git`
+    /// for a DAV sync client).
     pub async fn list_visible(
         &self,
         path: &str,
