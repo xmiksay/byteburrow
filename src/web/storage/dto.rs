@@ -21,6 +21,9 @@ pub struct StorageResponse {
     pub s3: Option<S3SettingsResponse>,
     /// Exposed read-only to the LAN by the UPnP/DLNA server (ADR 0022).
     pub dlna: bool,
+    /// Symlinks leaving the storage root are followed, read and write
+    /// (ADR 0023; a local storage only).
+    pub follow_external_symlinks: bool,
 }
 
 impl StorageResponse {
@@ -38,6 +41,7 @@ impl StorageResponse {
             backend: storage.backend,
             s3,
             dlna: storage.dlna,
+            follow_external_symlinks: storage.follow_external_symlinks,
         }
     }
 }
@@ -63,6 +67,11 @@ pub struct CreateStorageRequest {
     /// `false`).
     #[serde(default)]
     pub dlna: bool,
+    /// Follow symlinks leaving the storage root, read and write — exposes
+    /// everything the server user can read and write (ADR 0023; default
+    /// `false`; a local storage only, 422 for S3).
+    #[serde(default)]
+    pub follow_external_symlinks: bool,
 }
 
 /// Update storage request (all fields optional)
@@ -79,4 +88,7 @@ pub struct UpdateStorageRequest {
     pub s3: Option<S3SettingsRequest>,
     /// Expose it read-only to the LAN over UPnP/DLNA (ADR 0022).
     pub dlna: Option<bool>,
+    /// Follow symlinks leaving the storage root, read and write (ADR 0023;
+    /// a local storage only, `true` is 422 for S3).
+    pub follow_external_symlinks: Option<bool>,
 }

@@ -39,6 +39,7 @@ pub fn read_err(e: std::io::Error) -> ApiError {
         ErrorKind::AlreadyExists => conflict("Already exists"),
         ErrorKind::IsADirectory => conflict("Is a directory"),
         ErrorKind::UnexpectedEof => conflict("File changed while reading, retry"),
+        ErrorKind::CrossesDevices => conflict(crate::storage::CROSSES_DEVICES),
         _ => internal(format!("read failed: {e}")),
     }
 }

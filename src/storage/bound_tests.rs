@@ -159,3 +159,68 @@ async fn a_symlink_loop_is_an_error_not_a_denial() {
         .expect_err("looping entry");
     std::fs::remove_dir_all(&root).ok();
 }
+
+/// A storage following external symlinks (ADR 0023) judges a share by the
+/// storage path alone: what lies under the share root's path is inside,
+/// wherever it resolves; anything else is outside, even when it resolves to
+/// the same target. A missing root is still `NotFound`.
+#[tokio::test]
+async fn following_storages_bound_shares_by_storage_path() {
+    let root = scratch("follow");
+    let outside = scratch("follow_target");
+    std::fs::create_dir_all(root.join("share")).expect("mkdir");
+    std::fs::write(outside.join("f.txt"), "x").expect("write");
+    std::os::unix::fs::symlink(&outside, root.join("share/ext")).expect("symlink");
+    std::os::unix::fs::symlink(&outside, root.join("ext2")).expect("symlink");
+    let mut model = local(&root).model;
+    model.follow_external_symlinks = true;
+    let s = Storage::new(model);
+
+    for path in ["share/ext/f.txt", "share/ext/new/x.txt", "share"] {
+        assert!(
+            s.resolves_within("share", path).await.expect(path),
+            "{path}"
+        );
+    }
+    assert!(
+        !s.resolves_within("share", "ext2/f.txt")
+            .await
+            .expect("other path")
+    );
+    assert!(
+        !s.resolves_within("share", "shared/x")
+            .await
+            .expect("sibling")
+    );
+    // A share rooted behind the link: its bound is the link's storage path.
+    let bound = s
+        .share_bound("share/ext")
+        .await
+        .expect("bound")
+        .expect("some");
+    assert!(
+        s.resolves_under(&bound, "share/ext/f.txt")
+            .await
+            .expect("under")
+    );
+    assert!(
+        !s.resolves_under(&bound, "ext2/f.txt")
+            .await
+            .expect("same target")
+    );
+    let e = s
+        .resolves_within("gone", "gone/x")
+        .await
+        .expect_err("no root");
+    assert_eq!(e.kind(), io::ErrorKind::NotFound);
+
+    // Off (the default), the same link leads nowhere.
+    let off = local(&root);
+    assert!(
+        !off.resolves_within("share", "share/ext/f.txt")
+            .await
+            .expect("off")
+    );
+    std::fs::remove_dir_all(&root).ok();
+    std::fs::remove_dir_all(&outside).ok();
+}

@@ -21,7 +21,9 @@ impl Storage {
     }
 
     /// Resolve a user-supplied sub-path to an absolute filesystem path,
-    /// verifying it stays inside this storage's root directory.
+    /// verifying it stays inside this storage's root directory — unless the
+    /// storage follows external symlinks (ADR 0023), when a symlink may lead
+    /// anywhere the server can reach.
     ///
     /// This defends against path-traversal attacks (e.g. `../../etc/passwd`) by
     /// canonicalizing the resulting path and checking it starts with the
@@ -56,9 +58,16 @@ impl Storage {
             })
     }
 
+    /// Whether a symlink may lead outside the storage root (ADR 0023): the
+    /// storage's admin-set `follow_external_symlinks`, never for S3.
+    pub fn follows_external_symlinks(&self) -> bool {
+        !self.is_s3() && self.model.follow_external_symlinks
+    }
+
     /// [`Self::resolve_safe_path`] against `root`, the storage root already
     /// canonicalized ([`Self::canonical_root`]), so a caller probing many
-    /// paths canonicalizes it once.
+    /// paths canonicalizes it once. With [`Self::follows_external_symlinks`]
+    /// a path resolving outside `root` is allowed (ADR 0023).
     pub(super) async fn resolve_in(&self, root: &Path, sub_path: &str) -> io::Result<PathBuf> {
         refuse_temp(sub_path)?;
         let candidate = self.join_sub_path(root, sub_path);
@@ -69,13 +78,73 @@ impl Storage {
             )
         })?;
 
-        if !canonical.starts_with(root) {
-            return Err(io::Error::new(
-                io::ErrorKind::PermissionDenied,
-                "resolved path escapes storage root",
-            ));
+        if !canonical.starts_with(root) && !self.follows_external_symlinks() {
+            return Err(io::Error::new(io::ErrorKind::PermissionDenied, EscapesRoot));
         }
         Ok(canonical)
+    }
+
+    /// Containment of a path about to be created (with any missing
+    /// ancestors): its deepest existing ancestor, or the path itself, must
+    /// resolve inside the root — checked *before* anything is created, so a
+    /// symlinked ancestor leading out of the storage gets nothing made
+    /// behind it. Unless the storage follows external symlinks (ADR 0023).
+    pub(super) async fn check_creatable(&self, sub_path: &str) -> io::Result<()> {
+        let mut probe = sub_path.trim_matches('/');
+        loop {
+            match self.resolve_safe_path(probe).await {
+                Ok(_) => return Ok(()),
+                Err(e)
+                    if !probe.is_empty()
+                        && matches!(
+                            e.kind(),
+                            io::ErrorKind::NotFound | io::ErrorKind::NotADirectory
+                        ) =>
+                {
+                    probe = probe.rsplit_once('/').map_or("", |(parent, _)| parent);
+                }
+                Err(e) => return Err(e),
+            }
+        }
+    }
+
+    /// Whether `sub_path` — or, while it does not exist, its deepest
+    /// existing ancestor — resolves outside the canonical storage root: it
+    /// is, or lies behind, a followed external symlink (ADR 0023). Never
+    /// for S3.
+    pub async fn resolves_outside_root(&self, sub_path: &str) -> io::Result<bool> {
+        if self.is_s3() {
+            return Ok(false);
+        }
+        let root = self.canonical_root().await?;
+        let mut probe = sub_path.trim_matches('/');
+        loop {
+            match tokio::fs::canonicalize(self.join_sub_path(&root, probe)).await {
+                Ok(canonical) => return Ok(!canonical.starts_with(&root)),
+                Err(e)
+                    if !probe.is_empty()
+                        && matches!(
+                            e.kind(),
+                            io::ErrorKind::NotFound | io::ErrorKind::NotADirectory
+                        ) =>
+                {
+                    probe = probe.rsplit_once('/').map_or("", |(parent, _)| parent);
+                }
+                Err(e) => return Err(e),
+            }
+        }
+    }
+
+    /// Why `sub_path` cannot be watched by inotify (`notify`): an S3
+    /// storage, or a path [`Self::resolves_outside_root`] (ADR 0023).
+    pub async fn watch_refusal(&self, sub_path: &str) -> io::Result<Option<&'static str>> {
+        if self.is_s3() {
+            return Ok(Some(super::S3_NO_WATCH));
+        }
+        Ok(self
+            .resolves_outside_root(sub_path)
+            .await?
+            .then_some(super::NO_WATCH_OUTSIDE_ROOT))
     }
 
     /// Lexically resolve a user-supplied sub-path against the storage root,
@@ -152,6 +221,27 @@ impl Storage {
         }
         full
     }
+}
+
+/// The error of a path resolving outside the storage root while the storage
+/// does not follow external symlinks: `PermissionDenied` to every door, and
+/// to reconciliation ([`escapes_root`]) a path whose rows must go — content
+/// indexed while the flag was on (ADR 0023).
+#[derive(Debug)]
+struct EscapesRoot;
+
+impl std::fmt::Display for EscapesRoot {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("resolved path escapes storage root")
+    }
+}
+
+impl std::error::Error for EscapesRoot {}
+
+/// Whether `e` is [`Storage::resolve_safe_path`] refusing a path that
+/// resolves outside the storage root.
+pub(crate) fn escapes_root(e: &io::Error) -> bool {
+    e.get_ref().is_some_and(|inner| inner.is::<EscapesRoot>())
 }
 
 /// An in-progress upload temp path resolves `NotFound` ([`is_temp_name`]).

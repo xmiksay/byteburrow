@@ -51,3 +51,4 @@ ADRs are judged through one lens: **is it good design for the deployment target,
 | [0020](0020-face-recognition-cycle.md) | Face recognition cycle: worker extracts, core decides, pgvector searches | Validated |
 | [0021](0021-s3-storage-backend.md) | S3 storage backend (MinIO, Garage): DB rows as the tree, objects as the bytes | Proposed |
 | [0022](0022-upnp-dlna-access-method.md) | UPnP/DLNA access method: own minimal MediaServer, flagged storages read-only, libraries from photo, audio and video tables | Proposed |
+| [0023](0023-follow-external-symlinks.md) | Storage option `follow_external_symlinks`: read and write through symlinks leaving the root, authorization on the storage path | Validated |

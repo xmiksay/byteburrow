@@ -12,6 +12,7 @@ use crate::web::{
     ApiError, AppState, ErrorResponse, MessageResponse, Page, Pagination, accessible_storages,
     bad_request, conflict, message, not_found, require_admin, require_group_exists,
     require_storage_access, require_user_exists, storage_name_taken, storage_path_taken,
+    unprocessable,
 };
 use axum::{
     Json,
@@ -28,6 +29,10 @@ use uuid::Uuid;
 // Storage CRUD
 // ---------------------------------------------------------------------------
 
+/// `follow_external_symlinks` on an S3 storage (422): a bucket has no
+/// symlinks (ADR 0023).
+pub(super) const NO_S3_SYMLINKS: &str = "An S3 storage has no symlinks to follow";
+
 /// Create new storage
 /// POST /api/storage
 #[utoipa::path(
@@ -40,7 +45,7 @@ use uuid::Uuid;
         (status = 400, description = "Invalid path or S3 settings", body = ErrorResponse),
         (status = 403, description = "Admin access required", body = ErrorResponse),
         (status = 409, description = "Storage already exists", body = ErrorResponse),
-        (status = 422, description = "The S3 connection check failed", body = ErrorResponse),
+        (status = 422, description = "The S3 connection check failed, or an S3 storage would follow external symlinks", body = ErrorResponse),
     ),
     security(("bearer" = []))
 )]
@@ -62,6 +67,9 @@ pub async fn create(
     config: &Config,
     payload: CreateStorageRequest,
 ) -> Result<storage::Model, ApiError> {
+    if payload.follow_external_symlinks && payload.backend == StorageBackend::S3 {
+        return Err(unprocessable(NO_S3_SYMLINKS));
+    }
     let s3_settings = match (payload.backend, payload.s3) {
         (StorageBackend::Local, None) => {
             // The directory must exist and be readable.
@@ -116,6 +124,7 @@ pub async fn create(
         default_group: Set(payload.default_group),
         ignore_patterns: Set(ignore_patterns),
         dlna: Set(payload.dlna),
+        follow_external_symlinks: Set(payload.follow_external_symlinks),
         ..Default::default()
     };
     if let Some(settings) = &s3_settings {

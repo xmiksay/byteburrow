@@ -9,6 +9,7 @@ use crate::storage::validate_storage_path;
 use crate::web::{
     ApiError, AppState, ErrorResponse, bad_request, conflict, not_found, require_admin,
     require_group_exists, require_user_exists, storage_name_taken, storage_path_taken,
+    unprocessable,
 };
 use axum::{
     Json,
@@ -34,7 +35,7 @@ use uuid::Uuid;
         (status = 403, description = "Admin access required", body = ErrorResponse),
         (status = 404, description = "Storage not found", body = ErrorResponse),
         (status = 409, description = "Storage path/name already exists, or an S3 storage with files would change bucket or prefix", body = ErrorResponse),
-        (status = 422, description = "The S3 connection check failed, or the stored S3 secret no longer decrypts", body = ErrorResponse),
+        (status = 422, description = "The S3 connection check failed, the stored S3 secret no longer decrypts, or an S3 storage would follow external symlinks", body = ErrorResponse),
     ),
     security(("bearer" = []))
 )]
@@ -52,6 +53,9 @@ pub(super) async fn update_storage_handler(
         .await?
         .ok_or_else(|| not_found("Storage", storage_id))?;
 
+    if storage.is_s3() && payload.follow_external_symlinks == Some(true) {
+        return Err(unprocessable(super::crud::NO_S3_SYMLINKS));
+    }
     let s3_settings = match (storage.is_s3(), payload.s3) {
         (false, Some(_)) => return Err(bad_request("A local storage has no S3 settings")),
         (true, _) if payload.path.as_deref().is_some_and(|p| !p.is_empty()) => {
@@ -121,6 +125,7 @@ pub(super) async fn update_storage_handler(
     // decide whether `path` is being written at all).
     let storage_path_before = storage.path.clone();
     let storage_was_s3 = storage.is_s3();
+    let followed_before = storage.follow_external_symlinks;
     let mut active_storage: storage::ActiveModel = storage.into();
 
     if let Some(name) = payload.name {
@@ -146,6 +151,9 @@ pub(super) async fn update_storage_handler(
     if let Some(dlna) = payload.dlna {
         active_storage.dlna = Set(dlna);
     }
+    if let Some(follow) = payload.follow_external_symlinks {
+        active_storage.follow_external_symlinks = Set(follow);
+    }
     if let Some(settings) = &s3_settings {
         s3::check(settings).await?;
         s3::apply(
@@ -169,6 +177,22 @@ pub(super) async fn update_storage_handler(
     }
     let updated_storage = active_storage.update(&txn).await?;
     txn.commit().await?;
+
+    let follow_changed = updated_storage.follow_external_symlinks != followed_before;
+    if followed_before && !updated_storage.follow_external_symlinks {
+        // The flag is committed and already refuses every door; rows left
+        // behind by a failure here are dropped by the next scan (ADR 0023).
+        if let Err(e) = crate::storage::Storage::new(updated_storage.clone())
+            .forget_escaping(&state.db)
+            .await
+        {
+            tracing::warn!(%storage_id, error = %e, "Dropping rows behind outside symlinks failed; the next scan drops them");
+        }
+    }
+    if follow_changed || new_local_path.is_some() {
+        // inotify holds a snapshot of the storage row per watched entry.
+        state.notify_reload.notify_one();
+    }
 
     Ok(Json(StorageResponse::new(updated_storage, true)))
 }

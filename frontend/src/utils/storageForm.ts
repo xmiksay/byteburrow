@@ -27,6 +27,8 @@ export interface StorageForm {
   default_group: string
   /** Exposed read-only to the LAN by the UPnP/DLNA server (ADR 0022). */
   dlna: boolean
+  /** Symlinks leaving the root are followed, read and write (ADR 0023; local only). */
+  follow_external_symlinks: boolean
   s3: S3Form
 }
 
@@ -47,6 +49,7 @@ export const blankStorageForm = (defaultUser = '', defaultGroup = ''): StorageFo
   default_user: defaultUser,
   default_group: defaultGroup,
   dlna: false,
+  follow_external_symlinks: false,
   s3: blankS3(),
 })
 
@@ -59,6 +62,7 @@ export const storageToForm = (storage: Storage): StorageForm => ({
   default_user: storage.default_user,
   default_group: storage.default_group,
   dlna: storage.dlna,
+  follow_external_symlinks: storage.follow_external_symlinks,
   s3: storage.s3 ? { ...storage.s3, secret_access_key: '' } : blankS3(),
 })
 
@@ -108,8 +112,10 @@ export function createStorageRequest(f: StorageForm): CreateStorageRequest {
     dlna: f.dlna,
   }
   if (f.description) req.description = f.description
-  if (f.backend === 'local') req.path = f.path
-  else req.s3 = s3Request(f.s3)
+  if (f.backend === 'local') {
+    req.path = f.path
+    req.follow_external_symlinks = f.follow_external_symlinks
+  } else req.s3 = s3Request(f.s3)
   return req
 }
 
@@ -128,6 +134,7 @@ export function updateStorageRequest(f: StorageForm, original: Storage): UpdateS
   if (f.description) req.description = f.description
   if (original.backend === 'local') {
     req.path = f.path
+    req.follow_external_symlinks = f.follow_external_symlinks
     return req
   }
   const s3 = s3Request(f.s3)

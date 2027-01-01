@@ -2,7 +2,10 @@
 //! `entry` rows (ADR 0011). Changes made through ByteBurrow already went
 //! through the write path; their echoes here find the rows up to date and
 //! cost a `stat`. Rename halves are paired so a moved file or directory keeps
-//! its rows — and with them shares and flags (`events.rs`).
+//! its rows — and with them shares and flags (`events.rs`). Watches never
+//! follow symlinks, and a `notify` directory resolving outside the storage
+//! root is not watched at all: what changes behind a symlink (a followed
+//! external one included, ADR 0023) is reconciled by a scan only.
 
 use uuid::Uuid;
 mod events;
@@ -67,14 +70,19 @@ impl InotifyHandler {
 
         let (tx, mut rx) = mpsc::unbounded_channel();
 
-        let watcher = match notify::recommended_watcher(move |res: NotifyResult<Event>| match res {
+        let handler = move |res: NotifyResult<Event>| match res {
             Ok(event) => {
                 if let Err(e) = tx.send(event) {
                     error!("Failed to send filesystem event: {}", e);
                 }
             }
             Err(e) => error!("Filesystem watch error: {:?}", e),
-        }) {
+        };
+        // A recursive watch never enters a symlinked directory: changes
+        // behind a followed external symlink are picked up by a scan only
+        // (ADR 0023).
+        let config = notify::Config::default().with_follow_symlinks(false);
+        let watcher = match RecommendedWatcher::new(handler, config) {
             Ok(w) => w,
             Err(e) => {
                 error!("Failed to create filesystem watcher: {}", e);
@@ -149,6 +157,27 @@ impl InotifyHandler {
                 continue;
             };
 
+            // notify dereferences the watch root itself: a directory that
+            // is, or lies behind, a followed external symlink would have
+            // its target watched (ADR 0023: scan only).
+            let outside = Storage::new(storage_model.clone())
+                .resolves_outside_root(&entry_model.path)
+                .await;
+            match outside {
+                Ok(false) => {}
+                Ok(true) => {
+                    warn!(
+                        entry_id = %entry_model.id,
+                        path = %entry_model.path,
+                        "Not watching a directory outside the storage root; a scan picks up its changes"
+                    );
+                    continue;
+                }
+                Err(e) => {
+                    error!("Failed to resolve watched entry {}: {}", entry_model.id, e);
+                    continue;
+                }
+            }
             let base = PathBuf::from(&storage_model.path);
             let abs_path = if entry_model.path.is_empty() {
                 base

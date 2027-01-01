@@ -45,7 +45,7 @@ ByteBurrow is **one core** (on the router) with three layers:
    storages the same way, with Range support. Backend-specific rules stay in
    the backend: the local one serves only regular files and refuses symlinks
    that leave the storage root unless the storage enables
-   `follow_external_symlinks` (admin-only, off by default, #103). Since #90 the
+   `follow_external_symlinks` (admin-only, off by default, #103, ADR 0023). Since #90 the
    web layer reads only through `Storage::stat` + `read_range` and one
    response builder (`src/web/content.rs`); no handler calls `ServeFile` or
    touches a local path.

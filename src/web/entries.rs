@@ -139,7 +139,7 @@ pub(crate) async fn list_entries_handler(
     request_body = CreateEntryRequest,
     responses(
         (status = 200, description = "Entry created", body = MessageResponse),
-        (status = 400, description = "Unsupported entry type or invalid path", body = ErrorResponse),
+        (status = 400, description = "Unsupported entry type, invalid path, or a watch (`notify`) of an S3 storage or of a directory behind a symlink leading outside the storage root", body = ErrorResponse),
         (status = 403, description = "Write access denied", body = ErrorResponse),
     ),
     security(("bearer" = []))
@@ -155,8 +155,10 @@ pub(crate) async fn create_entry_handler(
         return Err(forbidden("Only logged-in users can watch a directory"));
     }
     let storage = &scope.storage;
-    if payload.notify && storage.is_s3() {
-        return Err(bad_request(crate::storage::S3_NO_WATCH));
+    if payload.notify
+        && let Some(why) = storage.watch_refusal(&path).await.map_err(read_err)?
+    {
+        return Err(bad_request(why));
     }
     match payload.entry_type {
         EntryType::Directory => {

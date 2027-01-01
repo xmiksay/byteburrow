@@ -24,6 +24,7 @@ mod rename;
 mod resolve;
 mod rows;
 pub mod s3;
+mod scan;
 mod temp;
 pub mod thumbnail;
 mod write;
@@ -35,7 +36,8 @@ pub use expected::Expected;
 pub use gc::purge_storage;
 pub use lock::{StorageMoved, is_storage_moved};
 pub use read::{ByteStream, ObjectStat, PathAccess, etag};
-pub use reconcile::{Reconciled, ScanSummary};
+pub use reconcile::Reconciled;
+pub use scan::ScanSummary;
 pub use temp::{TMP_PREFIX, is_temp_name};
 pub(crate) use temp::{TempGuard, is_stale};
 pub use write::WriteError;
@@ -47,6 +49,12 @@ pub const S3_NO_SCAN: &str =
     "An S3 storage cannot be scanned: ByteBurrow is the only writer of its bucket";
 /// … and a watch (inotify) flag.
 pub const S3_NO_WATCH: &str = "An S3 storage cannot be watched: there is no inotify for a bucket";
+/// A directory behind a symlink leading out of the root is never watched
+/// (ADR 0023): changes there are picked up by a scan.
+pub const NO_WATCH_OUTSIDE_ROOT: &str = "A directory behind a symlink leading outside the storage root cannot be watched; scan it instead";
+/// A rename across filesystems (`EXDEV`: the storage root and a followed
+/// symlink's target on different mounts, ADR 0023) — never copied instead.
+pub const CROSSES_DEVICES: &str = "Cannot move across filesystems (a symlink leads to another mount): copy, then delete the source";
 
 #[derive(Debug, Clone)]
 pub struct Storage {

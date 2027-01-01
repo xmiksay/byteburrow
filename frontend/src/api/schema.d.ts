@@ -786,8 +786,10 @@ export interface paths {
          *
          *     Like the inotify initial scan, the walk runs to completion within the
          *     request — bounded by the storage tree, with the storage's ignore patterns
-         *     applied. Symlinked directories are classified as `EntryType::Symlink` and
-         *     therefore not recursed into, so the walk cannot cycle or escape the tree.
+         *     applied. Symlinked directories are not recursed into, so the walk cannot
+         *     cycle or escape the tree — except, on a storage following external
+         *     symlinks (ADR 0023), one leading outside the root, each target once per
+         *     scan (a cycle is skipped and logged).
          *     POST /api/storage/{id}/scan
          */
         post: operations["scan_storage_handler"];
@@ -1207,6 +1209,12 @@ export interface components {
              *     `false`).
              */
             dlna?: boolean;
+            /**
+             * @description Follow symlinks leaving the storage root, read and write — exposes
+             *     everything the server user can read and write (ADR 0023; default
+             *     `false`; a local storage only, 422 for S3).
+             */
+            follow_external_symlinks?: boolean;
             ignore_patterns?: string | null;
             name: string;
             /** @description Filesystem directory path (a local storage only). */
@@ -1688,6 +1696,11 @@ export interface components {
                 description?: string | null;
                 /** @description Exposed read-only to the LAN by the UPnP/DLNA server (ADR 0022). */
                 dlna: boolean;
+                /**
+                 * @description Symlinks leaving the storage root are followed, read and write
+                 *     (ADR 0023; a local storage only).
+                 */
+                follow_external_symlinks: boolean;
                 /** Format: uuid */
                 id: string;
                 ignore_patterns: string;
@@ -2044,6 +2057,11 @@ export interface components {
             description?: string | null;
             /** @description Exposed read-only to the LAN by the UPnP/DLNA server (ADR 0022). */
             dlna: boolean;
+            /**
+             * @description Symlinks leaving the storage root are followed, read and write
+             *     (ADR 0023; a local storage only).
+             */
+            follow_external_symlinks: boolean;
             /** Format: uuid */
             id: string;
             ignore_patterns: string;
@@ -2081,6 +2099,11 @@ export interface components {
             description?: string | null;
             /** @description Expose it read-only to the LAN over UPnP/DLNA (ADR 0022). */
             dlna?: boolean | null;
+            /**
+             * @description Follow symlinks leaving the storage root, read and write (ADR 0023;
+             *     a local storage only, `true` is 422 for S3).
+             */
+            follow_external_symlinks?: boolean | null;
             ignore_patterns?: string | null;
             name?: string | null;
             path?: string | null;
@@ -3398,7 +3421,7 @@ export interface operations {
                     "application/json": components["schemas"]["MessageResponse"];
                 };
             };
-            /** @description Unsupported entry type or invalid path */
+            /** @description Unsupported entry type, invalid path, or a watch (`notify`) of an S3 storage or of a directory behind a symlink leading outside the storage root */
             400: {
                 headers: {
                     [name: string]: unknown;
@@ -3964,7 +3987,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
-            /** @description The S3 connection check failed */
+            /** @description The S3 connection check failed, or an S3 storage would follow external symlinks */
             422: {
                 headers: {
                     [name: string]: unknown;
@@ -4118,7 +4141,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
-            /** @description The S3 connection check failed, or the stored S3 secret no longer decrypts */
+            /** @description The S3 connection check failed, the stored S3 secret no longer decrypts, or an S3 storage would follow external symlinks */
             422: {
                 headers: {
                     [name: string]: unknown;
@@ -4255,7 +4278,7 @@ export interface operations {
                     "application/json": components["schemas"]["MessageResponse"];
                 };
             };
-            /** @description Unsupported entry type or invalid path */
+            /** @description Unsupported entry type, invalid path, or a watch (`notify`) of an S3 storage or of a directory behind a symlink leading outside the storage root */
             400: {
                 headers: {
                     [name: string]: unknown;
