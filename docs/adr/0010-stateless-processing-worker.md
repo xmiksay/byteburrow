@@ -373,12 +373,15 @@ Decision 8 with the decision-4 rule (worker offline → wait, icons meanwhile).
    against the file size — a count the size does not back is no mesh,
    nothing allocated — then against the 1 M-triangle cap; an ASCII mesh
    counts while it parses and stops at the cap; the rasteriser spends at
-   most 2²⁸ pixel tests (the sum of each triangle's bounding box clipped to
-   the canvas), checked before each triangle's pixels; memory is the
+   most 2²⁸ pixel tests (per triangle one per row it spans plus the row's
+   pixels between its edges, clipped to the canvas — a long sliver costs
+   what it covers, not its bounding box), checked before each row's pixels
+   (a bound on work, not on time: several times slower on armv7 than x86); memory is the
    triangles (36 B each), one canvas and one depth buffer at 1280 px
    (`stl::STL_LIMITS`). Over a limit → failed permanently with
    `last_error`, as above. Content that is no drawable mesh — neither
-   layout, a truncated or malformed facet, a NaN or infinite coordinate, no
+   layout, a truncated or malformed facet, an ASCII solid without its
+   closing `endsolid` (cut between facets), a NaN or infinite coordinate, no
    triangles, a degenerate shape (one point, collinear triangles, a
    projection without area) — is the "no thumbnails" result. Coordinates
    are projected in `f64`, so giant or tiny finite ones fit like any other.

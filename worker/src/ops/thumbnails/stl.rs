@@ -7,8 +7,9 @@
 //! count comes from its header, checked against the file size before it is
 //! compared with [`StlLimits::max_triangles`]; an ASCII mesh counts its
 //! triangles while it is parsed and stops at the cap; rasterising spends at
-//! most [`StlLimits::max_raster_pixels`] pixel tests, checked before each
-//! triangle; memory is the triangles plus one canvas and one depth buffer
+//! most [`StlLimits::max_raster_pixels`] pixel tests (one per row a triangle
+//! spans plus the row's pixels between its edges), checked before each
+//! row; memory is the triangles plus one canvas and one depth buffer
 //! at the largest thumbnail size. Over a limit the task fails permanently
 //! (`task.last_error`, owner decision like #119); content that does not
 //! parse as a mesh — truncated, malformed, NaN/infinite coordinates, a
@@ -33,14 +34,16 @@ pub(crate) struct StlLimits {
     pub max_bytes: u64,
     /// Most triangles parsed.
     pub max_triangles: u64,
-    /// Most pixels tested while rasterising (the sum of every triangle's
-    /// bounding box clipped to the canvas).
+    /// Most pixel tests while rasterising: per triangle, one per row it
+    /// spans plus the row's pixels between its edges, clipped to the canvas.
     pub max_raster_pixels: u64,
 }
 
 /// The worker's limits: 64 MiB (a binary mesh of ~1.3 M triangles), 1 M
 /// triangles (36 MB of vertices) and 256 Mi pixel tests (~160 full
-/// 1280 px canvases, well under a second).
+/// 1280 px canvases of overdraw; a bound on work, not a measured time —
+/// three `f32` edge functions per test, so the worst case is several times
+/// longer on an armv7 target than on x86).
 pub(crate) const STL_LIMITS: StlLimits = StlLimits {
     max_bytes: 64 * 1024 * 1024,
     max_triangles: 1_000_000,
@@ -77,7 +80,10 @@ pub(crate) fn parse(data: &[u8], limits: &StlLimits) -> Result<Option<Vec<Triang
         return Ok(binary(data, count));
     }
     let text = data.trim_ascii_start();
-    let solid = text.len() >= 5 && text[..5].eq_ignore_ascii_case(b"solid");
+    // `solid` and a space or the end, as core's detection requires.
+    let solid = text.len() >= 5
+        && text[..5].eq_ignore_ascii_case(b"solid")
+        && text.get(5).is_none_or(u8::is_ascii_whitespace);
     if solid { ascii(text, limits) } else { Ok(None) }
 }
 
@@ -112,19 +118,18 @@ fn binary(data: &[u8], count: u64) -> Option<Vec<Triangle>> {
 }
 
 /// The triangles of an ASCII solid: each `outer loop … endloop` holds
-/// exactly three `vertex x y z`; every other word is skipped. The first
-/// line (`solid <name>`) is skipped, so a name never reads as a keyword.
+/// exactly three `vertex x y z`; every other word is skipped. The name after
+/// `solid` is skipped ([`body_start`]), so it never reads as a keyword. A
+/// solid must end with `endsolid` after its last loop — a file cut anywhere,
+/// also between facets, is truncated.
 fn ascii(text: &[u8], limits: &StlLimits) -> Result<Option<Vec<Triangle>>, OpError> {
-    let body = text
-        .iter()
-        .position(|&b| b == b'\n')
-        .map_or(&[][..], |nl| &text[nl + 1..]);
-    let mut words = body
+    let mut words = text[body_start(text)..]
         .split(u8::is_ascii_whitespace)
         .filter(|w| !w.is_empty());
     let mut mesh = Vec::new();
     let mut tri = [[0.0; 3]; 3];
     let mut vertices = 0;
+    let mut ended = false;
     while let Some(word) = words.next() {
         if word.eq_ignore_ascii_case(b"vertex") {
             if vertices == 3 {
@@ -146,10 +151,30 @@ fn ascii(text: &[u8], limits: &StlLimits) -> Result<Option<Vec<Triangle>>, OpErr
             }
             mesh.push(tri);
             vertices = 0;
+            ended = false;
+        } else if word.eq_ignore_ascii_case(b"endsolid") {
+            ended = vertices == 0;
         }
     }
-    // A loop left open is a truncated file.
-    Ok((vertices == 0).then_some(mesh))
+    Ok(ended.then_some(mesh))
+}
+
+/// Where the body of ASCII solid `text` starts: past the `solid <name>`
+/// line, or at its first `facet`/`endsolid` word when the solid is written
+/// on that line (one line, or `\r` line ends).
+fn body_start(text: &[u8]) -> usize {
+    let line = text
+        .iter()
+        .position(|&b| b == b'\n' || b == b'\r')
+        .map_or(text.len(), |end| end + 1);
+    let mut at = 5;
+    for word in text[5..line].split(u8::is_ascii_whitespace) {
+        if word.eq_ignore_ascii_case(b"facet") || word.eq_ignore_ascii_case(b"endsolid") {
+            return at;
+        }
+        at += word.len() + 1;
+    }
+    line
 }
 
 /// One finite ASCII coordinate.

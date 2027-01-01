@@ -213,13 +213,15 @@ it. Every cost is bounded up front or inside the loop, linear in the input:
 |---|---|---|
 | File size | 64 MiB | before the content is fetched |
 | Triangles | 1 000 000 | binary: from the header, after checking it against the file size; ASCII: while parsing |
-| Pixel tests | 2²⁸ (~160 full canvases) | before each triangle's pixels (its bounding box clipped to the canvas) |
+| Pixel tests | 2²⁸ (~160 full canvases; a bound on work, several times slower on armv7 than on x86) | before each row of a triangle (one per row plus the row's pixels between its edges, clipped to the canvas) |
 
 Memory is the triangles (36 bytes each) plus one canvas and one depth buffer
 at 1280 px. Over a limit the task fails permanently (`task.last_error`). A
 file that is no drawable mesh — neither layout, a truncated or malformed
-facet, a NaN or infinite coordinate, no triangles, a degenerate shape — is
-"no thumbnails".
+facet, an ASCII solid without its closing `endsolid` (a file cut between
+facets), a NaN or infinite coordinate, no triangles, a degenerate shape —
+is "no thumbnails". An ASCII solid may be written on one line or with `\r`
+line ends; its name is skipped.
 
 ## SVG
 

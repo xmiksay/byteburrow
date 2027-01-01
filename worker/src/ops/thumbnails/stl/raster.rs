@@ -59,7 +59,7 @@ pub(super) fn render(
     }
     let (w, h) = (hi[0] - lo[0], hi[1] - lo[1]);
     let extent = w.max(h);
-    // No triangles (NaN) or one point: nothing to fit.
+    // No triangles (an empty range, -inf) or one point: nothing to fit.
     if !(extent > 0.0 && extent.is_finite()) {
         return Ok(None);
     }
@@ -93,28 +93,28 @@ pub(super) fn render(
         if area == 0.0 || !area.is_finite() {
             continue;
         }
-        // Pixels whose centre may lie inside, clipped to the canvas.
-        let span = |lo: f32, hi: f32, len: u32| {
-            let first = (lo - 0.5).ceil().max(0.0) as u32;
-            let last = ((hi - 0.5).floor() as i64).min(i64::from(len) - 1);
-            (first, last)
-        };
-        let (x0, x1) = span(a[0].min(b[0]).min(c[0]), a[0].max(b[0]).max(c[0]), width);
-        let (y0, y1) = span(a[1].min(b[1]).min(c[1]), a[1].max(b[1]).max(c[1]), height);
-        if i64::from(x0) > x1 || i64::from(y0) > y1 {
+        // Rows whose pixel centres may lie inside, clipped to the canvas.
+        let first = (a[1].min(b[1]).min(c[1]) - 0.5).ceil().max(0.0) as u32;
+        let last = ((a[1].max(b[1]).max(c[1]) - 0.5).floor() as i64).min(i64::from(height) - 1);
+        if i64::from(first) > last {
             continue;
         }
-        let (x1, y1) = (x1 as u32, y1 as u32);
-        // The cost bound, checked before the triangle's pixels are tested.
-        spent += u64::from(x1 - x0 + 1) * u64::from(y1 - y0 + 1);
-        if spent > max_pixels {
-            return Err(OpError::permanent(format!(
-                "the STL is over the worker's rasterisation limit of {max_pixels} pixel tests"
-            )));
-        }
         let inv = 1.0 / area;
-        for y in y0..=y1 {
+        for y in first..=last as u32 {
             let py = y as f32 + 0.5;
+            let span = row_span([a, b, c], py, width);
+            // The cost bound, checked before the row's pixels are tested:
+            // one per row plus its span, so a long sliver costs about what
+            // it covers, not its bounding box.
+            spent += 1 + span.map_or(0, |(x0, x1)| u64::from(x1 - x0 + 1));
+            if spent > max_pixels {
+                return Err(OpError::permanent(format!(
+                    "the STL is over the worker's rasterisation limit of {max_pixels} pixel tests"
+                )));
+            }
+            let Some((x0, x1)) = span else {
+                continue;
+            };
             for x in x0..=x1 {
                 let p = [x as f32 + 0.5, py, 0.0];
                 let wa = edge_fn(b, c, p) * inv;
@@ -134,6 +134,32 @@ pub(super) fn render(
         }
     }
     Ok(drawn.then_some(canvas))
+}
+
+/// The columns of row `py` between the triangle's edges, widened by a
+/// pixel on each side (the edge functions decide, the span only bounds
+/// them, so rounding never opens a crack) and clipped to the canvas; `None`
+/// when the row misses the triangle.
+fn row_span(tri: [[f32; 3]; 3], py: f32, width: u32) -> Option<(u32, u32)> {
+    let (mut lo, mut hi) = (f32::INFINITY, f32::NEG_INFINITY);
+    for (p, q) in [(tri[0], tri[1]), (tri[1], tri[2]), (tri[2], tri[0])] {
+        if py < p[1].min(q[1]) || py > p[1].max(q[1]) {
+            continue;
+        }
+        let (x0, x1) = if p[1] == q[1] {
+            (p[0].min(q[0]), p[0].max(q[0]))
+        } else {
+            let x = p[0] + (py - p[1]) * (q[0] - p[0]) / (q[1] - p[1]);
+            (x, x)
+        };
+        (lo, hi) = (lo.min(x0), hi.max(x1));
+    }
+    if lo > hi {
+        return None;
+    }
+    let first = (lo - 1.5).ceil().max(0.0) as u32;
+    let last = ((hi + 0.5).floor() as i64).min(i64::from(width) - 1);
+    (i64::from(first) <= last).then_some((first, last as u32))
 }
 
 /// A model-space point in view space: right, up, toward the viewer.

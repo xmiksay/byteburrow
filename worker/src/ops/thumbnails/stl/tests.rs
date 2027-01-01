@@ -96,6 +96,30 @@ fn a_cube_is_drawn_fitted_centred_and_shaded_from_ascii_and_binary() {
 }
 
 #[test]
+fn an_ascii_solid_on_one_line_or_with_cr_line_ends_is_drawn() {
+    let mesh = cube(10.0, [0.0; 3]);
+    let ascii = String::from_utf8(ascii_stl(&mesh)).expect("utf-8");
+    let image = draw(ascii.as_bytes(), 64).expect("a cube");
+    for (name, data) in [
+        ("one line", ascii.replace('\n', " ")),
+        ("cr line ends", ascii.replace('\n', "\r")),
+        ("crlf line ends", ascii.replace('\n', "\r\n")),
+        (
+            "no name",
+            ascii.replacen("solid test vertex name", "solid", 1),
+        ),
+        (
+            "one line, no name",
+            ascii
+                .replacen("solid test vertex name", "solid", 1)
+                .replace('\n', " "),
+        ),
+    ] {
+        assert_eq!(draw(data.as_bytes(), 64).as_ref(), Some(&image), "{name}");
+    }
+}
+
+#[test]
 fn giant_and_tiny_coordinates_are_fitted_like_any_other() {
     let unit = draw(&binary_stl(b"", &cube(1.0, [0.0; 3])), 128).expect("unit cube");
     for (s, at) in [(1e37, [-1e38, 2e38, 1e37]), (1e-30, [5e-30, 0.0, 0.0])] {
@@ -134,6 +158,18 @@ fn malformed_or_truncated_content_has_no_thumbnail() {
             ascii
                 .replacen("outer loop\n      vertex 0e0 0e0 0e0\n", "outer loop\n", 1)
                 .into_bytes(),
+        ),
+        (
+            "ascii cut between facets",
+            ascii.as_bytes()[..ascii.find("endsolid").expect("the end")].to_vec(),
+        ),
+        (
+            "ascii cut after the first facet",
+            ascii.as_bytes()[..ascii.find("endfacet").expect("a facet") + 9].to_vec(),
+        ),
+        (
+            "solid without a space",
+            ascii.replacen("solid ", "solidx ", 1).into_bytes(),
         ),
         ("binary cut by a byte", full[..full.len() - 1].to_vec()),
         ("binary header only", full[..84].to_vec()),
@@ -242,4 +278,36 @@ fn many_tiny_or_huge_triangles_hit_the_limits_at_once() {
     )
     .expect_err("over the pixel budget");
     assert!(err.message.contains("rasterisation limit"), "{err:?}");
+}
+
+#[test]
+fn a_fan_of_slivers_across_the_canvas_costs_what_it_covers() {
+    // A flat square triangulated as a fan from one corner to 6000 points on
+    // the two far edges, as CAD exporters do: long slivers whose bounding
+    // boxes on the 1280 px canvas sum to about three times the pixel
+    // budget, while they cover one square.
+    let n = 3000;
+    let far = |i: u32| {
+        let t = i as f32 / n as f32;
+        if t <= 1.0 {
+            [1.0, t, 0.0]
+        } else {
+            [2.0 - t, 1.0, 0.0]
+        }
+    };
+    let fan: Vec<Triangle> = (0..2 * n)
+        .map(|i| [[0.0, 0.0, 0.0], far(i), far(i + 1)])
+        .collect();
+    let edge = 1280;
+    let image = render(&binary_stl(b"", &fan), edge, &STL_LIMITS)
+        .expect("within the pixel budget")
+        .expect("a square");
+    let square = [
+        [[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [1.0, 1.0, 0.0]],
+        [[0.0, 0.0, 0.0], [1.0, 1.0, 0.0], [0.0, 1.0, 0.0]],
+    ];
+    let whole = draw(&binary_stl(b"", &square), edge).expect("a square");
+    // No cracks between the slivers: the same pixels as the two-triangle square.
+    let (a, b) = (opaque(&image) as f64, opaque(&whole) as f64);
+    assert!((a - b).abs() / b < 0.001, "{a} vs {b}");
 }
