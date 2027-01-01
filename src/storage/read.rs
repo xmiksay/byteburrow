@@ -6,8 +6,8 @@
 //! `stat_entry` and `list_directory_fs`.
 //!
 //! The local backend keeps its rules here: paths resolve canonically inside
-//! the storage root (a symlink leaving it is refused), and only regular files
-//! are streamed — a FIFO, socket or device node is `NotFound`, never opened.
+//! the storage root (a symlink leaving it is refused unless the storage
+//! follows external symlinks, ADR 0023), and only regular files are streamed — a FIFO, socket or device node is `NotFound`, never opened.
 
 use super::{DirectoryEntry, SNIFF_LEN, Storage, detect, is_temp_name};
 use crate::entity::entry::{self, EntryType};
@@ -170,7 +170,8 @@ impl Storage {
     /// in-progress upload temp files, with each symlink reported as its
     /// target's kind, size and times — and dropped when it is broken or
     /// resolves outside `access.within()` (the storage root, or the share's
-    /// root). A share-bounded listing ([`PathAccess::Share`]: token holders,
+    /// root; not checked when the storage follows external symlinks, where
+    /// the storage path alone decides — ADR 0023). A share-bounded listing ([`PathAccess::Share`]: token holders,
     /// share-only recipients — also of a share at the storage root) hides
     /// names matching the storage's ignore patterns too; owners and
     /// storage-wide users see them (`.git` for a DAV sync client).
@@ -192,6 +193,7 @@ impl Storage {
             return Ok(listed);
         }
         let bound = self.resolve_safe_path(access.within()).await?;
+        let follow = self.follows_external_symlinks();
         let mut visible = Vec::new();
         for mut e in self.list_directory_fs(path).await? {
             let name = e.path.rsplit('/').next().unwrap_or_default();
@@ -202,7 +204,8 @@ impl Storage {
                 let Ok((full, target)) = self.resolve_entry(&e.path).await else {
                     continue;
                 };
-                if !full.starts_with(&bound) || target.entry_type == EntryType::Symlink {
+                let outside = !follow && !full.starts_with(&bound);
+                if outside || target.entry_type == EntryType::Symlink {
                     continue;
                 }
                 e.entry_type = target.entry_type;

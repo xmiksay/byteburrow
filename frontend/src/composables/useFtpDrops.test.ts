@@ -15,6 +15,7 @@ const storage = (n: number): Storage => ({
   ignore_patterns: '',
   backend: 'local',
   dlna: false,
+  follow_external_symlinks: false,
 })
 
 const drop = (n: number, name: string): FtpDrop => ({

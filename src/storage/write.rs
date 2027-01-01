@@ -144,6 +144,9 @@ impl Storage {
             .parent()
             .ok_or_else(|| invalid("no parent directory"))?
             .to_path_buf();
+        if let Some(parent) = parent_of(rel) {
+            self.check_creatable(parent).await?;
+        }
         fs::create_dir_all(&dir).await?;
         // Containment re-check now that the directory exists (a symlinked
         // ancestor must not lead out of the storage).
@@ -251,6 +254,7 @@ impl Storage {
             return Err(invalid("cannot create the storage root"));
         }
         let full = self.resolve_safe_path_lexical(rel).await?;
+        self.check_creatable(rel).await?;
         fs::create_dir_all(&full).await?;
         let (_, stat) = self.resolve_entry(rel).await?;
         if !stat.is_dir() {

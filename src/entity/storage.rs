@@ -54,6 +54,9 @@ pub struct Model {
     pub s3_secret_access_key: Option<String>,
     /// Exposed read-only to the LAN by the UPnP/DLNA server (ADR 0022).
     pub dlna: bool,
+    /// A symlink may lead outside the root, read and write (ADR 0023; a
+    /// local storage only).
+    pub follow_external_symlinks: bool,
 }
 
 #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]
@@ -96,6 +99,7 @@ impl std::fmt::Debug for Model {
             .field("path", &self.path)
             .field("backend", &self.backend)
             .field("dlna", &self.dlna)
+            .field("follow_external_symlinks", &self.follow_external_symlinks)
             .field("s3_endpoint", &self.s3_endpoint)
             .field("s3_bucket", &self.s3_bucket)
             .field("s3_prefix", &self.s3_prefix)

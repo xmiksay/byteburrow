@@ -346,6 +346,51 @@ fn storage_dlna_flag_and_switch_parse() {
     assert!(parse(&["storage", "dlna", "media", "maybe"]).is_err());
 }
 
+#[test]
+fn storage_follow_symlinks_flag_and_switch_parse() {
+    use super::storage::{StorageCommand, Switch};
+    let add = |extra: &[&'static str]| {
+        let mut args = vec!["storage", "add", "media", "--user", "u", "--group", "g"];
+        args.extend_from_slice(extra);
+        args
+    };
+    assert!(matches!(
+        command(&add(&["--path", "/srv", "--follow-external-symlinks"])),
+        Command::Storage {
+            command: StorageCommand::Add {
+                follow_external_symlinks: true,
+                ..
+            }
+        }
+    ));
+    assert!(matches!(
+        command(&add(&["--path", "/srv"])),
+        Command::Storage {
+            command: StorageCommand::Add {
+                follow_external_symlinks: false,
+                ..
+            }
+        }
+    ));
+    // An S3 storage has no symlinks: the flag conflicts with `--endpoint`.
+    let s3 = add(&[
+        "--endpoint",
+        "http://s3",
+        "--bucket",
+        "b",
+        "--access-key-id",
+        "k",
+        "--follow-external-symlinks",
+    ]);
+    assert!(parse(&s3).is_err());
+    assert!(matches!(
+        command(&["storage", "follow-symlinks", "media", "on"]),
+        Command::Storage { command: StorageCommand::FollowSymlinks { storage, state: Switch::On } }
+            if storage == "media"
+    ));
+    assert!(parse(&["storage", "follow-symlinks", "media", "maybe"]).is_err());
+}
+
 /// The default log filter is valid and logs ByteBurrow at `debug`.
 #[test]
 fn the_default_log_filter_is_valid() {

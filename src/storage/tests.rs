@@ -331,3 +331,28 @@ fn format_size_gigabyte_and_up() {
     // The terabyte boundary is the last unit: a huge size is capped at TB.
     assert_eq!(format_size(1024_i64.pow(4)), "1.0 TB");
 }
+
+/// A path to create is judged by its deepest existing ancestor: below a
+/// symlink leading out of the root it is refused before anything exists,
+/// unless the storage follows external symlinks (ADR 0023).
+#[tokio::test]
+async fn check_creatable_judges_the_deepest_existing_ancestor() {
+    let mut storage = temp_storage().await;
+    let root = PathBuf::from(&storage.model.path);
+    let outside = crate::test_support::scratch_dir("byteburrow_storage_creatable");
+    std::os::unix::fs::symlink(&outside, root.join("ext")).unwrap();
+
+    storage.check_creatable("new/deep/x").await.expect("inside");
+    storage
+        .check_creatable("inside.txt")
+        .await
+        .expect("existing");
+    for path in ["ext", "ext/a/b", "ext/x.txt"] {
+        let e = storage.check_creatable(path).await.expect_err(path);
+        assert_eq!(e.kind(), io::ErrorKind::PermissionDenied, "{path}");
+    }
+    storage.model.follow_external_symlinks = true;
+    storage.check_creatable("ext/a/b").await.expect("followed");
+    std::fs::remove_dir_all(&outside).ok();
+    cleanup(&storage);
+}

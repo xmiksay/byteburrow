@@ -128,8 +128,10 @@ pub struct ScanResponse {
 ///
 /// Like the inotify initial scan, the walk runs to completion within the
 /// request — bounded by the storage tree, with the storage's ignore patterns
-/// applied. Symlinked directories are classified as `EntryType::Symlink` and
-/// therefore not recursed into, so the walk cannot cycle or escape the tree.
+/// applied. Symlinked directories are not recursed into, so the walk cannot
+/// cycle or escape the tree — except, on a storage following external
+/// symlinks (ADR 0023), one leading outside the root, each target once per
+/// scan (a cycle is skipped and logged).
 /// POST /api/storage/{id}/scan
 #[utoipa::path(
     post,

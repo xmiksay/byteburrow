@@ -21,7 +21,9 @@ impl Storage {
     }
 
     /// Resolve a user-supplied sub-path to an absolute filesystem path,
-    /// verifying it stays inside this storage's root directory.
+    /// verifying it stays inside this storage's root directory — unless the
+    /// storage follows external symlinks (ADR 0023), when a symlink may lead
+    /// anywhere the server can reach.
     ///
     /// This defends against path-traversal attacks (e.g. `../../etc/passwd`) by
     /// canonicalizing the resulting path and checking it starts with the
@@ -56,9 +58,16 @@ impl Storage {
             })
     }
 
+    /// Whether a symlink may lead outside the storage root (ADR 0023): the
+    /// storage's admin-set `follow_external_symlinks`, never for S3.
+    pub fn follows_external_symlinks(&self) -> bool {
+        !self.is_s3() && self.model.follow_external_symlinks
+    }
+
     /// [`Self::resolve_safe_path`] against `root`, the storage root already
     /// canonicalized ([`Self::canonical_root`]), so a caller probing many
-    /// paths canonicalizes it once.
+    /// paths canonicalizes it once. With [`Self::follows_external_symlinks`]
+    /// a path resolving outside `root` is allowed (ADR 0023).
     pub(super) async fn resolve_in(&self, root: &Path, sub_path: &str) -> io::Result<PathBuf> {
         refuse_temp(sub_path)?;
         let candidate = self.join_sub_path(root, sub_path);
@@ -69,13 +78,37 @@ impl Storage {
             )
         })?;
 
-        if !canonical.starts_with(root) {
+        if !canonical.starts_with(root) && !self.follows_external_symlinks() {
             return Err(io::Error::new(
                 io::ErrorKind::PermissionDenied,
                 "resolved path escapes storage root",
             ));
         }
         Ok(canonical)
+    }
+
+    /// Containment of a path about to be created (with any missing
+    /// ancestors): its deepest existing ancestor, or the path itself, must
+    /// resolve inside the root — checked *before* anything is created, so a
+    /// symlinked ancestor leading out of the storage gets nothing made
+    /// behind it. Unless the storage follows external symlinks (ADR 0023).
+    pub(super) async fn check_creatable(&self, sub_path: &str) -> io::Result<()> {
+        let mut probe = sub_path.trim_matches('/');
+        loop {
+            match self.resolve_safe_path(probe).await {
+                Ok(_) => return Ok(()),
+                Err(e)
+                    if !probe.is_empty()
+                        && matches!(
+                            e.kind(),
+                            io::ErrorKind::NotFound | io::ErrorKind::NotADirectory
+                        ) =>
+                {
+                    probe = probe.rsplit_once('/').map_or("", |(parent, _)| parent);
+                }
+                Err(e) => return Err(e),
+            }
+        }
     }
 
     /// Lexically resolve a user-supplied sub-path against the storage root,

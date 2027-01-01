@@ -2655,7 +2655,7 @@
             }
           },
           "422": {
-            "description": "The S3 connection check failed",
+            "description": "The S3 connection check failed, or an S3 storage would follow external symlinks",
             "content": {
               "application/json": {
                 "schema": {
@@ -2866,7 +2866,7 @@
             }
           },
           "422": {
-            "description": "The S3 connection check failed, or the stored S3 secret no longer decrypts",
+            "description": "The S3 connection check failed, the stored S3 secret no longer decrypts, or an S3 storage would follow external symlinks",
             "content": {
               "application/json": {
                 "schema": {
@@ -3522,7 +3522,7 @@
           "storage"
         ],
         "summary": "Scan a storage tree (`Storage::scan`, the reconciler for changes made\noutside ByteBurrow): every non-ignored path gets an `entry` row, files\nthat are new or changed by size + mtime get a queued `hash` task, rows of\nvanished paths are dropped. Unchanged files are not read.",
-        "description": "This is the explicit replacement for the GET-triggered hashing that used\nto live in the directory-listing handlers (issue #37): listing endpoints\nare now side-effect free; only this POST (and the inotify watcher /\nper-file `POST /{id}/hash/{*path}`) enqueues work.\n\nLike the inotify initial scan, the walk runs to completion within the\nrequest — bounded by the storage tree, with the storage's ignore patterns\napplied. Symlinked directories are classified as `EntryType::Symlink` and\ntherefore not recursed into, so the walk cannot cycle or escape the tree.\nPOST /api/storage/{id}/scan",
+        "description": "This is the explicit replacement for the GET-triggered hashing that used\nto live in the directory-listing handlers (issue #37): listing endpoints\nare now side-effect free; only this POST (and the inotify watcher /\nper-file `POST /{id}/hash/{*path}`) enqueues work.\n\nLike the inotify initial scan, the walk runs to completion within the\nrequest — bounded by the storage tree, with the storage's ignore patterns\napplied. Symlinked directories are not recursed into, so the walk cannot\ncycle or escape the tree — except, on a storage following external\nsymlinks (ADR 0023), one leading outside the root, each target once per\nscan (a cycle is skipped and logged).\nPOST /api/storage/{id}/scan",
         "operationId": "scan_storage_handler",
         "parameters": [
           {
@@ -5167,6 +5167,10 @@
             "type": "boolean",
             "description": "Expose it read-only to the LAN over UPnP/DLNA (ADR 0022; default\n`false`)."
           },
+          "follow_external_symlinks": {
+            "type": "boolean",
+            "description": "Follow symlinks leaving the storage root, read and write — exposes\neverything the server user can read and write (ADR 0023; default\n`false`; a local storage only, 422 for S3)."
+          },
           "ignore_patterns": {
             "type": [
               "string",
@@ -6222,7 +6226,8 @@
                 "default_group",
                 "ignore_patterns",
                 "backend",
-                "dlna"
+                "dlna",
+                "follow_external_symlinks"
               ],
               "properties": {
                 "backend": {
@@ -6245,6 +6250,10 @@
                 "dlna": {
                   "type": "boolean",
                   "description": "Exposed read-only to the LAN by the UPnP/DLNA server (ADR 0022)."
+                },
+                "follow_external_symlinks": {
+                  "type": "boolean",
+                  "description": "Symlinks leaving the storage root are followed, read and write\n(ADR 0023; a local storage only)."
                 },
                 "id": {
                   "type": "string",
@@ -6954,7 +6963,8 @@
           "default_group",
           "ignore_patterns",
           "backend",
-          "dlna"
+          "dlna",
+          "follow_external_symlinks"
         ],
         "properties": {
           "backend": {
@@ -6977,6 +6987,10 @@
           "dlna": {
             "type": "boolean",
             "description": "Exposed read-only to the LAN by the UPnP/DLNA server (ADR 0022)."
+          },
+          "follow_external_symlinks": {
+            "type": "boolean",
+            "description": "Symlinks leaving the storage root are followed, read and write\n(ADR 0023; a local storage only)."
           },
           "id": {
             "type": "string",
@@ -7104,6 +7118,13 @@
               "null"
             ],
             "description": "Expose it read-only to the LAN over UPnP/DLNA (ADR 0022)."
+          },
+          "follow_external_symlinks": {
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "description": "Follow symlinks leaving the storage root, read and write (ADR 0023;\na local storage only, `true` is 422 for S3)."
           },
           "ignore_patterns": {
             "type": [

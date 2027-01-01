@@ -190,3 +190,48 @@ async fn listing_hides_temp_files_ignored_names_when_share_bounded_and_resolves_
     assert_eq!(s.kind("share/inside").await.expect("kind"), EntryType::File);
     std::fs::remove_dir_all(&root).ok();
 }
+
+/// With `follow_external_symlinks` (ADR 0023) a symlink leaving the root is
+/// read through and listed as its target — also in a share-bounded listing,
+/// since the storage path decides; a broken one is still dropped.
+#[tokio::test]
+async fn following_storages_read_and_list_through_external_symlinks() {
+    let root = scratch("follow");
+    let outside = scratch("follow_target");
+    std::fs::create_dir_all(root.join("share")).expect("mkdir");
+    std::fs::write(outside.join("f.txt"), "hello").expect("write");
+    std::os::unix::fs::symlink(&outside, root.join("share/ext")).expect("symlink");
+    std::os::unix::fs::symlink(outside.join("f.txt"), root.join("share/file")).expect("symlink");
+    std::os::unix::fs::symlink(root.join("gone"), root.join("share/broken")).expect("symlink");
+    let mut s = local(&root);
+    s.model.follow_external_symlinks = true;
+
+    let stat = s.stat("share/ext/f.txt").await.expect("stat");
+    assert!(stat.is_file());
+    let body = collect(s.read_range("share/file", 0..5).await.expect("read")).await;
+    assert_eq!(body, b"hello");
+    for access in [PathAccess::Storage, PathAccess::Share("share".into())] {
+        let mut listed: Vec<(String, EntryType)> = s
+            .list_visible("share", &access)
+            .await
+            .expect("list")
+            .into_iter()
+            .map(|e| (e.path, e.entry_type))
+            .collect();
+        listed.sort_by(|a, b| a.0.cmp(&b.0));
+        assert_eq!(
+            listed,
+            [
+                ("share/ext".to_string(), EntryType::Directory),
+                ("share/file".to_string(), EntryType::File),
+            ],
+            "{access:?}"
+        );
+    }
+    // Off, the same link is refused.
+    s.model.follow_external_symlinks = false;
+    let e = s.stat("share/ext/f.txt").await.expect_err("off");
+    assert_eq!(e.kind(), io::ErrorKind::PermissionDenied);
+    std::fs::remove_dir_all(&root).ok();
+    std::fs::remove_dir_all(&outside).ok();
+}

@@ -1,7 +1,10 @@
 //! Share roots resolved for containment checks (ADR 0005): does a storage
 //! path resolve, following symlinks, inside a share root? A caller checking
 //! many paths resolves the root once ([`Storage::share_bound`]) and probes
-//! each path against it ([`Storage::resolves_under`]).
+//! each path against it ([`Storage::resolves_under`]). An S3 storage (no
+//! symlinks) and a storage following external symlinks (ADR 0023: content
+//! behind a symlink is an ordinary part of the storage) compare storage
+//! paths instead — the share root must still exist.
 //!
 //! EACCES has one policy here: a root, or a path below it, the server may
 //! not resolve is unreachable (hidden), never an error. A root that is gone
@@ -14,11 +17,14 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 /// A share root resolved once: the canonical storage root and the canonical
-/// share root inside it (for S3, the root's lexical key path).
+/// share root (for S3, the root's lexical key path).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ShareBound {
     base: PathBuf,
     root: PathBuf,
+    /// The share root's lexical storage path when paths are compared as
+    /// storage paths, not resolved (S3, or following external symlinks).
+    by_path: Option<PathBuf>,
 }
 
 impl ShareBound {
@@ -42,7 +48,9 @@ impl Storage {
     /// Whether storage path `path` resolves, following symlinks, inside
     /// storage path `root`. A path not created yet is judged by its deepest
     /// existing ancestor. Confines a share token to its subtree even when a
-    /// symlink inside the share points elsewhere in the storage. A root that
+    /// symlink inside the share points elsewhere in the storage — except in
+    /// a storage following external symlinks, where the storage path alone
+    /// decides (ADR 0023). A root that
     /// does not exist is `NotFound`; one the server may not resolve, or that
     /// leaves the storage, reaches nothing (`false`).
     pub async fn resolves_within(&self, root: &str, path: &str) -> io::Result<bool> {
@@ -75,22 +83,28 @@ impl Storage {
             return match self.s3_share_bound(root).await? {
                 Some(root) => Ok(ShareBound {
                     base: PathBuf::new(),
+                    by_path: Some(root.clone()),
                     root,
                 }),
                 None => Err(io::ErrorKind::NotFound.into()),
             };
         }
         let base = self.canonical_root().await?;
+        let by_path = self.follows_external_symlinks().then(|| lexical(root));
         let root = self.resolve_in(&base, root).await?;
-        Ok(ShareBound { base, root })
+        Ok(ShareBound {
+            base,
+            root,
+            by_path,
+        })
     }
 
     /// [`Self::resolves_within`] against an already resolved root (`bound`,
     /// from [`Self::share_bound`]). A path (or its deepest existing
     /// ancestor) the server may not resolve is outside (`false`).
     pub async fn resolves_under(&self, bound: &ShareBound, path: &str) -> io::Result<bool> {
-        if self.is_s3() {
-            return Ok(lexical(path).starts_with(&bound.root));
+        if let Some(share) = &bound.by_path {
+            return Ok(lexical(path).starts_with(share));
         }
         let mut probe = path.trim_matches('/');
         loop {

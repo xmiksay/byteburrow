@@ -1,6 +1,7 @@
-//! `byteburrow storage add|list|dlna` — storages, the CLI twin of
-//! `POST/GET/PUT /api/storage` (ADR 0021): a local directory or an S3
-//! bucket, optionally exposed over UPnP/DLNA (ADR 0022).
+//! `byteburrow storage add|list|dlna|follow-symlinks` — storages, the CLI
+//! twin of `POST/GET/PUT /api/storage` (ADR 0021): a local directory or an
+//! S3 bucket, optionally exposed over UPnP/DLNA (ADR 0022); a local one may
+//! follow symlinks leaving its root (ADR 0023).
 //! An S3 secret access key is read from a hidden prompt (or one stdin
 //! line), never from an argument, and never printed.
 
@@ -60,11 +61,23 @@ pub enum StorageCommand {
         /// Expose it read-only to the LAN over UPnP/DLNA (no login there)
         #[arg(long)]
         dlna: bool,
+        /// Follow symlinks leaving the storage root, read and write (a local
+        /// storage only) — exposes everything the server user can read and
+        /// write
+        #[arg(long, conflicts_with = "endpoint")]
+        follow_external_symlinks: bool,
     },
     /// List the storages
     List,
     /// Expose a storage read-only over UPnP/DLNA, or stop exposing it
     Dlna {
+        /// Storage name or id
+        storage: String,
+        state: Switch,
+    },
+    /// Follow symlinks leaving a local storage's root (read and write —
+    /// exposes everything the server user can read and write), or stop
+    FollowSymlinks {
         /// Storage name or id
         storage: String,
         state: Switch,
@@ -97,6 +110,24 @@ pub async fn run(command: StorageCommand) -> anyhow::Result<()> {
             println!("✓ Storage '{name}' is {verb} over UPnP/DLNA");
             Ok(())
         }
+        StorageCommand::FollowSymlinks { storage, state } => {
+            let found = find_storage(&db, &storage).await?;
+            anyhow::ensure!(
+                !(found.is_s3() && state == Switch::On),
+                "An S3 storage has no symlinks to follow"
+            );
+            let name = found.name.clone();
+            let mut row: storage::ActiveModel = found.into();
+            row.follow_external_symlinks = Set(state == Switch::On);
+            row.update(&db).await.context("updating the storage")?;
+            let verb = if state == Switch::On {
+                "follows"
+            } else {
+                "does not follow"
+            };
+            println!("✓ Storage '{name}' {verb} symlinks leaving its root");
+            Ok(())
+        }
         StorageCommand::Add {
             name,
             user,
@@ -109,6 +140,7 @@ pub async fn run(command: StorageCommand) -> anyhow::Result<()> {
             region,
             access_key_id,
             dlna,
+            follow_external_symlinks,
         } => {
             let owner = find_user(&db, &user).await?;
             let group = find_group(&db, &group).await?;
@@ -138,6 +170,7 @@ pub async fn run(command: StorageCommand) -> anyhow::Result<()> {
                 },
                 s3,
                 dlna,
+                follow_external_symlinks,
             };
             let created = crate::web::storage::create(&db, &config, request)
                 .await
@@ -159,21 +192,26 @@ async fn list(db: &DatabaseConnection) -> anyhow::Result<()> {
         return Ok(());
     }
     println!(
-        "\n{:<36} {:<24} {:<6} {:<5} {:<40}",
-        "ID", "Name", "Kind", "DLNA", "Location"
+        "\n{:<36} {:<24} {:<6} {:<5} {:<8} {:<40}",
+        "ID", "Name", "Kind", "DLNA", "Symlinks", "Location"
     );
-    println!("{}", "-".repeat(114));
+    println!("{}", "-".repeat(123));
     for s in storages {
         let (kind, location) = match S3SettingsResponse::of(&s) {
             Some(s3) => ("s3", format!("{}/{}/{}", s3.endpoint, s3.bucket, s3.prefix)),
             None => ("local", s.path.clone()),
         };
         println!(
-            "{:<36} {:<24} {:<6} {:<5} {:<40}",
+            "{:<36} {:<24} {:<6} {:<5} {:<8} {:<40}",
             s.id.to_string(),
             s.name,
             kind,
             if s.dlna { "yes" } else { "no" },
+            if s.follow_external_symlinks {
+                "follow"
+            } else {
+                "inside"
+            },
             location
         );
     }

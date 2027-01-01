@@ -310,6 +310,18 @@ onMounted(() => {
         </div>
       </div>
 
+      <div v-if="formData.backend === 'local'" class="form-group checkbox">
+        <label>
+          <input type="checkbox" v-model="formData.follow_external_symlinks" />
+          <span>Follow symlinks outside the storage</span>
+        </label>
+        <p class="hint warning">
+          Warning: a symlink may then lead anywhere on the server. Everything the server user can
+          read and write becomes readable and writable through this storage — by its owner, its
+          group and everyone it is shared with.
+        </p>
+      </div>
+
       <div class="form-group checkbox">
         <label>
           <input type="checkbox" v-model="formData.dlna" />
@@ -343,5 +355,9 @@ onMounted(() => {
   margin: 0;
   font-size: 0.75rem;
   color: var(--text-secondary);
+}
+
+.hint.warning {
+  color: var(--danger-color);
 }
 </style>

@@ -17,6 +17,7 @@ implements it lands with the tests it names.
 - Phase 2 step 2 (#88): FFI plugins, ML and thumbnail generation removed from core.
 - Phase 2 step 3 (#89): single transactional write path + durable task queue (ADR 0011 Validated).
 - Phase 2 step 4 (#90): storage API with the path as a query, shares as an auth scope, backend-independent read API (ADR 0016 Validated).
+- #103: storage option `follow_external_symlinks` — admin-only, off by default, local only; read and write through symlinks leaving the root, authorization on the storage path (ADR 0023 Validated).
 
 ## Phase 1 — design (docs only)
 
@@ -173,7 +174,6 @@ Phase 2 is complete.
 
 ## Backlog (unscheduled)
 
-- #103 Storage option `follow_external_symlinks` (off by default; read and write through symlinks that leave the storage root).
 - #107 SPA view of public shares on its own URL, on the `/api/share/…` JSON API (`/s/{token}/` stays the plain HTML index).
 
 ## Minor follow-ups (any time) — #110, #112

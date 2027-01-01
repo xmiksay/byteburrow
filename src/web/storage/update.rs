@@ -9,6 +9,7 @@ use crate::storage::validate_storage_path;
 use crate::web::{
     ApiError, AppState, ErrorResponse, bad_request, conflict, not_found, require_admin,
     require_group_exists, require_user_exists, storage_name_taken, storage_path_taken,
+    unprocessable,
 };
 use axum::{
     Json,
@@ -34,7 +35,7 @@ use uuid::Uuid;
         (status = 403, description = "Admin access required", body = ErrorResponse),
         (status = 404, description = "Storage not found", body = ErrorResponse),
         (status = 409, description = "Storage path/name already exists, or an S3 storage with files would change bucket or prefix", body = ErrorResponse),
-        (status = 422, description = "The S3 connection check failed, or the stored S3 secret no longer decrypts", body = ErrorResponse),
+        (status = 422, description = "The S3 connection check failed, the stored S3 secret no longer decrypts, or an S3 storage would follow external symlinks", body = ErrorResponse),
     ),
     security(("bearer" = []))
 )]
@@ -52,6 +53,9 @@ pub(super) async fn update_storage_handler(
         .await?
         .ok_or_else(|| not_found("Storage", storage_id))?;
 
+    if storage.is_s3() && payload.follow_external_symlinks == Some(true) {
+        return Err(unprocessable(super::crud::NO_S3_SYMLINKS));
+    }
     let s3_settings = match (storage.is_s3(), payload.s3) {
         (false, Some(_)) => return Err(bad_request("A local storage has no S3 settings")),
         (true, _) if payload.path.as_deref().is_some_and(|p| !p.is_empty()) => {
@@ -145,6 +149,9 @@ pub(super) async fn update_storage_handler(
     }
     if let Some(dlna) = payload.dlna {
         active_storage.dlna = Set(dlna);
+    }
+    if let Some(follow) = payload.follow_external_symlinks {
+        active_storage.follow_external_symlinks = Set(follow);
     }
     if let Some(settings) = &s3_settings {
         s3::check(settings).await?;

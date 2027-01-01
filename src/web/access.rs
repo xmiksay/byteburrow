@@ -17,7 +17,8 @@
 //! at its own path with its target's content: like path access (`Scope`), an
 //! entry reached only through a share must also *resolve* inside the share
 //! root ([`ContentAccess::first_reachable`], each root resolved once per
-//! request). Listings apply that check to the rows they return; a paginated
+//! request; by storage path alone in a storage following external symlinks,
+//! ADR 0023). Listings apply that check to the rows they return; a paginated
 //! face list counts its `total` by the SQL rule, so a page may come back
 //! short. A real I/O error resolving a share root (or an entry below it) is
 //! a 500 in a single-item check or a face mutation (naming a cluster too)

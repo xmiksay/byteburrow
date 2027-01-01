@@ -4,7 +4,6 @@
 //! is detected by size + mtime and re-hashed by a queued `hash` task; an
 //! unchanged one costs a `stat` only (ADR 0011 decisions 4 and 5).
 
-use std::collections::HashSet;
 use std::io;
 use uuid::Uuid;
 
@@ -14,7 +13,6 @@ use super::EntryStat;
 use super::Storage;
 use super::gc::{gc_hashes, remove_thumbnails};
 use super::rows::{NewRow, find_row, lock_path_row, norm, same_stat};
-use super::temp::{is_temp_name, sweep_if_stale};
 use super::write::WriteError;
 use crate::entity::entry::{self, EntryType};
 use crate::job::queue;
@@ -41,15 +39,6 @@ pub enum Reconciled {
     Changed,
     /// Nothing on disk; any rows were dropped.
     Missing,
-}
-
-/// Summary of [`Storage::scan`].
-#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
-pub struct ScanSummary {
-    /// Rows the scan inserted.
-    pub created: usize,
-    /// Files whose hashing was queued.
-    pub queued: usize,
 }
 
 impl Storage {
@@ -222,97 +211,6 @@ impl Storage {
             Err(e) if e.kind() == io::ErrorKind::NotFound => self.forget(db, path).await,
             Err(e) => Err(e.into()),
         }
-    }
-
-    /// Reconcile `path` and, for a directory, its whole subtree: new paths
-    /// get rows, changed files a queued re-hash, vanished children lose
-    /// their rows. Ignored and in-flight upload names are skipped;
-    /// symlinked directories are not descended into. `""` scans the storage.
-    pub async fn scan(
-        &self,
-        db: &DatabaseConnection,
-        path: &str,
-    ) -> Result<ScanSummary, WriteError> {
-        self.refuse_s3(super::S3_NO_SCAN)?;
-        let patterns = crate::ignore::parse_patterns(&self.model.ignore_patterns);
-        let skip = |p: &str| crate::ignore::is_ignored(p, &patterns) || is_temp_name(p);
-        let mut summary = ScanSummary::default();
-        let root = norm(path).to_string();
-        if !root.is_empty() && skip(&root) {
-            return Ok(summary);
-        }
-        let mut stack = vec![(root, true)];
-        while let Some((rel, descend)) = stack.pop() {
-            if !rel.is_empty() {
-                match self.reconcile_path(db, &rel).await {
-                    Ok((outcome, row)) => {
-                        let is_file = row.as_ref().is_some_and(|r| r.is_file());
-                        match outcome {
-                            Reconciled::Created => {
-                                summary.created += 1;
-                                summary.queued += usize::from(is_file);
-                            }
-                            Reconciled::Changed => summary.queued += 1,
-                            Reconciled::Unchanged | Reconciled::Missing => {}
-                        }
-                        if !row.is_some_and(|r| r.is_directory()) {
-                            continue;
-                        }
-                    }
-                    Err(WriteError::Io(e)) => {
-                        tracing::warn!(path = %rel, error = %e, "Scan: skipping unreadable entry");
-                        continue;
-                    }
-                    Err(e) => return Err(e),
-                }
-            }
-            if !descend {
-                continue;
-            }
-            let children = match self.list_directory_fs(&rel).await {
-                Ok(v) => v,
-                Err(e) if e.kind() == io::ErrorKind::NotFound && !rel.is_empty() => continue,
-                Err(e) => return Err(e.into()),
-            };
-            let on_disk: HashSet<&str> = children.iter().map(|c| c.path.as_str()).collect();
-            self.forget_vanished(db, &rel, &on_disk).await?;
-            for child in &children {
-                if is_temp_name(&child.path) {
-                    // Left behind by a crash mid-upload/copy once stale.
-                    if let Ok(full) = self.resolve_safe_path_lexical(&child.path).await {
-                        sweep_if_stale(&full).await;
-                    }
-                } else if !skip(&child.path) {
-                    let descend = child.entry_type == EntryType::Directory;
-                    stack.push((child.path.clone(), descend));
-                }
-            }
-        }
-        Ok(summary)
-    }
-
-    /// Drop the rows of `dir`'s children that are no longer on disk.
-    async fn forget_vanished(
-        &self,
-        db: &DatabaseConnection,
-        dir: &str,
-        on_disk: &HashSet<&str>,
-    ) -> Result<(), WriteError> {
-        let mut query = entry::Entity::find().filter(entry::Column::StorageId.eq(self.model.id));
-        query = if dir.is_empty() {
-            query.filter(entry::Column::ParentId.is_null())
-        } else {
-            match find_row(db, self.model.id, dir).await? {
-                Some(row) => query.filter(entry::Column::ParentId.eq(row.id)),
-                None => return Ok(()),
-            }
-        };
-        for row in query.all(db).await? {
-            if !row.path.is_empty() && !on_disk.contains(row.path.as_str()) {
-                self.forget(db, &row.path).await?;
-            }
-        }
-        Ok(())
     }
 
     /// Insert the row of an on-disk path with an unknown hash; a file's

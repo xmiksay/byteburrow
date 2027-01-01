@@ -2,7 +2,9 @@
 //! `entry` rows (ADR 0011). Changes made through ByteBurrow already went
 //! through the write path; their echoes here find the rows up to date and
 //! cost a `stat`. Rename halves are paired so a moved file or directory keeps
-//! its rows — and with them shares and flags (`events.rs`).
+//! its rows — and with them shares and flags (`events.rs`). Watches never
+//! follow symlinks: what changes behind a symlink (a followed external one
+//! included, ADR 0023) is reconciled by a scan only.
 
 use uuid::Uuid;
 mod events;
@@ -67,14 +69,19 @@ impl InotifyHandler {
 
         let (tx, mut rx) = mpsc::unbounded_channel();
 
-        let watcher = match notify::recommended_watcher(move |res: NotifyResult<Event>| match res {
+        let handler = move |res: NotifyResult<Event>| match res {
             Ok(event) => {
                 if let Err(e) = tx.send(event) {
                     error!("Failed to send filesystem event: {}", e);
                 }
             }
             Err(e) => error!("Filesystem watch error: {:?}", e),
-        }) {
+        };
+        // A recursive watch never enters a symlinked directory: changes
+        // behind a followed external symlink are picked up by a scan only
+        // (ADR 0023).
+        let config = notify::Config::default().with_follow_symlinks(false);
+        let watcher = match RecommendedWatcher::new(handler, config) {
             Ok(w) => w,
             Err(e) => {
                 error!("Failed to create filesystem watcher: {}", e);

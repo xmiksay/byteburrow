@@ -185,6 +185,9 @@ impl Storage {
     /// Lexical destination path with its parent directory created.
     pub(super) async fn prepare_destination(&self, to: &str) -> Result<PathBuf, WriteError> {
         let dst_full = self.resolve_safe_path_lexical(to).await?;
+        if let Some(parent) = parent_of(to) {
+            self.check_creatable(parent).await?;
+        }
         if let Some(parent) = dst_full.parent() {
             fs::create_dir_all(parent).await?;
         }

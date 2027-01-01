@@ -46,8 +46,10 @@ exposes:
    share's `can_write`. When access comes only from a share
    (`PathAccess::Share`), the path must also *resolve* (following symlinks)
    inside the canonical share root (`Storage::resolves_within`), so a symlink
-   inside the share pointing elsewhere in the storage does not widen it; every
-   listing (index, JSON entries, PROPFIND) lists only within the share root.
+   inside the share pointing elsewhere in the storage does not widen it — in
+   a storage following external symlinks (ADR 0023) the storage path alone
+   decides; every listing (index, JSON entries, PROPFIND) lists only within
+   the share root.
    A share root the server may not resolve (EACCES) or that leaves the
    storage grants nothing.
    Recipients find their shares in `/api/shares/with-me` and use the storage

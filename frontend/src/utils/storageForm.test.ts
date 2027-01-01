@@ -23,6 +23,7 @@ const s3Storage: Storage = {
   ignore_patterns: '',
   backend: 's3',
   dlna: false,
+  follow_external_symlinks: false,
   s3: {
     endpoint: 'http://garage.lan:3900',
     bucket: 'bb',
@@ -93,6 +94,7 @@ describe('createStorageRequest', () => {
       default_user: USER,
       default_group: GROUP,
       dlna: false,
+      follow_external_symlinks: false,
     })
   })
 
@@ -163,6 +165,7 @@ describe('updateStorageRequest', () => {
       default_user: USER,
       default_group: GROUP,
       dlna: false,
+      follow_external_symlinks: false,
     })
   })
 })
@@ -185,6 +188,28 @@ describe('dlna flag', () => {
     expect(updateStorageRequest(f, flagged).dlna).toBe(true)
     f.dlna = false
     expect(updateStorageRequest(f, flagged).dlna).toBe(false)
+  })
+})
+
+describe('follow_external_symlinks flag', () => {
+  it('is off for a new storage and never sent for S3', () => {
+    expect(blankStorageForm(USER, GROUP).follow_external_symlinks).toBe(false)
+    const s3 = { ...s3Form(), follow_external_symlinks: true }
+    expect(createStorageRequest(s3)).not.toHaveProperty('follow_external_symlinks')
+    const f = storageToForm(s3Storage)
+    f.follow_external_symlinks = true
+    expect(updateStorageRequest(f, s3Storage)).not.toHaveProperty('follow_external_symlinks')
+  })
+
+  it('is sent for a local storage on create and round-trips through an edit', () => {
+    const f = { ...blankStorageForm(USER, GROUP), name: 'd', path: '/srv/d', follow_external_symlinks: true }
+    expect(createStorageRequest(f).follow_external_symlinks).toBe(true)
+    const flagged = { ...diskStorage, follow_external_symlinks: true }
+    const edit = storageToForm(flagged)
+    expect(edit.follow_external_symlinks).toBe(true)
+    expect(updateStorageRequest(edit, flagged).follow_external_symlinks).toBe(true)
+    edit.follow_external_symlinks = false
+    expect(updateStorageRequest(edit, flagged).follow_external_symlinks).toBe(false)
   })
 })
 

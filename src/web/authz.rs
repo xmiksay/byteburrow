@@ -174,7 +174,8 @@ pub async fn require_storage_path_write_access(
 /// Authorize `path` for reading (or writing, `require_write`) and say how
 /// the caller reaches it. Access that comes only from a share is confined
 /// like a share token's (ADR 0016): the path must *resolve* inside the share
-/// root, so a symlink in the share does not widen it.
+/// root, so a symlink in the share does not widen it — in a storage following
+/// external symlinks the storage path alone decides (ADR 0023).
 pub async fn storage_path_access(
     auth: &Auth,
     storage: &crate::entity::storage::Model,
