@@ -180,7 +180,7 @@ pub enum WorkerMessage {
         #[serde(default, skip_serializing_if = "is_zero")]
         waits: u32,
         /// Per op, the content types it renders (#124):
-        /// `{"thumbnails": ["image/jpeg", "image/svg+xml", "audio/*", …]}`
+        /// `{"thumbnails": ["image/jpeg", "audio/*", …]}`
         /// ([`is_type_pattern`]). Core queues `thumbnails` only for the
         /// types its workers announced and assigns a task only to a worker
         /// announcing the content's type.

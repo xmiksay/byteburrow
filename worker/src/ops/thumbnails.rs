@@ -3,8 +3,7 @@
 //! [`THUMBNAIL_SIZES`] rendition as lossy WebP: the long edge at most the
 //! size's, aspect kept, never upscaled. Runs on the op's blocking thread.
 //! For audio content (#99) the picture rendered is its embedded cover art;
-//! an audio file without one completes with no thumbnails. An SVG (#124,
-//! `svg`) is rasterised, sandboxed, at the largest size first.
+//! an audio file without one completes with no thumbnails.
 //!
 //! The op announces what it renders ([`RENDERED_TYPES`]) in the hello; core
 //! queues and assigns `thumbnails` only for announced types.
@@ -25,22 +24,16 @@ use crate::api::{
     has_cover_art, is_webp,
 };
 
-mod svg;
-
-/// The largest thumbnail's long edge: an SVG is drawn at this size (const:
-/// evaluated at compile time).
-const LARGEST_EDGE: u32 = THUMBNAIL_SIZES[THUMBNAIL_SIZES.len() - 1].1;
-
 /// The content types the op renders, announced in the hello: the raster
-/// formats it decodes, SVG, and audio (its cover art).
-pub const RENDERED_TYPES: [&str; 8] = [
+/// formats it decodes and audio (its cover art). SVG is not rendered
+/// (#155): it shows its type icon.
+pub const RENDERED_TYPES: [&str; 7] = [
     RASTER_TYPES[0],
     RASTER_TYPES[1],
     RASTER_TYPES[2],
     RASTER_TYPES[3],
     RASTER_TYPES[4],
     RASTER_TYPES[5],
-    svg::SVG_TYPE,
     "audio/*",
 ];
 
@@ -84,29 +77,16 @@ impl Op for Thumbnails {
                 _ => Output::Json(TaskResult::Thumbnails { none: true }),
             });
         }
-        let is_svg = task.content_type == svg::SVG_TYPE;
-        let max = if is_svg {
-            svg::MAX_SVG_BYTES
-        } else {
-            MAX_FULL_BYTES
-        };
-        if task.size > max {
+        if task.size > MAX_FULL_BYTES {
             return Err(OpError::permanent(format!(
                 "the image ({} bytes) is over the worker's {} MiB read limit",
                 task.size,
-                max / (1024 * 1024)
+                MAX_FULL_BYTES / (1024 * 1024)
             )));
         }
-        let data = core.content(task.task_id, None, max)?;
+        let data = core.content(task.task_id, None, MAX_FULL_BYTES)?;
         let _span = tracing::info_span!("thumbnails", task_id = %task.task_id).entered();
-        let parts = if is_svg {
-            svg::rasterize(data, LARGEST_EDGE)?
-                .map(|image| renditions(image, &self.0))
-                .transpose()?
-        } else {
-            render(&data, &self.0)?
-        };
-        Ok(match parts {
+        Ok(match render(&data, &self.0)? {
             Some(parts) => Output::Thumbnails(parts),
             None => Output::Json(TaskResult::Thumbnails { none: true }),
         })
@@ -122,17 +102,9 @@ pub(crate) fn render(
     data: &[u8],
     settings: &ThumbnailSettings,
 ) -> Result<Option<Renditions>, OpError> {
-    let Some(image) = decode(data, settings.max_pixels)? else {
+    let Some(mut image) = decode(data, settings.max_pixels)? else {
         return Ok(None);
     };
-    renditions(image, settings).map(Some)
-}
-
-/// Every rendition of `image`, largest first.
-fn renditions(
-    mut image: DynamicImage,
-    settings: &ThumbnailSettings,
-) -> Result<Renditions, OpError> {
     let mut out = Vec::with_capacity(THUMBNAIL_SIZES.len());
     // Each size from the previous, larger one: the big downscale runs once.
     for (name, edge) in THUMBNAIL_SIZES.iter().rev() {
@@ -148,7 +120,7 @@ fn renditions(
         }
         out.push((*name, webp));
     }
-    Ok(out)
+    Ok(Some(out))
 }
 
 /// Decode `data` oriented upright, refusing images over `max_pixels`

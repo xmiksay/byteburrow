@@ -7,8 +7,8 @@ Core decides what to process and stores every result.
 
 It runs five ops: `metadata` (EXIF: GPS, capture date, camera info),
 `thumbnails` (#119: WebP renditions of JPEG, PNG, WebP, GIF, TIFF and BMP
-images, of SVG drawings — #124, see [SVG](#svg) — and of the embedded cover
-art of audio files — #99), `faces` (#120:
+images and of the embedded cover art of audio files — #99; SVG is not
+rendered, see [SVG](#svg)), `faces` (#120:
 YuNet detection + SFace embeddings on
 [tract](https://github.com/sonos/tract), pure Rust on the CPU — see
 [Faces](#faces)), `analyze` (#121: dominant colours and, with an LLM
@@ -96,8 +96,9 @@ together** — a worker of an older release cannot connect to a newer core.
     per op, the content types it renders, an exact `type/subtype` or a
     whole `type/*`, lower case, at most 64: `{"thumbnails": ["image/jpeg",
     "image/png", "image/webp", "image/gif", "image/tiff", "image/bmp",
-    "image/svg+xml", "audio/*"]}`; core stores it per worker, queues
-    `thumbnails` for the union of every worker's types and assigns a task
+    "audio/*"]}`; core stores it per worker, queues `thumbnails` for the
+    union of the types of the workers seen within the last 7 days (a
+    newly announced type is backfilled) and assigns a task
     only to a worker announcing the content's type; offering `thumbnails`
     without types, the worker is not given the kind), `heartbeat {task_id}` (extends the
     lease; sent every `heartbeat_secs` for each running task), `waiting
@@ -174,9 +175,6 @@ src/
   ops/thumbnails.rs  the `thumbnails` op: decode (pixel limit), EXIF orientation,
               resize (long edge 128/384/1280, never upscaled), lossy WebP;
               the types it announces (`RENDERED_TYPES`)
-  ops/thumbnails/svg.rs  SVG rasterising (resvg, sandboxed, limits;
-                         svg/expansion.rs <use> expansion,
-                         svg/memory.rs pixmap memory bound)
   ops/analyze.rs     the `analyze` op: colours on the CPU, the LLM call as its
               wait step; ops/analyze/colors.rs: palette naming (CIELAB ΔE)
   llm.rs      the chat-completions client and the keyword-list parser
@@ -201,37 +199,17 @@ uses rustls with the aws-lc-rs provider only.
 
 ## SVG
 
-`image/svg+xml` content (#124; core types a file as SVG by its markup — the
-first element is `<svg` —, never by its name alone) is rasterised by
-[resvg](https://github.com/linebender/resvg) (pure Rust, no system
-libraries) at the `large` size — the drawing's long edge becomes 1280 px
-whatever size it declares — and the smaller sizes are downscaled from it.
-It is sandboxed:
+SVG is **not rendered** (#155): core detects `image/svg+xml` by its markup
+and shows the type icon, and the worker does not announce the type. An
+in-process rasteriser (resvg) was tried in #124 and dropped — review kept
+finding CPU and memory denials of service in untrusted markup, and a render
+thread cannot be killed; when revisited it would run in a child process
+with rlimits and a kill on timeout.
 
-- nothing outside the file is read: `<image>` and `<feImage>` references
-  (files, URLs, `data:` URLs) draw nothing, external XML entities are not
-  resolved, nothing is fetched;
-- **text is not drawn**: no fonts are bundled or loaded;
-- limits: 8 MiB of markup, 100 000 XML nodes, nesting 64 deep, 100 000
-  nodes once `<use>` references are expanded and once patterns, clip
-  paths, masks and filters are counted per use, 32 units of filter work
-  counted per use (a primitive is one unit, a convolution one per 9
-  kernel entries, turbulence one per 8 octaves), 128 MiB of pixmaps
-  alive at once (the canvas, a layer per group with opacity, clip, mask,
-  filter or blend mode, clip and mask pixmaps, pattern tiles and the
-  filter buffers, summed along each nesting chain and checked before
-  anything is drawn — nested filters around a huge shape, a filter under a
-  steep skew or a huge pattern tile are refused, not OOM-killed), 15 s of
-  render time (on
-  a thread of its own; the
-  deadline is checked before every node drawn — `<g>` layers are walked
-  into, only a group with opacity, clip, mask, filter or blend mode is
-  drawn in one piece —, and the op waits for that thread to end, so a
-  render over budget keeps its capacity slot until it stops instead of
-  running on in the background). A file over a limit fails permanently,
-  by design, like a raster image over the pixel limit (`task.last_error`
-  says which; clients show the type icon as for no thumbnails); markup that does not parse is "no
-  thumbnails".
+Content over any renderer limit (an image over the pixel limit, an image
+over the read limit) fails permanently **by design** — `task.last_error`
+says which limit, clients show the type icon as for no thumbnails;
+content that does not decode is "no thumbnails".
 
 ## Audio and video
 
