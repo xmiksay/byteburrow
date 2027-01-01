@@ -123,6 +123,38 @@ fn magic_bytes_decide_the_family_and_the_name_only_refines_it() {
 }
 
 #[test]
+fn svg_and_stl_are_told_by_their_content_on_write() {
+    runtime().block_on(async {
+        let db = test_db().await;
+        let owner = make_user(db, "ctsvg", "pw").await;
+        let (stor, root) = make_storage(db, &owner).await;
+        let storage = Storage::new(stor);
+        let svg = format!(
+            "<?xml version=\"1.0\"?>\n<svg xmlns=\"http://www.w3.org/2000/svg\"><!-- {} --></svg>",
+            uniq()
+        );
+        // A binary STL: 80-byte header, 2 triangles of 50 bytes.
+        let mut stl = uniq().into_bytes();
+        stl.resize(80, 0);
+        stl.extend_from_slice(&2u32.to_le_bytes());
+        stl.resize(84 + 2 * 50, 7);
+        let ascii = format!("solid {}\n facet normal 0 0 1\n", uniq());
+        for (path, bytes, want) in [
+            ("drawing.svg", svg.clone().into_bytes(), "image/svg+xml"),
+            ("drawing.xml", svg.into_bytes(), "image/svg+xml"),
+            ("part.stl", stl.clone(), "model/stl"),
+            ("part.bin", stl, "application/octet-stream"),
+            ("mesh.txt", ascii.into_bytes(), "model/stl"),
+            ("fake.svg", uniq().into_bytes(), "application/octet-stream"),
+            ("fake.stl", uniq().into_bytes(), "application/octet-stream"),
+        ] {
+            assert_eq!(put(db, &storage, path, &bytes).await.0, want, "{path}");
+        }
+        std::fs::remove_dir_all(root).ok();
+    });
+}
+
+#[test]
 fn an_uploaded_misnamed_jpeg_is_served_and_listed_as_one() {
     runtime().block_on(async {
         let db = test_db().await;
@@ -268,22 +300,22 @@ fn an_undecodable_image_completes_with_no_thumbnails() {
         ];
         let uri = format!("/api/worker/tasks/{}/result", task.id);
         let post = |body: &'static str| call(db, "POST", &uri, &headers, body.into());
-        let (status, _, _) = post(r#"{"v":2,"kind":"thumbnails","none":false}"#).await;
+        let (status, _, _) = post(r#"{"v":3,"kind":"thumbnails","none":false}"#).await;
         assert_eq!(
             status,
             StatusCode::BAD_REQUEST,
             "renditions go as multipart"
         );
-        let (status, _, _) = post(r#"{"v":2,"kind":"metadata"}"#).await;
+        let (status, _, _) = post(r#"{"v":3,"kind":"metadata"}"#).await;
         assert_eq!(status, StatusCode::BAD_REQUEST, "not a metadata task");
-        let (status, _, body) = post(r#"{"v":2,"kind":"thumbnails","none":true}"#).await;
+        let (status, _, body) = post(r#"{"v":3,"kind":"thumbnails","none":true}"#).await;
         assert_eq!(status, StatusCode::OK, "{body}");
 
         let done = thumbnails_task(db, &hash).await.expect("task");
         assert_eq!(done.status, "done");
         let presence = thumbnail::Entity::find_by_id(hash.clone()).one(db).await;
         assert!(presence.expect("query").is_none(), "no thumbnail row");
-        let (status, _, _) = post(r#"{"v":2,"kind":"thumbnails","none":true}"#).await;
+        let (status, _, _) = post(r#"{"v":3,"kind":"thumbnails","none":true}"#).await;
         assert_eq!(status, StatusCode::NOT_FOUND, "a finished task");
         std::fs::remove_dir_all(root).ok();
     });

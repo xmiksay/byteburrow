@@ -24,12 +24,23 @@ pub async fn claim<C: ConnectionTrait>(
     ids: Option<&[Uuid]>,
     max: u64,
 ) -> Result<Vec<task::Model>, DbErr> {
-    claim_as(db, kinds, ids, max, None, &[]).await
+    claim_as(db, kinds, ids, max, None, &[], None).await
+}
+
+/// Which `thumbnails` tasks a worker claims (#124), as `LIKE` patterns: one
+/// whose content has a type it announced (`mine`), or one whose content no
+/// announced type covers any more (`effective`: a rename re-typed it, its
+/// renderer was revoked or lapsed) — the assignment then drops it
+/// ([`discard`]) instead of leaving it to nobody.
+pub(super) struct ThumbnailFilter {
+    pub(super) mine: Vec<String>,
+    pub(super) effective: Vec<String>,
 }
 
 /// [`claim`] for `worker` (`task.worker_id`; `None` = core's runner). A
 /// `faces` task is claimed only when its model (params key) is among
-/// `face_models` — the ones the worker announced.
+/// `face_models` — the ones the worker announced —, a `thumbnails` task
+/// only as `thumbnails` allows.
 pub(super) async fn claim_as<C: ConnectionTrait>(
     db: &C,
     kinds: &[&str],
@@ -37,7 +48,12 @@ pub(super) async fn claim_as<C: ConnectionTrait>(
     max: u64,
     worker: Option<Uuid>,
     face_models: &[String],
+    thumbnails: Option<ThumbnailFilter>,
 ) -> Result<Vec<task::Model>, DbErr> {
+    let (mine, effective) = match thumbnails {
+        Some(f) => (Some(f.mine), Some(f.effective)),
+        None => (None, None),
+    };
     let ids = || Value::from(ids.map(<[Uuid]>::to_vec));
     db.execute_raw(Statement::from_sql_and_values(
         DbBackend::Postgres,
@@ -57,6 +73,11 @@ pub(super) async fn claim_as<C: ConnectionTrait>(
          FROM (SELECT id FROM task \
                WHERE kind = ANY($1) AND ($4::uuid[] IS NULL OR id = ANY($4)) \
                  AND (kind <> $6 OR params_key = ANY($7)) \
+                 AND (kind <> $8 OR $9::text[] IS NULL \
+                      OR EXISTS (SELECT 1 FROM entry e \
+                          WHERE e.hash = task.hash AND e.content_type LIKE ANY($9)) \
+                      OR NOT EXISTS (SELECT 1 FROM entry e \
+                          WHERE e.hash = task.hash AND e.content_type LIKE ANY($10))) \
                  AND ((status = 'pending' AND next_attempt_at <= now()) \
                       OR (status = 'leased' AND lease_until < now())) \
                ORDER BY next_attempt_at, id \
@@ -72,6 +93,9 @@ pub(super) async fn claim_as<C: ConnectionTrait>(
             worker.into(),
             super::KIND_FACES.into(),
             Value::from(face_models.to_vec()),
+            super::KIND_THUMBNAILS.into(),
+            Value::from(mine),
+            Value::from(effective),
         ],
     ))
     .all(db)
@@ -102,6 +126,30 @@ pub async fn complete<C: ConnectionTrait>(db: &C, task: &task::Model) -> Result<
         ))
         .await?;
     Ok(res.rows_affected() > 0)
+}
+
+/// Drop a claimed task instead of completing it — a `thumbnails` task of
+/// content no worker renders (#124): with no row, the thumbnail backfill
+/// queues it again once a type covers the content. A task re-armed while
+/// claimed (see [`complete`]) is completed instead, so it runs again.
+/// `false` when the lease was lost.
+pub async fn discard<C: ConnectionTrait>(db: &C, task: &task::Model) -> Result<bool, DbErr> {
+    let res = db
+        .execute_raw(Statement::from_sql_and_values(
+            DbBackend::Postgres,
+            "DELETE FROM task WHERE id = $1 AND status = 'leased' AND lease_until = $2 \
+               AND attempts = $3 AND attempts > 0",
+            [
+                task.id.into(),
+                task.lease_until.into(),
+                task.attempts.into(),
+            ],
+        ))
+        .await?;
+    match res.rows_affected() {
+        0 => complete(db, task).await,
+        _ => Ok(true),
+    }
 }
 
 /// Record a failed attempt: back to `pending` after [`backoff_secs`] when

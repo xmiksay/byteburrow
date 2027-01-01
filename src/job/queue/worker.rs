@@ -12,15 +12,33 @@ use super::{MAX_ATTEMPTS, lease};
 use crate::entity::task;
 
 /// Claim up to `max` due tasks of `kinds` for `worker_id` — `faces` tasks
-/// only of the `face_models` (keys) it serves.
+/// only of the `face_models` (keys) it serves, `thumbnails` tasks only of
+/// content whose type its `thumbnail_types` (announced patterns) cover — or
+/// that no worker's announced type covers any more, to drop it. The
+/// effective set is read only when `kinds` has `thumbnails`.
 pub async fn claim_for_worker<C: ConnectionTrait>(
     db: &C,
     kinds: &[&str],
     worker_id: Uuid,
     max: u64,
     face_models: &[String],
+    thumbnail_types: &[String],
 ) -> Result<Vec<task::Model>, DbErr> {
-    lease::claim_as(db, kinds, None, max, Some(worker_id), face_models).await
+    let like = |types: &[String]| {
+        types
+            .iter()
+            .map(|t| crate::job::thumbnail_types::like_pattern(t))
+            .collect()
+    };
+    let filter = match kinds.contains(&super::KIND_THUMBNAILS) {
+        true => Some(lease::ThumbnailFilter {
+            mine: like(thumbnail_types),
+            effective: like(&crate::job::thumbnail_types::effective(db).await?),
+        }),
+        false => None,
+    };
+    let worker = Some(worker_id);
+    lease::claim_as(db, kinds, None, max, worker, face_models, filter).await
 }
 
 /// The task `task_id` if `worker_id` holds its unexpired lease.

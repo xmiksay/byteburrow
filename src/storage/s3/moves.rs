@@ -127,7 +127,7 @@ impl Storage {
                     _ => {
                         let size = u64::try_from(src.size).unwrap_or(0);
                         let head = self.s3_head(&src.path, size, SNIFF_LEN).await?;
-                        detect(&dst, &head).to_string()
+                        detect(&dst, &head, size).to_string()
                     }
                 }),
                 _ => None,

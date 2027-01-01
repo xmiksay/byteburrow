@@ -31,9 +31,18 @@ fn bmp() -> Vec<u8> {
     out
 }
 
+/// A whole file's size: the header is all of it.
+fn len(header: &[u8]) -> u64 {
+    header.len() as u64
+}
+
 fn check(cases: &[(&str, &[u8], &str)]) {
     for (name, header, want) in cases {
-        assert_eq!(detect(name, header), *want, "{name} {header:02x?}");
+        assert_eq!(
+            detect(name, header, len(header)),
+            *want,
+            "{name} {header:02x?}"
+        );
     }
 }
 
@@ -350,10 +359,16 @@ fn a_name_never_claims_a_format_its_magic_bytes_are_missing_from() {
         "f.xz",
         "f.7z",
         "f.wasm",
+        "f.svg",
+        "f.stl",
     ];
     for name in names {
         for header in [&b"plain text"[..], b""] {
-            assert_eq!(detect(name, header), OCTET_STREAM, "{name} {header:02x?}");
+            assert_eq!(
+                detect(name, header, len(header)),
+                OCTET_STREAM,
+                "{name} {header:02x?}"
+            );
         }
     }
 }
@@ -399,6 +414,6 @@ fn an_unread_file_is_shown_with_its_name_hint() {
 #[test]
 fn a_name_hint_is_never_a_detection() {
     // `detect` with no bytes is what a write stores for the same names.
-    assert_eq!(detect("foto.jpg", b""), OCTET_STREAM);
-    assert_eq!(detect("clip.mp4", b"text"), OCTET_STREAM);
+    assert_eq!(detect("foto.jpg", b"", 0), OCTET_STREAM);
+    assert_eq!(detect("clip.mp4", b"text", 4), OCTET_STREAM);
 }

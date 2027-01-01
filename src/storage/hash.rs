@@ -34,7 +34,7 @@ impl Storage {
             .read_file_prefix(&row.path, super::SNIFF_LEN)
             .await?;
         let after = storage.stat_entry(&row.path).await?;
-        let content_type = super::detect(&row.path, &header);
+        let content_type = super::detect(&row.path, &header, after.size);
         if before != after {
             return Err(io::Error::other("file changed while hashing").into());
         }

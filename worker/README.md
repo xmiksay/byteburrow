@@ -7,7 +7,8 @@ Core decides what to process and stores every result.
 
 It runs five ops: `metadata` (EXIF: GPS, capture date, camera info),
 `thumbnails` (#119: WebP renditions of JPEG, PNG, WebP, GIF, TIFF and BMP
-images, and of the embedded cover art of audio files — #99), `faces` (#120:
+images and of the embedded cover art of audio files — #99; SVG is not
+rendered, see [SVG](#svg)), `faces` (#120:
 YuNet detection + SFace embeddings on
 [tract](https://github.com/sonos/tract), pure Rust on the CPU — see
 [Faces](#faces)), `analyze` (#121: dominant colours and, with an LLM
@@ -15,7 +16,11 @@ configured, keywords — see [Colours and keywords](#colours-and-keywords))
 and `audio_meta` (#99: audio tags and a video container probe — see
 [Audio and video](#audio-and-video)).
 Core never renders thumbnails itself: without a worker they stay queued and
-the clients show type icons.
+the clients show type icons. The worker tells core which content types its
+`thumbnails` op renders (the hello's `content_types`); core queues and
+assigns thumbnails only for those, and backfills the content of the
+announced types — when a type is newly announced, 10 minutes later and at
+every core start.
 
 ## Running it
 
@@ -79,18 +84,24 @@ option yet. On a trusted LAN or a WireGuard tunnel use `http://`/`ws://`. Loggin
 ## Protocol
 
 The contract lives in [`src/api.rs`](src/api.rs) and is compiled by both
-core and the worker. Its version is `v` in every message, currently **2**
-(#99: a `thumbnails` task may now be an audio file's cover art, which a
-worker built before #99 would try to decode as an image and report as
-having none). Core refuses any other version, so **upgrade core and the
-workers together** — a worker of an older release cannot connect to a
-newer core.
+core and the worker. Its version is `v` in every message, currently **3**
+(#124: the hello announces the content types the `thumbnails` op renders).
+Core refuses any other version, so **upgrade core and the workers
+together** — a worker of an older release cannot connect to a newer core.
 
 - **Control — WebSocket** `GET /api/worker/ws` with `Authorization: Bearer
-  <token>`. JSON text frames, each `{"v": 2, "type": …}`:
+  <token>`. JSON text frames, each `{"v": 3, "type": …}`:
   - worker → core: `hello {ops, capacity, worker_version, models?,
-    waits?}` (first message; `waits` — how many tasks may wait on the LLM
-    outside `capacity`, 0 when omitted), `heartbeat {task_id}` (extends the
+    waits?, content_types?}` (first message; `waits` — how many tasks may
+    wait on the LLM outside `capacity`, 0 when omitted; `content_types` —
+    per op, the content types it renders, an exact `type/subtype` or a
+    whole `type/*`, lower case, at most 64: `{"thumbnails": ["image/jpeg",
+    "image/png", "image/webp", "image/gif", "image/tiff", "image/bmp",
+    "audio/*"]}`; core stores it per worker, queues `thumbnails` for the
+    union of the types of the workers seen within the last 7 days (a
+    newly announced type is backfilled) and assigns a task
+    only to a worker announcing the content's type; offering `thumbnails`
+    without types, the worker is not given the kind), `heartbeat {task_id}` (extends the
     lease; sent every `heartbeat_secs` for each running task), `waiting
     {task_id}` (the task's CPU work is done, it waits on the LLM), `fail
     {task_id, error, retryable}`;
@@ -111,13 +122,13 @@ newer core.
     no EXIF in its head fails permanently, where core's own fallback would
     read it whole);
   - `POST /api/worker/tasks/{id}/result` — for `metadata`
-    `application/json` `{"v": 2, "kind": "metadata", "latitude",
+    `application/json` `{"v": 3, "kind": "metadata", "latitude",
     "longitude", "date_unix", "custom": {"exif": {…}}}`; for `thumbnails`
     one `multipart/form-data` body with an `image/webp` part per size, named
     `mini`, `small` and `large` (`api::thumbnail_multipart`). Core requires
     all three, each at most 2 MiB and starting with the WebP signature, and
     writes nothing otherwise (400/413).
-  For `faces`: `application/json` `{"v": 2, "kind": "faces", "faces":
+  For `faces`: `application/json` `{"v": 3, "kind": "faces", "faces":
   [{"bbox": {"x","y","w","h"}, "landmarks": [[x,y]×5], "score",
   "embedding": [f32; dim]}], "detector": {"id","version"}, "model":
   {"id","version","dim"}}` — box and landmarks normalised (0..1) to the
@@ -163,7 +174,8 @@ src/
   http.rs     data requests (content, result)
   ops.rs      `Op` trait, `Output` (JSON or thumbnails), `all()` and the `metadata` op
   ops/thumbnails.rs  the `thumbnails` op: decode (pixel limit), EXIF orientation,
-              resize (long edge 128/384/1280, never upscaled), lossy WebP
+              resize (long edge 128/384/1280, never upscaled), lossy WebP;
+              the types it announces (`RENDERED_TYPES`)
   ops/analyze.rs     the `analyze` op: colours on the CPU, the LLM call as its
               wait step; ops/analyze/colors.rs: palette naming (CIELAB ΔE)
   llm.rs      the chat-completions client and the keyword-list parser
@@ -186,6 +198,20 @@ router. libwebp is compiled from the sources bundled with `libwebp-sys` and
 linked statically — no system library, also in the musl release build. TLS (`wss://`, `https://`)
 uses rustls with the aws-lc-rs provider only.
 
+## SVG
+
+SVG is **not rendered** (#155): core detects `image/svg+xml` by its markup
+and shows the type icon, and the worker does not announce the type. An
+in-process rasteriser (resvg) was tried in #124 and dropped — review kept
+finding CPU and memory denials of service in untrusted markup, and a render
+thread cannot be killed; when revisited it would run in a child process
+with rlimits and a kill on timeout.
+
+Content over any renderer limit (an image over the pixel limit, an image
+over the read limit) fails permanently **by design** — `task.last_error`
+says which limit, clients show the type icon as for no thumbnails;
+content that does not decode is "no thumbnails".
+
 ## Audio and video
 
 The `audio_meta` op (#99, [ADR 0010](../docs/adr/0010-stateless-processing-worker.md);
@@ -204,7 +230,7 @@ video content:
   (AVI, MPEG-TS, …) give no data and the task is done.
 - The file is read through ranged content requests (256 KiB blocks, at most
   128 MiB per task), so a large video costs a few requests.
-- Result: `{"v": 2, "kind": "audio_meta", "audio": {…}}` or `"video":
+- Result: `{"v": 3, "kind": "audio_meta", "audio": {…}}` or `"video":
   {"container", "duration_ms", "width", "height", "recorded_at"}`, or
   neither. Core validates it and stores it in its `audio`/`video` tables.
 - Cover art: a `thumbnails` task of audio content renders the embedded

@@ -19,9 +19,7 @@ use anyhow::{Context, bail};
 use axum::extract::State;
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
 use axum::response::Response;
-use byteburrow_worker::api::{
-    CoreMessage, Envelope, PROTOCOL_VERSION, WorkerMessage, announced_face_models,
-};
+use byteburrow_worker::api::{CoreMessage, Envelope, PROTOCOL_VERSION, WorkerMessage};
 use futures_util::FutureExt;
 use sea_orm::DatabaseConnection;
 use tracing::{info, warn};
@@ -30,10 +28,11 @@ use uuid::Uuid;
 use super::assign::{Prepared, prepare};
 use super::hub::Registration;
 use super::{PeerIp, WorkerAuth};
-use crate::auth::worker::{announce, touch};
+use crate::auth::worker::touch;
 use crate::entity::worker;
-use crate::job::queue;
+use crate::job::{queue, thumbnail_types};
 use crate::web::AppState;
+use hello::{Offer, accept_hello};
 use room::room;
 
 /// How long a new connection has to say hello.
@@ -71,60 +70,6 @@ pub(super) async fn ws_handler(
     })
 }
 
-/// What a worker's hello offers, as core uses it.
-struct Offer {
-    /// The kinds both core hands to workers and this worker runs (`faces`
-    /// only with at least one known model).
-    kinds: Vec<&'static str>,
-    capacity: u32,
-    version: String,
-    /// Keys of the known face models it serves.
-    face_models: Vec<String>,
-    /// Its tasks that may wait outside `capacity` (0 unless it runs
-    /// `analyze`).
-    waits: u32,
-}
-
-fn accept_hello(msg: WorkerMessage) -> anyhow::Result<Offer> {
-    let WorkerMessage::Hello {
-        ops,
-        capacity,
-        worker_version,
-        models,
-        waits,
-    } = msg
-    else {
-        bail!("the first message must be a hello");
-    };
-    if !(1..=MAX_CAPACITY).contains(&capacity) {
-        bail!("capacity must be 1–{MAX_CAPACITY}");
-    }
-    if waits > MAX_CAPACITY {
-        bail!("waits must be at most {MAX_CAPACITY}");
-    }
-    let face_models: Vec<String> = announced_face_models(models.as_ref())
-        .iter()
-        .map(|m| m.key())
-        .collect();
-    let kinds = queue::WORKER_KINDS
-        .into_iter()
-        .filter(|kind| ops.iter().any(|op| op == kind))
-        .filter(|kind| *kind != queue::KIND_FACES || !face_models.is_empty())
-        .collect::<Vec<_>>();
-    let waits = if kinds.contains(&queue::KIND_ANALYZE) {
-        waits
-    } else {
-        0
-    };
-    Ok(Offer {
-        kinds,
-        capacity,
-        version: worker_version,
-        face_models,
-        waits,
-    })
-}
-
 async fn session(
     mut socket: WebSocket,
     state: Arc<AppState>,
@@ -141,6 +86,7 @@ async fn session(
         version,
         face_models,
         waits,
+        thumbnail_types,
     } = accept_hello(hello)?;
     let Some(registration) = state.workers.register(worker.id).await else {
         // An even newer connection of this worker arrived meanwhile.
@@ -157,7 +103,7 @@ async fn session(
     // Leases left by an earlier session (a core restart, a dropped
     // connection whose cleanup did not run) belong to no live connection.
     queue::release_worker(db, worker.id).await?;
-    announce(db, worker.id, &kinds).await?;
+    let new_types = thumbnail_types::announce(db, worker.id, &kinds, &thumbnail_types).await?;
     send(
         &mut socket,
         CoreMessage::Welcome {
@@ -166,7 +112,7 @@ async fn session(
     )
     .await?;
     info!(worker = %worker.name, %peer, %version, capacity, waits, ?kinds, ?face_models,
-          "Worker connected");
+          ?thumbnail_types, ?new_types, "Worker connected");
 
     let session = Session {
         db,
@@ -175,6 +121,7 @@ async fn session(
         capacity,
         face_models,
         waits,
+        thumbnail_types,
         waiting: Mutex::default(),
     };
     // Catch a panic so the leases below are released on every exit path,
@@ -201,6 +148,7 @@ struct Session<'a> {
     capacity: u32,
     face_models: Vec<String>,
     waits: u32,
+    thumbnail_types: Vec<String>,
     /// Tasks the worker reported `waiting`; pruned to its leases by `fill`.
     waiting: Mutex<HashSet<Uuid>>,
 }
@@ -297,7 +245,8 @@ impl Session<'_> {
         kinds: &[&str],
         max: u64,
     ) -> anyhow::Result<Vec<crate::entity::task::Model>> {
-        Ok(queue::claim_for_worker(self.db, kinds, self.worker.id, max, &self.face_models).await?)
+        let (id, faces, types) = (self.worker.id, &self.face_models, &self.thumbnail_types);
+        Ok(queue::claim_for_worker(self.db, kinds, id, max, faces, types).await?)
     }
 
     /// Claim and assign tasks until the worker's capacity is used or the
@@ -337,12 +286,15 @@ impl Session<'_> {
                 return Ok(());
             }
             for task in tasks {
-                match prepare(self.db, &task).await {
+                match prepare(self.db, &task, &self.thumbnail_types).await {
                     Prepared::Assign(assignment) => {
                         send(socket, CoreMessage::Assign(assignment)).await?;
                     }
                     Prepared::Done => {
                         queue::complete(self.db, &task).await?;
+                    }
+                    Prepared::Unrendered => {
+                        queue::discard(self.db, &task).await?;
                     }
                     Prepared::Failed { error, retryable } => {
                         queue::fail(self.db, &task, &error, retryable).await?;
@@ -390,6 +342,7 @@ async fn send_frame(socket: &mut WebSocket, frame: Message) -> anyhow::Result<()
         .context("sending to the worker")
 }
 
+mod hello;
 mod room;
 #[cfg(test)]
 mod tests;

@@ -322,7 +322,7 @@ fn core_runs_audio_meta_only_while_no_worker_serving_it_is_alive() {
         };
         let serves = [queue::KIND_AUDIO_META];
         assert!(
-            byteburrow::auth::worker::announce(db, alive.id, &serves)
+            byteburrow::auth::worker::announce(db, alive.id, &serves, &[])
                 .await
                 .expect("announce")
         );
@@ -332,7 +332,7 @@ fn core_runs_audio_meta_only_while_no_worker_serving_it_is_alive() {
         assert_eq!(status(db, id).await, "pending");
 
         assert!(
-            byteburrow::auth::worker::announce(db, alive.id, &[])
+            byteburrow::auth::worker::announce(db, alive.id, &[], &[])
                 .await
                 .expect("announce")
         );

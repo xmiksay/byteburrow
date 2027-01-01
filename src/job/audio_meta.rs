@@ -11,7 +11,7 @@ use std::io;
 use std::ops::Range;
 
 use anyhow::Context;
-use byteburrow_worker::api::{AudioMetaResult, PLAYLIST_TYPES, is_media};
+use byteburrow_worker::api::{AudioMetaResult, PLAYLIST_TYPES, is_media, is_playlist};
 use byteburrow_worker::media::{self, RangeReader};
 use futures_util::TryStreamExt;
 use sea_orm::sea_query::OnConflict;
@@ -27,19 +27,36 @@ use crate::storage::Storage;
 /// these, playlists excepted).
 const MEDIA_PATTERNS: [&str; 2] = ["audio/%", "video/%"];
 
-/// The content types the backfill queues cover-art `thumbnails` for
-/// (`has_cover_art`): audio stored before #99 never got that task.
-const COVER_PATTERNS: [&str; 1] = ["audio/%"];
-
 /// Queue `audio_meta` for every referenced audio or video hash that has
-/// none, and `thumbnails` for every audio hash that has none; returns how
-/// many hashes were visited.
+/// none, and `thumbnails` (cover art) for every audio hash of a type the
+/// workers announced (`thumbnail_types`) that has none — audio stored before
+/// #99 never got either; returns how many hashes were visited.
 pub async fn backfill(db: &DatabaseConnection) -> anyhow::Result<usize> {
     use super::backfill::enqueue_missing;
     let meta = enqueue_missing(db, queue::KIND_AUDIO_META, &MEDIA_PATTERNS, &PLAYLIST_TYPES);
     let meta = meta.await?;
-    let covers = enqueue_missing(db, queue::KIND_THUMBNAILS, &COVER_PATTERNS, &PLAYLIST_TYPES);
+    let covers = cover_art_patterns(&super::thumbnail_types::effective(db).await?);
+    if covers.is_empty() {
+        return Ok(meta);
+    }
+    let covers: Vec<&str> = covers.iter().map(String::as_str).collect();
+    let covers = enqueue_missing(db, queue::KIND_THUMBNAILS, &covers, &PLAYLIST_TYPES);
     Ok(meta + covers.await?)
+}
+
+/// The SQL `LIKE` patterns of the audio types whose cover art the
+/// `thumbnails` patterns `effective` cover: the family wildcard `audio/*`
+/// (`audio/%`, playlists excluded by the caller) or an exact audio type —
+/// never a playlist type. Every other pattern is no audio.
+fn cover_art_patterns(effective: &[String]) -> Vec<String> {
+    effective
+        .iter()
+        .filter(|p| match p.strip_prefix("audio/") {
+            Some(sub) => sub == "*" || !is_playlist(p),
+            None => false,
+        })
+        .map(|p| super::thumbnail_types::like_pattern(p))
+        .collect()
 }
 
 /// Core's own run (no worker alive): the content `hash` is located, probed
@@ -47,7 +64,7 @@ pub async fn backfill(db: &DatabaseConnection) -> anyhow::Result<usize> {
 /// reads under one budget — and stored. Unreferenced content and other types are a no-op;
 /// with no matching entry the task fails transiently.
 pub(super) async fn run(db: &DatabaseConnection, hash: &[u8]) -> anyhow::Result<()> {
-    let (storage, path, size, content_type) = match locate(db, hash, is_media).await? {
+    let (storage, path, size, content_type) = match locate(db, hash, &is_media).await? {
         Source::Gone => return Ok(()),
         Source::Stale => return Err(stale(hash)),
         Source::File {

@@ -3,13 +3,15 @@
 //! and the worker both compile this module, so the two sides cannot drift.
 //!
 //! - Control: `GET /api/worker/ws` (WebSocket, `Authorization: Bearer
-//!   <worker token>`). Every message is a JSON text frame `{"v": 2, "type":
+//!   <worker token>`). Every message is a JSON text frame `{"v": 3, "type":
 //!   …, …}` ([`Envelope`]). The worker opens with [`WorkerMessage::Hello`];
 //!   core answers [`CoreMessage::Welcome`] and then pushes
 //!   [`CoreMessage::Assign`] — never more tasks than the declared capacity.
 //! - Data: `GET /api/worker/tasks/{id}/content` (the file, `Range` honoured)
 //!   and `POST /api/worker/tasks/{id}/result` ([`Envelope`]`<`[`TaskResult`]`>`),
 //!   valid only for a task leased to the calling worker.
+
+use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
@@ -24,7 +26,7 @@ pub use audio_meta::*;
 pub use faces::*;
 
 /// The protocol version every message carries in `v`.
-pub const PROTOCOL_VERSION: u32 = 2;
+pub const PROTOCOL_VERSION: u32 = 3;
 
 /// Prefix of a worker token (`bbwrk_` + 32 random bytes, base64url).
 pub const TOKEN_PREFIX: &str = "bbwrk_";
@@ -36,10 +38,10 @@ pub const KIND_METADATA: &str = "metadata";
 /// decodes or encodes images (ADR 0010 decisions 4, 8).
 pub const KIND_THUMBNAILS: &str = "thumbnails";
 
-/// The content types a `thumbnails` task is queued for — the formats the
-/// worker decodes (GIF: its first frame). HEIC, RAW, video and PDF get a
-/// type icon only.
-pub const THUMBNAIL_TYPES: [&str; 6] = [
+/// The raster formats the worker's image ops (`faces`, `analyze`) decode
+/// (GIF: its first frame); core queues them for these. Not the `thumbnails`
+/// types: those the worker announces in its hello (`content_types`, #124).
+pub const RASTER_TYPES: [&str; 6] = [
     "image/jpeg",
     "image/png",
     "image/webp",
@@ -48,9 +50,41 @@ pub const THUMBNAIL_TYPES: [&str; 6] = [
     "image/bmp",
 ];
 
-/// Whether content of `content_type` gets a `thumbnails` task.
-pub fn is_thumbnailable(content_type: &str) -> bool {
-    THUMBNAIL_TYPES.contains(&content_type)
+/// Whether content of `content_type` gets `faces` and `analyze` tasks.
+pub fn is_raster_image(content_type: &str) -> bool {
+    RASTER_TYPES.contains(&content_type)
+}
+
+/// Longest content-type pattern a hello may announce, in bytes.
+pub const MAX_TYPE_PATTERN_LEN: usize = 127;
+
+/// Most content-type patterns a hello may announce per op.
+pub const MAX_TYPE_PATTERNS: usize = 64;
+
+/// Whether `pattern` is a content-type pattern a hello may announce: a
+/// lower-case `type/subtype`, or `type/*` for every subtype of a type —
+/// never `*/*`. Letters, digits and `!#$&^_.+-` only (RFC 6838).
+pub fn is_type_pattern(pattern: &str) -> bool {
+    let token = |s: &str| {
+        !s.is_empty()
+            && s.bytes()
+                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b"!#$&^_.+-".contains(&b))
+    };
+    pattern.len() <= MAX_TYPE_PATTERN_LEN
+        && pattern
+            .split_once('/')
+            .is_some_and(|(kind, sub)| token(kind) && (sub == "*" || token(sub)))
+}
+
+/// Whether the announced `pattern` ([`is_type_pattern`]) covers
+/// `content_type`.
+pub fn type_matches(pattern: &str, content_type: &str) -> bool {
+    match pattern.strip_suffix("/*") {
+        Some(kind) => content_type
+            .strip_prefix(kind)
+            .is_some_and(|rest| rest.starts_with('/')),
+        None => pattern == content_type,
+    }
 }
 
 /// The thumbnail sizes: name (the multipart part name and the file suffix)
@@ -107,7 +141,7 @@ pub fn result_path(task_id: Uuid) -> String {
     format!("/api/worker/tasks/{task_id}/result")
 }
 
-/// A versioned message: `{"v": 2, <the message's own fields>}`.
+/// A versioned message: `{"v": 3, <the message's own fields>}`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Envelope<T> {
     pub v: u32,
@@ -145,6 +179,13 @@ pub enum WorkerMessage {
         /// time.
         #[serde(default, skip_serializing_if = "is_zero")]
         waits: u32,
+        /// Per op, the content types it renders (#124):
+        /// `{"thumbnails": ["image/jpeg", "audio/*", …]}`
+        /// ([`is_type_pattern`]). Core queues `thumbnails` only for the
+        /// types its workers announced and assigns a task only to a worker
+        /// announcing the content's type.
+        #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+        content_types: BTreeMap<String, Vec<String>>,
     },
     /// The task's CPU work is done and it now waits on another service
     /// (the `analyze` op's LLM call): up to the hello's `waits`, it no
@@ -220,106 +261,4 @@ pub enum TaskResult {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use serde_json::json;
-
-    #[test]
-    fn messages_carry_the_version_and_a_type_tag() {
-        let hello = Envelope::new(WorkerMessage::Hello {
-            ops: vec![KIND_METADATA.into()],
-            capacity: 2,
-            worker_version: "0.1.0".into(),
-            models: None,
-            waits: 0,
-        });
-        let wire = serde_json::to_value(&hello).unwrap();
-        assert_eq!(
-            wire,
-            json!({"v": 2, "type": "hello", "ops": ["metadata"], "capacity": 2,
-                   "worker_version": "0.1.0"})
-        );
-        assert_eq!(
-            serde_json::from_value::<Envelope<WorkerMessage>>(wire).unwrap(),
-            hello
-        );
-    }
-
-    #[test]
-    fn assignment_round_trips_without_path_or_hash() {
-        let task_id = Uuid::from_u128(7);
-        let msg = Envelope::new(CoreMessage::Assign(Assignment {
-            task_id,
-            kind: KIND_METADATA.into(),
-            params: json!({}),
-            content_type: "image/jpeg".into(),
-            size: 10,
-            name: Some("a.jpg".into()),
-        }));
-        let wire = serde_json::to_string(&msg).unwrap();
-        assert!(wire.contains(r#""type":"assign""#), "{wire}");
-        assert!(!wire.contains("path") && !wire.contains("hash"), "{wire}");
-        assert_eq!(
-            serde_json::from_str::<Envelope<CoreMessage>>(&wire).unwrap(),
-            msg
-        );
-    }
-
-    #[test]
-    fn results_are_tagged_by_kind() {
-        let result = Envelope::new(TaskResult::Metadata(ExifMetadata {
-            latitude: Some(1.5),
-            ..Default::default()
-        }));
-        let wire = serde_json::to_value(&result).unwrap();
-        assert_eq!(wire["kind"], "metadata");
-        assert_eq!(wire["v"], PROTOCOL_VERSION);
-        assert_eq!(
-            serde_json::from_value::<Envelope<TaskResult>>(wire).unwrap(),
-            result
-        );
-    }
-
-    #[test]
-    fn no_thumbnails_is_a_json_result() {
-        let wire =
-            serde_json::to_value(Envelope::new(TaskResult::Thumbnails { none: true })).unwrap();
-        assert_eq!(wire, json!({"v": 2, "kind": "thumbnails", "none": true}));
-    }
-
-    #[test]
-    fn unknown_types_are_rejected() {
-        let bad = json!({"v": 2, "type": "launch_missiles"});
-        assert!(serde_json::from_value::<Envelope<WorkerMessage>>(bad).is_err());
-    }
-
-    #[test]
-    fn thumbnail_contract() {
-        assert!(is_thumbnailable("image/jpeg") && is_thumbnailable("image/gif"));
-        assert!(!is_thumbnailable("image/heic") && !is_thumbnailable("video/mp4"));
-        assert!(is_webp(b"RIFF\x10\0\0\0WEBPVP8 "));
-        assert!(!is_webp(b"RIFF\x10\0\0\0WAVE") && !is_webp(b"RIFF"));
-        let edges: Vec<u32> = THUMBNAIL_SIZES.iter().map(|(_, px)| *px).collect();
-        assert!(edges.is_sorted(), "sizes ascend: {edges:?}");
-    }
-
-    #[test]
-    fn thumbnail_multipart_frames_every_part() {
-        let body = thumbnail_multipart("XyZ", &[("mini", b"ab"), ("large", b"cd")]);
-        let text = String::from_utf8(body).unwrap();
-        assert!(text.starts_with("--XyZ\r\nContent-Disposition: form-data; name=\"mini\""));
-        assert!(text.contains("Content-Type: image/webp\r\n\r\nab\r\n--XyZ\r\n"));
-        assert!(text.ends_with("cd\r\n--XyZ--\r\n"), "{text}");
-        assert_eq!(
-            multipart_content_type("XyZ"),
-            "multipart/form-data; boundary=XyZ"
-        );
-    }
-
-    #[test]
-    fn data_paths() {
-        let id = Uuid::from_u128(1);
-        assert_eq!(content_path(id), format!("/api/worker/tasks/{id}/content"));
-        assert_eq!(result_path(id), format!("/api/worker/tasks/{id}/result"));
-    }
-}
+mod tests;

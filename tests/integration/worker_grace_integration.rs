@@ -77,7 +77,7 @@ fn core_runs_metadata_only_while_no_worker_serving_it_is_alive() {
         // A worker seen just now, serving metadata: the runner leaves the
         // task to it.
         assert!(
-            byteburrow::auth::worker::announce(db, alive.id, &[queue::KIND_METADATA])
+            byteburrow::auth::worker::announce(db, alive.id, &[queue::KIND_METADATA], &[])
                 .await
                 .expect("announce")
         );
@@ -91,7 +91,7 @@ fn core_runs_metadata_only_while_no_worker_serving_it_is_alive() {
         // suites' workers connect to scratch DBs; the ones created here
         // never announce, so none serves metadata.)
         assert!(
-            byteburrow::auth::worker::announce(db, alive.id, &[])
+            byteburrow::auth::worker::announce(db, alive.id, &[], &[])
                 .await
                 .expect("announce")
         );
@@ -102,7 +102,7 @@ fn core_runs_metadata_only_while_no_worker_serving_it_is_alive() {
         // the task.
         let (hash, id) = enqueue(db).await;
         assert!(
-            byteburrow::auth::worker::announce(db, alive.id, &[queue::KIND_METADATA])
+            byteburrow::auth::worker::announce(db, alive.id, &[queue::KIND_METADATA], &[])
                 .await
                 .expect("announce")
         );

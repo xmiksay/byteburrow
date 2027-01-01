@@ -7,6 +7,7 @@ fn hello(ops: &[&str], capacity: u32, models: Option<serde_json::Value>) -> Work
         worker_version: "1".into(),
         models,
         waits: 1,
+        content_types: Default::default(),
     }
 }
 
@@ -45,11 +46,11 @@ fn faces_are_offered_only_with_a_known_model() {
 #[test]
 fn messages_of_another_version_are_refused() {
     assert!(
-        parse(r#"{"v":1,"type":"heartbeat","task_id":"00000000-0000-0000-0000-000000000000"}"#)
+        parse(r#"{"v":2,"type":"heartbeat","task_id":"00000000-0000-0000-0000-000000000000"}"#)
             .is_err()
     );
     assert!(
-        parse(r#"{"v":2,"type":"heartbeat","task_id":"00000000-0000-0000-0000-000000000000"}"#)
+        parse(r#"{"v":3,"type":"heartbeat","task_id":"00000000-0000-0000-0000-000000000000"}"#)
             .is_ok()
     );
 }
@@ -68,6 +69,70 @@ fn the_wait_budget_holds_only_for_a_worker_running_analyze() {
         worker_version: "1".into(),
         models: None,
         waits: MAX_CAPACITY + 1,
+        content_types: Default::default(),
     };
     assert!(accept_hello(too_many).is_err());
+}
+
+fn with_types(ops: &[&str], types: &[&str]) -> WorkerMessage {
+    let WorkerMessage::Hello {
+        ops,
+        capacity,
+        worker_version,
+        models,
+        waits,
+        ..
+    } = hello(ops, 1, None)
+    else {
+        unreachable!("hello builds a hello");
+    };
+    let types = types.iter().map(|t| t.to_string()).collect();
+    WorkerMessage::Hello {
+        ops,
+        capacity,
+        worker_version,
+        models,
+        waits,
+        content_types: [("thumbnails".to_string(), types)].into(),
+    }
+}
+
+#[test]
+fn thumbnail_types_count_only_for_a_worker_running_thumbnails() {
+    let offer = accept_hello(with_types(
+        &["thumbnails"],
+        &["image/png", "audio/*", "image/png"],
+    ))
+    .expect("valid");
+    assert_eq!(offer.thumbnail_types, ["audio/*", "image/png"]);
+    assert_eq!(offer.kinds, [queue::KIND_THUMBNAILS]);
+    let offer = accept_hello(with_types(&["metadata"], &["image/png"])).expect("valid");
+    assert!(offer.thumbnail_types.is_empty());
+}
+
+#[test]
+fn thumbnails_without_announced_types_are_not_offered() {
+    for msg in [
+        hello(&["thumbnails", "metadata"], 1, None),
+        with_types(&["thumbnails", "metadata"], &[]),
+    ] {
+        let offer = accept_hello(msg).expect("valid");
+        assert_eq!(offer.kinds, [queue::KIND_METADATA]);
+        assert!(offer.thumbnail_types.is_empty());
+    }
+}
+
+#[test]
+fn a_hello_with_a_malformed_type_is_refused() {
+    for bad in ["*/*", "image", "IMAGE/PNG", "image/png; q=1"] {
+        assert!(
+            accept_hello(with_types(&["thumbnails"], &[bad])).is_err(),
+            "{bad}"
+        );
+    }
+    let many: Vec<String> = (0..=byteburrow_worker::api::MAX_TYPE_PATTERNS)
+        .map(|i| format!("image/x-{i}"))
+        .collect();
+    let many: Vec<&str> = many.iter().map(String::as_str).collect();
+    assert!(accept_hello(with_types(&["thumbnails"], &many)).is_err());
 }

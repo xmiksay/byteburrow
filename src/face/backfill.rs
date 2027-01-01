@@ -1,12 +1,12 @@
 //! A model added to `FACE_MODELS` (or made active) gets `faces` tasks for
 //! every image already stored (ADR 0020 decision 7): the `face_backfill`
 //! task, queued once per model at `serve` start, walks the distinct hashes
-//! of thumbnailable entries in keyset pages. Images that already have faces
+//! of raster-image entries in keyset pages. Images that already have faces
 //! are assigned them, so the worker only embeds; images another model
 //! already looked at and found no faces in are skipped (detection is
 //! model-independent, so it would find none again).
 
-use byteburrow_worker::api::THUMBNAIL_TYPES;
+use byteburrow_worker::api::RASTER_TYPES;
 use sea_orm::{DatabaseConnection, DbBackend, FromQueryResult, Statement, TransactionTrait};
 
 use super::FaceModel;
@@ -22,7 +22,7 @@ pub async fn enqueue_all(db: &DatabaseConnection, model: &FaceModel) -> anyhow::
     struct Hash {
         hash: Vec<u8>,
     }
-    let types: Vec<String> = THUMBNAIL_TYPES.iter().map(|t| t.to_string()).collect();
+    let types: Vec<String> = RASTER_TYPES.iter().map(|t| t.to_string()).collect();
     let mut after: Option<Vec<u8>> = None;
     let mut visited = 0;
     loop {

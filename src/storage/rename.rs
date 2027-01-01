@@ -143,15 +143,13 @@ impl Storage {
         let content_type = match &row.content_type {
             Some(stored) if super::same_extension(&row.path, to) => stored.clone(),
             _ => {
+                let size = u64::try_from(row.size).unwrap_or(0);
                 let header = match self.is_s3() {
                     // No row lookup inside the caller's transaction.
-                    true => {
-                        let size = u64::try_from(row.size).unwrap_or(0);
-                        self.s3_head(read_at, size, super::SNIFF_LEN).await?
-                    }
+                    true => self.s3_head(read_at, size, super::SNIFF_LEN).await?,
                     false => self.read_file_prefix(read_at, super::SNIFF_LEN).await?,
                 };
-                let detected = super::detect(to, &header);
+                let detected = super::detect(to, &header, size);
                 entry::Entity::update_many()
                     .col_expr(entry::Column::ContentType, detected.into())
                     .filter(entry::Column::Id.eq(row.id))

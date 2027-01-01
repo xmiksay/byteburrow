@@ -5,12 +5,13 @@
 
 use byteburrow_worker::api::{
     Assignment, BBox, FacesParams, KIND_ANALYZE, KIND_AUDIO_META, KIND_FACES, KIND_METADATA,
-    KIND_THUMBNAILS, StoredFace, has_cover_art, is_media, is_thumbnailable,
+    KIND_THUMBNAILS, StoredFace, is_media, is_raster_image,
 };
 use sea_orm::{ColumnTrait, DatabaseConnection, DbErr, EntityTrait, QueryFilter, QueryOrder};
 
 use crate::entity::{face, task};
 use crate::job::metadata::{Source, is_image, locate, stale};
+use crate::job::thumbnail_types::{covers, stored_type_covered};
 
 /// What to do with a claimed task.
 pub(super) enum Prepared {
@@ -19,20 +20,31 @@ pub(super) enum Prepared {
     /// Nothing for a worker to do (content gone, not a type the op takes):
     /// complete it.
     Done,
+    /// A `thumbnails` task of content no type the worker announced covers
+    /// and whose stored types the effective set does not cover either
+    /// (#124): drop it (`queue::discard`), so the thumbnail backfill queues
+    /// it again once a worker renders the type.
+    Unrendered,
     /// It cannot run now: record a failed attempt.
     Failed { error: String, retryable: bool },
 }
 
-pub(super) async fn prepare(db: &DatabaseConnection, task: &task::Model) -> Prepared {
+/// `thumbnail_types` are the patterns the worker announced (#124): only
+/// content they cover is assigned as `thumbnails`.
+pub(super) async fn prepare(
+    db: &DatabaseConnection,
+    task: &task::Model,
+    thumbnail_types: &[String],
+) -> Prepared {
     // Which content the kind's op takes, by the type `locate` detects from
     // the current bytes and name of an entry holding the hash, preferring
     // one the op takes; anything else needs no worker.
-    let wanted: fn(&str) -> bool = match task.kind.as_str() {
-        KIND_METADATA => is_image,
-        // Audio's thumbnails are its cover art (#99).
-        KIND_THUMBNAILS => |t| is_thumbnailable(t) || has_cover_art(t),
-        KIND_FACES | KIND_ANALYZE => is_thumbnailable,
-        KIND_AUDIO_META => is_media,
+    let renders = |t: &str| covers(thumbnail_types, t);
+    let wanted: &(dyn Fn(&str) -> bool + Sync) = match task.kind.as_str() {
+        KIND_METADATA => &is_image,
+        KIND_THUMBNAILS => &renders,
+        KIND_FACES | KIND_ANALYZE => &is_raster_image,
+        KIND_AUDIO_META => &is_media,
         _ => {
             return Prepared::Failed {
                 error: format!("no worker preparation for kind {}", task.kind),
@@ -67,7 +79,20 @@ pub(super) async fn prepare(db: &DatabaseConnection, task: &task::Model) -> Prep
             ..
         }) => {
             if !wanted(content_type) {
-                return Prepared::Done;
+                if task.kind != KIND_THUMBNAILS {
+                    return Prepared::Done;
+                }
+                // Dropped only when the backfill would not queue it again:
+                // a stored type the set covers (re-detection differs, say
+                // an older markup-less `.svg`) completes it instead.
+                return match stored_type_covered(db, &task.hash).await {
+                    Ok(true) => Prepared::Done,
+                    Ok(false) => Prepared::Unrendered,
+                    Err(e) => Prepared::Failed {
+                        retryable: true,
+                        error: format!("{e:#}"),
+                    },
+                };
             }
             let params = if let Some(model) = &model {
                 match faces_params(db, task, model).await {
@@ -167,7 +192,7 @@ mod tests {
                 created_at: now,
                 worker_id: None,
             };
-            match prepare(db, &task).await {
+            match prepare(db, &task, &[]).await {
                 Prepared::Failed { error, retryable } => {
                     assert!(!retryable, "{error}");
                     assert!(error.contains("nobody/0"), "{error}");

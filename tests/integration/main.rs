@@ -72,6 +72,7 @@ mod storage_write_lock_integration;
 mod task_queue_integration;
 mod thumbnail_integration;
 mod thumbnail_requeue_integration;
+mod thumbnail_types_integration;
 mod worker_api_integration;
 mod worker_grace_integration;
 mod worker_ws_integration;

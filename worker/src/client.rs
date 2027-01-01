@@ -21,7 +21,7 @@
 //! loading after it connected): the session then ends and the next one
 //! announces the new set in its hello.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -94,6 +94,17 @@ fn announced(ops: &[Arc<dyn Op>]) -> Option<serde_json::Value> {
     (!models.is_empty()).then(|| announce_face_models(&models))
 }
 
+/// The hello's `content_types`: per op, the content types it renders.
+fn content_types(ops: &[Arc<dyn Op>]) -> BTreeMap<String, Vec<String>> {
+    ops.iter()
+        .filter(|op| !op.content_types().is_empty())
+        .map(|op| {
+            let types = op.content_types().iter().map(|t| t.to_string()).collect();
+            (op.kind().to_string(), types)
+        })
+        .collect()
+}
+
 fn next_backoff(current: Duration, max: Duration) -> Duration {
     current.saturating_mul(2).min(max)
 }
@@ -138,6 +149,7 @@ async fn session(
             worker_version: env!("CARGO_PKG_VERSION").to_string(),
             models: announced(ops),
             waits: waits as u32,
+            content_types: content_types(ops),
         },
     )
     .await?;

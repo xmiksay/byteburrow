@@ -5,6 +5,9 @@
 //! For audio content (#99) the picture rendered is its embedded cover art;
 //! an audio file without one completes with no thumbnails.
 //!
+//! The op announces what it renders ([`RENDERED_TYPES`]) in the hello; core
+//! queues and assigns `thumbnails` only for announced types.
+//!
 //! Content that does not decode as an image (an image signature over
 //! corrupt or truncated data, `storage::detect`) completes with no thumbnails
 //! ([`TaskResult::Thumbnails`] `none`), not as a failure; an image over the
@@ -17,9 +20,22 @@ use image::{DynamicImage, ImageDecoder, ImageReader, Limits};
 
 use super::{CoreData, MAX_FULL_BYTES, Op, OpError, Output};
 use crate::api::{
-    Assignment, KIND_THUMBNAILS, MAX_THUMBNAIL_BYTES, THUMBNAIL_SIZES, TaskResult, has_cover_art,
-    is_webp,
+    Assignment, KIND_THUMBNAILS, MAX_THUMBNAIL_BYTES, RASTER_TYPES, THUMBNAIL_SIZES, TaskResult,
+    has_cover_art, is_webp,
 };
+
+/// The content types the op renders, announced in the hello: the raster
+/// formats it decodes and audio (its cover art). SVG is not rendered
+/// (#155): it shows its type icon.
+pub const RENDERED_TYPES: [&str; 7] = [
+    RASTER_TYPES[0],
+    RASTER_TYPES[1],
+    RASTER_TYPES[2],
+    RASTER_TYPES[3],
+    RASTER_TYPES[4],
+    RASTER_TYPES[5],
+    "audio/*",
+];
 
 /// The op's knobs (`BYTEBURROW_WORKER__THUMBNAIL_*`).
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -45,6 +61,10 @@ pub struct Thumbnails(pub ThumbnailSettings);
 impl Op for Thumbnails {
     fn kind(&self) -> &'static str {
         KIND_THUMBNAILS
+    }
+
+    fn content_types(&self) -> &'static [&'static str] {
+        &RENDERED_TYPES
     }
 
     fn run(&self, task: &Assignment, core: &dyn CoreData) -> Result<Output, OpError> {

@@ -94,7 +94,7 @@ impl Storage {
                 true => None,
                 false => {
                     let header = super::read_prefix(&in_tmp, super::SNIFF_LEN).await?;
-                    Some(super::detect(&dst_rel, &header))
+                    Some(super::detect(&dst_rel, &header, stat.size))
                 }
             };
             let parent_id = if dst_rel == to {

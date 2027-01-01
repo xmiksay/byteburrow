@@ -87,7 +87,7 @@ impl Storage {
         mut staged: Staged,
         replace: bool,
     ) -> Result<entry::Model, WriteError> {
-        let content_type = detect(rel, &staged.header);
+        let content_type = detect(rel, &staged.header, staged.size);
         let hash = staged.hash.clone();
         let txn = self.begin_write(db).await?;
         let parent_id = self.ensure_ancestors(&txn, rel).await?;

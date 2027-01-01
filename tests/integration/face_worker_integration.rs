@@ -127,6 +127,7 @@ async fn connect_serving(addr: std::net::SocketAddr, token: &str, models: &[Face
             worker_version: "test".into(),
             models: Some(announce_face_models(models)),
             waits: 0,
+            content_types: Default::default(),
         },
     )
     .await;
@@ -178,13 +179,15 @@ fn a_faces_result_is_stored_matched_indexed_and_reused_by_a_second_model() {
         // A worker serving SFace takes the task (a FaceONNX-only claim
         // would not).
         let (w, token) = new_worker(&db, "faces-a").await;
-        let none = queue::claim_for_worker(&db, &[queue::KIND_FACES], w.id, 5, &[FACEONNX.key()])
-            .await
-            .expect("claim");
+        let none =
+            queue::claim_for_worker(&db, &[queue::KIND_FACES], w.id, 5, &[FACEONNX.key()], &[])
+                .await
+                .expect("claim");
         assert!(none.is_empty(), "not a model the worker serves");
-        let claimed = queue::claim_for_worker(&db, &[queue::KIND_FACES], w.id, 5, &[SFACE.key()])
-            .await
-            .expect("claim");
+        let claimed =
+            queue::claim_for_worker(&db, &[queue::KIND_FACES], w.id, 5, &[SFACE.key()], &[])
+                .await
+                .expect("claim");
         assert_eq!(
             claimed.iter().map(|t| t.id).collect::<Vec<_>>(),
             [sface_task.id]

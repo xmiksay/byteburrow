@@ -33,9 +33,9 @@ fn waiting_tasks_leave_the_capacity_up_to_the_wait_budget() {
 
 #[test]
 fn messages_of_another_version_are_refused() {
-    assert!(parse(r#"{"v":1,"type":"welcome","heartbeat_secs":5}"#).is_err());
+    assert!(parse(r#"{"v":2,"type":"welcome","heartbeat_secs":5}"#).is_err());
     assert_eq!(
-        parse(r#"{"v":2,"type":"welcome","heartbeat_secs":5}"#).unwrap(),
+        parse(r#"{"v":3,"type":"welcome","heartbeat_secs":5}"#).unwrap(),
         CoreMessage::Welcome { heartbeat_secs: 5 }
     );
 }
@@ -175,4 +175,21 @@ async fn finish_neither_waits_nor_posts_for_a_gone_task() {
     assert!(seen.recv_timeout(quiet).is_err(), "nothing posted");
     // Every permit is back.
     assert_eq!(wait.available_permits(), WAITS);
+}
+
+#[test]
+fn the_hello_announces_the_types_each_op_renders() {
+    let ops = crate::ops::all(crate::ops::ThumbnailSettings::default(), None, None);
+    let announced = content_types(&ops);
+    assert_eq!(
+        announced.keys().collect::<Vec<_>>(),
+        [crate::api::KIND_THUMBNAILS],
+        "only thumbnails announces types"
+    );
+    let thumbnails = &announced[crate::api::KIND_THUMBNAILS];
+    assert!(
+        thumbnails.iter().any(|t| t == "image/jpeg")
+            && !thumbnails.iter().any(|t| t == "image/svg+xml"),
+        "{thumbnails:?}"
+    );
 }

@@ -51,15 +51,9 @@ pub async fn run(config: crate::config::Config) -> anyhow::Result<()> {
             .context("queueing the face task backfill")?;
     }
     // Images stored before `analyze` existed (#121), and audio and video
-    // stored before `audio_meta` (#99), get it once.
-    for kind in [
-        crate::job::queue::KIND_ANALYZE_BACKFILL,
-        crate::job::queue::KIND_AUDIO_META_BACKFILL,
-    ] {
-        crate::job::queue::enqueue_backfill(&db, kind)
-            .await
-            .with_context(|| format!("queueing the {kind} task"))?;
-    }
+    // stored before `audio_meta` (#99), get it once; thumbnails of the
+    // announced types are backfilled at every start (#124).
+    crate::job::backfill::enqueue_at_start(&db).await?;
     tracing::info!(active = %config.face.active.key(), params = ?config.face.params,
                    "Face recognition model");
 

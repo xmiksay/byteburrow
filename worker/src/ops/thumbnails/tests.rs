@@ -254,3 +254,14 @@ fn an_audio_files_cover_art_becomes_its_thumbnails() {
         Output::Json(TaskResult::Thumbnails { none: true })
     );
 }
+
+#[test]
+fn the_op_announces_what_it_renders() {
+    let op = Thumbnails(ThumbnailSettings::default());
+    let types = op.content_types();
+    for t in ["image/jpeg", "image/bmp", "audio/*"] {
+        assert!(types.contains(&t), "{t}");
+    }
+    assert!(!types.contains(&"image/svg+xml"), "no SVG renderer (#155)");
+    assert!(types.iter().all(|t| crate::api::is_type_pattern(t)));
+}

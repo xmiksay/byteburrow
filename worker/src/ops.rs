@@ -121,6 +121,14 @@ pub trait Op: Send + Sync {
     fn models(&self) -> Vec<FaceModel> {
         Vec::new()
     }
+    /// The content types it renders, announced in the hello
+    /// (`content_types`; patterns per `api::is_type_pattern`) — core
+    /// queues and assigns the kind only for those. Empty: the op announces
+    /// no types; core then takes no task of a kind that needs them
+    /// (`thumbnails`) from this worker.
+    fn content_types(&self) -> &'static [&'static str] {
+        &[]
+    }
 }
 
 /// Every op this build runs; `faces` only when its models loaded.

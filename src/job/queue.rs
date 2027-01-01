@@ -38,6 +38,10 @@ pub const KIND_ANALYZE_BACKFILL: &str = "analyze_backfill";
 /// Queue `audio_meta` for every stored audio/video file that has none
 /// (#99); `hash` empty, queued once.
 pub const KIND_AUDIO_META_BACKFILL: &str = "audio_meta_backfill";
+/// Queue `thumbnails` for every stored content of a type the workers
+/// announce that has none (#124, `job::thumbnail_types`); `hash` empty,
+/// params key `""` (due now) or `"again"` (the delayed pass).
+pub const KIND_THUMBNAILS_BACKFILL: &str = "thumbnails_backfill";
 
 /// Reverse-geocode one photo's EXIF coordinates (per content hash). Queued
 /// whenever metadata with coordinates is stored; always core's (the API key
@@ -66,11 +70,12 @@ pub const KIND_AUDIO_META: &str = byteburrow_worker::api::KIND_AUDIO_META;
 /// The kinds core executes itself. `metadata` and `audio_meta` are also
 /// worker kinds: the runner leaves them to workers while one serving them
 /// is alive ([`claimable_core_kinds`]).
-pub const CORE_KINDS: [&str; 9] = [
+pub const CORE_KINDS: [&str; 10] = [
     KIND_HASH,
     KIND_METADATA,
     KIND_AUDIO_META,
     KIND_AUDIO_META_BACKFILL,
+    KIND_THUMBNAILS_BACKFILL,
     KIND_FACE_REMATCH,
     KIND_FACE_CLUSTER,
     KIND_FACE_BACKFILL,
@@ -168,8 +173,21 @@ pub async fn enqueue<C: ConnectionTrait>(
     params_key: &str,
     on_existing: OnExisting,
 ) -> Result<(), DbErr> {
+    enqueue_delayed(db, hash, kind, params, params_key, on_existing, 0).await
+}
+
+/// [`enqueue`] a task due `delay_secs` from now — also when re-armed.
+pub async fn enqueue_delayed<C: ConnectionTrait>(
+    db: &C,
+    hash: &[u8],
+    kind: &str,
+    params: serde_json::Value,
+    params_key: &str,
+    on_existing: OnExisting,
+    delay_secs: i64,
+) -> Result<(), DbErr> {
     const REARM: &str = "DO UPDATE SET params = EXCLUDED.params, attempts = 0, \
-         next_attempt_at = now(), last_error = NULL, \
+         next_attempt_at = EXCLUDED.next_attempt_at, last_error = NULL, \
          status = CASE WHEN task.status = 'leased' THEN 'leased' ELSE 'pending' END, \
          lease_until = CASE WHEN task.status = 'leased' THEN task.lease_until END";
     let conflict = match on_existing {
@@ -181,7 +199,8 @@ pub async fn enqueue<C: ConnectionTrait>(
         OnExisting::RearmFailed => format!("{REARM} WHERE task.status = 'failed'"),
     };
     let sql = format!(
-        "INSERT INTO task (id, hash, kind, params, params_key) VALUES ($5, $1, $2, $3, $4) \
+        "INSERT INTO task (id, hash, kind, params, params_key, next_attempt_at) \
+         VALUES ($5, $1, $2, $3, $4, now() + make_interval(secs => $6::double precision)) \
          ON CONFLICT (hash, kind, params_key) {conflict}"
     );
     db.execute_raw(Statement::from_sql_and_values(
@@ -193,6 +212,7 @@ pub async fn enqueue<C: ConnectionTrait>(
             params.into(),
             params_key.into(),
             crate::entity::new_id().into(),
+            delay_secs.into(),
         ],
     ))
     .await?;
@@ -225,70 +245,6 @@ fn rehash_params(entry_id: Uuid, size: u64, modified_at: DateTime<Utc>) -> serde
     json!({ "entry_id": entry_id, "size": size, "mtime": modified_at.timestamp_micros() })
 }
 
-/// Queue the per-content processing for `hash`, of the detected
-/// `content_type` (`storage::detect`), unless it already ran (or is
-/// queued/running); a `failed` one is re-armed. `metadata` always (its run
-/// skips non-images), the rest by type ([`enqueue_thumbnails`]). Call it in
-/// the transaction that makes an entry reference `hash`: the hash lock
-/// orders it against a concurrent garbage collection of the same content.
-pub async fn enqueue_content<C: ConnectionTrait>(
-    db: &C,
-    hash: &[u8],
-    content_type: &str,
-) -> Result<(), DbErr> {
-    lock_hash(db, hash).await?;
-    enqueue(
-        db,
-        hash,
-        KIND_METADATA,
-        json!({}),
-        "",
-        OnExisting::RearmFailed,
-    )
-    .await?;
-    enqueue_thumbnails(db, hash, content_type, OnExisting::RearmFailed).await?;
-    Ok(())
-}
-
-/// Queue the per-type work for `hash` of the detected `content_type`:
-/// `thumbnails`, `analyze` and `faces` for every queued embedding model
-/// (`face::queued_models`) when it is an image the worker decodes
-/// ([`is_thumbnailable`]); `audio_meta` for audio and video ([`is_media`])
-/// and `thumbnails` (its cover art) for audio. `true` when `thumbnails`
-/// were queued. Like [`enqueue_content`], call it in the transaction that
-/// references `hash` — also when a rename re-detects the type of existing
-/// content.
-///
-/// [`is_thumbnailable`]: byteburrow_worker::api::is_thumbnailable
-/// [`is_media`]: byteburrow_worker::api::is_media
-pub async fn enqueue_thumbnails<C: ConnectionTrait>(
-    db: &C,
-    hash: &[u8],
-    content_type: &str,
-    on_existing: OnExisting,
-) -> Result<bool, DbErr> {
-    use byteburrow_worker::api::{has_cover_art, is_media, is_thumbnailable};
-    if is_media(content_type) {
-        lock_hash(db, hash).await?;
-        enqueue(db, hash, KIND_AUDIO_META, json!({}), "", on_existing).await?;
-        if !has_cover_art(content_type) {
-            return Ok(false);
-        }
-        enqueue(db, hash, KIND_THUMBNAILS, json!({}), "", on_existing).await?;
-        return Ok(true);
-    }
-    if !is_thumbnailable(content_type) {
-        return Ok(false);
-    }
-    lock_hash(db, hash).await?;
-    enqueue(db, hash, KIND_THUMBNAILS, json!({}), "", on_existing).await?;
-    enqueue(db, hash, KIND_ANALYZE, json!({}), "", on_existing).await?;
-    for model in crate::face::queued_models() {
-        enqueue_faces(db, hash, model, on_existing).await?;
-    }
-    Ok(true)
-}
-
 /// Queue the one-off backfill `kind` (`analyze_backfill`,
 /// `audio_meta_backfill`) — once: a done backfill stays done (new content is
 /// queued as it arrives), a failed one starts over.
@@ -317,12 +273,15 @@ pub async fn lock_hashes<C: ConnectionTrait>(db: &C, hashes: &[&[u8]]) -> Result
 pub async fn lock_hash<C: ConnectionTrait>(db: &C, hash: &[u8]) -> Result<(), DbErr> {
     db.execute_raw(Statement::from_sql_and_values(
         DbBackend::Postgres,
-        "SELECT pg_advisory_xact_lock(hashtextextended(encode($1, 'hex'), 0))",
+        format!("SELECT {LOCK_HASH}"),
         [hash.to_vec().into()],
     ))
     .await?;
     Ok(())
 }
+
+/// [`lock_hash`] as an SQL call of the hash `$1`.
+pub(super) const LOCK_HASH: &str = "pg_advisory_xact_lock(hashtextextended(encode($1, 'hex'), 0))";
 
 /// Delete every task of the given content hashes (GC, ADR 0011 decision 6).
 pub async fn delete_for_hashes<C: ConnectionTrait>(
@@ -369,14 +328,16 @@ pub async fn enqueue_geocode<C: ConnectionTrait>(db: &C, hash: &[u8]) -> Result<
     enqueue(db, hash, KIND_GEOCODE, json!({}), "", OnExisting::Rearm).await
 }
 
+mod content;
 mod faces;
 mod lease;
 mod worker;
+pub use content::{enqueue_content, enqueue_thumbnails};
 pub use faces::{
     CLUSTER_DEBOUNCE_SECS, enqueue_face_backfill, enqueue_face_cluster, enqueue_face_rematch,
     enqueue_faces, faces_model, forget_face_backfills,
 };
-pub use lease::{claim, complete, fail, renew};
+pub use lease::{claim, complete, discard, fail, renew};
 pub use worker::{
     Lease, claim_for_worker, complete_for_worker, leased_by, leased_to, release_worker,
     renew_for_worker, served_kinds,

@@ -184,7 +184,7 @@ impl Storage {
     ) -> Result<entry::Model, WriteError> {
         let stat = super::entry_stat(&fs::metadata(tmp.path()).await?);
         let header = super::read_prefix(tmp.path(), super::SNIFF_LEN).await?;
-        let content_type = super::detect(rel, &header);
+        let content_type = super::detect(rel, &header, stat.size);
         let txn = self.begin_write(db).await?;
         let parent_id = self.ensure_ancestors(&txn, rel).await?;
         let old = lock_path_row(&txn, self.model.id, rel).await?;

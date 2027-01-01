@@ -112,9 +112,9 @@ pub(crate) async fn lock_referenced<C: ConnectionTrait>(
 
 /// Re-run the per-content processing of `hash` of the detected
 /// `content_type` (force mode of the per-file hash endpoint): `metadata`,
-/// and the per-type work of `queue::enqueue_thumbnails` (`thumbnails` +
-/// `analyze` + `faces` for an image, `audio_meta` for audio and video, and
-/// cover-art `thumbnails` for audio). Re-armed under
+/// and the per-type work of `queue::enqueue_thumbnails` (`thumbnails` for a
+/// type the workers announced, `analyze` + `faces` for a raster image,
+/// `audio_meta` for audio and video). Re-armed under
 /// [`lock_referenced`], so a GC
 /// that dropped the last reference meanwhile does not leave a task for gone
 /// content.
